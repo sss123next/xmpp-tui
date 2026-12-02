@@ -100,6 +100,10 @@ fn resolve_password(cmd: &[String]) -> Result<String, Box<dyn std::error::Error>
 /// 1. Получает пароль
 /// 2. Создаёт `Client::new(bare_jid, password)` — без `?`, без `.await`
 /// 3. В цикле обрабатывает события и команды
+/// 4. При разрыве — переподключается с экспоненциальной задержкой
+/// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
+static PING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 async fn run(
     account: AccountConfig,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
@@ -108,54 +112,97 @@ async fn run(
     let password = resolve_password(&account.password_command)?;
     let bare_jid: BareJid = account.jid.parse()?;
 
-    // Client::new() — НЕ возвращает Result, просто создаёт клиента
-    // Он сам делает DNS (happy eyeballs), TLS (StartTLS), SASL, bind.
-    let mut client = Client::new(bare_jid, password);
+    // Основной reconnect-цикл
+    let mut retry_delay = std::time::Duration::from_secs(1);
+    const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(120);
+    const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(180); // XEP-0199 keepalive
 
-    tracing::info!("Connecting as {}", account.jid);
-
-    // Цикл событий: XMPP-события + команды из TUI
     loop {
-        tokio::select! {
-            event = client.next() => {
-                match event {
-                    Some(event) => {
-                        if !handle_event(event, &mut client, event_tx).await {
-                            break; // Disconnected
+        // Client::new() — НЕ возвращает Result, просто создаёт клиента
+        // Он сам делает DNS (happy eyeballs), TLS (StartTLS), SASL, bind, SM
+        let mut client = Client::new(bare_jid.clone(), password.clone());
+
+        tracing::info!("Connecting as {}", account.jid);
+
+        // Таймер keepalive ping
+        let mut ping_interval = tokio::time::interval(PING_INTERVAL);
+        // Сброс первого тика: не пинговать сразу после коннекта
+        ping_interval.reset();
+
+        // Цикл событий: XMPP-события + команды из TUI
+        'connection: loop {
+            tokio::select! {
+                event = client.next() => {
+                    match event {
+                        Some(event) => {
+                            let is_online = event.is_online();
+                            let was_resumed = matches!(&event,
+                                tokio_xmpp::Event::Online { resumed: true, .. }
+                            );
+
+                            if !handle_event(event, &mut client, event_tx).await {
+                                // Отключены — выходим из connection loop для reconnect
+                                if is_online && was_resumed {
+                                    tracing::info!("SM resume failed, reconnecting fresh");
+                                }
+                                break 'connection;
+                            }
                         }
-                    }
-                    None => {
-                        tracing::info!("XMPP stream ended");
-                        let _ = event_tx.send(XmppEvent::Disconnected(
-                            "Stream ended".into()
-                        ));
-                        break;
+                        None => {
+                            tracing::info!("XMPP stream ended");
+                            let _ = event_tx.send(XmppEvent::Disconnected(
+                                "Stream ended".into()
+                            ));
+                            break 'connection;
+                        }
                     }
                 }
-            }
-            cmd = cmd_rx.recv() => {
-                match cmd {
-                    Some(XmppCommand::SendMessage { to, body }) => {
-                        send_message(&mut client, &to, &body).await;
+                _ = ping_interval.tick() => {
+                    // Keepalive ping (XEP-0199)
+                    let ping_payload = minidom::Element::builder("ping", "urn:xmpp:ping")
+                        .build();
+                    let ping_ns = PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let header = xmpp_parsers::iq::IqHeader {
+                        from: None,
+                        to: None,
+                        id: format!("ping-{ping_ns}"),
+                    };
+                    let ping_iq = xmpp_parsers::iq::Iq::assemble(
+                        header,
+                        xmpp_parsers::iq::IqPayload::Get(ping_payload),
+                    );
+                    if let Err(e) = client.send_stanza(ping_iq.into()).await {
+                        tracing::warn!("Keepalive ping failed: {e}");
+                        break 'connection;
                     }
-                    Some(XmppCommand::SendStanza(stanza)) => {
-                        if let Err(e) = client.send_stanza(stanza).await {
-                            tracing::error!("send_stanza failed: {e}");
+                }
+                cmd = cmd_rx.recv() => {
+                    match cmd {
+                        Some(XmppCommand::SendMessage { to, body }) => {
+                            send_message(&mut client, &to, &body).await;
                         }
-                    }
-                    Some(XmppCommand::Disconnect) | None => {
-                        client.send_end().await?;
-                        let _ = event_tx.send(XmppEvent::Disconnected(
-                            "Shutting down".into()
-                        ));
-                        break;
+                        Some(XmppCommand::SendStanza(stanza)) => {
+                            if let Err(e) = client.send_stanza(stanza).await {
+                                tracing::error!("send_stanza failed: {e}");
+                            }
+                        }
+                        Some(XmppCommand::Disconnect) | None => {
+                            client.send_end().await?;
+                            let _ = event_tx.send(XmppEvent::Disconnected(
+                                "Shutting down".into()
+                            ));
+                            return Ok(());
+                        }
                     }
                 }
             }
         }
-    }
 
-    Ok(())
+        // Reconnect с экспоненциальной задержкой
+        tracing::info!("Reconnecting in {retry_delay:?}...");
+        tokio::time::sleep(retry_delay).await;
+        retry_delay = std::cmp::min(retry_delay * 2, MAX_RETRY_DELAY);
+    }
 }
 
 /// Обработать событие от tokio-xmpp. Возвращает true, если поток жив.

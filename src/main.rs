@@ -24,8 +24,8 @@ async fn main() -> color_eyre::Result<()> {
         .compact()
         .init();
 
-    // Устанавливаем rustls crypto provider (aws-lc-rs по умолчанию)
-    tokio_xmpp::rustls::crypto::aws_lc_rs::default_provider()
+    // Устанавливаем rustls crypto provider (ring)
+    tokio_xmpp::rustls::crypto::ring::default_provider()
         .install_default()
         .expect("failed to install rustls crypto provider");
 
