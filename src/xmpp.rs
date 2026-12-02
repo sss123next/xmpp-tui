@@ -12,6 +12,7 @@ use std::str::FromStr;
 use tokio::sync::mpsc;
 use tokio_xmpp::{Client, Event};
 use xmpp_parsers::{
+    iq::Iq,
     jid::{BareJid, Jid},
     message::{Lang, Message},
     presence::{Presence, Show as PresenceShow, Type as PresenceType},
@@ -31,6 +32,7 @@ pub enum XmppEvent {
     Disconnected(String),
     Message(Message, Jid),
     Presence(Presence, Jid),
+    Iq(Iq),
     Error(String),
 }
 
@@ -42,6 +44,7 @@ pub enum XmppEvent {
 #[derive(Debug)]
 pub enum XmppCommand {
     SendMessage { to: Jid, body: String },
+    SendStanza(Stanza),
     Disconnect,
 }
 
@@ -135,6 +138,11 @@ async fn run(
                     Some(XmppCommand::SendMessage { to, body }) => {
                         send_message(&mut client, &to, &body).await;
                     }
+                    Some(XmppCommand::SendStanza(stanza)) => {
+                        if let Err(e) = client.send_stanza(stanza).await {
+                            tracing::error!("send_stanza failed: {e}");
+                        }
+                    }
                     Some(XmppCommand::Disconnect) | None => {
                         client.send_end().await?;
                         let _ = event_tx.send(XmppEvent::Disconnected(
@@ -187,8 +195,39 @@ async fn handle_event(
                         .unwrap_or_else(|| default_jid());
                     let _ = event_tx.send(XmppEvent::Presence(pres, from));
                 }
-                Stanza::Iq(_) => {
-                    // IQ игнорируем в M0 — позже обработаем disco, MAM, etc.
+                Stanza::Iq(iq) => {
+                    let from = iq.from().cloned();
+                    match iq {
+                        // Ping (XEP-0199): отвечаем пустым result
+                        Iq::Get { id, payload, .. }
+                            if payload.is("ping", "urn:xmpp:ping") =>
+                        {
+                            let result = Iq::empty_result(
+                                from.unwrap_or_else(default_jid),
+                                id,
+                            );
+                            if let Err(e) = client.send_stanza(result.into()).await {
+                                tracing::error!("Failed to respond to ping: {e}");
+                            }
+                        }
+                        // Неизвестный GET — service-unavailable
+                        Iq::Get { id, .. } => {
+                            let err = xmpp_parsers::stanza_error::StanzaError::new(
+                                xmpp_parsers::stanza_error::ErrorType::Cancel,
+                                xmpp_parsers::stanza_error::DefinedCondition::ServiceUnavailable,
+                                "en",
+                                "Service unavailable",
+                            );
+                            let error_iq = Iq::from_error(id, err);
+                            if let Err(e) = client.send_stanza(error_iq.into()).await {
+                                tracing::error!("Failed to respond to IQ: {e}");
+                            }
+                        }
+                        // Result/Error — пробрасываем в TUI (для MAM, disco)
+                        other => {
+                            let _ = event_tx.send(XmppEvent::Iq(other));
+                        }
+                    }
                 }
             }
             true

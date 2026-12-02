@@ -82,6 +82,11 @@ impl App {
             XmppEvent::Error(err) => {
                 self.chat_log.push(format!("⚠ {err}"));
             }
+            XmppEvent::Iq(_) => {
+                // IQ обрабатывается в xmpp.rs (ping, error);
+                // в TUI только логируем result/error для отладки
+                tracing::debug!("IQ event received (handled by xmpp core)");
+            }
         }
     }
 }
