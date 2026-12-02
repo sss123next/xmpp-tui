@@ -58,7 +58,7 @@
 
 | Слой | Выбор | Почему |
 |---|---|---|
-| **UI** | `ratatui` v0.30 + `crossterm` v0.28 | Буферный дифф-рендер, `TestBackend` для золотых тестов. 16k★, 2100+ dependents (Netflix bpftop, OpenAI, Vercel). На 30–40% меньше памяти и на 15% меньше CPU, чем BubbleTea (Go). **Cursive** (4.7k★, retained-mode) отвергнут — его Elm-подход сложнее совместить с асинхронным XMPP-циклом |
+| **UI** | `ratatui` v0.30 + `crossterm` v0.29 | Буферный дифф-рендер, `TestBackend` для золотых тестов. 16k★, 2100+ dependents (Netflix bpftop, OpenAI, Vercel). На 30–40% меньше памяти и на 15% меньше CPU, чем BubbleTea (Go). **Cursive** (4.7k★, retained-mode) отвергнут — его Elm-подход сложнее совместить с асинхронным XMPP-циклом. crossterm 0.29: NO_COLOR, pixel window_size, bracketed paste, synchronized updates, kitty keyboard protocol |
 | **Runtime** | `tokio` current-thread | Асинхронщина без GC-джиттера в рендере. В Go GC-паузы дают jitter в момент отрисовки |
 | **XMPP** | `tokio-xmpp` v6.0.0 + `xmpp-parsers` v0.23.0 | **Самая полная XMPP-библиотека в любом языке.** 60+ XEP-парсеров из коробки (MAM, SM, Carbons, OMEMO, PubSub, RSM…). Активный мейнтейнинг: 6.0.0 — июнь 2026, последний коммит 1 нед. назад (jid 0.12.4). Реальный клиент: **crabber** (v0.9.7, tokio-xmpp 6.0.0) — референсная имплементация. **libxmpp** (v0.3.1) рассмотрен и отвергнут: нет MAM, нет DIGEST-MD5/EXTERNAL/ANONYMOUS, одиночный мейнтейнер |
 | **SASL** | `sasl` (из состава xmpp-rs) v0.5.3 | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS. Выбор механизма — автоматический по intersection (возможности сервера ∩ возможности клиента) |
@@ -749,13 +749,247 @@ custom_dict = true           # вести пользовательский сл�
 check_commands = false       # не проверять /команды
 ```
 
+### 7.8 Terminal Integration
+
+Современные терминалы (Kitty, WezTerm, Alacritty, Foot, iTerm2, Windows
+Terminal, Ghostty) поддерживают расширенные протоколы, которые выходят далеко
+за рамки базового VT100/XTerm. crossterm пробрасывает большинство из них.
+Задача — включить их и корректно деградировать на слабых терминалах.
+
+**Принцип:** opt-in progressive enhancement. При старте TUI запрашиваем
+возможности терминала через DA (Device Attributes) и XTDA (extensions);
+включаем только то, что терминал подтвердил. Никакого guess-логирования
+через `$TERM`.
+
+#### 7.8.1 Kitty Keyboard Protocol
+
+Решает фундаментальную проблему: приложение не может отличить одиночное
+нажатие Esc от начала escape-последовательности. crossterm предоставляет
+`PushKeyboardEnhancementFlags` (с версии 0.25.0):
+
+```rust
+use crossterm::event::{
+    KeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags,
+};
+
+// При входе в alternate screen:
+execute!(stdout, PushKeyboardEnhancementFlags(
+    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+))?;
+
+// При выходе из alternate screen:
+execute!(stdout, PopKeyboardEnhancementFlags)?;
+```
+
+**Что даёт:**
+- Escape и модифицированные клавиши — однозначные CSI-u последовательности
+- Repeat/release события для всех клавиш (не только текстовых)
+- Модификаторы SUPER, HYPER, META
+- Медиа-клавиши
+- Различие Left/Right Shift, Control, Alt
+
+**Поддержка:** kitty, alacritty, foot, ghostty, iTerm2, WezTerm, Windows
+Terminal, Rio, Warp, xterm.js. crossterm проверяет доступность через
+`supports_keyboard_enhancement()`.
+
+**Fallback:** если протокол недоступен — используем традиционный парсинг
+с таймаутом на Esc (легаси-режим).
+
+#### 7.8.2 Synchronized Updates (DEC-SU/DEC-RST 2026)
+
+Устраняет tearing при частой перерисовке: терминал не обновляет экран
+между `BeginSynchronizedUpdate` и `EndSynchronizedUpdate`.
+
+```rust
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+
+// Оборачиваем каждый render frame:
+execute!(stdout, BeginSynchronizedUpdate)?;
+terminal.draw(|f| ui(f, app))?;
+execute!(stdout, EndSynchronizedUpdate)?;
+```
+
+crossterm также предоставляет trait `SynchronizedUpdate::sync_update()`,
+который делает это атомарно.
+
+**Поддержка:** kitty, WezTerm, iTerm2, foot, Windows Terminal 1.22+,
+Alacritty (с версии 0.13). tmux 3.4+ пропускает.
+
+**Fallback:** если терминал не поддерживает — последовательности игнорируются,
+рендер работает без синхронизации (как сейчас).
+
+#### 7.8.3 Bracketed Paste
+
+Без bracketed paste вставка многострочного текста интерпретируется как
+последовательность нажатий Enter — каждая строка становится отдельной
+командой. С включённым режимом терминал обрамляет вставку
+`\e[200~...\e[201~`.
+
+```rust
+use crossterm::event::{EnableBracketedPaste, DisableBracketedPaste};
+
+execute!(stdout, EnableBracketedPaste)?;
+// ... main loop ...
+execute!(stdout, DisableBracketedPaste)?;
+```
+
+crossterm преобразует это в `Event::Paste(String)` — приложение само
+решает, вставлять текст в input или интерпретировать как команды.
+
+**Fallback:** режим игнорируется терминалами без поддержки; вставка
+работает посимвольно (с потерей многострочности).
+
+#### 7.8.4 Focus Events
+
+`Event::FocusGained` / `Event::FocusLost` — полезно для:
+- Приостановки ротации логов когда терминал не на фокусе
+- Переотправки presence после возвращения фокуса (XEP-0198 resume)
+- Отключения уведомлений когда пользователь активен
+
+```rust
+crossterm::event::EnableFocusChange;
+crossterm::event::DisableFocusChange;
+```
+
+#### 7.8.5 Pixel Dimensions
+
+`crossterm::terminal::window_size()` возвращает размер окна в пикселях
+(доступно с crossterm 0.27). Используется для:
+- Расчёта DPI-независимых отступов
+- Определения, поддерживает ли терминал smooth scrolling
+- Выбора размера emoji (точечные vs текстовые)
+
+#### 7.8.6 Цветовая лестница (degradation ladder)
+
+```rust
+fn resolve_color_capability() -> ColorCapability {
+    // 1. NO_COLOR env var (no-color.org)
+    // 2. COLORTERM=truecolor → 24-bit
+    // 3. TERM содержит "256" или "direct" → 256-color
+    // 4. TERM содержит "color" → 16-color / ANSI
+    // 5. Иначе → 8-color / NO_COLOR fallback
+}
+```
+
+Каждый цвет в ratatui `Style` резолвится в ближайший доступный.
+Палитры — из `docs/design/THEMES.md` (будет создан позже).
+
+#### 7.8.7 OSC Sequences
+
+| OSC | Назначение | Библиотека |
+|-----|-----------|------------|
+| **OSC 8** | Гиперссылки (кликабельные URL в терминале) | crossterm не имеет прямого API; пишем `\e]8;uri\e\\` вручную или через ratatui `Hyperlink` (v0.30+) |
+| **OSC 52** | Буфер обмена (`clipboard` feature) | crossterm `osc52` feature — `SetClipboard` |
+| **OSC 777** | Notifications (notify-osd) | Самописный `\e]777;notify;title;text\e\\` |
+
+**OSC 8 гиперссылки** — критичны для чата: ссылки, JID, XMPP-URI
+кликабельны без external tools.
+
+**OSC 52** — для копирования через right-click меню даже в tmux/ssh.
+
+**OSC 777** — для десктоп-уведомлений о новых сообщениях, когда
+терминал не в фокусе (альтернатива `notify-rust`).
+
+#### 7.8.8 Мультиплексоры (tmux, screen)
+
+tmux 3.4+ и screen 5.0+ пропускают большинство современных escape-
+последовательностей, включая:
+- SGR mouse mode (включено через crossterm)
+- Synchronized updates (DEC-2026)
+- Bracketed paste
+- Kitty keyboard protocol (tmux 3.5+ с `set -g allow-kitty-keyboard-protocol on`)
+- OSC 8 hyperlinks (tmux 3.3+)
+- OSC 52 clipboard (tmux 3.3+ с `set -g set-clipboard on`)
+
+**Детекция мультиплексора:** `$TERM` содержит `screen` или `tmux`,
+плюс проверка `$TMUX` для tmux. При обнаружении:
+- Mouse mode: `DECSET 1006` (SGR) всегда работает
+- Alternate screen: включается/выключается штатно
+- Pixel dimensions: недоступны — используем символьные (`terminal::size`)
+- TrueColor: определяется по `$COLORTERM` (tmux 2.2+)
+
+**Ограничения:** tmux не передаёт focus events, не поддерживает
+`window_size()` в пикселях, может «съедать» некоторые CSI-последовательности.
+
+#### 7.8.9 Capability Detection Flow
+
+```
+TUI startup
+  │
+  ├─ Enable raw mode + alternate screen
+  ├─ DA1 → CSI c        (запрос Device Attributes)
+  ├─ DA2 → CSI > c      (запрос Secondary DA)
+  ├─ XTDA → CSI = c     (запрос расширенных атрибутов)
+  │
+  ├─ Kitty keyboard: probe через supports_keyboard_enhancement()
+  ├─ TrueColor: $COLORTERM == truecolor || DA2 содержит "RGB"
+  ├─ Synchronized update: probe через пробу ESC [ ? 2026 h
+  ├─ Pixel size: window_size() — если не ошибка
+  │
+  ├─ PushKeyboardEnhancementFlags (если kitty доступен)
+  ├─ EnableBracketedPaste
+  ├─ EnableFocusChange
+  ├─ EnableMouseCapture (SGR 1006)
+  │
+  └─ Результаты сохраняются в Capabilities для деградации
+```
+
+Все probe-запросы делаются один раз при старте. Результаты кэшируются
+в структуре `TerminalCapabilities`, доступной рендер-циклу и обработчикам
+событий.
+
+#### 7.8.10 Capabilities Structure
+
+```rust
+#[derive(Debug, Clone)]
+pub struct TerminalCapabilities {
+    /// Протоколы ввода
+    pub kitty_keyboard: bool,
+    pub bracketed_paste: bool,
+    pub focus_events: bool,
+    /// Графика
+    pub true_color: bool,
+    pub color_depth: ColorDepth,  // TrueColor |256 | 16 | 8
+    pub pixel_dimensions: Option<(u16, u16)>,
+    /// Синхронизация
+    pub synchronized_updates: bool,
+    /// Мультиплексор
+    pub multiplexer: Option<Multiplexer>,  // Tmux, Screen, None
+}
+```
+
+Используется для:
+- Выбора цвета (truecolor fallback chain)
+- Включения/отключения kitty keyboard protocol
+- Выбора scroll strategy (pixel lines vs character lines)
+- Решения, отправлять ли OSC 777 уведомления
+
+#### 7.8.11 Итоговая матрица
+
+| Терминал | Kitty kbd | Sync update | Brack paste | TrueColor | Focus | Pixel size | OSC 8 |
+|----------|-----------|-------------|-------------|-----------|-------|------------|-------|
+| **Kitty** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Alacritty** | ✅ | ✅ (≥0.13) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **WezTerm** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Foot** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **iTerm2** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Ghostty** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Win Terminal** | ✅ | ✅ (≥1.22) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **GNOME Terminal** | ❌ | ❌ | ✅ | ❌ (vte) | ✅ | ❌ | ✅ |
+| **Konsole** | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| **tmux 3.5+** | ✅ (cfg) | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| **screen** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+
 ### 7.5 Архитектурные практики — дополнение к v1
 
 | Практика | Детали |
 |---|---|
 | **Рендер 30–60 Гц** | Троттлинг + коалесинг событий; не дёргать терминал на каждый пакет |
 | **RAII + panic hook** | Терминал возвращается всегда: `SIGTERM`, `SIGHUP`, `SIGTSTP`, паника |
-| **Kitty → modifyOtherKeys → plain** | Best-effort модные протоколы ввода |
+| **Terminal capabilities** | Probe один раз при старте (§7.8.9), кэш на всю сессию |
 | **truecolor → 256 → 16 → NO_COLOR** | Лестница деградации |
 | **OSC 8 / OSC 52 / OSC 777** | Ссылки, буфер обмена, уведомления |
 | **tracing → файл, stderr → файл** | Никогда в терминал |
