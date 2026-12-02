@@ -1,0 +1,36 @@
+[package]
+name = "xmpp-tui"
+version = "0.1.0"
+edition = "2021"
+description = "Terminal XMPP client — ratatui + tokio-xmpp"
+license = "GPL-3.0-only"
+
+[dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# XMPP
+tokio-xmpp = { version = "6", default-features = true, features = ["rustls-native-certs", "aws_lc_rs"] }
+xmpp-parsers = "0.23"
+
+# Spell checking (M1+)
+zspell = "0.5"
+
+# TUI
+ratatui = "0.30"
+crossterm = "0.28"
+
+# Config
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Error handling
+color-eyre = "0.6"
+futures = "0.3.34"

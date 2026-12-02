@@ -58,15 +58,16 @@
 
 | Слой | Выбор | Почему |
 |---|---|---|
-| **UI** | `ratatui` + `crossterm` | Буферный дифф-рендер, `TestBackend` для золотых тестов. 2100+ dependents (Netflix bpftop, OpenAI, Vercel). На 30–40% меньше памяти и на 15% меньше CPU, чем BubbleTea (Go) |
+| **UI** | `ratatui` v0.30 + `crossterm` v0.28 | Буферный дифф-рендер, `TestBackend` для золотых тестов. 16k★, 2100+ dependents (Netflix bpftop, OpenAI, Vercel). На 30–40% меньше памяти и на 15% меньше CPU, чем BubbleTea (Go). **Cursive** (4.7k★, retained-mode) отвергнут — его Elm-подход сложнее совместить с асинхронным XMPP-циклом |
 | **Runtime** | `tokio` current-thread | Асинхронщина без GC-джиттера в рендере. В Go GC-паузы дают jitter в момент отрисовки |
-| **XMPP** | `tokio-xmpp` v6.0 + `xmpp-parsers` v0.23.0 | **Самая полная XMPP-библиотека в любом языке.** 60+ XEP-парсеров из коробки (MAM, SM, Carbons, OMEMO, PubSub, RSM…). Активный мейнтейнинг: 6.0.0 — июнь 2026, 5.0.0 — ноябрь 2025 |
-| **SASL** | `sasl` (из состава xmpp-rs) | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS |
-| **XML** | `minidom` (из xmpp-rs) | DOM-модель, используемая xmpp-parsers |
-| **TLS** | `rustls` (aws_lc_rs) | Без FFI на OpenSSL, предсказуемая сборка, ktls |
+| **XMPP** | `tokio-xmpp` v6.0.0 + `xmpp-parsers` v0.23.0 | **Самая полная XMPP-библиотека в любом языке.** 60+ XEP-парсеров из коробки (MAM, SM, Carbons, OMEMO, PubSub, RSM…). Активный мейнтейнинг: 6.0.0 — июнь 2026, последний коммит 1 нед. назад (jid 0.12.4). Реальный клиент: **crabber** (v0.9.7, tokio-xmpp 6.0.0) — референсная имплементация. **libxmpp** (v0.3.1) рассмотрен и отвергнут: нет MAM, нет DIGEST-MD5/EXTERNAL/ANONYMOUS, одиночный мейнтейнер |
+| **SASL** | `sasl` (из состава xmpp-rs) v0.5.3 | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS. Выбор механизма — автоматический по intersection (возможности сервера ∩ возможности клиента) |
+| **XML** | `minidom` v0.19.0 (из xmpp-rs) | DOM-модель, используемая xmpp-parsers. Замена на `xso` (derive-макросы FromXml/IntoXml) — в перспективе |
+| **TLS** | `rustls` (aws_lc_rs) | Без FFI на OpenSSL, предсказуемая сборка, ktls опционально |
 | **Хранилище** | `rusqlite` (bundled) + FTS5 | См. §5 |
 | **Крипто** | `xmpp-parsers::openpgp` (XEP-0373) + `legacy_omemo` | Парсеры готовы; реализация шифрования — gpgme FFI / xax / shakechat |
 | **Ввод** | `tui-textarea` + crossterm | vi-режим не самописный |
+| **Спелл-чекер** | `zspell` (pure Rust, Hunspell-словари) | Альтернативы: `spellbook` (тоже pure Rust), `spellkit` (платформенный). Выбран `zspell` — активно мейнтейнится, без C-зависимостей, совместим с hunspell-en-us |
 | **Журнал** | `tracing` → файл | В терминал писать запрещено (§7) |
 | **Secret Service** | `zbus` (D-Bus) + `aes-gcm` + `argon2` | См. §4а |
 
@@ -138,6 +139,69 @@
 **Порядок реализации:** Stream Management + MAM входят в M1 (см. §9), а не
 откладываются. Без них `dedup`-ограничение схемы (§5) работает вхолостую,
 а carbons дублируют сообщения.
+
+### 3.5 Уточнения API tokio-xmpp 6.0.0 (по результатам реверс-инжиниринга echo_bot.rs и docs.rs)
+
+**Client::new — не Result, конструктор без await:**
+```rust
+let mut client = Client::new(bare_jid, password);
+// НЕТ `?`, НЕТ `.await`
+```
+
+**Event enum (ключевые поля):**
+```rust
+pub enum Event {
+    Online {
+        bound_jid: Jid,       // !!! поле называется bound_jid, не jid
+        features: StreamFeatures,
+        resumed: bool,
+    },
+    Disconnected(Error),
+    Stanza(Stanza),           // Stanza — из xmpp-parsers, пока не deprecated
+}
+// Вспомогательные методы:
+// event.is_online() → bool
+// event.get_jid() → Option<&Jid>
+// event.into_stanza() → Option<Stanza>  // потребляет event!
+// event.as_stanza() → Option<&Stanza>   // по ссылке
+```
+
+**Stanza — без Clone, потребляется:**
+```rust
+// Правильно (потребляет Stanza):
+if let Ok(msg) = Message::try_from(event.into_stanza().unwrap()) { ... }
+// Или по ссылке:
+if let Some(stanza) = event.as_stanza() {
+    if let Ok(msg) = Message::try_from(stanza.clone()) { ... }  // clone есть!
+}
+```
+
+**Message::bodies — HashMap<Lang, String>:**
+```rust
+// Ключ — Lang::default() или пустая строка
+msg.bodies.get("")
+msg.bodies.get(&Lang::default())
+```
+
+**ClientSender/ClientReceiver (две половины Client):**
+```rust
+// Client реализует Stream через StreamExt::next()
+// send_stanza — единственный способ отправки (через Client)
+// Отделить send от recv можно через Client.into_split()
+let (sender, mut receiver) = client.into_split();
+// sender: ClientSender — Clone, Send
+// receiver: ClientReceiver — реализует Stream + recv()
+```
+
+**ServerConnector (для кастомного host:port):**
+```rust
+pub trait ServerConnector {
+    type Conn: AsyncRead + AsyncWrite + Unpin + Send;
+    type Error: Into<Box<dyn Error + Send + Sync>>;
+    async fn connect(&self, jid: &BareJid, hostname: &str) -> Result<Self::Conn, Self::Error>;
+}
+// В M0 не используется — Client::new сам делает DNS/happy eyeballs/TLS
+```
 
 ### 3.2 SASL — все распространённые механизмы
 
@@ -656,6 +720,34 @@ url_open_cmd = ["xdg-open", "{url}"]  # чем открывать ссылки
 **Тестирование:** Mouse-события в `TestBackend` — эмуляция кликов по координатам
 через `crossterm::event::MouseEvent` напрямую. Goldentests на состояния контекстного
 меню.
+
+### 7.7 Спелл-чекер
+
+**Библиотека:** `zspell` (pure Rust, Hunspell-совместимые словари .aff/.dic).
+
+**Когда проверять:** В реальном времени при вводе текста (после паузы ~300 мс
+для предотвращения дёрганий). Не проверять: команды (начинающиеся с `/`),
+JID, URL, имена собственные.
+
+**Визуализация:** Красное подчёркивание ошибочных слов в `tui-textarea`
+(через `Spans` с `Style::fg(Color::Red).add_modifier(Modifier::UNDERLINED)`).
+Список исправлений — через контекстное меню (правая кнопка мыши на
+подчёркнутом слове) или `Ctrl-S` на слове.
+
+**Словари:**
+- Системные (`/usr/share/hunspell/*`, `/usr/share/myspell/*`)
+- Пользовательский `~/.local/share/xmpp-tui/dictionary.{aff,dic}` (личные
+  добавления и исключения)
+- Поддержка `SPELLLANG` env var для принудительного языка
+
+**Конфигурация:**
+```toml
+[ui.spelling]
+enabled = true
+lang = "en_US"               # или "ru_RU", "de_DE"…
+custom_dict = true           # вести пользовательский словарь
+check_commands = false       # не проверять /команды
+```
 
 ### 7.5 Архитектурные практики — дополнение к v1
 
