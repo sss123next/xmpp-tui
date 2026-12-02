@@ -218,3 +218,202 @@ fn default_jid() -> Jid {
             .expect("static JID is valid"),
     )
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AuthConfig, NetworkConfig};
+    use std::str::FromStr;
+
+    // -----------------------------------------------------------------------
+    // resolve_password
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_resolve_password_echo() {
+        let cmd = vec!["echo".into(), "my_secret".into()];
+        let pwd = resolve_password(&cmd).expect("echo should work");
+        assert_eq!(pwd, "my_secret");
+    }
+
+    #[test]
+    fn test_resolve_password_echo_multiline() {
+        let cmd = vec!["echo".into(), "-e".into(), "pass1\\npass2".into()];
+        // echo -e adds a trailing newline; resolve_password trims
+        let pwd = resolve_password(&cmd).expect("echo -e should work");
+        assert_eq!(pwd, "pass1\npass2");
+    }
+
+    #[test]
+    fn test_resolve_password_empty() {
+        let cmd: Vec<String> = vec![];
+        let err = resolve_password(&cmd).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("empty"), "error should mention empty: {msg}");
+    }
+
+    #[test]
+    fn test_resolve_password_nonexistent() {
+        let cmd = vec!["/nonexistent/command_xyzzy".into()];
+        let err = resolve_password(&cmd);
+        assert!(err.is_err(), "nonexistent command should fail");
+    }
+
+    #[test]
+    fn test_resolve_password_failed_status() {
+        let cmd = vec!["false".into()]; // false exits with 1
+        let err = resolve_password(&cmd).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("exited with"), "error should mention exit status: {msg}");
+    }
+
+    // -----------------------------------------------------------------------
+    // default_jid
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_default_jid_is_valid() {
+        let jid = default_jid();
+        assert_eq!(jid.to_string(), "unknown@invalid");
+    }
+
+    #[test]
+    fn test_default_jid_has_no_resource() {
+        let jid = default_jid();
+        assert!(jid.resource().is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // XmppEvent / XmppCommand — отладка и Send
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_xmpp_event_debug() {
+        let ev = XmppEvent::Connected { jid: "test@example".into() };
+        let debug = format!("{ev:?}");
+        assert!(debug.contains("Connected"));
+        assert!(debug.contains("test@example"));
+    }
+
+    #[test]
+    fn test_xmpp_event_disconnected_debug() {
+        let ev = XmppEvent::Disconnected("bye".into());
+        let debug = format!("{ev:?}");
+        assert!(debug.contains("Disconnected"));
+        assert!(debug.contains("bye"));
+    }
+
+    #[test]
+    fn test_xmpp_event_error_debug() {
+        let ev = XmppEvent::Error("something broke".into());
+        let debug = format!("{ev:?}");
+        assert!(debug.contains("Error"));
+        assert!(debug.contains("something broke"));
+    }
+
+    #[test]
+    fn test_xmpp_command_debug() {
+        let to = BareJid::from_str("friend@example.org")
+            .expect("valid JID");
+        let to: Jid = Jid::from(to);
+        let cmd = XmppCommand::SendMessage {
+            to: to.clone(),
+            body: "hello".into(),
+        };
+        let debug = format!("{cmd:?}");
+        assert!(debug.contains("SendMessage"));
+        assert!(debug.contains("friend@example.org"));
+        assert!(debug.contains("hello"));
+    }
+
+    #[test]
+    fn test_xmpp_command_disconnect_debug() {
+        let cmd = XmppCommand::Disconnect;
+        let debug = format!("{cmd:?}");
+        assert!(debug.contains("Disconnect"));
+    }
+
+    // Проверка Send (compile-time)
+    #[allow(dead_code)]
+    fn assert_send<T: Send>() {}
+    #[test]
+    fn test_xmpp_event_is_send() {
+        assert_send::<XmppEvent>();
+    }
+    #[test]
+    fn test_xmpp_command_is_send() {
+        assert_send::<XmppCommand>();
+    }
+
+    // -----------------------------------------------------------------------
+    // XmppClient::spawn — каналы
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn test_spawn_creates_channels() {
+        let account = AccountConfig {
+            jid: "test@invalid".into(),
+            password_command: vec!["/nonexistent".into()],
+            resource: None,
+            nick: None,
+            network: NetworkConfig::default(),
+            auth: AuthConfig::default(),
+        };
+
+        let (client, mut rx) = XmppClient::spawn(account);
+
+        // cmd_tx должен быть жив
+        assert!(client.cmd_tx.send(XmppCommand::Disconnect).is_ok());
+
+        // Должно прийти Error или Disconnected (зависит от тайминга задачи)
+        // Ждём с таймаутом, чтобы тест не завис
+        let event = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            rx.recv(),
+        ).await;
+
+        match event {
+            Ok(Some(XmppEvent::Error(_))) => {} // OK — password_command не нашёлся
+            Ok(Some(XmppEvent::Disconnected(_))) => {} // OK — в некоторых случаях
+            Ok(Some(other)) => panic!("unexpected event: {other:?}"),
+            Ok(None) => panic!("channel closed before event"),
+            Err(_) => panic!("timeout waiting for event"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_spawn_invalid_jid() {
+        let account = AccountConfig {
+            jid: "not a valid jid at all".into(),
+            password_command: vec!["echo".into(), "pwd".into()],
+            resource: None,
+            nick: None,
+            network: NetworkConfig::default(),
+            auth: AuthConfig::default(),
+        };
+
+        let (_client, mut rx) = XmppClient::spawn(account);
+
+        let event = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            rx.recv(),
+        ).await;
+
+        match event {
+            Ok(Some(XmppEvent::Error(ref msg))) => {
+                // idna validation rejects "not a valid jid at all"
+                assert!(msg.contains("jid") || msg.contains("parse")
+                    || msg.contains("invalid") || msg.contains("domain")
+                    || msg.contains("idna"),
+                    "error should mention parsing/domain/idna: {msg}");
+            }
+            Ok(Some(other)) => panic!("expected Error, got {other:?}"),
+            Ok(None) => panic!("channel closed"),
+            Err(_) => panic!("timeout"),
+        }
+    }
+}

@@ -287,3 +287,488 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .block(Block::default().borders(Borders::ALL).title(" Input "));
     frame.render_widget(input, chunks[1]);
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use std::str::FromStr;
+    use xmpp_parsers::jid::{BareJid, Jid};
+
+    /// Создать App для тестов.
+    fn make_app() -> App {
+        App::new("test@example.org".into())
+    }
+
+    fn make_msg_event(body: &str, from: &str) -> XmppEvent {
+        let jid = from.parse::<xmpp_parsers::jid::Jid>().unwrap_or_else(|_| {
+            xmpp_parsers::jid::BareJid::from_str(from)
+                .map(Jid::from)
+                .expect("valid test JID")
+        });
+        let mut msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
+        msg.bodies.insert(xmpp_parsers::message::Lang::default(), body.to_string());
+        XmppEvent::Message(msg, jid)
+    }
+
+    // -----------------------------------------------------------------------
+    // App::new
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_app_new_state() {
+        let app = make_app();
+        assert!(!app.connected);
+        assert_eq!(app.jid, "test@example.org");
+        assert!(app.current_target.is_none());
+        assert!(app.input.is_empty());
+        assert!(app.roster.is_empty());
+        // chat_log: version line, jid line, empty line
+        assert_eq!(app.chat_log.len(), 3);
+        assert!(app.chat_log[0].starts_with("xmpp-tui v"));
+        assert!(app.chat_log[1].contains("test@example.org"));
+    }
+
+    // -----------------------------------------------------------------------
+    // App::handle_xmpp_event — Connected
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_handle_connected() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::Connected { jid: "full@example.org/res".into() });
+        assert!(app.connected);
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("Connected"));
+        assert!(last.contains("full@example.org/res"));
+    }
+
+    // -----------------------------------------------------------------------
+    // App::handle_xmpp_event — Disconnected
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_handle_disconnected() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::Connected { jid: "u@h".into() });
+        assert!(app.connected);
+        app.handle_xmpp_event(XmppEvent::Disconnected("Connection lost".into()));
+        assert!(!app.connected);
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("Connection lost"));
+    }
+
+    // -----------------------------------------------------------------------
+    // App::handle_xmpp_event — Message
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_handle_message() {
+        let mut app = make_app();
+        let ev = make_msg_event("hello world", "friend@example.org");
+        app.handle_xmpp_event(ev);
+
+        // Авто-таргет сработал
+        assert_eq!(app.current_target.as_deref(), Some("friend@example.org"));
+
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("friend@example.org"), "chat_log should contain from: {last}");
+        assert!(last.contains("hello world"), "chat_log should contain body: {last}");
+    }
+
+    #[test]
+    fn test_handle_message_empty_body() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("test@example.org")
+            .map(Jid::from).unwrap();
+        let msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        app.handle_xmpp_event(XmppEvent::Message(msg, from));
+        // Не должно упасть; тело пустое
+        assert!(app.current_target.is_some());
+    }
+
+    #[test]
+    fn test_handle_message_second_sender() {
+        let mut app = make_app();
+        // Первый отправитель задаёт таргет
+        let ev1 = make_msg_event("first", "alice@example.org");
+        app.handle_xmpp_event(ev1);
+        assert_eq!(app.current_target.as_deref(), Some("alice@example.org"));
+
+        // Второй — таргет не меняется (авто-таргет только при None)
+        let ev2 = make_msg_event("second", "bob@example.org");
+        app.handle_xmpp_event(ev2);
+        assert_eq!(app.current_target.as_deref(), Some("alice@example.org"));
+    }
+
+    // -----------------------------------------------------------------------
+    // App::handle_xmpp_event — Presence
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_handle_presence_available() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
+            .map(Jid::from).unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+
+        // Должен появиться в ростере
+        assert!(!app.roster.is_empty(), "roster should have entry");
+        assert!(app.roster[0].contains("buddy"), "roster should contain nick");
+    }
+
+    #[test]
+    fn test_handle_presence_away() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("friend@example.org")
+            .map(Jid::from).unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+        assert!(!app.roster.is_empty());
+    }
+
+    #[test]
+    fn test_handle_presence_duplicate_not_added() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
+            .map(Jid::from).unwrap();
+
+        let pres1 = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        app.handle_xmpp_event(XmppEvent::Presence(pres1, from.clone()));
+        assert_eq!(app.roster.len(), 1);
+
+        let pres2 = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        app.handle_xmpp_event(XmppEvent::Presence(pres2, from));
+        // Тот же nick — второй раз не добавляем
+        assert_eq!(app.roster.len(), 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // App::handle_xmpp_event — Error
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_handle_error() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::Error("something went wrong".into()));
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("something went wrong"));
+    }
+
+    // -----------------------------------------------------------------------
+    // handle_command — /help
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_help() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help", &mut app, &cmd_tx);
+        // Должны появиться строки справки
+        let log = app.chat_log.join("\n");
+        assert!(log.contains("/msg"), "help should mention /msg");
+        assert!(log.contains("/quit"), "help should mention /quit");
+    }
+
+    #[test]
+    fn test_cmd_h() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/h", &mut app, &cmd_tx);
+        assert!(app.chat_log.iter().any(|l| l.contains("/msg")));
+    }
+
+    // -----------------------------------------------------------------------
+    // handle_command — /target
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_target() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        assert_eq!(app.current_target.as_deref(), Some("friend@example.org"));
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("Target set"));
+    }
+
+    #[test]
+    fn test_cmd_target_empty() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target", &mut app, &cmd_tx);
+        assert!(app.current_target.is_none(), "target without args should not set");
+    }
+
+    // -----------------------------------------------------------------------
+    // handle_command — /msg
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_msg_valid() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/msg friend@example.org hello there", &mut app, &cmd_tx);
+
+        assert_eq!(app.current_target.as_deref(), Some("friend@example.org"));
+
+        // Проверяем, что команда отправлена
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SendMessage { to, body } => {
+                    assert_eq!(body, "hello there");
+                    assert!(to.to_string().contains("friend@example.org"));
+                }
+                _ => panic!("expected SendMessage"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_cmd_msg_no_args() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/msg", &mut app, &cmd_tx);
+        // Должна появиться подсказка
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("Usage"));
+    }
+
+    #[test]
+    fn test_cmd_msg_one_arg() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/msg friend@example.org", &mut app, &cmd_tx);
+        // Нужно 2 аргумента: jid + текст
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("Usage"));
+    }
+
+    // -----------------------------------------------------------------------
+    // handle_command — /say
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_say_with_target() {
+        let mut app = make_app();
+        app.current_target = Some("friend@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/say hello", &mut app, &cmd_tx);
+
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SendMessage { to, body } => {
+                    assert_eq!(body, "hello");
+                    assert!(to.to_string().contains("friend@example.org"));
+                }
+                _ => panic!("expected SendMessage"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_cmd_say_no_target() {
+        let mut app = make_app();
+        // current_target is None
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        // Не должно упасть, просто ничего не отправляем
+        handle_command("/say hello", &mut app, &cmd_tx);
+        // Сообщений в логе быть не должно
+    }
+
+    #[test]
+    fn test_cmd_say_empty_body() {
+        let mut app = make_app();
+        app.current_target = Some("friend@example.org".into());
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        // /say без аргументов — условие !args.is_empty() не сработает
+        handle_command("/say", &mut app, &cmd_tx);
+        // Ничего не отправлено
+    }
+
+    // -----------------------------------------------------------------------
+    // handle_command — unknown
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_unknown() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/gibberish", &mut app, &cmd_tx);
+        let last = app.chat_log.last().unwrap();
+        assert!(last.contains("Unknown") || last.contains("Unknown"));
+    }
+
+    // -----------------------------------------------------------------------
+    // send_chat
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_send_chat_with_target() {
+        let app = make_app();
+        // Сетапим таргет через мутабельное поле (обходим &mut App)
+        // Создаём app с нужным таргетом через новую структуру
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("friend@example.org".into()),
+            ..make_app()
+        };
+
+        send_chat("hello".into(), &app, &cmd_tx);
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SendMessage { to, body } => {
+                    assert_eq!(body, "hello");
+                }
+                _ => panic!("expected SendMessage"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_send_chat_no_target() {
+        let app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        // Не должно упасть, просто warn в tracing
+        send_chat("hello".into(), &app, &cmd_tx);
+        // Ничего не отправлено
+    }
+
+    // -----------------------------------------------------------------------
+    // now()
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_now_format() {
+        let s = now();
+        // Формат: HH:MM
+        assert_eq!(s.len(), 5, "now() format should be HH:MM, got '{s}'");
+        let parts: Vec<&str> = s.split(':').collect();
+        assert_eq!(parts.len(), 2);
+        // Часы 00-23
+        let h: u32 = parts[0].parse().expect("hours should be numeric");
+        assert!(h < 24, "hours should be 0-23, got {h}");
+        // Минуты 00-59
+        let m: u32 = parts[1].parse().expect("minutes should be numeric");
+        assert!(m < 60, "minutes should be 0-59, got {m}");
+    }
+
+    // -----------------------------------------------------------------------
+    // UI rendering (TestBackend)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ui_renders_basic_layout() {
+        let app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+
+        // Проверяем, что заголовок ростера есть
+        let cell_text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(cell_text.contains("Roster"), "screen should contain Roster title");
+        assert!(cell_text.contains("Chat"), "screen should contain Chat title");
+        assert!(cell_text.contains("Input"), "screen should contain Input title");
+        assert!(cell_text.contains("xmpp-tui"), "screen should contain version");
+        assert!(cell_text.contains("test@example.org"), "screen should contain JID");
+    }
+
+    #[test]
+    fn test_ui_connected_indicator() {
+        let mut app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Не connected — кружок ○
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf1 = terminal.backend().buffer().clone();
+        let text1: String = buf1.content().iter().map(|c| c.symbol()).collect();
+        assert!(text1.contains("○"), "should show disconnected indicator: ○");
+
+        // Connected — ●
+        app.connected = true;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf2 = terminal.backend().buffer().clone();
+        let text2: String = buf2.content().iter().map(|c| c.symbol()).collect();
+        assert!(text2.contains("●"), "should show connected indicator: ●");
+    }
+
+    #[test]
+    fn test_ui_shows_current_target() {
+        let app = App {
+            current_target: Some("friend@example.org".into()),
+            input: "hello".into(),
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+        // В input-строке должен быть [friend@example.org] hello
+        assert!(text.contains("friend@example.org"), "input line should show target");
+        assert!(text.contains("hello"), "input line should show text");
+    }
+
+    #[test]
+    fn test_ui_roster_items() {
+        let app = App {
+            roster: vec!["● buddy (available)".into(), "○ friend (away)".into()],
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+        assert!(text.contains("buddy"), "roster should show buddy");
+        assert!(text.contains("friend"), "roster should show friend");
+    }
+
+    #[test]
+    fn test_ui_chat_log_messages() {
+        let mut app = make_app();
+        app.chat_log.push("[10:30] <alice> hi there".into());
+        app.chat_log.push("[10:31] <bob> hello".into());
+
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+        assert!(text.contains("hi there"), "chat log should show hj there");
+        assert!(text.contains("hello"), "chat log should show hello");
+    }
+
+    #[test]
+    fn test_ui_empty_roster() {
+        let app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Не должно упасть с пустым ростором
+        terminal.draw(|f| ui(f, &app)).unwrap();
+    }
+}

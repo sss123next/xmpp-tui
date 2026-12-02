@@ -10,7 +10,7 @@ license = "GPL-3.0-only"
 tokio = { version = "1", features = ["full"] }
 
 # XMPP
-tokio-xmpp = { version = "6", default-features = true, features = ["rustls-native-certs", "aws_lc_rs"] }
+tokio-xmpp = { version = "6", default-features = true, features = ["rustls-native-certs", "ring"] }
 xmpp-parsers = "0.23"
 
 # Spell checking (M1+)

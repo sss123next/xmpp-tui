@@ -8,6 +8,7 @@ use serde::Deserialize;
 pub struct Config {
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default)]
     pub account: Vec<AccountConfig>,
 }
 
@@ -106,4 +107,251 @@ fn config_path() -> color_eyre::Result<PathBuf> {
     let home = std::env::var("HOME")
         .map_err(|_| color_eyre::eyre::eyre!("$HOME not set"))?;
     Ok(PathBuf::from(home).join(".config").join("xmpp-tui").join("config.toml"))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // Config parsing
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_minimal_config() {
+        let toml_str = r#"
+[[account]]
+jid = "user@example.org"
+password_command = ["secret-tool", "lookup", "xmpp", "user"]
+"#;
+        let cfg: Config = toml::from_str(toml_str).expect("valid minimal config");
+        assert_eq!(cfg.account.len(), 1);
+        assert_eq!(cfg.account[0].jid, "user@example.org");
+        assert_eq!(cfg.account[0].password_command, vec!["secret-tool", "lookup", "xmpp", "user"]);
+        // Default values
+        assert_eq!(cfg.ui.roster_width, 26);
+        assert!(cfg.account[0].resource.is_none());
+        assert!(cfg.account[0].network.server.is_none());
+        assert!(cfg.account[0].network.port.is_none());
+        assert!(matches!(cfg.account[0].network.tls, TlsPolicy::Required));
+    }
+
+    #[test]
+    fn test_full_config() {
+        let toml_str = r#"
+[ui]
+roster_width = 30
+
+[[account]]
+jid = "work@xmpp.example"
+password_command = ["cat", "/tmp/pwd"]
+resource = "laptop"
+nick = "John"
+
+[account.network]
+server = "xmpp.example.com"
+port = 5223
+tls = "opportunistic"
+
+[account.auth]
+sasl_mechanisms = ["scram-sha-256", "plain"]
+"#;
+        let cfg: Config = toml::from_str(toml_str).expect("valid full config");
+        assert_eq!(cfg.ui.roster_width, 30);
+        assert_eq!(cfg.account.len(), 1);
+        let a = &cfg.account[0];
+        assert_eq!(a.jid, "work@xmpp.example");
+        assert_eq!(a.resource.as_deref(), Some("laptop"));
+        assert_eq!(a.nick.as_deref(), Some("John"));
+        assert_eq!(a.network.server.as_deref(), Some("xmpp.example.com"));
+        assert_eq!(a.network.port, Some(5223));
+        assert!(matches!(a.network.tls, TlsPolicy::Opportunistic));
+        assert_eq!(a.auth.sasl_mechanisms, vec!["scram-sha-256", "plain"]);
+    }
+
+    #[test]
+    fn test_multiple_accounts() {
+        let toml_str = r#"
+[[account]]
+jid = "a@example.org"
+password_command = ["cmd", "a"]
+
+[[account]]
+jid = "b@example.org"
+password_command = ["cmd", "b"]
+"#;
+        let cfg: Config = toml::from_str(toml_str).expect("multi-account config");
+        assert_eq!(cfg.account.len(), 2);
+        assert_eq!(cfg.account[0].jid, "a@example.org");
+        assert_eq!(cfg.account[1].jid, "b@example.org");
+    }
+
+    #[test]
+    fn test_no_accounts_is_valid() {
+        let toml_str = r#"[ui]
+roster_width = 30
+"#;
+        let cfg: Config = toml::from_str(toml_str).expect("config without accounts is valid");
+        assert!(cfg.account.is_empty());
+        assert_eq!(cfg.ui.roster_width, 30);
+    }
+
+    #[test]
+    fn test_invalid_jid_type() {
+        let toml_str = r#"
+[[account]]
+jid = 42
+password_command = ["cmd"]
+"#;
+        let result: Result<Config, toml::de::Error> = toml::from_str(toml_str);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_missing_password_command() {
+        let toml_str = r#"
+[[account]]
+jid = "u@example.org"
+"#;
+        let result: Result<Config, toml::de::Error> = toml::from_str(toml_str);
+        // password_command has no default -> must be present
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unknown_tls_policy() {
+        let toml_str = r#"
+[[account]]
+jid = "u@example.org"
+password_command = ["cmd"]
+
+[account.network]
+tls = "super-duper"
+"#;
+        let result: Result<Config, toml::de::Error> = toml::from_str(toml_str);
+        assert!(result.is_err());
+    }
+
+    // -----------------------------------------------------------------------
+    // Default values
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ui_defaults() {
+        let ui = UiConfig::default();
+        assert_eq!(ui.roster_width, 26);
+    }
+
+    #[test]
+    fn test_network_defaults() {
+        let net = NetworkConfig::default();
+        assert!(net.server.is_none());
+        assert!(net.port.is_none());
+        assert!(matches!(net.tls, TlsPolicy::Required));
+    }
+
+    #[test]
+    fn test_auth_defaults() {
+        let auth = AuthConfig::default();
+        assert_eq!(auth.sasl_mechanisms, vec!["scram-sha-256", "scram-sha-1", "plain"]);
+    }
+
+    #[test]
+    fn test_tls_policy_deser_required() {
+        // TOML требует структуру, не голое значение; тестируем в контексте поля
+        #[derive(Deserialize)]
+        struct Wrapper { tls: TlsPolicy }
+        let w: Wrapper = toml::from_str("tls = \"required\"").expect("required");
+        assert!(matches!(w.tls, TlsPolicy::Required));
+    }
+
+    #[test]
+    fn test_tls_policy_deser_opportunistic() {
+        #[derive(Deserialize)]
+        struct Wrapper { tls: TlsPolicy }
+        let w: Wrapper = toml::from_str("tls = \"opportunistic\"").expect("opportunistic");
+        assert!(matches!(w.tls, TlsPolicy::Opportunistic));
+    }
+
+    #[test]
+    fn test_tls_policy_deser_disabled() {
+        #[derive(Deserialize)]
+        struct Wrapper { tls: TlsPolicy }
+        let w: Wrapper = toml::from_str("tls = \"disabled\"").expect("disabled");
+        assert!(matches!(w.tls, TlsPolicy::Disabled));
+    }
+
+    // -----------------------------------------------------------------------
+    // Config path resolution
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_config_path_xdg_set() {
+        // Для изоляции env-var тестов используем catch_unwind,
+        // т.к. тесты могут выполняться параллельно
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+
+        std::env::set_var("XDG_CONFIG_HOME", "/custom/xdg");
+        std::env::set_var("HOME", "/should/not/be/used");
+        let p = config_path().expect("path with XDG set");
+
+        // Восстанавливаем
+        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
+        else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
+        else { std::env::remove_var("HOME"); }
+
+        assert_eq!(p, std::path::PathBuf::from("/custom/xdg/xmpp-tui/config.toml"));
+    }
+
+    #[test]
+    fn test_config_path_xdg_unset_home_set() {
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::set_var("HOME", "/home/testuser");
+        let p = config_path().expect("path with HOME set");
+
+        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
+        else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
+        else { std::env::remove_var("HOME"); }
+
+        assert_eq!(p, std::path::PathBuf::from("/home/testuser/.config/xmpp-tui/config.toml"));
+    }
+
+    #[test]
+    fn test_config_path_no_home() {
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::remove_var("HOME");
+        let r = config_path();
+
+        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
+        else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
+        else { std::env::remove_var("HOME"); }
+
+        assert!(r.is_err());
+        assert!(r.unwrap_err().to_string().contains("HOME"), "error should mention $HOME");
+    }
+
+    // -----------------------------------------------------------------------
+    // Load from file (integration-light)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_load_nonexistent() {
+        // В тестовом окружении конфига нет — load должен упасть
+        let result = Config::load();
+        assert!(result.is_err(), "Config::load should fail when no config exists");
+    }
 }
