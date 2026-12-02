@@ -12,7 +12,7 @@ use std::str::FromStr;
 use tokio::sync::mpsc;
 use tokio_xmpp::{Client, Event};
 use xmpp_parsers::{
-    iq::Iq,
+    iq::{Iq, IqHeader, IqPayload},
     jid::{BareJid, Jid},
     message::{Lang, Message},
     presence::{Presence, Show as PresenceShow, Type as PresenceType},
@@ -177,6 +177,12 @@ async fn handle_event(
             if let Err(e) = client.send_stanza(pres.into()).await {
                 tracing::error!("Failed to send presence: {e}");
             }
+
+            // MAM (XEP-0313): запрос истории за последние 24 часа
+            if let Err(e) = request_mam(client).await {
+                tracing::warn!("MAM request failed (server may not support it): {e}");
+            }
+
             true
         }
         Event::Stanza(stanza) => {
@@ -188,6 +194,9 @@ async fn handle_event(
                 Stanza::Message(msg) => {
                     let from = msg.from.clone()
                         .unwrap_or_else(|| default_jid());
+
+                    // MAM-архивные сообщения содержат <result xmlns='urn:xmpp:mam:2'>
+                    // Пробрасываем их как обычные сообщения; TUI добавит пометку
                     let _ = event_tx.send(XmppEvent::Message(msg, from));
                 }
                 Stanza::Presence(pres) => {
@@ -256,6 +265,93 @@ fn default_jid() -> Jid {
         BareJid::from_str("unknown@invalid")
             .expect("static JID is valid"),
     )
+}
+
+/// Запросить MAM-архив (XEP-0313) за последние 24 часа.
+async fn request_mam(client: &mut Client) -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let since = now - std::time::Duration::from_secs(24 * 3600);
+    // Форматируем как ISO 8601 UTC: YYYY-MM-DDTHH:MM:SSZ
+    let secs = since.as_secs();
+    // Алгоритм Грегорианской даты (Zeller-like, адаптированный)
+    let z = secs / 86400 + 719468; // days since 0000-03-01
+    let era = z / 146097;
+    let doe = z as i64 - era as i64 * 146097; // day of era [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // year of era [0, 399]
+    let y = yoe as u64 + era as u64 * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // day of year [0, 365]
+    let mp = (5 * doy + 2) / 153; // month phase [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // day [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // month [1, 12]
+    let y = if m <= 2 { y + 1 } else { y };
+
+    let hms = secs % 86400;
+    let h = hms / 3600;
+    let m_min = (hms % 3600) / 60;
+    let s = hms % 60;
+
+    let start_str = format!("{y:04}-{m:02}-{d:02}T{h:02}:{m_min:02}:{s:02}Z");
+
+    // Строим MAM-запрос через строковое представление XML
+    let query_xml = format!(
+        r#"<query xmlns='urn:xmpp:mam:2'>
+  <x xmlns='jabber:x:data' type='submit'>
+    <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
+    <field var='start'><value>{}</value></field>
+  </x>
+</query>"#,
+        start_str
+    );
+    let query: minidom::Element = query_xml.parse()
+        .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
+
+    let header = IqHeader {
+        from: None,
+        to: None,
+        id: "mam-1".into(),
+    };
+    let iq = Iq::assemble(header, IqPayload::Get(query));
+    client.send_stanza(iq.into()).await?;
+    tracing::info!("MAM query sent (since {start_str})");
+    Ok(())
+}
+
+/// Проверить, является ли сообщение MAM-архивным (содержит <result xmlns='urn:xmpp:mam:2'>).
+#[allow(dead_code)]
+fn is_mam_message(msg: &Message) -> bool {
+    msg.payloads.iter().any(|el| el.is("result", "urn:xmpp:mam:2"))
+}
+
+/// Извлечь оригинальное сообщение из MAM-обёртки.
+#[allow(dead_code)]
+fn extract_mam_body(msg: &Message) -> Option<String> {
+    // Ищем <result xmlns='urn:xmpp:mam:2'> → <forwarded xmlns='urn:xmpp:forward:0'> → <message>
+    for el in &msg.payloads {
+        if el.is("result", "urn:xmpp:mam:2") {
+            // Ищем forwarded внутри result
+            for child in el.children() {
+                if child.is("forwarded", "urn:xmpp:forward:0") {
+                    // Ищем message внутри forwarded
+                    for msg_el in child.children() {
+                        if msg_el.is("message", "jabber:client") {
+                            // Извлекаем тело сообщения
+                            for body_el in msg_el.children() {
+                                if body_el.is("body", "jabber:client") {
+                                    return body_el.text().into();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Если нет MAM-обёртки, берём тело напрямую
+    msg.bodies.get("").cloned()
 }
 
 // ---------------------------------------------------------------------------

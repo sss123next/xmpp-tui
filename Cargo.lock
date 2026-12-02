@@ -3655,6 +3655,7 @@ dependencies = [
  "color-eyre",
  "crossterm",
  "futures",
+ "minidom",
  "ratatui",
  "serde",
  "tokio",
