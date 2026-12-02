@@ -1,3 +1,4 @@
 pub mod config;
-pub mod xmpp;
+pub mod terminal;
 pub mod tui;
+pub mod xmpp;

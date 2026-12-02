@@ -8,6 +8,7 @@ use ratatui::{
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use tokio::sync::mpsc;
+use crate::terminal::{render_with_sync, TerminalCapabilities};
 use crate::xmpp::{XmppCommand, XmppEvent};
 
 /// Приложение TUI.
@@ -103,14 +104,17 @@ pub async fn run_tui(
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     crossterm::terminal::enable_raw_mode()?;
+
+    // Terminal capabilities detection + enable advanced protocols
+    let caps = TerminalCapabilities::detect()?;
+    let _guard = TerminalGuard::new(&caps)?;
+
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
-    // При панике restore
-    let _restore = RestoreOnDrop;
 
     let mut app = App::new(jid);
     let tick_rate = Duration::from_millis(50);
-    run_loop(&mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
+    run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
     // Восстановление
     crossterm::terminal::disable_raw_mode()?;
@@ -118,15 +122,28 @@ pub async fn run_tui(
     Ok(())
 }
 
-struct RestoreOnDrop;
-impl Drop for RestoreOnDrop {
+/// Guard: восстанавливает протоколы ввода и терминал при панике.
+struct TerminalGuard {
+    caps: TerminalCapabilities,
+}
+
+impl TerminalGuard {
+    fn new(caps: &TerminalCapabilities) -> Result<Self, std::io::Error> {
+        caps.enable_all()?;
+        Ok(Self { caps: caps.clone() })
+    }
+}
+
+impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = self.caps.disable_all();
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
     }
 }
 
 async fn run_loop(
+    caps: &TerminalCapabilities,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
     xmpp_event_rx: &mut mpsc::UnboundedReceiver<XmppEvent>,
@@ -136,7 +153,7 @@ async fn run_loop(
     let mut should_quit = false;
 
     loop {
-        terminal.draw(|f| ui(f, app))?;
+        render_with_sync(caps, terminal, |f| ui(f, app))?;
 
         // XMPP events (async, non-blocking)
         tokio::select! {
@@ -146,31 +163,52 @@ async fn run_loop(
             _ = tokio::time::sleep(tick_rate) => {}
         }
 
-        // Keyboard input (non-blocking poll)
+        // Input events (non-blocking poll)
         if event::poll(Duration::from_millis(5))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
-                    match key.code {
-                        KeyCode::Char('q') => {
-                            let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
-                            should_quit = true;
-                        }
-                        KeyCode::Enter => {
-                            let input = std::mem::take(&mut app.input);
-                            if input.starts_with('/') {
-                                handle_command(&input, app, &xmpp_cmd_tx);
-                            } else if !input.is_empty() {
-                                send_chat(input, app, &xmpp_cmd_tx);
+            let crossterm_event = event::read()?;
+            match crossterm_event {
+                Event::Key(key) => {
+                    if key.kind == KeyEventKind::Press {
+                        match key.code {
+                            KeyCode::Char('q') => {
+                                let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
+                                should_quit = true;
                             }
+                            KeyCode::Enter => {
+                                let input = std::mem::take(&mut app.input);
+                                if input.starts_with('/') {
+                                    handle_command(&input, app, &xmpp_cmd_tx);
+                                } else if !input.is_empty() {
+                                    send_chat(input, app, &xmpp_cmd_tx);
+                                }
+                            }
+                            KeyCode::Backspace => {
+                                app.input.pop();
+                            }
+                            KeyCode::Char(c) => {
+                                app.input.push(c);
+                            }
+                            _ => {}
                         }
-                        KeyCode::Backspace => {
-                            app.input.pop();
-                        }
-                        KeyCode::Char(c) => {
-                            app.input.push(c);
-                        }
-                        _ => {}
                     }
+                }
+                Event::Paste(text) => {
+                    // Вставка многострочного текста — добавляем в input как есть
+                    app.input.push_str(&text);
+                }
+                Event::FocusGained => {
+                    tracing::debug!("Focus gained");
+                    // Возможно переотправить presence
+                }
+                Event::FocusLost => {
+                    tracing::debug!("Focus lost");
+                    // Приостановить уведомления, ротацию
+                }
+                Event::Resize(_, _) => {
+                    // Обрабатывается crossterm автоматически; принудительный redraw не нужен
+                }
+                Event::Mouse(_) => {
+                    // В M0 игнорируем; полная поддержка мыши — в M2+
                 }
             }
         }

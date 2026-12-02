@@ -2,10 +2,7 @@
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
-
-mod config;
-mod tui;
-mod xmpp;
+use xmpp_tui::{config, tui, xmpp};
 
 #[derive(Parser)]
 #[command(name = "xmpp-tui", version, about = "Terminal XMPP client")]
