@@ -56,9 +56,10 @@
 
           cargoLock = {
             lockFile = ./Cargo.lock;
-            allowBuiltinFetchUrls = true;
+            allowBuiltinFetchGit = true;
           };
 
+          # Debug: find where cargo put the build artifacts
           inherit nativeBuildInputs buildInputs;
 
           # aws-lc-sys: не пытаться скачать Go, не падать на тестах

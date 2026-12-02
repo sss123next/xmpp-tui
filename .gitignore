@@ -6,3 +6,6 @@ research/clients/
 # Added by cargo
 
 /target
+
+# Local cargo config (target-dir override for noexec /home)
+/.cargo
