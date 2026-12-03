@@ -43,3 +43,6 @@ futures = "0.3.34"
 zbus = { version = "6", features = ["tokio"] }
 aes-gcm = "0.10"
 rand = "0.8"
+
+# History (SQLite + FTS5)
+rusqlite = { version = "0.34", features = ["bundled"] }
