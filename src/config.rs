@@ -90,17 +90,25 @@ impl Default for AuthConfig {
 
 impl Config {
     /// Загрузить конфиг из стандартного пути.
-    pub fn load() -> color_eyre::Result<Self> {
+    ///
+    /// Возвращает `Ok(None)`, если файл не найден — это не ошибка,
+    /// а сигнал для вызывающей стороны вывести подсказку.
+    /// Возвращает `Err(…)` при проблемах с чтением или парсингом.
+    pub fn load() -> color_eyre::Result<Option<Self>> {
         let path = config_path()?;
-        let data = std::fs::read_to_string(&path)
-            .map_err(|e| color_eyre::eyre::eyre!("Cannot read config {path:?}: {e}"))?;
-        let cfg: Config = toml::from_str(&data)
-            .map_err(|e| color_eyre::eyre::eyre!("Config parse error in {path:?}: {e}"))?;
-        Ok(cfg)
+        match std::fs::read_to_string(&path) {
+            Ok(data) => {
+                let cfg: Config = toml::from_str(&data)
+                    .map_err(|e| color_eyre::eyre::eyre!("Config parse error in {path:?}: {e}"))?;
+                Ok(Some(cfg))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(color_eyre::eyre::eyre!("Cannot read config {path:?}: {e}")),
+        }
     }
 }
 
-fn config_path() -> color_eyre::Result<PathBuf> {
+pub fn config_path() -> color_eyre::Result<PathBuf> {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         return Ok(PathBuf::from(dir).join("xmpp-tui").join("config.toml"));
     }
@@ -350,8 +358,9 @@ tls = "super-duper"
 
     #[test]
     fn test_load_nonexistent() {
-        // В тестовом окружении конфига нет — load должен упасть
+        // В тестовом окружении конфига нет — load должен вернуть Ok(None)
         let result = Config::load();
-        assert!(result.is_err(), "Config::load should fail when no config exists");
+        assert!(result.is_ok(), "Config::load should return Ok(None) when no config exists");
+        assert!(result.unwrap().is_none(), "should be None when no config file");
     }
 }

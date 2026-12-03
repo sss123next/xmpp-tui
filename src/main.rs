@@ -13,6 +13,27 @@ struct Cli {
     log_level: String,
 }
 
+/// Вывести подсказку по созданию конфига и завершиться.
+fn print_config_help(path: &std::path::Path) -> ! {
+    eprintln!(
+        "\
+xmpp-tui: config not found
+
+  Expected at: {path}
+
+  Create a minimal config with at least one account:
+
+    [[account]]
+    jid = \"user@example.org\"
+    password_command = [\"secret-tool\", \"lookup\", \"xmpp\", \"user\"]
+
+  Or use --config <PATH> to point to a custom location.\
+    ",
+        path = path.display(),
+    );
+    std::process::exit(1);
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
@@ -30,11 +51,26 @@ async fn main() -> color_eyre::Result<()> {
         .expect("failed to install rustls crypto provider");
 
     // Загрузка конфига
-    let cfg: config::Config = if let Some(path) = &cli.config {
-        let data = std::fs::read_to_string(path)?;
-        toml::from_str(&data)?
+    let cfg: config::Config = if let Some(path_str) = &cli.config {
+        let path = std::path::Path::new(path_str);
+        match std::fs::read_to_string(path) {
+            Ok(data) => toml::from_str(&data)
+                .map_err(|e| color_eyre::eyre::eyre!("Config parse error in {path:?}: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                print_config_help(path);
+            }
+            Err(e) => Err(color_eyre::eyre::eyre!("Cannot read config {path:?}: {e}"))?,
+        }
     } else {
-        config::Config::load()?
+        match config::Config::load()? {
+            Some(cfg) => cfg,
+            None => {
+                // Показываем где ищем, используя config_path() для пути
+                let search_path = config::config_path()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("~/.config/xmpp-tui/config.toml"));
+                print_config_help(&search_path);
+            }
+        }
     };
 
     tracing::info!("Loaded {} account(s)", cfg.account.len());

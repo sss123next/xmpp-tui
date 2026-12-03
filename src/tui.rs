@@ -6,19 +6,33 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
     Terminal,
 };
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
 use crate::terminal::{render_with_sync, TerminalCapabilities};
 use crate::xmpp::{XmppCommand, XmppEvent};
 
+/// Ширина ростера в символах (хардкод до подключения конфига в TUI).
+const ROSTER_WIDTH: u16 = 16;
+/// Высота строки ввода (строк).
+const INPUT_HEIGHT: u16 = 3;
+
+/// Запись в ростере: отображаемое имя + JID для отправки.
+#[derive(Debug, Clone)]
+pub struct RosterEntry {
+    pub jid: String,
+    pub display: String,
+}
+
 /// Приложение TUI.
 pub struct App {
     pub chat_log: Vec<String>,
-    pub roster: Vec<String>,
+    pub roster: Vec<RosterEntry>,
     pub input: String,
     pub connected: bool,
     pub jid: String,
     pub current_target: Option<String>,
+    pub chat_log_offset: usize,
+    pub roster_offset: usize,
 }
 
 impl App {
@@ -34,10 +48,13 @@ impl App {
             connected: false,
             jid,
             current_target: None,
+            chat_log_offset: 0,
+            roster_offset: 0,
         }
     }
 
     pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
+        let was_at_bottom = self.chat_log_offset == 0;
         match event {
             XmppEvent::Connected { jid } => {
                 self.connected = true;
@@ -57,6 +74,10 @@ impl App {
                 if self.current_target.is_none() {
                     self.current_target = Some(from.to_string());
                 }
+                // Авто-скролл к низу, если не было ручного скролла
+                if was_at_bottom {
+                    self.chat_log_offset = 0;
+                }
             }
             XmppEvent::Presence(pres, from) => {
                 let show = match pres.show {
@@ -72,8 +93,11 @@ impl App {
                     Some(xmpp_parsers::presence::Show::Xa) => "◐ ",
                     _ => "● ",
                 };
-                let entry = format!("{icon}{nick} ({show})");
-                if !self.roster.iter().any(|e| e.contains(&nick)) {
+                let entry = RosterEntry {
+                    jid: from.to_string(),
+                    display: format!("{icon}{nick} ({show})"),
+                };
+                if !self.roster.iter().any(|e| e.jid == entry.jid) {
                     self.roster.push(entry);
                 }
                 let ts = now();
@@ -193,6 +217,12 @@ async fn run_loop(
                             KeyCode::Char(c) => {
                                 app.input.push(c);
                             }
+                            KeyCode::PageUp => {
+                                app.chat_log_offset = app.chat_log_offset.saturating_add(10);
+                            }
+                            KeyCode::PageDown => {
+                                app.chat_log_offset = app.chat_log_offset.saturating_sub(10);
+                            }
                             _ => {}
                         }
                     }
@@ -212,8 +242,8 @@ async fn run_loop(
                 Event::Resize(_, _) => {
                     // Обрабатывается crossterm автоматически; принудительный redraw не нужен
                 }
-                Event::Mouse(_) => {
-                    // В M0 игнорируем; полная поддержка мыши — в M2+
+                Event::Mouse(m) => {
+                    handle_mouse(m, app, terminal);
                 }
             }
         }
@@ -223,6 +253,60 @@ async fn run_loop(
         }
     }
     Ok(())
+}
+
+/// Обработка событий мыши.
+fn handle_mouse(
+    m: crossterm::event::MouseEvent,
+    app: &mut App,
+    terminal: &Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+) {
+    let (_term_cols, term_rows) = match terminal.size() {
+        Ok(s) => (s.width, s.height),
+        Err(_) => return,
+    };
+    // Основная область: выше строки ввода
+    let main_height = term_rows.saturating_sub(INPUT_HEIGHT);
+
+    match m.kind {
+        // Клик по ростеру → выбор таргета
+        MouseEventKind::Down(MouseButton::Left) if m.column < ROSTER_WIDTH && m.row < main_height => {
+            let idx = m.row as usize;
+            if let Some(entry) = app.roster.get(idx.wrapping_add(app.roster_offset)) {
+                app.current_target = Some(entry.jid.clone());
+                app.chat_log.push(format!("→ Target set to {}", entry.jid));
+            }
+        }
+        // Скролл в области чата
+        MouseEventKind::ScrollDown
+            if m.column >= ROSTER_WIDTH && m.row < main_height =>
+        {
+            let max_offset = app.chat_log.len().saturating_sub(main_height.saturating_sub(2) as usize);
+            if app.chat_log_offset < max_offset {
+                app.chat_log_offset += 1;
+            }
+        }
+        MouseEventKind::ScrollUp
+            if m.column >= ROSTER_WIDTH && m.row < main_height =>
+        {
+            app.chat_log_offset = app.chat_log_offset.saturating_sub(1);
+        }
+        // Скролл в ростере
+        MouseEventKind::ScrollDown
+            if m.column < ROSTER_WIDTH && m.row < main_height =>
+        {
+            let max_offset = app.roster.len().saturating_sub(main_height.saturating_sub(2) as usize);
+            if app.roster_offset < max_offset {
+                app.roster_offset += 1;
+            }
+        }
+        MouseEventKind::ScrollUp
+            if m.column < ROSTER_WIDTH && m.row < main_height =>
+        {
+            app.roster_offset = app.roster_offset.saturating_sub(1);
+        }
+        _ => {}
+    }
 }
 
 fn send_chat(input: String, app: &App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
@@ -293,32 +377,44 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(3)])
+        .constraints([Constraint::Min(1), Constraint::Length(INPUT_HEIGHT)])
         .split(area);
 
     let main_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length(16),
+            Constraint::Length(ROSTER_WIDTH),
             Constraint::Min(1),
         ])
         .split(chunks[0]);
 
     // Ростер
-    let roster_items: Vec<ListItem> = app.roster.iter()
-        .map(|item| ListItem::new(item.as_str()))
+    let roster_display: Vec<ListItem> = app.roster.iter()
+        .skip(app.roster_offset)
+        .map(|entry| ListItem::new(entry.display.as_str()))
         .collect();
-    let roster = List::new(roster_items)
-        .block(Block::default().borders(Borders::ALL).title(" Roster "));
+    let roster_title = if app.roster_offset > 0 {
+        format!(" Roster ↑{} ", app.roster_offset)
+    } else {
+        " Roster ".into()
+    };
+    let roster = List::new(roster_display)
+        .block(Block::default().borders(Borders::ALL).title(roster_title));
     frame.render_widget(roster, main_chunks[0]);
 
     // Лог
-    let log_text = app.chat_log.join("\n");
+    let log_lines: Vec<&str> = app.chat_log.iter()
+        .skip(app.chat_log_offset)
+        .map(|s| s.as_str())
+        .collect();
+    let log_text = log_lines.join("\n");
+    let chat_title = if app.chat_log_offset > 0 {
+        format!(" Chat {} ↑{} ", if app.connected { "●" } else { "○" }, app.chat_log_offset)
+    } else {
+        format!(" Chat {} ", if app.connected { "●" } else { "○" })
+    };
     let log = Paragraph::new(log_text)
-        .block(Block::default().borders(Borders::ALL).title(format!(
-            " Chat {} ",
-            if app.connected { "●" } else { "○" }
-        )));
+        .block(Block::default().borders(Borders::ALL).title(chat_title));
     frame.render_widget(log, main_chunks[1]);
 
     // Строка ввода
@@ -464,7 +560,7 @@ mod tests {
 
         // Должен появиться в ростере
         assert!(!app.roster.is_empty(), "roster should have entry");
-        assert!(app.roster[0].contains("buddy"), "roster should contain nick");
+        assert!(app.roster[0].display.contains("buddy"), "roster should contain nick");
     }
 
     #[test]
@@ -774,7 +870,10 @@ mod tests {
     #[test]
     fn test_ui_roster_items() {
         let app = App {
-            roster: vec!["● buddy (available)".into(), "○ friend (away)".into()],
+            roster: vec![
+                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy (available)".into() },
+                RosterEntry { jid: "friend@example.org".into(), display: "○ friend (away)".into() },
+            ],
             ..make_app()
         };
         let backend = TestBackend::new(60, 20);
