@@ -276,6 +276,11 @@ async fn handle_event(
                 tracing::warn!("MAM request failed (server may not support it): {e}");
             }
 
+            // Carbons (XEP-0280): включить пересылку сообщений с других ресурсов
+            if let Err(e) = enable_carbons(client).await {
+                tracing::warn!("Carbons enable failed (server may not support it): {e}");
+            }
+
             true
         }
         Event::Stanza(stanza) => {
@@ -302,6 +307,13 @@ async fn handle_event(
                             );
                             let _ = event_tx.send(XmppEvent::Message(forwarded_msg, orig_from));
                         }
+                    // Carbons (XEP-0280) forwarded message?
+                    } else if let Some((_direction, inner_msg, inner_from)) = extract_carbons(&msg) {
+                        let body = inner_msg.bodies.get(
+                            &xmpp_parsers::message::Lang::default()
+                        ).cloned().unwrap_or_default();
+                        store_incoming(history, local_jid, &inner_from.to_string(), &body);
+                        let _ = event_tx.send(XmppEvent::Message(inner_msg, inner_from));
                     } else {
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
@@ -497,6 +509,57 @@ fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_
                                 .map(|e| e.text())
                                 .unwrap_or_default();
                             return Some((from, msg_type, body));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Включить Carbons (XEP-0280) — IQ-set на `urn:xmpp:carbons:2`.
+async fn enable_carbons(client: &mut Client) -> Result<(), Box<dyn std::error::Error>> {
+    use xmpp_parsers::iq::{Iq, IqHeader, IqPayload};
+
+    let set = minidom::Element::builder("enable", "urn:xmpp:carbons:2").build();
+    let header = IqHeader {
+        from: None,
+        to: None,
+        id: format!("carbons-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+    };
+    let iq = Iq::assemble(header, IqPayload::Set(set));
+    client.send_stanza(iq.into()).await?;
+    tracing::info!("Carbons enable sent");
+    Ok(())
+}
+
+/// Извлечь carbons-пересланное сообщение.
+///
+/// Carbons (XEP-0280) оборачивает сообщения с других ресурсов:
+/// `<message>` → `<received xmlns='urn:xmpp:carbons:2'>` | `<sent xmlns='urn:xmpp:carbons:2'>`
+/// → `<forwarded xmlns='urn:xmpp:forward:0'>` → `<message xmlns='jabber:client'>`.
+///
+/// Возвращает `(sent_or_received, оригинальное_Message, оригинальный_JID)`.
+fn extract_carbons(msg: &Message) -> Option<(&str, Message, xmpp_parsers::jid::Jid)> {
+    let carbons_ns = "urn:xmpp:carbons:2";
+    for el in &msg.payloads {
+        let direction = if el.is("received", carbons_ns) {
+            "received"
+        } else if el.is("sent", carbons_ns) {
+            "sent"
+        } else {
+            continue;
+        };
+        for child in el.children() {
+            if child.is("forwarded", "urn:xmpp:forward:0") {
+                for msg_el in child.children() {
+                    if msg_el.is("message", "jabber:client") {
+                        let from_str = msg_el.attr("from")
+                            .or_else(|| msg_el.attr("to"))?;
+                        let from = xmpp_parsers::jid::Jid::from_str(from_str).ok()?;
+                        if let Ok(inner_msg) = Message::try_from(msg_el.clone()) {
+                            return Some((direction, inner_msg, from));
                         }
                     }
                 }
@@ -784,6 +847,80 @@ mod tests {
         );
         assert!(extract_mam_forwarded(&plain_msg).is_none(),
             "regular message should not be detected as MAM");
+    }
+
+    // -----------------------------------------------------------------------
+    // Carbons extraction tests
+    // -----------------------------------------------------------------------
+
+    /// Построить carbons-сообщение для тестов.
+    fn make_carbons_message(
+        direction: &str, // "received" или "sent"
+        inner_from: &str,
+        inner_body: &str,
+    ) -> Message {
+        let xml = format!(
+            r#"<message xmlns='jabber:client' from='user@example.org/res' type='chat'>
+  <{direction} xmlns='urn:xmpp:carbons:2'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <message xmlns='jabber:client' from='{inner_from}' type='chat'>
+        <body>{inner_body}</body>
+      </message>
+    </forwarded>
+  </{direction}>
+</message>"#
+        );
+        let elem: minidom::Element = xml.parse().expect("valid carbons XML");
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem)
+            .expect("valid Stanza from carbons XML");
+        Message::try_from(stanza).expect("valid Message from carbons XML")
+    }
+
+    #[test]
+    fn test_extract_carbons_received() {
+        let msg = make_carbons_message(
+            "received",
+            "alice@example.org/phone",
+            "Hello from phone!",
+        );
+        let result = extract_carbons(&msg).expect("should extract carbons");
+        let (direction, inner_msg, inner_from) = result;
+        assert_eq!(direction, "received");
+        assert_eq!(inner_from.to_string(), "alice@example.org/phone");
+        let body = inner_msg.bodies.get(
+            &xmpp_parsers::message::Lang::default()
+        ).map(|s| s.as_str()).unwrap_or("");
+        assert_eq!(body, "Hello from phone!");
+    }
+
+    #[test]
+    fn test_extract_carbons_sent() {
+        let msg = make_carbons_message(
+            "sent",
+            "bob@example.org/laptop",
+            "Sent from laptop",
+        );
+        let result = extract_carbons(&msg).expect("should extract carbons");
+        let (direction, inner_msg, inner_from) = result;
+        assert_eq!(direction, "sent");
+        assert_eq!(inner_from.to_string(), "bob@example.org/laptop");
+        let body = inner_msg.bodies.get(
+            &xmpp_parsers::message::Lang::default()
+        ).map(|s| s.as_str()).unwrap_or("");
+        assert_eq!(body, "Sent from laptop");
+    }
+
+    #[test]
+    fn test_extract_carbons_regular_message() {
+        // Обычное сообщение без carbons — должно вернуть None
+        let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+        let mut plain_msg = Message::new(Some(from));
+        plain_msg.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "hello".into(),
+        );
+        assert!(extract_carbons(&plain_msg).is_none(),
+            "regular message should not be detected as carbons");
     }
 
     // -----------------------------------------------------------------------
