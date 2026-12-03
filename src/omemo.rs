@@ -64,14 +64,18 @@ pub struct OmemoManager {
 }
 
 impl OmemoManager {
-    /// Открыть (или создать) OMEMO key store.
+    /// Открыть (или создать) OMEMO key store в стандартной директории.
     pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = omemo_dir();
-        std::fs::create_dir_all(&dir)?;
+        Self::open_at(&omemo_dir())
+    }
+
+    /// Открыть (или создать) OMEMO key store в указанной директории.
+    pub fn open_at(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        std::fs::create_dir_all(dir)?;
         std::fs::create_dir_all(dir.join("prekeys"))?;
 
-        let identity = Self::load_identity(&dir)?;
-        let next_id = Self::scan_max_prekey_id(&dir);
+        let identity = Self::load_identity(dir)?;
+        let next_id = Self::scan_max_prekey_id(dir);
         // Если есть ключи на диске, следующий ID будет max+1.
         // Если диска нет, начинаем с 0.
         let initial = if next_id > 0 || std::fs::read_dir(dir.join("prekeys")).is_ok_and(|mut d| d.next().is_some()) {
@@ -80,7 +84,7 @@ impl OmemoManager {
             0
         };
 
-        Ok(Self { dir, identity, next_prekey_id: AtomicU32::new(initial) })
+        Ok(Self { dir: dir.to_path_buf(), identity, next_prekey_id: AtomicU32::new(initial) })
     }
 
     /// Загрузить identity key, если существует.
@@ -308,38 +312,19 @@ fn omemo_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
-    fn setup_temp(name: &str) -> TempGuard {
-        let dir = std::env::temp_dir()
-            .join(format!("xmpp-tui-omemo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let saved = std::env::var("XDG_CONFIG_HOME").ok();
-        std::env::set_var("XDG_CONFIG_HOME", dir.to_str().unwrap());
-        TempGuard { saved, dir }
-    }
-
-    /// Guard: восстанавливает XDG_CONFIG_HOME и чистит temp.
-    struct TempGuard {
-        saved: Option<String>,
-        dir: std::path::PathBuf,
-    }
-
-    impl Drop for TempGuard {
-        fn drop(&mut self) {
-            if let Some(ref v) = self.saved {
-                std::env::set_var("XDG_CONFIG_HOME", v);
-            } else {
-                std::env::remove_var("XDG_CONFIG_HOME");
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
+    /// Создать временную директорию для OMEMO-тестов.
+    fn omemo_dir_at(prefix: &str) -> (TempDir, std::path::PathBuf) {
+        let dir = TempDir::with_prefix(format!("xmpp-tui-omemo-{prefix}-")).unwrap();
+        let path = dir.path().to_path_buf();
+        (dir, path)
     }
 
     #[test]
     fn test_generate_identity() {
-        let _guard = setup_temp("identity");
-        let mut mgr = OmemoManager::open().unwrap();
+        let (_dir, path) = omemo_dir_at("identity");
+        let mut mgr = OmemoManager::open_at(&path).unwrap();
         let identity = mgr.generate_identity().unwrap();
         assert_eq!(identity.public.len(), 32);
         assert_eq!(identity.private.len(), 32);
@@ -347,22 +332,22 @@ mod tests {
 
     #[test]
     fn test_identity_persistence() {
-        let _guard = setup_temp("persist");
+        let (_dir, path) = omemo_dir_at("persist");
         let pub_before;
         {
-            let mut mgr = OmemoManager::open().unwrap();
+            let mut mgr = OmemoManager::open_at(&path).unwrap();
             let id = mgr.generate_identity().unwrap();
             pub_before = id.public.clone();
         }
-        let mut mgr = OmemoManager::open().unwrap();
+        let mut mgr = OmemoManager::open_at(&path).unwrap();
         let id = mgr.identity().unwrap();
         assert_eq!(id.public, pub_before);
     }
 
     #[test]
     fn test_generate_signed_prekey() {
-        let _guard = setup_temp("signed");
-        let mut mgr = OmemoManager::open().unwrap();
+        let (_dir, path) = omemo_dir_at("signed");
+        let mut mgr = OmemoManager::open_at(&path).unwrap();
         mgr.generate_identity().unwrap();
 
         let signed = mgr.generate_signed_prekey().unwrap();
@@ -376,8 +361,8 @@ mod tests {
 
     #[test]
     fn test_generate_prekeys() {
-        let _guard = setup_temp("prekeys");
-        let mut mgr = OmemoManager::open().unwrap();
+        let (_dir, path) = omemo_dir_at("prekeys");
+        let mut mgr = OmemoManager::open_at(&path).unwrap();
         mgr.generate_identity().unwrap();
 
         let prekeys = mgr.generate_prekeys(5).unwrap();
@@ -389,8 +374,8 @@ mod tests {
 
     #[test]
     fn test_build_bundle() {
-        let _guard = setup_temp("bundle");
-        let mut mgr = OmemoManager::open().unwrap();
+        let (_dir, path) = omemo_dir_at("bundle");
+        let mut mgr = OmemoManager::open_at(&path).unwrap();
         mgr.generate_identity().unwrap();
         mgr.generate_signed_prekey().unwrap();
         mgr.generate_prekeys(10).unwrap();
@@ -403,8 +388,8 @@ mod tests {
 
     #[test]
     fn test_next_prekey_id_empty() {
-        let _guard = setup_temp("nextid");
-        let mgr = OmemoManager::open().unwrap();
+        let (_dir, path) = omemo_dir_at("nextid");
+        let mgr = OmemoManager::open_at(&path).unwrap();
         assert_eq!(mgr.next_prekey_id(), 0);
     }
 }

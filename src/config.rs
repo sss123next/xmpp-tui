@@ -168,6 +168,14 @@ impl Config {
 }
 
 pub fn config_path() -> color_eyre::Result<PathBuf> {
+    config_path_inner(None)
+}
+
+/// Внутренняя версия с возможностью переопределить XDG_CONFIG_HOME (для тестов).
+pub(crate) fn config_path_inner(override_xdg: Option<&std::path::Path>) -> color_eyre::Result<PathBuf> {
+    if let Some(base) = override_xdg {
+        return Ok(base.join("xmpp-tui").join("config.toml"));
+    }
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         return Ok(PathBuf::from(dir).join("xmpp-tui").join("config.toml"));
     }
@@ -358,39 +366,31 @@ tls = "super-duper"
 
     #[test]
     fn test_config_path_xdg_set() {
-        // Для изоляции env-var тестов используем catch_unwind,
-        // т.к. тесты могут выполняться параллельно
-        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
-        let saved_home = std::env::var("HOME").ok();
-
-        std::env::set_var("XDG_CONFIG_HOME", "/custom/xdg");
-        std::env::set_var("HOME", "/should/not/be/used");
-        let p = config_path().expect("path with XDG set");
-
-        // Восстанавливаем
-        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
-        else { std::env::remove_var("XDG_CONFIG_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
-        else { std::env::remove_var("HOME"); }
-
-        assert_eq!(p, std::path::PathBuf::from("/custom/xdg/xmpp-tui/config.toml"));
+        let tmp = tempfile::tempdir().unwrap();
+        let p = config_path_inner(Some(tmp.path())).expect("path with override");
+        assert_eq!(p, tmp.path().join("xmpp-tui/config.toml"));
     }
 
     #[test]
-    fn test_config_path_xdg_unset_home_set() {
+    fn test_config_path_no_xdg_falls_to_home() {
+        // Без XDG_CONFIG_HOME читает HOME. Используем temp dir как HOME,
+        // чтобы не полагаться на глобальное состояние.
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path().to_str().unwrap().to_string();
+
         let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
         let saved_home = std::env::var("HOME").ok();
 
         std::env::remove_var("XDG_CONFIG_HOME");
-        std::env::set_var("HOME", "/home/testuser");
-        let p = config_path().expect("path with HOME set");
+        std::env::set_var("HOME", &home);
+        let p = config_path().expect("path with HOME");
 
         if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
         else { std::env::remove_var("XDG_CONFIG_HOME"); }
         if let Some(v) = saved_home { std::env::set_var("HOME", v); }
         else { std::env::remove_var("HOME"); }
 
-        assert_eq!(p, std::path::PathBuf::from("/home/testuser/.config/xmpp-tui/config.toml"));
+        assert_eq!(p, std::path::PathBuf::from(format!("{home}/.config/xmpp-tui/config.toml")));
     }
 
     #[test]

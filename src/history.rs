@@ -6,7 +6,7 @@
 //! - Триггеры для автоматической синхронизации FTS
 
 use rusqlite::{Connection, params};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
 // Типы
@@ -39,10 +39,16 @@ pub struct History {
 }
 
 impl History {
-    /// Открыть или создать БД истории.
+    /// Открыть или создать БД истории в стандартной директории.
     pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
         let dir = config_dir();
         std::fs::create_dir_all(&dir)?;
+        Self::open_at(&dir)
+    }
+
+    /// Открыть или создать БД истории в указанной директории.
+    pub fn open_at(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        std::fs::create_dir_all(dir)?;
         let path = dir.join("history.db");
 
         let conn = Connection::open(&path)?;
@@ -271,19 +277,19 @@ fn config_dir() -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+    use tempfile::TempDir;
 
     /// Создать History в temp dir.
-    fn open_test_db(name: &str) -> History {
-        let dir = std::env::temp_dir().join(format!("xmpp-tui-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::env::set_var("XDG_CONFIG_HOME", dir.to_str().unwrap());
-        History::open().expect("open test history")
+    fn open_test_db(prefix: &str) -> (History, TempDir) {
+        let dir = TempDir::with_prefix(format!("xmpp-tui-history-{prefix}-")).unwrap();
+        let path = dir.path().to_path_buf();
+        let history = History::open_at(&path).expect("open test history");
+        (history, dir)
     }
 
     #[test]
     fn test_insert_and_recent() {
-        let history = open_test_db("insert_recent");
+        let (history, _dir) = open_test_db("insert_recent");
 
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         history.insert("me@test", "friend@test", "hello!", Direction::Incoming, now).unwrap();
@@ -303,7 +309,7 @@ mod tests {
 
     #[test]
     fn test_insert_direction() {
-        let history = open_test_db("direction");
+        let (history, _dir) = open_test_db("direction");
 
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         history.insert("me@t", "them@t", "incoming", Direction::Incoming, now).unwrap();
@@ -317,7 +323,7 @@ mod tests {
 
     #[test]
     fn test_search_fts() {
-        let history = open_test_db("search_fts");
+        let (history, _dir) = open_test_db("search_fts");
 
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         history.insert("me@t", "alice@t", "Hello, how are you?", Direction::Incoming, now).unwrap();
@@ -336,7 +342,7 @@ mod tests {
 
     #[test]
     fn test_search_no_results() {
-        let history = open_test_db("search_none");
+        let (history, _dir) = open_test_db("search_none");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         history.insert("me@t", "x@t", "nothing relevant", Direction::Incoming, now).unwrap();
 
@@ -346,7 +352,7 @@ mod tests {
 
     #[test]
     fn test_recent_limit() {
-        let history = open_test_db("recent_limit");
+        let (history, _dir) = open_test_db("recent_limit");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
 
         for i in 0..10 {
@@ -361,7 +367,7 @@ mod tests {
 
     #[test]
     fn test_stanza_id() {
-        let history = open_test_db("stanza_id");
+        let (history, _dir) = open_test_db("stanza_id");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
 
         history.insert("me@t", "them@t", "test", Direction::Incoming, now).unwrap();
@@ -377,7 +383,7 @@ mod tests {
 
     #[test]
     fn test_empty_db() {
-        let history = open_test_db("empty");
+        let (history, _dir) = open_test_db("empty");
         let msgs = history.recent("nobody@t", 10).unwrap();
         assert!(msgs.is_empty());
 

@@ -14,7 +14,7 @@
 //!   [ciphertext: serde_json of HashMap<String, String>]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
 // ---------------------------------------------------------------------------
@@ -226,14 +226,14 @@ pub struct BuiltinStore {
 }
 
 impl BuiltinStore {
-    /// Открыть (или создать) builtin store.
-    ///
-    /// Если файла нет — требует мастер-пароль.
-    /// Если `master_cmd` не пуст — выполняет команду для получения пароля.
-    /// Иначе возвращает ошибку (TUI должен запросить пароль).
+    /// Открыть (или создать) builtin store в стандартной директории.
     pub fn open(master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = data_dir();
-        std::fs::create_dir_all(&dir)?;
+        Self::open_at(&data_dir(), master_cmd)
+    }
+
+    /// Открыть (или создать) builtin store в указанной директории.
+    pub fn open_at(dir: &Path, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        std::fs::create_dir_all(dir)?;
         let path = dir.join("secrets.enc");
 
         let master_password = if !master_cmd.is_empty() {
@@ -425,13 +425,11 @@ fn data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+    use tempfile::TempDir;
 
-    fn setup_env(name: &str) -> tempfile::TempDir {
-        let dir = tempfile::TempDir::with_prefix(format!("xmpp-tui-secrets-{name}-"))
-            .expect("temp dir");
-        std::env::set_var("XDG_DATA_HOME", dir.path().to_str().unwrap());
-        dir
+    /// Создать временную директорию для тестов секретов.
+    fn test_dir(prefix: &str) -> TempDir {
+        TempDir::with_prefix(format!("xmpp-tui-secrets-{prefix}-")).unwrap()
     }
 
     #[test]
@@ -486,23 +484,23 @@ mod tests {
 
     #[test]
     fn test_builtin_store_roundtrip() {
-        let _dir = setup_env("roundtrip");
+        let dir = test_dir("roundtrip");
 
         // Создаём с мастер-командой
-        let mut store = BuiltinStore::open(&["echo".into(), "master-password-123".into()])
+        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "master-password-123".into()])
             .expect("open with master cmd");
         store.store("test@example.org", "hunter2").unwrap();
         let val = store.retrieve("test@example.org").unwrap().expect("should exist");
         assert_eq!(val.as_str(), "hunter2");
 
         // Переоткрываем — читает зашифрованный файл
-        let store2 = BuiltinStore::open(&["echo".into(), "master-password-123".into()])
+        let store2 = BuiltinStore::open_at(dir.path(), &["echo".into(), "master-password-123".into()])
             .expect("reopen");
         let val2 = store2.retrieve("test@example.org").unwrap().expect("should still exist");
         assert_eq!(val2.as_str(), "hunter2");
 
         // Удаляем
-        let mut store3 = BuiltinStore::open(&["echo".into(), "master-password-123".into()])
+        let mut store3 = BuiltinStore::open_at(dir.path(), &["echo".into(), "master-password-123".into()])
             .expect("reopen");
         store3.delete("test@example.org").unwrap();
         assert!(store3.retrieve("test@example.org").unwrap().is_none());
@@ -510,14 +508,14 @@ mod tests {
 
     #[test]
     fn test_builtin_store_wrong_password() {
-        let _dir = setup_env("wrongpwd");
+        let dir = test_dir("wrongpwd");
 
-        let mut store = BuiltinStore::open(&["echo".into(), "correct-pw".into()])
+        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "correct-pw".into()])
             .expect("open");
         store.store("key1", "value1").unwrap();
 
         // Неправильный пароль
-        let err = BuiltinStore::open(&["echo".into(), "wrong-pw".into()]);
+        let err = BuiltinStore::open_at(dir.path(), &["echo".into(), "wrong-pw".into()]);
         assert!(err.is_err(), "wrong password should fail");
         let msg = format!("{}", err.unwrap_err());
         assert!(msg.contains("Decryption") || msg.contains("failed"), "msg: {msg}");
@@ -525,8 +523,8 @@ mod tests {
 
     #[test]
     fn test_builtin_store_empty() {
-        let _dir = setup_env("empty");
-        let store = BuiltinStore::open(&["echo".into(), "pw".into()])
+        let dir = test_dir("empty");
+        let store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
             .expect("open");
         assert!(store.retrieve("nonexistent").unwrap().is_none());
     }
