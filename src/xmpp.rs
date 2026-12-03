@@ -37,6 +37,7 @@ pub enum XmppEvent {
     Iq(Iq),
     RoomMessage { room: String, nick: String, body: String },
     RoomPresence { room: String, nick: String, available: bool },
+    ChatState { from: Jid, state: String },
     Error(String),
 }
 
@@ -49,6 +50,7 @@ pub enum XmppEvent {
 pub enum XmppCommand {
     SendMessage { to: Jid, body: String },
     SendStanza(Stanza),
+    SendChatState { to: Jid, state: String },
     JoinRoom { room: String, nick: String },
     LeaveRoom { room: String },
     Disconnect,
@@ -200,6 +202,9 @@ async fn run(
                                 tracing::error!("send_stanza failed: {e}");
                             }
                         }
+                        Some(XmppCommand::SendChatState { to, state }) => {
+                            send_chat_state(&mut client, &to, &state).await;
+                        }
                         Some(XmppCommand::JoinRoom { room, nick }) => {
                             // MUC join: presence + muc#user
                             let full_jid = format!("{room}/{nick}");
@@ -317,6 +322,13 @@ async fn handle_event(
                     } else {
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
+                        // Chat State (XEP-0085) notification без body?
+                        if msg.bodies.is_empty() {
+                            if let Some(state) = extract_chat_state(&msg) {
+                                let _ = event_tx.send(XmppEvent::ChatState { from, state });
+                                return true;
+                            }
+                        }
                         // MUC groupchat message?
                         if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
                             let (room, nick) = split_muc_from(&from);
@@ -403,6 +415,17 @@ async fn send_message(client: &mut Client, to: &Jid, body: &str) {
     msg.bodies.insert(Lang::default(), body.to_string());
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send_stanza failed: {e}");
+    }
+}
+
+/// Отправить chat state notification (XEP-0085).
+async fn send_chat_state(client: &mut Client, to: &Jid, state: &str) {
+    let ns = "http://jabber.org/protocol/chatstates";
+    let payload = minidom::Element::builder(state, ns).build();
+    let mut msg = Message::new(Some(to.clone()));
+    msg.payloads.push(payload);
+    if let Err(e) = client.send_stanza(msg.into()).await {
+        tracing::error!("send chat state failed: {e}");
     }
 }
 
@@ -563,6 +586,25 @@ fn extract_carbons(msg: &Message) -> Option<(&str, Message, xmpp_parsers::jid::J
                         }
                     }
                 }
+            }
+        }
+    }
+    None
+}
+
+/// Извлечь chat state (XEP-0085) из сообщения.
+///
+/// Проверяет payloads на элементы:
+/// `<composing xmlns='http://jabber.org/protocol/chatstates'/>`
+/// `<paused xmlns='...'/>`, `<active xmlns='...'/>`, `<inactive ...>`, `<gone ...>`.
+fn extract_chat_state(msg: &Message) -> Option<String> {
+    let ns = "http://jabber.org/protocol/chatstates";
+    let states = ["active", "composing", "paused", "inactive", "gone"];
+    for el in &msg.payloads {
+        if el.ns() == ns {
+            let name = el.name().to_string();
+            if states.contains(&name.as_str()) {
+                return Some(name);
             }
         }
     }

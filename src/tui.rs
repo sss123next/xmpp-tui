@@ -1,6 +1,6 @@
 //! TUI-ядро: ratatui terminal, лэйаут, event loop, рендер.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ratatui::{
     layout::{Constraint, Direction, Layout},
     widgets::{Block, Borders, List, ListItem, Paragraph},
@@ -9,6 +9,7 @@ use ratatui::{
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
 use tui_textarea::TextArea;
+use xmpp_parsers::jid::Jid;
 use crate::terminal::{render_with_sync, TerminalCapabilities};
 use crate::xmpp::{XmppCommand, XmppEvent};
 
@@ -36,6 +37,8 @@ pub struct App {
     pub current_target: Option<String>,
     pub chat_log_offset: usize,
     pub roster_offset: usize,
+    pub last_typed: Instant,
+    pub composing_sent: bool,
 }
 
 impl App {
@@ -55,6 +58,8 @@ impl App {
             current_target: None,
             chat_log_offset: 0,
             roster_offset: 0,
+            last_typed: Instant::now(),
+            composing_sent: false,
         }
     }
 
@@ -127,6 +132,53 @@ impl App {
                 let ts = now();
                 let status = if available { "joined" } else { "left" };
                 self.chat_log.push(format!("[{ts}] [{room}] {nick} {status}"));
+            }
+            XmppEvent::ChatState { from, state } => {
+                let nick = from.node()
+                    .map(|n| n.as_ref())
+                    .unwrap_or("?");
+                match state.as_str() {
+                    "composing" => {
+                        self.chat_log.push(format!("✎ {nick} is typing..."));
+                    }
+                    "paused" => {
+                        self.chat_log.push(format!("… {nick} stopped typing"));
+                    }
+                    _ => {
+                        tracing::debug!("chat state {state} from {from}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Вызывается при каждом нажатии клавиши в поле ввода.
+    fn on_typed(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+        self.last_typed = Instant::now();
+        if !self.composing_sent {
+            self.composing_sent = true;
+            if let Some(target) = &self.current_target {
+                if let Ok(to) = target.parse::<Jid>() {
+                    let _ = cmd_tx.send(XmppCommand::SendChatState {
+                        to,
+                        state: "composing".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Проверяет, не пора ли отправить paused.
+    fn check_composing_timer(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+        if self.composing_sent && self.last_typed.elapsed() > Duration::from_secs(2) {
+            self.composing_sent = false;
+            if let Some(target) = &self.current_target {
+                if let Ok(to) = target.parse::<Jid>() {
+                    let _ = cmd_tx.send(XmppCommand::SendChatState {
+                        to,
+                        state: "paused".into(),
+                    });
+                }
             }
         }
     }
@@ -203,7 +255,9 @@ async fn run_loop(
             Some(event) = xmpp_event_rx.recv() => {
                 app.handle_xmpp_event(event);
             }
-            _ = tokio::time::sleep(tick_rate) => {}
+            _ = tokio::time::sleep(tick_rate) => {
+                app.check_composing_timer(&xmpp_cmd_tx);
+            }
         }
 
         // Input events (non-blocking poll)
@@ -229,6 +283,17 @@ async fn run_loop(
                                     }
                                 }
                                 app.input.clear();
+                                // После отправки → active, сбрасываем composing
+                                app.composing_sent = false;
+                                app.last_typed = Instant::now();
+                                if let Some(target) = &app.current_target {
+                                    if let Ok(to) = target.parse::<Jid>() {
+                                        let _ = xmpp_cmd_tx.send(XmppCommand::SendChatState {
+                                            to,
+                                            state: "active".into(),
+                                        });
+                                    }
+                                }
                             }
                             // Скролл
                             KeyCode::PageUp => {
@@ -240,12 +305,14 @@ async fn run_loop(
                             // Всё остальное → textarea
                             _ => {
                                 app.input.input(key);
+                                app.on_typed(&xmpp_cmd_tx);
                             }
                         }
                     }
                 }
                 Event::Paste(text) => {
                     app.input.insert_str(&text);
+                    app.on_typed(&xmpp_cmd_tx);
                 }
                 Event::FocusGained => {
                     tracing::debug!("Focus gained");
@@ -253,7 +320,18 @@ async fn run_loop(
                 }
                 Event::FocusLost => {
                     tracing::debug!("Focus lost");
-                    // Приостановить уведомления, ротацию
+                    // При потере фокуса → paused
+                    if app.composing_sent {
+                        app.composing_sent = false;
+                        if let Some(target) = &app.current_target {
+                            if let Ok(to) = target.parse::<Jid>() {
+                                let _ = xmpp_cmd_tx.send(XmppCommand::SendChatState {
+                                    to,
+                                    state: "paused".into(),
+                                });
+                            }
+                        }
+                    }
                 }
                 Event::Resize(_, _) => {
                     // Обрабатывается crossterm автоматически; принудительный redraw не нужен
