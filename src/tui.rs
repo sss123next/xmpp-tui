@@ -155,6 +155,11 @@ impl App {
                     .unwrap_or("?");
                 self.chat_log.push(format!("✓ {nick} received [{id}]"));
             }
+            XmppEvent::SearchResult { results } => {
+                for line in results {
+                    self.chat_log.push(line);
+                }
+            }
         }
     }
 
@@ -476,11 +481,18 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             });
             app.chat_log.push(format!("→ Leaving {args}"));
         }
+        "/search" if !args.is_empty() => {
+            let _ = cmd_tx.send(XmppCommand::Search {
+                query: args.to_string(),
+            });
+            app.chat_log.push(format!("🔍 Searching for '{args}'..."));
+        }
         "/help" | "/h" => {
             app.chat_log.push("Commands:".into());
             app.chat_log.push("  /msg <jid> <text>    — send to JID".into());
             app.chat_log.push("  /target <jid>        — set current target".into());
             app.chat_log.push("  /say <text>          — send to current target".into());
+            app.chat_log.push("  /search <query>      — search message history".into());
             app.chat_log.push("  /join <room> [nick]  — join MUC".into());
             app.chat_log.push("  /leave <room>        — leave MUC".into());
             app.chat_log.push("  /quit                — exit".into());

@@ -40,6 +40,8 @@ pub enum XmppEvent {
     ChatState { from: Jid, state: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
+    /// Результат поиска по истории.
+    SearchResult { results: Vec<String> },
     Error(String),
 }
 
@@ -55,6 +57,8 @@ pub enum XmppCommand {
     SendChatState { to: Jid, state: String },
     JoinRoom { room: String, nick: String },
     LeaveRoom { room: String },
+    /// Поиск по истории сообщений.
+    Search { query: String },
     Disconnect,
 }
 
@@ -235,6 +239,40 @@ async fn run(
                                 } else {
                                     tracing::info!("Left MUC {room}");
                                 }
+                            }
+                        }
+                        Some(XmppCommand::Search { query }) => {
+                            let results = {
+                                let history = history.lock().unwrap();
+                                match history.search(&query, 50) {
+                                    Ok(msgs) => msgs,
+                                    Err(e) => {
+                                        tracing::error!("Search failed: {e}");
+                                        let _ = event_tx.send(XmppEvent::SearchResult {
+                                            results: vec![format!("⚠ Search error: {e}")],
+                                        });
+                                        continue;
+                                    }
+                                }
+                            };
+                            if results.is_empty() {
+                                let _ = event_tx.send(XmppEvent::SearchResult {
+                                    results: vec![format!("🔍 No results for '{query}'")],
+                                });
+                            } else {
+                                let mut lines = vec![
+                                    format!("🔍 Search results for '{query}' ({}):", results.len()),
+                                    String::new(),
+                                ];
+                                for msg in &results {
+                                    let dir = match msg.direction {
+                                        Direction::Incoming => "→",
+                                        Direction::Outgoing => "←",
+                                    };
+                                    let ts = format_ts(msg.timestamp);
+                                    lines.push(format!("  {dir} [{ts}] {}: {}", msg.jid_remote, msg.body));
+                                }
+                                let _ = event_tx.send(XmppEvent::SearchResult { results: lines });
                             }
                         }
                         Some(XmppCommand::Disconnect) | None => {
@@ -666,6 +704,14 @@ async fn send_receipt(client: &mut Client, to: &Jid, msg_id: Option<&str>) {
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send receipt failed: {e}");
     }
+}
+
+/// Форматировать Unix-таймстамп как HH:MM (UTC).
+fn format_ts(timestamp: i64) -> String {
+    let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(timestamp) else {
+        return "--:--".into();
+    };
+    format!("{:02}:{:02}", dt.hour(), dt.minute())
 }
 
 // ---------------------------------------------------------------------------
