@@ -9,6 +9,7 @@
 
 use futures::stream::StreamExt;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio_xmpp::{Client, Event};
 use xmpp_parsers::{
@@ -20,6 +21,7 @@ use xmpp_parsers::{
 };
 
 use crate::config::AccountConfig;
+use crate::history::{Direction, History};
 
 // ---------------------------------------------------------------------------
 // События для TUI
@@ -65,12 +67,13 @@ impl XmppClient {
     /// Создать и запустить XMPP-клиент для заданного аккаунта.
     pub fn spawn(
         account: AccountConfig,
+        history: Arc<Mutex<History>>,
     ) -> (Self, mpsc::UnboundedReceiver<XmppEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
         tokio::spawn(async move {
-            if let Err(e) = run(account, &event_tx, cmd_rx).await {
+            if let Err(e) = run(account, &event_tx, cmd_rx, history).await {
                 let msg = format!("XMPP task failed: {e}");
                 tracing::error!("{msg}");
                 let _ = event_tx.send(XmppEvent::Error(msg));
@@ -112,6 +115,7 @@ async fn run(
     account: AccountConfig,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<XmppCommand>,
+    history: Arc<Mutex<History>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let password = resolve_password(&account.password_command)?;
     let bare_jid: BareJid = account.jid.parse()?;
@@ -147,7 +151,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -187,6 +191,7 @@ async fn run(
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body }) => {
                             send_message(&mut client, &to, &body).await;
+                            store_outgoing(&history, &account.jid, &to.to_string(), &body);
                         }
                         Some(XmppCommand::SendStanza(stanza)) => {
                             if let Err(e) = client.send_stanza(stanza).await {
@@ -247,6 +252,8 @@ async fn handle_event(
     event: Event,
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    history: &Arc<Mutex<History>>,
+    local_jid: &str,
 ) -> bool {
     match event {
         Event::Online { bound_jid, .. } => {
@@ -278,6 +285,7 @@ async fn handle_event(
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
                     if let Some((orig_from, orig_type, body)) = extract_mam_forwarded(&msg) {
+                        store_incoming(history, local_jid, &orig_from.to_string(), &body);
                         if orig_type == xmpp_parsers::message::MessageType::Groupchat {
                             let (room, nick) = split_muc_from(&orig_from);
                             let _ = event_tx.send(XmppEvent::RoomMessage {
@@ -301,10 +309,15 @@ async fn handle_event(
                             let body = msg.bodies.get(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
+                            store_incoming(history, local_jid, &room, &body);
                             let _ = event_tx.send(XmppEvent::RoomMessage {
                                 room, nick, body,
                             });
                         } else {
+                            let body = msg.bodies.get(
+                                &xmpp_parsers::message::Lang::default()
+                            ).cloned().unwrap_or_default();
+                            store_incoming(history, local_jid, &from.to_string(), &body);
                             let _ = event_tx.send(XmppEvent::Message(msg, from));
                         }
                     }
@@ -432,6 +445,34 @@ async fn request_mam(client: &mut Client) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// Сохранить входящее сообщение в историю.
+fn store_incoming(history: &Arc<Mutex<History>>, local: &str, remote: &str, body: &str) {
+    if body.is_empty() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    if let Ok(mut h) = history.lock() {
+        let _ = h.insert(local, remote, body, Direction::Incoming, now);
+    }
+}
+
+/// Сохранить исходящее сообщение в историю.
+fn store_outgoing(history: &Arc<Mutex<History>>, local: &str, remote: &str, body: &str) {
+    if body.is_empty() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    if let Ok(mut h) = history.lock() {
+        let _ = h.insert(local, remote, body, Direction::Outgoing, now);
+    }
+}
+
 /// Извлечь forwarded-сообщение из MAM-обёртки.
 ///
 /// MAM-архивные сообщения приходят как `<message>` с
@@ -472,6 +513,15 @@ mod tests {
     use super::*;
     use crate::config::{AuthConfig, MamConfig, NetworkConfig};
     use std::str::FromStr;
+    use tempfile::TempDir;
+
+    /// Создать mock-историю для тестов (фактически не используется,
+    /// но нужно для передачи в XmppClient::spawn).
+    fn mock_history() -> (Arc<Mutex<History>>, TempDir) {
+        let dir = TempDir::with_prefix("xmpp-tui-test-history-").unwrap();
+        let history = History::open_at(dir.path()).expect("test history");
+        (Arc::new(Mutex::new(history)), dir)
+    }
 
     // -----------------------------------------------------------------------
     // resolve_password
@@ -750,7 +800,8 @@ mod tests {
             mam: MamConfig::default(),
         };
 
-        let (client, mut rx) = XmppClient::spawn(account);
+        let (_hist, _dir) = mock_history();
+        let (client, mut rx) = XmppClient::spawn(account, _hist);
 
         // cmd_tx должен быть жив
         assert!(client.cmd_tx.send(XmppCommand::Disconnect).is_ok());
@@ -783,7 +834,8 @@ mod tests {
             mam: MamConfig::default(),
         };
 
-        let (_client, mut rx) = XmppClient::spawn(account);
+        let (_hist, _dir) = mock_history();
+        let (_client, mut rx) = XmppClient::spawn(account, _hist);
 
         let event = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -802,5 +854,73 @@ mod tests {
             Ok(None) => panic!("channel closed"),
             Err(_) => panic!("timeout"),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // History integration tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_store_incoming() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-incoming-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+
+        store_incoming(&history, "me@test", "them@test", "hello!");
+
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].body, "hello!");
+        assert_eq!(msgs[0].direction, Direction::Incoming);
+        assert_eq!(msgs[0].jid_local, "me@test");
+        assert_eq!(msgs[0].jid_remote, "them@test");
+    }
+
+    #[test]
+    fn test_store_outgoing() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-outgoing-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+
+        store_outgoing(&history, "me@test", "them@test", "hey there");
+
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].body, "hey there");
+        assert_eq!(msgs[0].direction, Direction::Outgoing);
+    }
+
+    #[test]
+    fn test_store_empty_body_skipped() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-empty-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+
+        store_incoming(&history, "me@test", "them@test", "");
+        store_outgoing(&history, "me@test", "them@test", "");
+
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert!(msgs.is_empty(), "empty bodies should not be stored");
+    }
+
+    #[test]
+    fn test_store_multiple_messages() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-multi-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+
+        store_incoming(&history, "me@test", "them@test", "first");
+        store_outgoing(&history, "me@test", "them@test", "second");
+        store_incoming(&history, "me@test", "them@test", "third");
+
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert_eq!(msgs.len(), 3);
+        // Most recent first
+        assert_eq!(msgs[0].body, "third");
+        assert_eq!(msgs[0].direction, Direction::Incoming);
+        assert_eq!(msgs[1].body, "second");
+        assert_eq!(msgs[1].direction, Direction::Outgoing);
+        assert_eq!(msgs[2].body, "first");
+        assert_eq!(msgs[2].direction, Direction::Incoming);
     }
 }

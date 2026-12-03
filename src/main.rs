@@ -1,8 +1,9 @@
 //! xmpp-tui — терминальный XMPP-клиент на Rust.
 
 use clap::Parser;
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
-use xmpp_tui::{config, tui, xmpp};
+use xmpp_tui::{config, history, tui, xmpp};
 
 #[derive(Parser)]
 #[command(name = "xmpp-tui", version, about = "Terminal XMPP client")]
@@ -88,8 +89,15 @@ async fn main() -> color_eyre::Result<()> {
 
     let jid = account.jid.clone();
 
+    // Инициализация хранилища истории (SQLite + FTS5)
+    let history = Arc::new(Mutex::new(
+        history::History::open()
+            .map_err(|e| color_eyre::eyre::eyre!("Failed to open history store: {e}"))?
+    ));
+    tracing::info!("History store opened");
+
     // Запуск XMPP-клиента (в отдельной задаче)
-    let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account);
+    let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, history);
 
     // Запуск TUI (блокирует до выхода)
     let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx).await;
