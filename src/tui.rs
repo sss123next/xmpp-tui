@@ -130,12 +130,9 @@ impl App {
 }
 
 fn now() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let (h, m) = (((secs / 3600) + 3) % 24, (secs / 60) % 60); // +3 MSK
-    format!("{h:02}:{m:02}")
+    use time::OffsetDateTime;
+    let local = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
 /// Запустить TUI.
@@ -504,7 +501,7 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use std::str::FromStr;
-    use xmpp_parsers::jid::{BareJid, Jid};
+    use xmpp_parsers::jid::Jid;
 
     /// Создать App для тестов.
     fn make_app() -> App {
@@ -826,11 +823,11 @@ mod tests {
 
     #[test]
     fn test_send_chat_with_target() {
-        let app = make_app();
+        let _app = make_app();
         // Сетапим таргет через мутабельное поле (обходим &mut App)
         // Создаём app с нужным таргетом через новую структуру
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        let mut app = App {
+        let app = App {
             current_target: Some("friend@example.org".into()),
             ..make_app()
         };
@@ -838,7 +835,7 @@ mod tests {
         send_chat("hello".into(), &app, &cmd_tx);
         if let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
-                XmppCommand::SendMessage { to, body } => {
+                XmppCommand::SendMessage { to: _, body } => {
                     assert_eq!(body, "hello");
                 }
                 _ => panic!("expected SendMessage"),

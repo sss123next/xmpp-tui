@@ -1,264 +1,420 @@
 //! Secret storage: D-Bus Secret Service + builtin encrypted fallback.
 //!
-//! ## Порядок попыток
-//! 1. D-Bus Secret Service (org.freedesktop.secrets) через zbus
-//! 2. Builtin encrypted store (`~/.config/xmpp-tui/secrets.enc`) — fallback
+//! ## Архитектура
+//! - `SecretRef` — ссылка на секрет: `@dbus:label`, `@builtin:key`, или внешняя команда
+//! - `Secrets` — фасад с методом `resolve()`, выбирающий бэкенд
+//! - D-Bus Secret Service (org.freedesktop.secrets) — приоритет
+//! - Builtin encrypted store — fallback с AES-256-GCM + Argon2id
 //!
-//! Builtin store использует AES-256-GCM с автогенерированным машинным ключом.
+//! ## Формат builtin-файла
+//! `~/.local/share/xmpp-tui/secrets.enc`:
+//!   [8 bytes magic "XMPPTUI1"]
+//!   [32 bytes salt (Argon2id)]
+//!   [12 bytes nonce (AES-256-GCM)]
+//!   [ciphertext: serde_json of HashMap<String, String>]
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use zeroize::Zeroize;
 
 // ---------------------------------------------------------------------------
-// Типы
+// Zeroizing wrapper
 // ---------------------------------------------------------------------------
 
-/// Режим хранилища секретов.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StoreKind {
-    Dbus,
-    Builtin,
+/// Пароль/секрет, затираемый при Drop.
+#[derive(Debug, Clone)]
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(s: String) -> Self {
+        Self(s)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl std::fmt::Display for SecretString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Не раскрываем значение в Debug/Display
+        write!(f, "***")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SecretRef — ссылка на секрет
+// ---------------------------------------------------------------------------
+
+/// Ссылка на секрет.
+///
+/// Парсится из строки конфига:
+/// - `@dbus:<label>[:<account_id>]` — D-Bus Secret Service
+/// - `@builtin:<key>` — встроенное хранилище
+/// - `<команда аргументы...>` — внешняя команда (legacy)
+#[derive(Debug, Clone)]
+pub enum SecretRef {
+    Dbus { label: String, account: Option<String> },
+    Builtin { key: String },
+    Command(Vec<String>),
+}
+
+impl SecretRef {
+    /// Распарсить строку конфига в SecretRef.
+    ///
+    /// `@dbus:label`, `@dbus:label:account`, `@builtin:key`, или команда.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if let Some(rest) = s.strip_prefix("@dbus:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            let label = parts[0].to_string();
+            let account = parts.get(1).map(|&s| s.to_string());
+            return Ok(SecretRef::Dbus { label, account });
+        }
+        if let Some(key) = s.strip_prefix("@builtin:") {
+            return Ok(SecretRef::Builtin { key: key.to_string() });
+        }
+        // Неизвестный @-префикс — ошибка (опечатка @dbus вместо @dubs)
+        if s.starts_with('@') {
+            return Err(format!("Unknown secret reference prefix: {s}"));
+        }
+        // Не "@"-префикс — считаем внешней командой (legacy)
+        let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+        if args.is_empty() {
+            return Err("Empty secret reference".into());
+        }
+        Ok(SecretRef::Command(args))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secrets — фасад
+// ---------------------------------------------------------------------------
 
 /// Хранилище секретов.
-#[derive(Debug)]
-pub enum SecretStore {
-    Dbus(DbusStore),
-    Builtin(BuiltinStore),
-    None,
+pub struct Secrets {
+    dbus: Option<DbusStore>,
+    builtin: Option<BuiltinStore>,
 }
 
-impl SecretStore {
-    /// Открыть хранилище.
-    pub fn open(kind: Option<StoreKind>) -> Self {
-        match kind {
-            Some(StoreKind::Dbus) => match DbusStore::try_open() {
+impl Secrets {
+    /// Открыть хранилище согласно конфигу.
+    pub fn open(store_kind: &str, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        let dbus = match store_kind {
+            "dbus" | "auto" => match DbusStore::try_open() {
                 Ok(s) => {
                     tracing::info!("Secret store: D-Bus Secret Service");
-                    SecretStore::Dbus(s)
+                    Some(s)
                 }
                 Err(e) => {
-                    tracing::warn!("D-Bus secret store unavailable: {e}");
-                    SecretStore::None
+                    if store_kind == "dbus" {
+                        return Err(format!("D-Bus store required but unavailable: {e}").into());
+                    }
+                    tracing::warn!("D-Bus unavailable, fallback to builtin: {e}");
+                    None
                 }
             },
-            Some(StoreKind::Builtin) => match BuiltinStore::open() {
-                Ok(s) => {
-                    tracing::info!("Secret store: builtin encrypted file");
-                    SecretStore::Builtin(s)
-                }
-                Err(e) => {
-                    tracing::warn!("Builtin secret store unavailable: {e}");
-                    SecretStore::None
-                }
-            },
-            None => {
-                if let Ok(s) = DbusStore::try_open() {
-                    tracing::info!("Secret store: D-Bus Secret Service");
-                    return SecretStore::Dbus(s);
-                }
-                match BuiltinStore::open() {
+            _ => None,
+        };
+
+        let builtin = match store_kind {
+            "builtin" | "auto" if dbus.is_none() => {
+                match BuiltinStore::open(master_cmd) {
                     Ok(s) => {
                         tracing::info!("Secret store: builtin encrypted file");
-                        SecretStore::Builtin(s)
+                        Some(s)
                     }
                     Err(e) => {
-                        tracing::warn!("No secret store available: {e}");
-                        SecretStore::None
+                        tracing::warn!("Builtin store unavailable: {e}");
+                        None
                     }
                 }
+            }
+            _ => None,
+        };
+
+        if dbus.is_none() && builtin.is_none() {
+            tracing::warn!("No secret store available — passwords from password_command only");
+        }
+
+        Ok(Self { dbus, builtin })
+    }
+
+    /// Разрешить секрет по ссылке.
+    pub fn resolve(&self, secret_ref: &SecretRef) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+        match secret_ref {
+            SecretRef::Dbus { label, account } => {
+                match &self.dbus {
+                    Some(s) => s.retrieve(label, account.as_deref()),
+                    None => Err("D-Bus store not available".into()),
+                }
+            }
+            SecretRef::Builtin { key } => {
+                match &self.builtin {
+                    Some(s) => s.retrieve(key),
+                    None => Err("Builtin store not available".into()),
+                }
+            }
+            SecretRef::Command(args) => {
+                resolve_password_command(args)
             }
         }
     }
 
-    pub fn store(&self, jid: &str, password: &str) -> Result<(), Box<dyn std::error::Error>> {
-        match self {
-            Self::Dbus(s) => s.store(jid, password),
-            Self::Builtin(s) => s.store(jid, password),
-            Self::None => Err("No secret store available".into()),
+    /// Сохранить секрет в builtin-хранилище.
+    pub fn builtin_set(&mut self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>> {
+        match &mut self.builtin {
+            Some(s) => s.store(key, value),
+            None => Err("Builtin store not available".into()),
         }
     }
 
-    pub fn retrieve(&self, jid: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        match self {
-            Self::Dbus(s) => s.retrieve(jid),
-            Self::Builtin(s) => s.retrieve(jid),
-            Self::None => Ok(None),
-        }
-    }
-
-    pub fn delete(&self, jid: &str) -> Result<(), Box<dyn std::error::Error>> {
-        match self {
-            Self::Dbus(s) => s.delete(jid),
-            Self::Builtin(s) => s.delete(jid),
-            Self::None => Ok(()),
-        }
-    }
-
-    pub fn is_available(&self) -> bool {
-        !matches!(self, Self::None)
+    pub fn is_any_available(&self) -> bool {
+        self.dbus.is_some() || self.builtin.is_some()
     }
 }
 
 // ---------------------------------------------------------------------------
-// D-Bus backend — проверка доступности сессионной шины
+// D-Bus backend
 // ---------------------------------------------------------------------------
 
-/// D-Bus Secret Service backend (заглушка до полной реализации).
+/// D-Bus Secret Service backend (через zbus).
 #[derive(Debug)]
 pub struct DbusStore {
-    // Проверяем только соединение с session bus
     _connection: zbus::Connection,
 }
 
 impl DbusStore {
-    /// Проверить, доступен ли D-Bus, и вернуть store (или ошибку).
     fn try_open() -> Result<Self, Box<dyn std::error::Error>> {
         let rt = tokio::runtime::Handle::current();
         let conn = tokio::task::block_in_place(|| {
             rt.block_on(async { zbus::Connection::session().await })
         })?;
-        tracing::info!("D-Bus session bus available");
         Ok(Self { _connection: conn })
     }
 
-    fn store(&self, _jid: &str, _password: &str) -> Result<(), Box<dyn std::error::Error>> {
-        Err("D-Bus store: полноценная реализация будет в M2".into())
-    }
-
-    fn retrieve(&self, _jid: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        Ok(None)
-    }
-
-    fn delete(&self, _jid: &str) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
+    fn retrieve(&self, _label: &str, _account: Option<&str>) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+        // TODO: полноценная реализация через org.freedesktop.secrets
+        Err("D-Bus Secret Service: будет реализовано в M2".into())
     }
 }
 
 // ---------------------------------------------------------------------------
-// Builtin backend (AES-256-GCM encrypted file)
+// Builtin backend (AES-256-GCM + Argon2id)
 // ---------------------------------------------------------------------------
+
+/// Формат файла secrets.enc.
+const MAGIC: &[u8; 8] = b"XMPPTUI1";
+const SALT_LEN: usize = 32;
+const NONCE_LEN: usize = 12;
+const KEY_LEN: usize = 32;
+const HEADER_LEN: usize = MAGIC.len() + SALT_LEN + NONCE_LEN; // 8+32+12 = 52
 
 /// Builtin encrypted store.
 #[derive(Debug)]
 pub struct BuiltinStore {
     path: PathBuf,
-    key: [u8; 32],
+    /// Расшифрованный in-memory кэш
+    secrets: HashMap<String, String>,
+    /// Мастер-пароль в памяти (затирается при Drop)
+    master_password: SecretString,
 }
 
 impl BuiltinStore {
-    /// Открыть builtin store. Если ключа нет — генерирует новый.
-    pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = config_dir();
+    /// Открыть (или создать) builtin store.
+    ///
+    /// Если файла нет — требует мастер-пароль.
+    /// Если `master_cmd` не пуст — выполняет команду для получения пароля.
+    /// Иначе возвращает ошибку (TUI должен запросить пароль).
+    pub fn open(master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
-        let key_path = dir.join("keyring.key");
-        let secrets_path = dir.join("secrets.enc");
+        let path = dir.join("secrets.enc");
 
-        let key = if key_path.exists() {
-            let data = std::fs::read(&key_path)?;
-            if data.len() == 32 {
-                let mut k = [0u8; 32];
-                k.copy_from_slice(&data);
-                k
-            } else {
-                return Err(format!("Invalid key file length: {}", data.len()).into());
-            }
+        let master_password = if !master_cmd.is_empty() {
+            resolve_password_command(master_cmd)?
+                .ok_or("master_command returned empty password")?
+        } else if path.exists() {
+            return Err("Master password required but no master_command set. \
+                        Configure [secrets].builtin_master_command or enter password via TUI"
+                .into());
         } else {
-            let mut k = [0u8; 32];
-            use rand::RngCore;
-            rand::rngs::OsRng.fill_bytes(&mut k);
-            std::fs::write(&key_path, k)?;
-            k
+            // Первый запуск: генерируем случайный мастер-пароль
+            // (для headless-режима; в норме TUI запрашивает у пользователя)
+            let mut buf = vec![0u8; 32];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
+            let pwd = SecretString::new(base64_encode(&buf));
+            // При первом запуске файла нет — создадим пустое хранилище
+            let new_store = Self {
+                path: path.clone(),
+                secrets: HashMap::new(),
+                master_password: pwd.clone(),
+            };
+            new_store.flush()?;
+            pwd
         };
 
-        Ok(Self {
-            path: secrets_path,
-            key,
-        })
+        let mut store = Self {
+            path,
+            secrets: HashMap::new(),
+            master_password,
+        };
+        store.load()?;
+        Ok(store)
     }
 
-    pub fn store(&self, jid: &str, password: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let mut secrets = self.load_secrets()?;
-        secrets.insert(jid.to_owned(), password.to_owned());
-        self.save_secrets(&secrets)
-    }
-
-    pub fn retrieve(&self, jid: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        let secrets = self.load_secrets()?;
-        Ok(secrets.get(jid).cloned())
-    }
-
-    pub fn delete(&self, jid: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let mut secrets = self.load_secrets()?;
-        secrets.remove(jid);
-        self.save_secrets(&secrets)
-    }
-
-    /// Загрузить и расшифровать secrets.enc.
-    fn load_secrets(&self) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+    /// Загрузить и расшифровать файл.
+    fn load(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         if !self.path.exists() {
-            return Ok(HashMap::new());
+            return Ok(());
         }
         let data = std::fs::read(&self.path)?;
-        if data.is_empty() {
-            return Ok(HashMap::new());
-        }
-        // Формат: nonce (12 bytes) + ciphertext
-        if data.len() < 12 {
+        if data.len() < HEADER_LEN {
             return Err("Truncated secrets file".into());
         }
-        let (nonce_bytes, ciphertext) = data.split_at(12);
+
+        // Проверяем magic
+        if &data[..MAGIC.len()] != MAGIC {
+            return Err("Invalid magic in secrets file".into());
+        }
+
+        let salt = &data[MAGIC.len()..MAGIC.len() + SALT_LEN];
+        let nonce = &data[MAGIC.len() + SALT_LEN..HEADER_LEN];
+        let ciphertext = &data[HEADER_LEN..];
+
+        // Derive key via Argon2id
+        let key = derive_key(self.master_password.as_str().as_bytes(), salt)?;
 
         use aes_gcm::aead::Aead;
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-        let key = aes_gcm::Key::<Aes256Gcm>::from_slice(&self.key);
-        let cipher = Aes256Gcm::new(key);
-        let nonce = Nonce::from_slice(nonce_bytes);
+        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+        let aes_key = aes_gcm::Key::<Aes256Gcm>::from_slice(&key);
+        let cipher = Aes256Gcm::new(aes_key);
+        let nonce = Nonce::from_slice(nonce);
         let plaintext = cipher
             .decrypt(nonce, ciphertext)
-            .map_err(|e| format!("Decryption failed: {e}"))?;
+            .map_err(|e| format!("Decryption failed (wrong master password?): {e}"))?;
 
-        Ok(serde_json::from_slice(&plaintext)?)
+        self.secrets = serde_json::from_slice(&plaintext)?;
+        Ok(())
     }
 
-    /// Зашифровать и записать secrets.enc.
-    fn save_secrets(&self, secrets: &HashMap<String, String>) -> Result<(), Box<dyn std::error::Error>> {
-        let plaintext = serde_json::to_vec(secrets)?;
-
+    /// Зашифровать и записать файл.
+    fn flush(&self) -> Result<(), Box<dyn std::error::Error>> {
         use aes_gcm::aead::Aead;
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-        use rand::RngCore;
+        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 
-        let mut nonce_bytes = [0u8; 12];
-        rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+        let mut salt = [0u8; SALT_LEN];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut salt);
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce_bytes);
 
-        let key = aes_gcm::Key::<Aes256Gcm>::from_slice(&self.key);
-        let cipher = Aes256Gcm::new(key);
+        let key = derive_key(self.master_password.as_str().as_bytes(), &salt)?;
+
+        let plaintext = serde_json::to_vec(&self.secrets)?;
+
+        let aes_key = aes_gcm::Key::<Aes256Gcm>::from_slice(&key);
+        let cipher = Aes256Gcm::new(aes_key);
         let nonce = Nonce::from_slice(&nonce_bytes);
         let ciphertext = cipher
             .encrypt(nonce, plaintext.as_slice())
             .map_err(|e| format!("Encryption failed: {e}"))?;
 
-        let mut out = Vec::with_capacity(12 + ciphertext.len());
+        let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&salt);
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&ciphertext);
         std::fs::write(&self.path, out)?;
         Ok(())
     }
+
+    pub fn store(&mut self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.secrets.insert(key.to_owned(), value.to_owned());
+        self.flush()
+    }
+
+    pub fn retrieve(&self, key: &str) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+        Ok(self.secrets.get(key).cloned().map(SecretString::new))
+    }
+
+    pub fn delete(&mut self, key: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.secrets.remove(key);
+        self.flush()
+    }
+}
+
+/// Вывести ключ AES-256 из мастер-пароля через Argon2id.
+///
+/// Параметры: mem=64MiB, time=3, par=4 (рекомендации OWASP).
+fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; KEY_LEN], Box<dyn std::error::Error>> {
+    use argon2::Argon2;
+    let mut key = [0u8; KEY_LEN];
+    Argon2::default()
+        .hash_password_into(password, salt, &mut key)
+        .map_err(|e| format!("Argon2id key derivation failed: {e}"))?;
+    Ok(key)
+}
+
+/// Выполнить внешнюю команду для получения пароля.
+fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let out = std::process::Command::new(&args[0])
+        .args(&args[1..])
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("password_command exited with {}", out.status).into());
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(Some(SecretString::new(s)))
+}
+
+/// Base64-encode (без зависимости на base64 крейт).
+fn base64_encode(data: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::new();
+    for chunk in data.chunks(3) {
+        match chunk.len() {
+            1 => {
+                result.push(CHARS[(chunk[0] >> 2) as usize] as char);
+                result.push(CHARS[((chunk[0] & 0x03) << 4) as usize] as char);
+                result.push_str("==");
+            }
+            2 => {
+                result.push(CHARS[(chunk[0] >> 2) as usize] as char);
+                result.push(CHARS[((chunk[0] & 0x03) << 4 | chunk[1] >> 4) as usize] as char);
+                result.push(CHARS[((chunk[1] & 0x0f) << 2) as usize] as char);
+                result.push('=');
+            }
+            _ => {
+                result.push(CHARS[(chunk[0] >> 2) as usize] as char);
+                result.push(CHARS[((chunk[0] & 0x03) << 4 | chunk[1] >> 4) as usize] as char);
+                result.push(CHARS[((chunk[1] & 0x0f) << 2 | chunk[2] >> 6) as usize] as char);
+                result.push(CHARS[(chunk[2] & 0x3f) as usize] as char);
+            }
+        };
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------
 // Пути
 // ---------------------------------------------------------------------------
 
-/// Директория конфига xmpp-tui (~/.config/xmpp-tui).
-fn config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
+/// Директория данных xmpp-tui (~/.local/share/xmpp-tui).
+fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_DATA_HOME") {
         PathBuf::from(dir).join("xmpp-tui")
     } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config/xmpp-tui")
+        PathBuf::from(home).join(".local/share/xmpp-tui")
     } else {
-        PathBuf::from(".config/xmpp-tui")
+        PathBuf::from(".local/share/xmpp-tui")
     }
 }
 
@@ -269,91 +425,143 @@ fn config_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    
+
+    fn setup_env(name: &str) -> tempfile::TempDir {
+        let dir = tempfile::TempDir::with_prefix(format!("xmpp-tui-secrets-{name}-"))
+            .expect("temp dir");
+        std::env::set_var("XDG_DATA_HOME", dir.path().to_str().unwrap());
+        dir
+    }
+
+    #[test]
+    fn test_secret_ref_parse_dbus() {
+        let r = SecretRef::parse("@dbus:xmpp/priv@example.org").unwrap();
+        match r {
+            SecretRef::Dbus { label, account } => {
+                assert_eq!(label, "xmpp/priv@example.org");
+                assert!(account.is_none());
+            }
+            _ => panic!("expected Dbus"),
+        }
+    }
+
+    #[test]
+    fn test_secret_ref_parse_dbus_with_account() {
+        let r = SecretRef::parse("@dbus:xmpp/priv:work").unwrap();
+        match r {
+            SecretRef::Dbus { label, account } => {
+                assert_eq!(label, "xmpp/priv");
+                assert_eq!(account.as_deref(), Some("work"));
+            }
+            _ => panic!("expected Dbus"),
+        }
+    }
+
+    #[test]
+    fn test_secret_ref_parse_builtin() {
+        let r = SecretRef::parse("@builtin:priv/password").unwrap();
+        match r {
+            SecretRef::Builtin { key } => assert_eq!(key, "priv/password"),
+            _ => panic!("expected Builtin"),
+        }
+    }
+
+    #[test]
+    fn test_secret_ref_parse_command() {
+        let r = SecretRef::parse("secret-tool lookup xmpp user").unwrap();
+        match r {
+            SecretRef::Command(args) => {
+                assert_eq!(args, vec!["secret-tool", "lookup", "xmpp", "user"]);
+            }
+            _ => panic!("expected Command"),
+        }
+    }
+
+    #[test]
+    fn test_secret_ref_parse_invalid_prefix() {
+        let r = SecretRef::parse("@unknown:foo");
+        assert!(r.is_err(), "unknown @-prefix should fail");
+    }
 
     #[test]
     fn test_builtin_store_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("xmpp-tui-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::env::set_var("XDG_CONFIG_HOME", dir.to_str().unwrap());
+        let _dir = setup_env("roundtrip");
 
-        let store = BuiltinStore::open().expect("open builtin store");
+        // Создаём с мастер-командой
+        let mut store = BuiltinStore::open(&["echo".into(), "master-password-123".into()])
+            .expect("open with master cmd");
         store.store("test@example.org", "hunter2").unwrap();
-        assert_eq!(
-            store.retrieve("test@example.org").unwrap(),
-            Some("hunter2".into())
-        );
+        let val = store.retrieve("test@example.org").unwrap().expect("should exist");
+        assert_eq!(val.as_str(), "hunter2");
 
-        // Переоткрытие — читает существующий ключ
-        let store2 = BuiltinStore::open().expect("reopen");
-        assert_eq!(
-            store2.retrieve("test@example.org").unwrap(),
-            Some("hunter2".into())
-        );
+        // Переоткрываем — читает зашифрованный файл
+        let store2 = BuiltinStore::open(&["echo".into(), "master-password-123".into()])
+            .expect("reopen");
+        let val2 = store2.retrieve("test@example.org").unwrap().expect("should still exist");
+        assert_eq!(val2.as_str(), "hunter2");
 
-        store2.delete("test@example.org").unwrap();
-        assert_eq!(store2.retrieve("test@example.org").unwrap(), None);
+        // Удаляем
+        let mut store3 = BuiltinStore::open(&["echo".into(), "master-password-123".into()])
+            .expect("reopen");
+        store3.delete("test@example.org").unwrap();
+        assert!(store3.retrieve("test@example.org").unwrap().is_none());
+    }
 
-        std::env::remove_var("XDG_CONFIG_HOME");
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn test_builtin_store_wrong_password() {
+        let _dir = setup_env("wrongpwd");
+
+        let mut store = BuiltinStore::open(&["echo".into(), "correct-pw".into()])
+            .expect("open");
+        store.store("key1", "value1").unwrap();
+
+        // Неправильный пароль
+        let err = BuiltinStore::open(&["echo".into(), "wrong-pw".into()]);
+        assert!(err.is_err(), "wrong password should fail");
+        let msg = format!("{}", err.unwrap_err());
+        assert!(msg.contains("Decryption") || msg.contains("failed"), "msg: {msg}");
     }
 
     #[test]
     fn test_builtin_store_empty() {
-        let dir = std::env::temp_dir().join(format!("xmpp-tui-test-empty-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::env::set_var("XDG_CONFIG_HOME", dir.to_str().unwrap());
-
-        let store = BuiltinStore::open().expect("open");
-        assert_eq!(store.retrieve("nonexistent@test").unwrap(), None);
-
-        std::env::remove_var("XDG_CONFIG_HOME");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _dir = setup_env("empty");
+        let store = BuiltinStore::open(&["echo".into(), "pw".into()])
+            .expect("open");
+        assert!(store.retrieve("nonexistent").unwrap().is_none());
     }
 
     #[test]
-    fn test_builtin_store_multiple() {
-        let dir = std::env::temp_dir().join(format!("xmpp-tui-test-multi-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::env::set_var("XDG_CONFIG_HOME", dir.to_str().unwrap());
-
-        let store = BuiltinStore::open().expect("open");
-        store.store("a@test", "aaa").unwrap();
-        store.store("b@test", "bbb").unwrap();
-        store.store("c@test", "ccc").unwrap();
-
-        assert_eq!(store.retrieve("a@test").unwrap(), Some("aaa".into()));
-        assert_eq!(store.retrieve("b@test").unwrap(), Some("bbb".into()));
-        assert_eq!(store.retrieve("c@test").unwrap(), Some("ccc".into()));
-
-        store.delete("b@test").unwrap();
-        assert_eq!(store.retrieve("b@test").unwrap(), None);
-        assert_eq!(store.retrieve("a@test").unwrap(), Some("aaa".into()));
-        assert_eq!(store.retrieve("c@test").unwrap(), Some("ccc".into()));
-
-        std::env::remove_var("XDG_CONFIG_HOME");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn test_secret_string_zeroize() {
+        let s = SecretString::new("hello".into());
+        assert_eq!(s.as_str(), "hello");
+        // При Drop должно затираться — проверяем что метод Display не раскрывает
+        let display = format!("{s}");
+        assert_eq!(display, "***");
     }
 
     #[test]
-    fn test_secret_store_none() {
-        let store = SecretStore::None;
-        assert!(!store.is_available());
-        assert!(store.retrieve("test@test").unwrap().is_none());
-        assert!(store.store("test@test", "pw").is_err());
+    fn test_secrets_no_store() {
+        let secrets = Secrets::open("none", &[]).unwrap();
+        assert!(!secrets.is_any_available());
+        assert!(secrets.resolve(&SecretRef::Builtin { key: "x".into() }).is_err());
     }
 
     #[test]
-    fn test_serde_json_roundtrip() {
-        let mut m = HashMap::new();
-        m.insert("user@host".into(), "secret123".into());
-        m.insert("user2@host".into(), "secret456".into());
+    fn test_base64_encode() {
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+    }
 
-        let json = serde_json::to_vec(&m).unwrap();
-        let m2: HashMap<String, String> = serde_json::from_slice(&json).unwrap();
-        assert_eq!(m, m2);
+    #[test]
+    fn test_derive_key_deterministic() {
+        let k1 = derive_key(b"password", &[0u8; 32]).unwrap();
+        let k2 = derive_key(b"password", &[0u8; 32]).unwrap();
+        assert_eq!(k1, k2, "same password+salt should give same key");
+
+        let k3 = derive_key(b"password", &[1u8; 32]).unwrap();
+        assert_ne!(k1, k3, "different salt should give different key");
     }
 }

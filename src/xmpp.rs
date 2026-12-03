@@ -117,6 +117,7 @@ async fn run(
     let bare_jid: BareJid = account.jid.parse()?;
 
     // Основной reconnect-цикл
+    #[allow(unused_assignments)]
     let mut retry_delay = std::time::Duration::from_secs(1);
     const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(120);
     const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(180); // XEP-0199 keepalive
@@ -132,6 +133,8 @@ async fn run(
         let mut ping_interval = tokio::time::interval(PING_INTERVAL);
         // Сброс первого тика: не пинговать сразу после коннекта
         ping_interval.reset();
+        // После успешного подключения сбрасываем retry_delay
+        retry_delay = std::time::Duration::from_secs(1);
 
         // Цикл событий: XMPP-события + команды из TUI
         'connection: loop {
@@ -200,7 +203,7 @@ async fn run(
                                 let muc_elem = minidom::Element::builder(
                                     "x", "http://jabber.org/protocol/muc"
                                 ).build();
-                                pres.payloads.push(muc_elem.into());
+                                pres.payloads.push(muc_elem);
                                 if let Err(e) = client.send_stanza(pres.into()).await {
                                     tracing::error!("MUC join failed: {e}");
                                 } else {
@@ -273,28 +276,42 @@ async fn handle_event(
             //   Stanza::Iq(Iq)
             match stanza {
                 Stanza::Message(msg) => {
-                    let from = msg.from.clone()
-                        .unwrap_or_else(|| default_jid());
-
-                    // MUC groupchat message?
-                    if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
-                        // room@conference/nick → room, nick
-                        let (room, nick) = split_muc_from(&from);
-                        let body = msg.bodies.get(
-                            &xmpp_parsers::message::Lang::default()
-                        ).cloned().unwrap_or_default();
-                        let _ = event_tx.send(XmppEvent::RoomMessage {
-                            room, nick, body,
-                        });
+                    // MAM (XEP-0313) archived message?
+                    if let Some((orig_from, orig_type, body)) = extract_mam_forwarded(&msg) {
+                        if orig_type == xmpp_parsers::message::MessageType::Groupchat {
+                            let (room, nick) = split_muc_from(&orig_from);
+                            let _ = event_tx.send(XmppEvent::RoomMessage {
+                                room, nick, body,
+                            });
+                        } else {
+                            let mut forwarded_msg = Message::new(Some(orig_from.clone()));
+                            forwarded_msg.type_ = orig_type;
+                            forwarded_msg.bodies.insert(
+                                xmpp_parsers::message::Lang::default(),
+                                body,
+                            );
+                            let _ = event_tx.send(XmppEvent::Message(forwarded_msg, orig_from));
+                        }
                     } else {
-                        // MAM-архивные сообщения содержат <result xmlns='urn:xmpp:mam:2'>
-                        // Пробрасываем их как обычные сообщения
-                        let _ = event_tx.send(XmppEvent::Message(msg, from));
+                        let from = msg.from.clone()
+                            .unwrap_or_else(default_jid);
+                        // MUC groupchat message?
+                        if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
+                            let (room, nick) = split_muc_from(&from);
+                            let body = msg.bodies.get(
+                                &xmpp_parsers::message::Lang::default()
+                            ).cloned().unwrap_or_default();
+                            let _ = event_tx.send(XmppEvent::RoomMessage {
+                                room, nick, body,
+                            });
+                        } else {
+                            let _ = event_tx.send(XmppEvent::Message(msg, from));
+                        }
                     }
                 }
                 Stanza::Presence(pres) => {
                     let from = pres.from.clone()
-                        .unwrap_or_else(|| default_jid());
+                        .unwrap_or_else(default_jid);
 
                     // MUC presence? (from is room@conference/nick)
                     if from.resource().is_some() && pres.type_ != PresenceType::Error {
@@ -382,41 +399,24 @@ fn split_muc_from(from: &Jid) -> (String, String) {
 /// Запросить MAM-архив (XEP-0313) за последние 24 часа.
 async fn request_mam(client: &mut Client) -> Result<(), Box<dyn std::error::Error>> {
     use std::time::{SystemTime, UNIX_EPOCH};
+    use time::OffsetDateTime;
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let since = now - std::time::Duration::from_secs(24 * 3600);
-    // Форматируем как ISO 8601 UTC: YYYY-MM-DDTHH:MM:SSZ
-    let secs = since.as_secs();
-    // Алгоритм Грегорианской даты (Zeller-like, адаптированный)
-    let z = secs / 86400 + 719468; // days since 0000-03-01
-    let era = z / 146097;
-    let doe = z as i64 - era as i64 * 146097; // day of era [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // year of era [0, 399]
-    let y = yoe as u64 + era as u64 * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // day of year [0, 365]
-    let mp = (5 * doy + 2) / 153; // month phase [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // day [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // month [1, 12]
-    let y = if m <= 2 { y + 1 } else { y };
+    let since_dt = OffsetDateTime::from_unix_timestamp(since.as_secs() as i64)?;
+    let start_str = since_dt.format(&time::format_description::well_known::Rfc3339)?;
 
-    let hms = secs % 86400;
-    let h = hms / 3600;
-    let m_min = (hms % 3600) / 60;
-    let s = hms % 60;
-
-    let start_str = format!("{y:04}-{m:02}-{d:02}T{h:02}:{m_min:02}:{s:02}Z");
-
-    // Строим MAM-запрос через строковое представление XML
+    // Строим MAM-запрос через строковое представление XML (minidom builder
+    // не имеет удобного attr(&str, &str) для NcName; строка проще).
     let query_xml = format!(
         r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
     <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
-    <field var='start'><value>{}</value></field>
+    <field var='start'><value>{start_str}</value></field>
   </x>
-</query>"#,
-        start_str
+</query>"#
     );
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
@@ -424,7 +424,7 @@ async fn request_mam(client: &mut Client) -> Result<(), Box<dyn std::error::Erro
     let header = IqHeader {
         from: None,
         to: None,
-        id: "mam-1".into(),
+        id: format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
     };
     let iq = Iq::assemble(header, IqPayload::Get(query));
     client.send_stanza(iq.into()).await?;
@@ -432,38 +432,35 @@ async fn request_mam(client: &mut Client) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/// Проверить, является ли сообщение MAM-архивным (содержит <result xmlns='urn:xmpp:mam:2'>).
-#[allow(dead_code)]
-fn is_mam_message(msg: &Message) -> bool {
-    msg.payloads.iter().any(|el| el.is("result", "urn:xmpp:mam:2"))
-}
-
-/// Извлечь оригинальное сообщение из MAM-обёртки.
-#[allow(dead_code)]
-fn extract_mam_body(msg: &Message) -> Option<String> {
-    // Ищем <result xmlns='urn:xmpp:mam:2'> → <forwarded xmlns='urn:xmpp:forward:0'> → <message>
+/// Извлечь forwarded-сообщение из MAM-обёртки.
+///
+/// MAM-архивные сообщения приходят как `<message>` с
+/// `<result xmlns='urn:xmpp:mam:2'>` → `<forwarded xmlns='urn:xmpp:forward:0'>`
+/// → `<message xmlns='jabber:client'>`. Извлекаем from, type и body исходного.
+fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_parsers::message::MessageType, String)> {
     for el in &msg.payloads {
         if el.is("result", "urn:xmpp:mam:2") {
-            // Ищем forwarded внутри result
             for child in el.children() {
                 if child.is("forwarded", "urn:xmpp:forward:0") {
-                    // Ищем message внутри forwarded
                     for msg_el in child.children() {
                         if msg_el.is("message", "jabber:client") {
-                            // Извлекаем тело сообщения
-                            for body_el in msg_el.children() {
-                                if body_el.is("body", "jabber:client") {
-                                    return body_el.text().into();
-                                }
-                            }
+                            let from_str = msg_el.attr("from")?;
+                            let from = xmpp_parsers::jid::Jid::from_str(from_str).ok()?;
+                            let msg_type = msg_el.attr("type")
+                                .and_then(|s| s.parse::<xmpp_parsers::message::MessageType>().ok())
+                                .unwrap_or(xmpp_parsers::message::MessageType::Normal);
+                            let body = msg_el.children()
+                                .find(|e| e.is("body", "jabber:client"))
+                                .map(|e| e.text())
+                                .unwrap_or_default();
+                            return Some((from, msg_type, body));
                         }
                     }
                 }
             }
         }
     }
-    // Если нет MAM-обёртки, берём тело напрямую
-    msg.bodies.get("").cloned()
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +470,7 @@ fn extract_mam_body(msg: &Message) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AuthConfig, NetworkConfig};
+    use crate::config::{AuthConfig, MamConfig, NetworkConfig};
     use std::str::FromStr;
 
     // -----------------------------------------------------------------------
@@ -663,6 +660,81 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // extract_mam_forwarded
+    // -----------------------------------------------------------------------
+
+    /// Построить MAM-сообщение-обёртку для тестов.
+    fn make_mam_message(
+        from: &str,
+        inner_from: &str,
+        inner_type: &str,
+        body: &str,
+    ) -> Message {
+        use xmpp_parsers::message::MessageType;
+
+        // Собираем XML через строки, чтобы обойти ограничения minidom builder
+        let xml = format!(
+            r#"<message xmlns='jabber:client' from='{from}' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='test-mam-id'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/>
+      <message xmlns='jabber:client' from='{inner_from}' type='{inner_type}'>
+        <body>{body}</body>
+      </message>
+    </forwarded>
+  </result>
+</message>"#
+        );
+        let elem: minidom::Element = xml.parse().expect("valid MAM XML");
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem)
+            .expect("valid Stanza from MAM XML");
+        Message::try_from(stanza).expect("valid Message from MAM XML")
+    }
+
+    #[test]
+    fn test_extract_mam_forwarded_1to1() {
+        let msg = make_mam_message(
+            "server@example.org",
+            "alice@example.org/resource",
+            "chat",
+            "Hello from MAM!",
+        );
+        let result = extract_mam_forwarded(&msg).expect("should extract forwarded");
+        let (orig_from, orig_type, body) = result;
+        assert_eq!(orig_from.to_string(), "alice@example.org/resource");
+        assert_eq!(orig_type, xmpp_parsers::message::MessageType::Chat);
+        assert_eq!(body, "Hello from MAM!");
+    }
+
+    #[test]
+    fn test_extract_mam_forwarded_muc() {
+        let msg = make_mam_message(
+            "room@conference.test",
+            "room@conference.test/nick123",
+            "groupchat",
+            "MUC MAM message",
+        );
+        let result = extract_mam_forwarded(&msg).expect("should extract MUC MAM");
+        let (orig_from, orig_type, body) = result;
+        assert_eq!(orig_from.to_string(), "room@conference.test/nick123");
+        assert_eq!(orig_type, xmpp_parsers::message::MessageType::Groupchat);
+        assert_eq!(body, "MUC MAM message");
+    }
+
+    #[test]
+    fn test_extract_mam_forwarded_regular_message() {
+        // Обычное сообщение без MAM-обёртки — должно вернуть None
+        let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+        let mut plain_msg = Message::new(Some(from));
+        plain_msg.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "hello".into(),
+        );
+        assert!(extract_mam_forwarded(&plain_msg).is_none(),
+            "regular message should not be detected as MAM");
+    }
+
+    // -----------------------------------------------------------------------
     // XmppClient::spawn — каналы
     // -----------------------------------------------------------------------
 
@@ -675,6 +747,7 @@ mod tests {
             nick: None,
             network: NetworkConfig::default(),
             auth: AuthConfig::default(),
+            mam: MamConfig::default(),
         };
 
         let (client, mut rx) = XmppClient::spawn(account);
@@ -707,6 +780,7 @@ mod tests {
             nick: None,
             network: NetworkConfig::default(),
             auth: AuthConfig::default(),
+            mam: MamConfig::default(),
         };
 
         let (_client, mut rx) = XmppClient::spawn(account);

@@ -39,10 +39,18 @@ async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
 
+    // Tracing → файл, не в stderr (на альтернативном экране не виден)
+    let log_dir = std::path::Path::new(
+        &std::env::var("XDG_STATE_HOME")
+            .unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))
+    ).join("xmpp-tui");
+    std::fs::create_dir_all(&log_dir)?;
+    let log_file = std::fs::File::create(log_dir.join("xmpp-tui.log"))?;
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(&cli.log_level))
         .with_target(false)
         .compact()
+        .with_writer(std::sync::Mutex::new(log_file))
         .init();
 
     // Устанавливаем rustls crypto provider (ring)

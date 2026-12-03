@@ -5,15 +5,19 @@ use serde::Deserialize;
 
 /// Корневая конфигурация.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default)]
+    pub secrets: SecretsConfig,
     #[serde(default)]
     pub account: Vec<AccountConfig>,
 }
 
 /// Настройки UI (M0 — минимум).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UiConfig {
     #[serde(default = "default_roster_width")]
     pub roster_width: u16,
@@ -29,6 +33,7 @@ fn default_roster_width() -> u16 { 26 }
 
 /// Аккаунт XMPP.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AccountConfig {
     pub jid: String,
     pub password_command: Vec<String>,
@@ -40,10 +45,13 @@ pub struct AccountConfig {
     pub network: NetworkConfig,
     #[serde(default)]
     pub auth: AuthConfig,
+    #[serde(default)]
+    pub mam: MamConfig,
 }
 
 /// Параметры сети.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
     #[serde(default)]
     pub server: Option<String>,
@@ -77,6 +85,7 @@ fn default_sasl() -> Vec<String> {
 
 /// Настройки SASL.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default = "default_sasl")]
     pub sasl_mechanisms: Vec<String>,
@@ -87,6 +96,56 @@ impl Default for AuthConfig {
         Self { sasl_mechanisms: default_sasl() }
     }
 }
+
+/// Настройки MAM (XEP-0313).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MamConfig {
+    #[serde(default = "default_mam_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_mam_max")]
+    pub max_stanzas: u32,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default = "default_mam_log_muc")]
+    pub log_muc: bool,
+}
+
+impl Default for MamConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_mam_enabled(),
+            max_stanzas: default_mam_max(),
+            since: None,
+            log_muc: default_mam_log_muc(),
+        }
+    }
+}
+
+fn default_mam_enabled() -> bool { true }
+fn default_mam_max() -> u32 { 1000 }
+fn default_mam_log_muc() -> bool { false }
+
+/// Настройки хранилища секретов.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretsConfig {
+    #[serde(default = "default_secrets_store")]
+    pub store: String,
+    #[serde(default)]
+    pub builtin_master_command: Vec<String>,
+}
+
+impl Default for SecretsConfig {
+    fn default() -> Self {
+        Self {
+            store: default_secrets_store(),
+            builtin_master_command: Vec::new(),
+        }
+    }
+}
+
+fn default_secrets_store() -> String { "auto".into() }
 
 impl Config {
     /// Загрузить конфиг из стандартного пути.

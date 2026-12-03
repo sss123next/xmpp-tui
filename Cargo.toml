@@ -13,9 +13,6 @@ tokio = { version = "1", features = ["full"] }
 tokio-xmpp = { version = "6", default-features = false, features = ["direct-tls", "starttls", "ring", "rustls-native-certs"] }
 xmpp-parsers = "0.23"
 
-# Spell checking (M1+)
-zspell = "0.5"
-
 # TUI
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["osc52", "bracketed-paste"] }
@@ -25,7 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 
-# XML (Element construction for MAM)
+# XML (Element construction for MAM, MUC)
 minidom = "0.19"
 
 # CLI
@@ -34,6 +31,7 @@ clap = { version = "4", features = ["derive"] }
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
 
 # Error handling
 color-eyre = "0.6"
@@ -42,10 +40,19 @@ futures = "0.3.34"
 # Secret storage
 zbus = { version = "6", features = ["tokio"] }
 aes-gcm = "0.10"
+argon2 = "0.5"
 rand = "0.8"
+zeroize = { version = "1", features = ["zeroize_derive"] }
 
 # History (SQLite + FTS5)
 rusqlite = { version = "0.34", features = ["bundled"] }
 
 # OMEMO (XEP-0384) key infrastructure
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+curve25519-dalek = "4"
+
+# Date/time for ISO 8601 formatting
+time = { version = "0.3", features = ["formatting", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

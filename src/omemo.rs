@@ -12,7 +12,7 @@
 //! - signed_prekey.key / signed_prekey.pub / signed_prekey.sig
 //! - prekeys/{id}.key
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 // ---------------------------------------------------------------------------
@@ -84,7 +84,7 @@ impl OmemoManager {
     }
 
     /// Загрузить identity key, если существует.
-    fn load_identity(dir: &PathBuf) -> Result<Option<IdentityKeyPair>, Box<dyn std::error::Error>> {
+    fn load_identity(dir: &std::path::Path) -> Result<Option<IdentityKeyPair>, Box<dyn std::error::Error>> {
         let pub_path = dir.join("identity.pub");
         let priv_path = dir.join("identity.key");
 
@@ -127,20 +127,27 @@ impl OmemoManager {
 
     /// Сгенерировать X25519 ключ в виде raw bytes.
     fn generate_x25519_keypair() -> KeyPair {
-        // Генерируем 32 байта случайности для приватного ключа
         use rand::RngCore;
-        let mut private = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut private);
+        use curve25519_dalek::{MontgomeryPoint, Scalar};
 
-        // Публичный ключ = basepoint * private (вычисляется при первом DH)
-        // Пока храним приватный ключ; публичный будет вычислен позже
-        // Временная заглушка — копируем private как public
-        // TODO: вычислить X25519 публичный ключ через curve25519-dalek
-        let public = private.to_vec();
+        // Приватный ключ: 32 случайных байта
+        let mut private_bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut private_bytes);
+
+        // Приводим к скаляру и обнуляем 3 младших бита, устанавливаем 2 старших
+        // (clamping по RFC 7748)
+        private_bytes[0] &= 248;
+        private_bytes[31] &= 127;
+        private_bytes[31] |= 64;
+
+        let scalar = Scalar::from_bytes_mod_order(private_bytes);
+        let basepoint = curve25519_dalek::constants::X25519_BASEPOINT;
+        let public_point: MontgomeryPoint = scalar * basepoint;
+        let public_bytes = public_point.to_bytes();
 
         KeyPair {
-            public,
-            private: private.to_vec(),
+            public: public_bytes.to_vec(),
+            private: private_bytes.to_vec(),
         }
     }
 
@@ -215,7 +222,7 @@ impl OmemoManager {
     }
 
     /// Просканировать файлы на диске и найти максимальный ID prekey.
-    fn scan_max_prekey_id(dir: &PathBuf) -> u32 {
+    fn scan_max_prekey_id(dir: &Path) -> u32 {
         let prekey_dir = dir.join("prekeys");
         let mut max_id = 0u32;
         if let Ok(entries) = std::fs::read_dir(&prekey_dir) {
