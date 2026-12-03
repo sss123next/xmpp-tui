@@ -111,6 +111,18 @@ impl App {
                 // в TUI только логируем result/error для отладки
                 tracing::debug!("IQ event received (handled by xmpp core)");
             }
+            XmppEvent::RoomMessage { room, nick, body } => {
+                let ts = now();
+                self.chat_log.push(format!("[{ts}] [{room}] <{nick}> {body}"));
+                if self.current_target.is_none() {
+                    self.current_target = Some(room.clone());
+                }
+            }
+            XmppEvent::RoomPresence { room, nick, available } => {
+                let ts = now();
+                let status = if available { "joined" } else { "left" };
+                self.chat_log.push(format!("[{ts}] [{room}] {nick} {status}"));
+            }
         }
     }
 }
@@ -359,12 +371,31 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             app.current_target = Some(args.to_string());
             app.chat_log.push(format!("→ Target set to {args}"));
         }
+        "/join" if !args.is_empty() => {
+            // /join room@conference nick
+            let parts: Vec<&str> = args.splitn(2, ' ').collect();
+            let room = parts[0];
+            let nick = parts.get(1).copied().unwrap_or("xmpp-tui");
+            let _ = cmd_tx.send(XmppCommand::JoinRoom {
+                room: room.to_string(),
+                nick: nick.to_string(),
+            });
+            app.chat_log.push(format!("→ Joining {room} as {nick}"));
+        }
+        "/leave" if !args.is_empty() => {
+            let _ = cmd_tx.send(XmppCommand::LeaveRoom {
+                room: args.to_string(),
+            });
+            app.chat_log.push(format!("→ Leaving {args}"));
+        }
         "/help" | "/h" => {
             app.chat_log.push("Commands:".into());
-            app.chat_log.push("  /msg <jid> <text>  — send to JID".into());
-            app.chat_log.push("  /target <jid>      — set current target".into());
-            app.chat_log.push("  /say <text>        — send to current target".into());
-            app.chat_log.push("  /quit              — exit".into());
+            app.chat_log.push("  /msg <jid> <text>    — send to JID".into());
+            app.chat_log.push("  /target <jid>        — set current target".into());
+            app.chat_log.push("  /say <text>          — send to current target".into());
+            app.chat_log.push("  /join <room> [nick]  — join MUC".into());
+            app.chat_log.push("  /leave <room>        — leave MUC".into());
+            app.chat_log.push("  /quit                — exit".into());
             app.chat_log.push("  Just type to send to current target".into());
         }
         _ => {

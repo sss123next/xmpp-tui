@@ -14,7 +14,7 @@ use tokio_xmpp::{Client, Event};
 use xmpp_parsers::{
     iq::{Iq, IqHeader, IqPayload},
     jid::{BareJid, Jid},
-    message::{Lang, Message},
+    message::{Lang, Message, MessageType},
     presence::{Presence, Show as PresenceShow, Type as PresenceType},
     stanza::Stanza,
 };
@@ -33,6 +33,8 @@ pub enum XmppEvent {
     Message(Message, Jid),
     Presence(Presence, Jid),
     Iq(Iq),
+    RoomMessage { room: String, nick: String, body: String },
+    RoomPresence { room: String, nick: String, available: bool },
     Error(String),
 }
 
@@ -45,6 +47,8 @@ pub enum XmppEvent {
 pub enum XmppCommand {
     SendMessage { to: Jid, body: String },
     SendStanza(Stanza),
+    JoinRoom { room: String, nick: String },
+    LeaveRoom { room: String },
     Disconnect,
 }
 
@@ -186,6 +190,36 @@ async fn run(
                                 tracing::error!("send_stanza failed: {e}");
                             }
                         }
+                        Some(XmppCommand::JoinRoom { room, nick }) => {
+                            // MUC join: presence + muc#user
+                            let full_jid = format!("{room}/{nick}");
+                            if let Ok(to) = Jid::from_str(&full_jid) {
+                                let mut pres = Presence::new(PresenceType::None);
+                                pres.to = Some(to);
+                                // Добавляем <x xmlns='http://jabber.org/protocol/muc'/>
+                                let muc_elem = minidom::Element::builder(
+                                    "x", "http://jabber.org/protocol/muc"
+                                ).build();
+                                pres.payloads.push(muc_elem.into());
+                                if let Err(e) = client.send_stanza(pres.into()).await {
+                                    tracing::error!("MUC join failed: {e}");
+                                } else {
+                                    tracing::info!("Joined MUC {room} as {nick}");
+                                }
+                            }
+                        }
+                        Some(XmppCommand::LeaveRoom { room }) => {
+                            // MUC leave: unavailable presence
+                            if let Ok(to) = Jid::from_str(&room) {
+                                let mut pres = Presence::new(PresenceType::Unavailable);
+                                pres.to = Some(to);
+                                if let Err(e) = client.send_stanza(pres.into()).await {
+                                    tracing::error!("MUC leave failed: {e}");
+                                } else {
+                                    tracing::info!("Left MUC {room}");
+                                }
+                            }
+                        }
                         Some(XmppCommand::Disconnect) | None => {
                             client.send_end().await?;
                             let _ = event_tx.send(XmppEvent::Disconnected(
@@ -242,14 +276,36 @@ async fn handle_event(
                     let from = msg.from.clone()
                         .unwrap_or_else(|| default_jid());
 
-                    // MAM-архивные сообщения содержат <result xmlns='urn:xmpp:mam:2'>
-                    // Пробрасываем их как обычные сообщения; TUI добавит пометку
-                    let _ = event_tx.send(XmppEvent::Message(msg, from));
+                    // MUC groupchat message?
+                    if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
+                        // room@conference/nick → room, nick
+                        let (room, nick) = split_muc_from(&from);
+                        let body = msg.bodies.get(
+                            &xmpp_parsers::message::Lang::default()
+                        ).cloned().unwrap_or_default();
+                        let _ = event_tx.send(XmppEvent::RoomMessage {
+                            room, nick, body,
+                        });
+                    } else {
+                        // MAM-архивные сообщения содержат <result xmlns='urn:xmpp:mam:2'>
+                        // Пробрасываем их как обычные сообщения
+                        let _ = event_tx.send(XmppEvent::Message(msg, from));
+                    }
                 }
                 Stanza::Presence(pres) => {
                     let from = pres.from.clone()
                         .unwrap_or_else(|| default_jid());
-                    let _ = event_tx.send(XmppEvent::Presence(pres, from));
+
+                    // MUC presence? (from is room@conference/nick)
+                    if from.resource().is_some() && pres.type_ != PresenceType::Error {
+                        let (room, nick) = split_muc_from(&from);
+                        let available = pres.type_ == PresenceType::None;
+                        let _ = event_tx.send(XmppEvent::RoomPresence {
+                            room, nick, available,
+                        });
+                    } else {
+                        let _ = event_tx.send(XmppEvent::Presence(pres, from));
+                    }
                 }
                 Stanza::Iq(iq) => {
                     let from = iq.from().cloned();
@@ -312,6 +368,15 @@ fn default_jid() -> Jid {
         BareJid::from_str("unknown@invalid")
             .expect("static JID is valid"),
     )
+}
+
+/// Разобрать MUC JID (room@conference/nick) на комнату и ник.
+fn split_muc_from(from: &Jid) -> (String, String) {
+    let room = from.to_bare().to_string();
+    let nick = from.resource()
+        .map(|r| r.to_string())
+        .unwrap_or_else(|| "?".into());
+    (room, nick)
 }
 
 /// Запросить MAM-архив (XEP-0313) за последние 24 часа.
@@ -529,6 +594,72 @@ mod tests {
     #[test]
     fn test_xmpp_command_is_send() {
         assert_send::<XmppCommand>();
+    }
+
+    // -----------------------------------------------------------------------
+    // Debug formatting for new types
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_xmpp_command_join_debug() {
+        let cmd = XmppCommand::JoinRoom {
+            room: "room@conference.t".into(),
+            nick: "test".into(),
+        };
+        let s = format!("{cmd:?}");
+        assert!(s.contains("JoinRoom"));
+        assert!(s.contains("room@conference.t"));
+    }
+
+    #[test]
+    fn test_xmpp_command_leave_debug() {
+        let cmd = XmppCommand::LeaveRoom {
+            room: "room@conference.t".into(),
+        };
+        let s = format!("{cmd:?}");
+        assert!(s.contains("LeaveRoom"));
+    }
+
+    #[test]
+    fn test_xmpp_event_room_message_debug() {
+        let ev = XmppEvent::RoomMessage {
+            room: "room@c.t".into(),
+            nick: "nick".into(),
+            body: "hello".into(),
+        };
+        let s = format!("{ev:?}");
+        assert!(s.contains("RoomMessage"));
+    }
+
+    #[test]
+    fn test_xmpp_event_room_presence_debug() {
+        let ev = XmppEvent::RoomPresence {
+            room: "room@c.t".into(),
+            nick: "nick".into(),
+            available: true,
+        };
+        let s = format!("{ev:?}");
+        assert!(s.contains("RoomPresence"));
+    }
+
+    // -----------------------------------------------------------------------
+    // split_muc_from
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_split_muc_from_with_resource() {
+        let jid = Jid::from_str("room@conference.test/nick123").unwrap();
+        let (room, nick) = split_muc_from(&jid);
+        assert_eq!(room, "room@conference.test");
+        assert_eq!(nick, "nick123");
+    }
+
+    #[test]
+    fn test_split_muc_from_no_resource() {
+        let jid = Jid::from_str("room@conference.test").unwrap();
+        let (room, nick) = split_muc_from(&jid);
+        assert_eq!(room, "room@conference.test");
+        assert_eq!(nick, "?");  // fallback
     }
 
     // -----------------------------------------------------------------------
