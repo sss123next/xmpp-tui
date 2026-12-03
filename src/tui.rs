@@ -15,6 +15,8 @@ use crate::xmpp::{XmppCommand, XmppEvent};
 const ROSTER_WIDTH: u16 = 16;
 /// Высота строки ввода (строк).
 const INPUT_HEIGHT: u16 = 3;
+/// Высота строки статуса.
+const STATUS_HEIGHT: u16 = 1;
 
 /// Запись в ростере: отображаемое имя + JID для отправки.
 #[derive(Debug, Clone)]
@@ -277,8 +279,8 @@ fn handle_mouse(
         Ok(s) => (s.width, s.height),
         Err(_) => return,
     };
-    // Основная область: выше строки ввода
-    let main_height = term_rows.saturating_sub(INPUT_HEIGHT);
+    // Основная область: выше строки ввода и статуса
+    let main_height = term_rows.saturating_sub(INPUT_HEIGHT + STATUS_HEIGHT);
 
     match m.kind {
         // Клик по ростеру → выбор таргета
@@ -408,7 +410,11 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(INPUT_HEIGHT)])
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(INPUT_HEIGHT),
+            Constraint::Length(STATUS_HEIGHT),
+        ])
         .split(area);
 
     let main_chunks = Layout::default()
@@ -419,36 +425,57 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         ])
         .split(chunks[0]);
 
-    // Ростер
-    let roster_display: Vec<ListItem> = app.roster.iter()
-        .skip(app.roster_offset)
+    // Visible line counts внутри блока (минус 2 на границы)
+    let roster_height = main_chunks[0].height.saturating_sub(2) as usize;
+    let chat_height = main_chunks[1].height.saturating_sub(2) as usize;
+
+    // --- Ростер (offset = сдвиг от начала) ---
+    let roster_total = app.roster.len();
+    let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
+    let roster_to = (roster_from + roster_height).min(roster_total);
+    let roster_below = roster_total.saturating_sub(roster_to);
+
+    let roster_items: Vec<ListItem> = app.roster[roster_from..roster_to]
+        .iter()
         .map(|entry| ListItem::new(entry.display.as_str()))
         .collect();
-    let roster_title = if app.roster_offset > 0 {
-        format!(" Roster ↑{} ", app.roster_offset)
-    } else {
-        " Roster ".into()
+
+    let roster_title = match (app.roster_offset, roster_below) {
+        (0, 0) => " Roster ".into(),
+        (u, 0) => format!(" Roster ↑{u} "),
+        (0, d) => format!(" Roster ↓{d} "),
+        (u, d) => format!(" Roster ↑{u} ↓{d} "),
     };
-    let roster = List::new(roster_display)
+    let roster = List::new(roster_items)
         .block(Block::default().borders(Borders::ALL).title(roster_title));
     frame.render_widget(roster, main_chunks[0]);
 
-    // Лог
-    let log_lines: Vec<&str> = app.chat_log.iter()
-        .skip(app.chat_log_offset)
-        .map(|s| s.as_str())
-        .collect();
-    let log_text = log_lines.join("\n");
-    let chat_title = if app.chat_log_offset > 0 {
-        format!(" Chat {} ↑{} ", if app.connected { "●" } else { "○" }, app.chat_log_offset)
-    } else {
-        format!(" Chat {} ", if app.connected { "●" } else { "○" })
+    // --- Чат (offset = scrollback от нижнего края) ---
+    let total = app.chat_log.len();
+    let scrollback = app.chat_log_offset;
+    let chat_end = total.saturating_sub(scrollback);
+    let chat_start = chat_end.saturating_sub(chat_height);
+
+    let mut visible_lines: Vec<String> = Vec::new();
+    for line in &app.chat_log[chat_start..chat_end] {
+        visible_lines.push(line.clone());
+    }
+
+    let connected_icon = if app.connected { "●" } else { "○" };
+    let chat_above = chat_start; // older lines above the visible window
+    let chat_title = match (chat_above, scrollback) {
+        (0, 0) => format!(" Chat {connected_icon} "),
+        (a, 0) => format!(" Chat {connected_icon} ↑{a} "),
+        (0, s) => format!(" Chat {connected_icon} ↓{s} "),
+        (a, s) => format!(" Chat {connected_icon} ↑{a} ↓{s} "),
     };
+
+    let log_text = visible_lines.join("\n");
     let log = Paragraph::new(log_text)
         .block(Block::default().borders(Borders::ALL).title(chat_title));
     frame.render_widget(log, main_chunks[1]);
 
-    // Строка ввода
+    // --- Строка ввода ---
     let input_text = match &app.current_target {
         Some(t) => format!("[{t}] {}", app.input),
         None => app.input.clone(),
@@ -456,6 +483,16 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let input = Paragraph::new(input_text)
         .block(Block::default().borders(Borders::ALL).title(" Input "));
     frame.render_widget(input, chunks[1]);
+
+    // --- Строка статуса ---
+    let status = format!(
+        " {} {}  |  {}  {}",
+        if app.connected { "●" } else { "○" },
+        if app.connected { "Connected" } else { "Disconnected" },
+        app.jid,
+        app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
+    );
+    frame.render_widget(Paragraph::new(status), chunks[2]);
 }
 
 // ---------------------------------------------------------------------------
@@ -943,5 +980,146 @@ mod tests {
 
         // Не должно упасть с пустым ростором
         terminal.draw(|f| ui(f, &app)).unwrap();
+    }
+
+    // -----------------------------------------------------------------------
+    // Status bar
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ui_status_bar_shows_connection() {
+        let mut app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Не подключён — Disconnected
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Disconnected"), "status should show Disconnected");
+
+        // Подключаем
+        app.connected = true;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Connected"), "status should show Connected");
+    }
+
+    #[test]
+    fn test_ui_status_bar_shows_target() {
+        let app = App {
+            current_target: Some("buddy@chat.org".into()),
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("buddy@chat.org"), "status bar should show target");
+    }
+
+    #[test]
+    fn test_ui_status_bar_shows_jid() {
+        let app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("test@example.org"), "status bar should show JID");
+    }
+
+    // -----------------------------------------------------------------------
+    // Scroll indicators — Roster
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ui_roster_scroll_down_indicator() {
+        // Много записей в ростере — не все помещаются
+        let roster: Vec<RosterEntry> = (0..30)
+            .map(|i| RosterEntry {
+                jid: format!("user{i}@host"),
+                display: format!("● user{i}"),
+            })
+            .collect();
+        let app = App { roster, roster_offset: 0, ..make_app() };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("↓"), "roster should show down-indicator when items overflow");
+    }
+
+    #[test]
+    fn test_ui_roster_scroll_up_indicator() {
+        let roster: Vec<RosterEntry> = (0..30)
+            .map(|i| RosterEntry {
+                jid: format!("user{i}@host"),
+                display: format!("● user{i}"),
+            })
+            .collect();
+        let app = App { roster, roster_offset: 10, ..make_app() };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("↑"), "roster should show up-indicator when scrolled");
+    }
+
+    // -----------------------------------------------------------------------
+    // Scroll indicators — Chat
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ui_chat_scroll_up_indicator() {
+        // Больше строк чата, чем помещается — с offset=0 показываем конец
+        let mut app = make_app();
+        let n = 50;
+        for i in 0..n {
+            app.chat_log.push(format!("Message #{i} body text"));
+        }
+        // offset=0 — внизу, должны быть строки выше
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        // Должен быть индикатор ↑ в заголовке чата
+        assert!(text.contains("↑"), "chat title should show up-indicator when chat overflows");
+    }
+
+    #[test]
+    fn test_ui_chat_scroll_down_indicator() {
+        let mut app = make_app();
+        for i in 0..50 {
+            app.chat_log.push(format!("Message #{i} body text"));
+        }
+        // Скроллим вверх на 10 строк
+        app.chat_log_offset = 10;
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        // Должен быть индикатор ↓ для строк ниже
+        assert!(text.contains("↓"), "chat should show down-indicator when scrolled up");
+    }
+
+    #[test]
+    fn test_ui_chat_scroll_all_fit() {
+        // Все строки помещаются — никаких индикаторов
+        let app = make_app(); // всего 3 строки
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal.backend().buffer().content()
+            .iter().map(|c| c.symbol()).collect();
+        // Не должно быть ↑ или ↓ (всё помещается)
+        assert!(!text.contains("↑"), "no up-indicator when all fit");
+        assert!(!text.contains("↓"), "no down-indicator when all fit");
     }
 }
