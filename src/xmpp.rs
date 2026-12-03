@@ -90,6 +90,7 @@ impl XmppClient {
 // ---------------------------------------------------------------------------
 
 /// Разрешить пароль: выполнить `password_command`.
+#[allow(dead_code)]
 fn resolve_password(cmd: &[String]) -> Result<String, Box<dyn std::error::Error>> {
     if cmd.is_empty() {
         return Err("password_command is empty".into());
@@ -455,7 +456,7 @@ fn store_incoming(history: &Arc<Mutex<History>>, local: &str, remote: &str, body
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    if let Ok(mut h) = history.lock() {
+    if let Ok(h) = history.lock() {
         let _ = h.insert(local, remote, body, Direction::Incoming, now);
     }
 }
@@ -469,7 +470,7 @@ fn store_outgoing(history: &Arc<Mutex<History>>, local: &str, remote: &str, body
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    if let Ok(mut h) = history.lock() {
+    if let Ok(h) = history.lock() {
         let _ = h.insert(local, remote, body, Direction::Outgoing, now);
     }
 }

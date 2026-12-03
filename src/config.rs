@@ -417,8 +417,17 @@ tls = "super-duper"
 
     #[test]
     fn test_load_nonexistent() {
-        // В тестовом окружении конфига нет — load должен вернуть Ok(None)
+        // Создаём пустую директорию без config.toml,
+        // чтобы не зависеть от глобального XDG_CONFIG_HOME
+        let tmp = tempfile::tempdir().unwrap();
+        let saved = std::env::var("XDG_CONFIG_HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.path().to_str().unwrap());
+
         let result = Config::load();
+
+        if let Some(v) = saved { std::env::set_var("XDG_CONFIG_HOME", v); }
+        else { std::env::remove_var("XDG_CONFIG_HOME"); }
+
         assert!(result.is_ok(), "Config::load should return Ok(None) when no config exists");
         assert!(result.unwrap().is_none(), "should be None when no config file");
     }

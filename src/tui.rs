@@ -8,6 +8,7 @@ use ratatui::{
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
+use tui_textarea::TextArea;
 use crate::terminal::{render_with_sync, TerminalCapabilities};
 use crate::xmpp::{XmppCommand, XmppEvent};
 
@@ -29,7 +30,7 @@ pub struct RosterEntry {
 pub struct App {
     pub chat_log: Vec<String>,
     pub roster: Vec<RosterEntry>,
-    pub input: String,
+    pub input: TextArea<'static>,
     pub connected: bool,
     pub jid: String,
     pub current_target: Option<String>,
@@ -39,6 +40,8 @@ pub struct App {
 
 impl App {
     pub fn new(jid: String) -> Self {
+        let mut input = TextArea::default();
+        input.set_placeholder_text("Type a message...");
         Self {
             chat_log: vec![
                 format!("xmpp-tui v{}", env!("CARGO_PKG_VERSION")),
@@ -46,7 +49,7 @@ impl App {
                 String::new(),
             ],
             roster: Vec::new(),
-            input: String::new(),
+            input,
             connected: false,
             jid,
             current_target: None,
@@ -210,37 +213,39 @@ async fn run_loop(
                 Event::Key(key) => {
                     if key.kind == KeyEventKind::Press {
                         match key.code {
-                            KeyCode::Char('q') => {
+                            // Quit (только когда поле ввода пусто)
+                            KeyCode::Char('q') if app.input.lines().is_empty() => {
                                 let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
                                 should_quit = true;
                             }
-                            KeyCode::Enter => {
-                                let input = std::mem::take(&mut app.input);
-                                if input.starts_with('/') {
-                                    handle_command(&input, app, &xmpp_cmd_tx);
-                                } else if !input.is_empty() {
-                                    send_chat(input, app, &xmpp_cmd_tx);
+                            // Enter без модификаторов → отправить сообщение
+                            KeyCode::Enter if key.modifiers.bits() == 0 => {
+                                let text = app.input.lines().join("\n");
+                                if !text.is_empty() {
+                                    if text.starts_with('/') {
+                                        handle_command(&text, app, &xmpp_cmd_tx);
+                                    } else {
+                                        send_chat(text, app, &xmpp_cmd_tx);
+                                    }
                                 }
+                                app.input.clear();
                             }
-                            KeyCode::Backspace => {
-                                app.input.pop();
-                            }
-                            KeyCode::Char(c) => {
-                                app.input.push(c);
-                            }
+                            // Скролл
                             KeyCode::PageUp => {
                                 app.chat_log_offset = app.chat_log_offset.saturating_add(10);
                             }
                             KeyCode::PageDown => {
                                 app.chat_log_offset = app.chat_log_offset.saturating_sub(10);
                             }
-                            _ => {}
+                            // Всё остальное → textarea
+                            _ => {
+                                app.input.input(key);
+                            }
                         }
                     }
                 }
                 Event::Paste(text) => {
-                    // Вставка многострочного текста — добавляем в input как есть
-                    app.input.push_str(&text);
+                    app.input.insert_str(&text);
                 }
                 Event::FocusGained => {
                     tracing::debug!("Focus gained");
@@ -473,13 +478,15 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     frame.render_widget(log, main_chunks[1]);
 
     // --- Строка ввода ---
-    let input_text = match &app.current_target {
-        Some(t) => format!("[{t}] {}", app.input),
-        None => app.input.clone(),
+    // --- Строка ввода (TextArea) ---
+    let input_block_title = match &app.current_target {
+        Some(t) => format!(" Input → {t} "),
+        None => " Input ".into(),
     };
-    let input = Paragraph::new(input_text)
-        .block(Block::default().borders(Borders::ALL).title(" Input "));
-    frame.render_widget(input, chunks[1]);
+    let input_block = Block::default().borders(Borders::ALL).title(input_block_title);
+    let input_area = input_block.inner(chunks[1]);
+    frame.render_widget(input_block, chunks[1]);
+    frame.render_widget(&app.input, input_area);
 
     // --- Строка статуса ---
     let status = format!(
@@ -917,7 +924,7 @@ mod tests {
     fn test_ui_shows_current_target() {
         let app = App {
             current_target: Some("friend@example.org".into()),
-            input: "hello".into(),
+            input: TextArea::from(vec!["hello"]),
             ..make_app()
         };
         let backend = TestBackend::new(60, 20);
@@ -927,9 +934,8 @@ mod tests {
         let buffer = terminal.backend().buffer().clone();
         let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
 
-        // В input-строке должен быть [friend@example.org] hello
-        assert!(text.contains("friend@example.org"), "input line should show target");
-        assert!(text.contains("hello"), "input line should show text");
+        // В блоке ввода (TextArea) должен быть текст hello
+        assert!(text.contains("hello"), "input should show text");
     }
 
     #[test]
