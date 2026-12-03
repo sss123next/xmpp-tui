@@ -199,7 +199,7 @@ impl Secrets {
 /// D-Bus Secret Service backend (через zbus).
 #[derive(Debug)]
 pub struct DbusStore {
-    _connection: zbus::Connection,
+    connection: zbus::Connection,
 }
 
 impl DbusStore {
@@ -208,12 +208,88 @@ impl DbusStore {
         let conn = tokio::task::block_in_place(|| {
             rt.block_on(async { zbus::Connection::session().await })
         })?;
-        Ok(Self { _connection: conn })
+        Ok(Self { connection: conn })
     }
 
-    fn retrieve(&self, _label: &str, _account: Option<&str>) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
-        // TODO: полноценная реализация через org.freedesktop.secrets
-        Err("D-Bus Secret Service: будет реализовано в M2".into())
+    /// Найти секрет по label и опциональному account.
+    ///
+    /// Атрибуты для поиска:
+    /// - `"label"` → label
+    /// - `"account"` → account (если указан)
+    /// - `"application"` → "xmpp-tui"
+    fn retrieve(&self, label: &str, account: Option<&str>) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+        let rt = tokio::runtime::Handle::current();
+        let label = label.to_string();
+        let account = account.map(|s| s.to_string());
+        let conn = self.connection.clone();
+
+        let result = tokio::task::block_in_place(|| {
+            rt.block_on(async move {
+                // 1. Подключаемся к Secret Service
+                let proxy = zbus::Proxy::new(
+                    &conn,
+                    "org.freedesktop.secrets",
+                    "/org/freedesktop/secrets",
+                    "org.freedesktop.Secret.Service",
+                ).await.map_err(|e| format!("Secret Service proxy: {e}"))?;
+
+                // 2. Поиск по атрибутам
+                let mut attrs: std::collections::HashMap<String, String> = [
+                    ("application".into(), "xmpp-tui".into()),
+                    ("label".into(), label),
+                ].into();
+                if let Some(acct) = account {
+                    attrs.insert("account".into(), acct);
+                }
+
+                // SearchItems возвращает (unlocked[], locked[])
+                let result: (Vec<zbus::OwnedObjectPath>, Vec<zbus::OwnedObjectPath>) = proxy
+                    .call_method("SearchItems", &(attrs,))
+                    .await
+                    .map_err(|e| format!("SearchItems failed: {e}"))?
+                    .body()
+                    .deserialize()
+                    .map_err(|e| format!("SearchItems deserialize: {e}"))?;
+
+                let all_items: Vec<zbus::OwnedObjectPath> = result.0.into_iter().chain(result.1).collect();
+                if all_items.is_empty() {
+                    return Ok::<_, Box<dyn std::error::Error>>(None);
+                }
+
+                // 3. Открываем сессию (plain)
+                let session_body = proxy
+                    .call_method("OpenSession", &("plain", zbus::Variant::new("")))
+                    .await
+                    .map_err(|e| format!("OpenSession failed: {e}"))?
+                    .body();
+                let session_result: (zbus::OwnedObjectPath, zbus::Variant<'_>) = session_body
+                    .deserialize()
+                    .map_err(|e| format!("OpenSession deserialize: {e}"))?;
+                let _session_path = session_result.0;
+
+                // 4. Получаем секреты
+                let item_paths = all_items;
+                // GetSecrets возвращает a{oa{sv}} — HashMap<ObjectPath, Dict>
+                // Secret Dict: {session: ObjectPath, parameters: byte[], value: byte[], content_type: string}
+                // Используем 4-tuple: (ObjectPath, Vec<u8>, Vec<u8>, String)
+                let secrets: std::collections::HashMap<zbus::OwnedObjectPath, (zbus::OwnedObjectPath, Vec<u8>, Vec<u8>, String)> = proxy
+                    .call_method("GetSecrets", &(item_paths,))
+                    .await
+                    .map_err(|e| format!("GetSecrets failed: {e}"))?
+                    .body()
+                    .deserialize()
+                    .map_err(|e| format!("GetSecrets deserialize: {e}"))?;
+
+                // Берём первый найденный секрет (третий элемент кортежа — value)
+                if let Some((_session, _params, value, _content_type)) = secrets.into_values().next() {
+                    let s = String::from_utf8(value)
+                        .map_err(|e| format!("Secret not valid UTF-8: {e}"))?;
+                    return Ok::<_, Box<dyn std::error::Error>>(Some(SecretString::new(s)));
+                }
+                Ok::<_, Box<dyn std::error::Error>>(None)
+            })
+        })?;
+        Ok(result)
     }
 }
 
