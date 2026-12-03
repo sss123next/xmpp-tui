@@ -105,6 +105,15 @@ pub struct Secrets {
 impl Secrets {
     /// Открыть хранилище согласно конфигу.
     pub fn open(store_kind: &str, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_at(store_kind, master_cmd, None)
+    }
+
+    /// Открыть хранилище с опциональным переопределением директории (для тестов).
+    pub fn open_at(
+        store_kind: &str,
+        master_cmd: &[String],
+        base_dir: Option<&std::path::Path>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let dbus = match store_kind {
             "dbus" | "auto" => match DbusStore::try_open() {
                 Ok(s) => {
@@ -124,7 +133,11 @@ impl Secrets {
 
         let builtin = match store_kind {
             "builtin" | "auto" if dbus.is_none() => {
-                match BuiltinStore::open(master_cmd) {
+                let store_result = match base_dir {
+                    Some(dir) => BuiltinStore::open_at(dir, master_cmd),
+                    None => BuiltinStore::open(master_cmd),
+                };
+                match store_result {
                     Ok(s) => {
                         tracing::info!("Secret store: builtin encrypted file");
                         Some(s)

@@ -3,7 +3,7 @@
 use clap::Parser;
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
-use xmpp_tui::{config, history, tui, xmpp};
+use xmpp_tui::{config, history, secret, tui, xmpp};
 
 #[derive(Parser)]
 #[command(name = "xmpp-tui", version, about = "Terminal XMPP client")]
@@ -33,6 +33,28 @@ xmpp-tui: config not found
         path = path.display(),
     );
     std::process::exit(1);
+}
+
+/// Разрешить пароль через Secret Store.
+///
+/// Если password_command — один элемент, начинающийся с `@`, парсится
+/// как SecretRef (@dbus:, @builtin:). Иначе считается внешней командой.
+fn resolve_password(
+    password_command: &[String],
+    secrets: &secret::Secrets,
+) -> color_eyre::Result<String> {
+    let secret_ref = if password_command.len() == 1 && password_command[0].starts_with('@') {
+        secret::SecretRef::parse(&password_command[0])
+            .map_err(|e| color_eyre::eyre::eyre!("Invalid secret reference: {e}"))?
+    } else {
+        secret::SecretRef::Command(password_command.to_vec())
+    };
+
+    let secret = secrets.resolve(&secret_ref)
+        .map_err(|e| color_eyre::eyre::eyre!("Password resolution failed: {e}"))?
+        .ok_or_else(|| color_eyre::eyre::eyre!("Password resolved to empty value"))?;
+
+    Ok(secret.as_str().to_string())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -96,8 +118,15 @@ async fn main() -> color_eyre::Result<()> {
     ));
     tracing::info!("History store opened");
 
+    // Инициализация Secret Store и разрешение пароля
+    let secrets = secret::Secrets::open(&cfg.secrets.store, &cfg.secrets.builtin_master_command)
+        .map_err(|e| color_eyre::eyre::eyre!("Failed to open secret store: {e}"))?;
+    tracing::info!("Secret store opened (available={})", secrets.is_any_available());
+
+    let password = resolve_password(&account.password_command, &secrets)?;
+
     // Запуск XMPP-клиента (в отдельной задаче)
-    let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, history);
+    let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, password, history);
 
     // Запуск TUI (блокирует до выхода)
     let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx).await;
@@ -105,4 +134,63 @@ async fn main() -> color_eyre::Result<()> {
     // Даём XMPP-задаче время корректно закрыться
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use xmpp_tui::secret;
+
+    fn test_secrets() -> (secret::Secrets, TempDir) {
+        let dir = TempDir::with_prefix("xmpp-tui-main-test-").unwrap();
+        let secrets = secret::Secrets::open_at("builtin", &["echo".into(), "test-master".into()], Some(dir.path()))
+            .expect("test secrets");
+        (secrets, dir)
+    }
+
+    #[test]
+    fn test_resolve_password_command() {
+        // Legacy command-style: secret-tool lookup xmpp user
+        let (secrets, _dir) = test_secrets();
+        let pwd = resolve_password(
+            &["echo".into(), "mysecret".into()],
+            &secrets,
+        ).unwrap();
+        assert_eq!(pwd, "mysecret");
+    }
+
+    #[test]
+    fn test_resolve_password_builtin_ref() {
+        // @builtin reference — требуется builtin store
+        let (mut secrets, _dir) = test_secrets();
+
+        // Сохраняем пароль в builtin store
+        secrets.builtin_set("xmpp/password", "secret123").unwrap();
+
+        let pwd = resolve_password(
+            &["@builtin:xmpp/password".into()],
+            &secrets,
+        ).unwrap();
+        assert_eq!(pwd, "secret123");
+    }
+
+    #[test]
+    fn test_resolve_password_invalid_ref() {
+        let (secrets, _dir) = test_secrets();
+        let result = resolve_password(
+            &["@unknown:foo".into()],
+            &secrets,
+        );
+        assert!(result.is_err());
+        let msg = format!("{}", result.unwrap_err());
+        assert!(msg.contains("secret"), "error should mention secret ref: {msg}");
+    }
+
+    #[test]
+    fn test_resolve_password_empty() {
+        let (secrets, _dir) = test_secrets();
+        let result = resolve_password(&[], &secrets);
+        assert!(result.is_err());
+    }
 }
