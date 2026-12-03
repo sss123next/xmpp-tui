@@ -149,6 +149,12 @@ impl App {
                     }
                 }
             }
+            XmppEvent::MessageReceipt { id, from } => {
+                let nick = from.node()
+                    .map(|n| n.as_ref())
+                    .unwrap_or("?");
+                self.chat_log.push(format!("✓ {nick} received [{id}]"));
+            }
         }
     }
 

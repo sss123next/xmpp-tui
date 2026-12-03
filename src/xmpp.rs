@@ -38,6 +38,8 @@ pub enum XmppEvent {
     RoomMessage { room: String, nick: String, body: String },
     RoomPresence { room: String, nick: String, available: bool },
     ChatState { from: Jid, state: String },
+    /// Подтверждение доставки (XEP-0184).
+    MessageReceipt { id: String, from: Jid },
     Error(String),
 }
 
@@ -322,6 +324,22 @@ async fn handle_event(
                     } else {
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
+
+                        // XEP-0184: входящее подтверждение доставки?
+                        if let Some(receipt_id) = extract_receipt(&msg) {
+                            let _ = event_tx.send(XmppEvent::MessageReceipt {
+                                id: receipt_id,
+                                from,
+                            });
+                            return true;
+                        }
+
+                        // XEP-0184: запрос подтверждения — отвечаем автоматически
+                        if has_receipt_request(&msg) {
+                            let receipt_id = msg.id.as_ref().map(|id| id.0.as_str());
+                            send_receipt(client, &from, receipt_id).await;
+                        }
+
                         // Chat State (XEP-0085) notification без body?
                         if msg.bodies.is_empty() {
                             if let Some(state) = extract_chat_state(&msg) {
@@ -329,6 +347,7 @@ async fn handle_event(
                                 return true;
                             }
                         }
+
                         // MUC groupchat message?
                         if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
                             let (room, nick) = split_muc_from(&from);
@@ -409,10 +428,14 @@ async fn handle_event(
     }
 }
 
-/// Отправить 1-на-1 сообщение.
+/// Отправить 1-на-1 сообщение с запросом подтверждения (XEP-0184).
 async fn send_message(client: &mut Client, to: &Jid, body: &str) {
     let mut msg = Message::new(Some(to.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
+    // Запрашиваем подтверждение доставки
+    let receipt_req = minidom::Element::builder("request", "urn:xmpp:receipts")
+        .build();
+    msg.payloads.push(receipt_req);
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send_stanza failed: {e}");
     }
@@ -609,6 +632,40 @@ fn extract_chat_state(msg: &Message) -> Option<String> {
         }
     }
     None
+}
+
+/// XEP-0184: проверить, содержит ли сообщение запрос подтверждения.
+fn has_receipt_request(msg: &Message) -> bool {
+    let ns = "urn:xmpp:receipts";
+    msg.payloads.iter().any(|el| el.is("request", ns))
+}
+
+/// XEP-0184: извлечь id подтверждения доставки из сообщения.
+fn extract_receipt(msg: &Message) -> Option<String> {
+    let ns = "urn:xmpp:receipts";
+    for el in &msg.payloads {
+        if el.is("received", ns) {
+            return el.attr("id").map(|s| s.to_string());
+        }
+    }
+    None
+}
+
+/// XEP-0184: отправить подтверждение доставки.
+async fn send_receipt(client: &mut Client, to: &Jid, msg_id: Option<&str>) {
+    let ns = "urn:xmpp:receipts";
+    let xml = if let Some(id) = msg_id {
+        format!(r#"<received xmlns="{ns}" id="{id}"/>"#)
+    } else {
+        format!(r#"<received xmlns="{ns}"/>"#)
+    };
+    let payload: minidom::Element = xml.parse()
+        .expect("valid receipt XML");
+    let mut msg = Message::new(Some(to.clone()));
+    msg.payloads.push(payload);
+    if let Err(e) = client.send_stanza(msg.into()).await {
+        tracing::error!("send receipt failed: {e}");
+    }
 }
 
 // ---------------------------------------------------------------------------
