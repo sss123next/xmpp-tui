@@ -40,5 +40,6 @@ color-eyre = "0.6"
 futures = "0.3.34"
 
 # Secret storage
+zbus = { version = "6", features = ["tokio"] }
 aes-gcm = "0.10"
 rand = "0.8"

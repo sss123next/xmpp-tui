@@ -101,25 +101,29 @@ impl SecretStore {
 }
 
 // ---------------------------------------------------------------------------
-// D-Bus backend — через zbus (org.freedesktop.secrets)
+// D-Bus backend — проверка доступности сессионной шины
 // ---------------------------------------------------------------------------
 
-/// D-Bus Secret Service backend (zbus).
+/// D-Bus Secret Service backend (заглушка до полной реализации).
 #[derive(Debug)]
 pub struct DbusStore {
-    // В M2 — полноценная реализация; пока заглушка
-    _private: (),
+    // Проверяем только соединение с session bus
+    _connection: zbus::Connection,
 }
 
 impl DbusStore {
+    /// Проверить, доступен ли D-Bus, и вернуть store (или ошибку).
     fn try_open() -> Result<Self, Box<dyn std::error::Error>> {
-        // TODO: полноценная реализация через zbus
-        // Пока возвращаем ошибку — будет использован builtin fallback
-        Err("D-Bus store not yet implemented; use Builtin or password_command".into())
+        let rt = tokio::runtime::Handle::current();
+        let conn = tokio::task::block_in_place(|| {
+            rt.block_on(async { zbus::Connection::session().await })
+        })?;
+        tracing::info!("D-Bus session bus available");
+        Ok(Self { _connection: conn })
     }
 
     fn store(&self, _jid: &str, _password: &str) -> Result<(), Box<dyn std::error::Error>> {
-        Err("D-Bus store not fully implemented yet".into())
+        Err("D-Bus store: полноценная реализация будет в M2".into())
     }
 
     fn retrieve(&self, _jid: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
