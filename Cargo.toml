@@ -46,3 +46,6 @@ rand = "0.8"
 
 # History (SQLite + FTS5)
 rusqlite = { version = "0.34", features = ["bundled"] }
+
+# OMEMO (XEP-0384) key infrastructure
+ed25519-dalek = { version = "2", features = ["rand_core"] }

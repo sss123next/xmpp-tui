@@ -14,7 +14,7 @@ use tokio_xmpp::{Client, Event};
 use xmpp_parsers::{
     iq::{Iq, IqHeader, IqPayload},
     jid::{BareJid, Jid},
-    message::{Lang, Message, MessageType},
+    message::{Lang, Message},
     presence::{Presence, Show as PresenceShow, Type as PresenceType},
     stanza::Stanza,
 };
