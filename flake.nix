@@ -33,10 +33,13 @@
         ];
 
         # Runtime dependencies
-        buildInputs = with pkgs; [ ];
+        buildInputs = with pkgs; [
+          sqlite
+        ];
 
         # Shell inputs: dev tools + build deps
         shellInputs = nativeBuildInputs ++ (with pkgs; [
+          sqlite
           rustfmt
           clippy
           cargo-edit

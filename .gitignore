@@ -2,6 +2,11 @@
 # Содержат гиты, бинарники, мусор — не для VCS.
 research/clients/
 
+# Исследовательские материалы: серверный код и XEP-тексты (~110M).
+# Скопированы из miranda-ng/research для анализа, не часть сборки.
+research/code/
+research/xeps/
+
 
 # Added by cargo
 
