@@ -26,6 +26,8 @@ pub struct UiConfig {
     #[serde(default)]
     pub tab_bar: TabBarConfig,
     #[serde(default)]
+    pub mouse: MouseConfig,
+    #[serde(default)]
     pub spelling: SpellingConfig,
 }
 
@@ -34,10 +36,44 @@ impl Default for UiConfig {
         Self {
             roster_width: default_roster_width(),
             tab_bar: TabBarConfig::default(),
+            mouse: MouseConfig::default(),
             spelling: SpellingConfig::default(),
         }
     }
 }
+
+/// Настройки мыши.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct MouseConfig {
+    /// Включить обработку мыши.
+    #[serde(default = "default_mouse_enabled")]
+    pub enabled: bool,
+    /// Строк за одно событие колеса.
+    #[serde(default = "default_mouse_scroll_lines")]
+    pub scroll_lines: u16,
+    /// Включить контекстное меню по правому клику.
+    #[serde(default = "default_mouse_right_click_menu")]
+    pub right_click_menu: bool,
+    /// Команда для открытия URL (с подстановкой {url}).
+    #[serde(default)]
+    pub url_open_cmd: Vec<String>,
+}
+
+impl Default for MouseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_mouse_enabled(),
+            scroll_lines: default_mouse_scroll_lines(),
+            right_click_menu: default_mouse_right_click_menu(),
+            url_open_cmd: Vec::new(),
+        }
+    }
+}
+
+fn default_mouse_enabled() -> bool { true }
+fn default_mouse_scroll_lines() -> u16 { 3 }
+fn default_mouse_right_click_menu() -> bool { true }
 
 /// Настройки tab bar.
 #[derive(Debug, Deserialize)]

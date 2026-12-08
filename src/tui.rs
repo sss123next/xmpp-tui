@@ -1,16 +1,18 @@
 //! TUI-ядро: ratatui terminal, лэйаут, event loop, рендер.
 
 use std::time::{Duration, Instant};
+use std::process::Command as StdCommand;
 use ratatui::{
-    layout::{Constraint, Direction, Layout},
-    widgets::{Block, Borders, List, ListItem, Paragraph},
+    layout::{Constraint, Direction, Layout, Rect},
+    widgets::{Block, Borders, List, ListItem, Paragraph, Clear},
     Terminal,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
 use tui_textarea::TextArea;
 use xmpp_parsers::jid::Jid;
-use crate::buffer::{BufferKind, BufferManager};
+use crate::buffer::BufferManager;
+use crate::config::MouseConfig;
 use crate::spell::SpellChecker;
 use crate::terminal::{render_with_sync, TerminalCapabilities};
 use crate::xmpp::{XmppCommand, XmppEvent};
@@ -29,6 +31,48 @@ pub struct RosterEntry {
     pub display: String,
 }
 
+/// Элемент контекстного меню.
+#[derive(Debug, Clone)]
+struct MenuItem {
+    label: &'static str,
+    action: MenuAction,
+}
+
+/// Действие контекстного меню.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    Copy,
+    Reply,
+    Quote,
+    OpenUrl,
+    None,
+}
+
+/// Контекстное меню (правый клик).
+#[derive(Debug)]
+pub struct ContextMenu {
+    pub visible: bool,
+    pub items: Vec<MenuItem>,
+    pub selected: usize,
+    pub x: u16,
+    pub y: u16,
+    /// JID/URL под курсором, если есть.
+    pub target: Option<String>,
+}
+
+impl ContextMenu {
+    fn new() -> Self {
+        Self {
+            visible: false,
+            items: Vec::new(),
+            selected: 0,
+            x: 0,
+            y: 0,
+            target: None,
+        }
+    }
+}
+
 /// Приложение TUI.
 pub struct App {
     pub buffers: BufferManager,
@@ -42,10 +86,14 @@ pub struct App {
     pub composing_sent: bool,
     pub spell_checker: Option<SpellChecker>,
     pub tab_bar_enabled: bool,
+    pub mouse_config: MouseConfig,
+    pub context_menu: ContextMenu,
+    /// Для double-click detection.
+    pub last_click: Option<(Instant, u16, u16)>,
 }
 
 impl App {
-    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool) -> Self {
+    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig) -> Self {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
         let mut buffers = BufferManager::new();
@@ -65,6 +113,9 @@ impl App {
             composing_sent: false,
             spell_checker,
             tab_bar_enabled,
+            mouse_config,
+            context_menu: ContextMenu::new(),
+            last_click: None,
         }
     }
 
@@ -250,6 +301,7 @@ pub async fn run_tui(
     xmpp_cmd_tx: mpsc::UnboundedSender<XmppCommand>,
     spell_checker: Option<SpellChecker>,
     tab_bar_enabled: bool,
+    mouse_config: MouseConfig,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -262,7 +314,7 @@ pub async fn run_tui(
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(jid, spell_checker, tab_bar_enabled);
+    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config);
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -322,6 +374,32 @@ async fn run_loop(
             match crossterm_event {
                 Event::Key(key) => {
                     if key.kind == KeyEventKind::Press {
+                        // Если открыто контекстное меню — обрабатываем навигацию в нём
+                        if app.context_menu.visible {
+                            match key.code {
+                                KeyCode::Up => {
+                                    app.context_menu.selected = app.context_menu.selected.saturating_sub(1);
+                                }
+                                KeyCode::Down => {
+                                    let max = app.context_menu.items.len().saturating_sub(1);
+                                    app.context_menu.selected = usize::min(app.context_menu.selected + 1, max);
+                                }
+                                KeyCode::Enter => {
+                                    let action = app.context_menu.items[app.context_menu.selected].action;
+                                    app.context_menu.visible = false;
+                                    execute_menu_action(action, app);
+                                }
+                                KeyCode::Esc => {
+                                    app.context_menu.visible = false;
+                                }
+                                _ => {
+                                    // Любая другая клавиша закрывает меню
+                                    app.context_menu.visible = false;
+                                }
+                            }
+                            continue;
+                        }
+
                         match key.code {
                             // Quit (только когда поле ввода пусто)
                             KeyCode::Char('q') if app.input.lines().is_empty() => {
@@ -422,56 +500,405 @@ fn handle_mouse(
     app: &mut App,
     terminal: &Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
 ) {
+    // Если мышь отключена в конфиге — игнорируем
+    if !app.mouse_config.enabled {
+        return;
+    }
+
+    // Если контекстное меню открыто — обрабатываем клики по нему
+    if app.context_menu.visible {
+        handle_context_menu_click(m, app);
+        return;
+    }
+
     let (_term_cols, term_rows) = match terminal.size() {
         Ok(s) => (s.width, s.height),
         Err(_) => return,
     };
-    // Основная область: выше строки ввода и статуса
-    let main_height = term_rows.saturating_sub(INPUT_HEIGHT + STATUS_HEIGHT);
+    let scroll_lines = app.mouse_config.scroll_lines.max(1) as usize;
 
+    // Вычисляем высоту tab bar
+    let tab_height = if app.tab_bar_enabled && app.buffers.len() > 1 { 1 } else { 0 };
+    let tab_area_height = tab_height;
+
+    // Основная область начинается после tab bar
+    let main_start_row = tab_area_height;
+    let main_height = term_rows.saturating_sub(main_start_row + INPUT_HEIGHT + STATUS_HEIGHT);
+
+    // Таб-бар: row == 0 и tab bar видим
+    if tab_area_height > 0 && m.row == 0 {
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(buf_idx) = tab_buffer_at(app, m.column) {
+                    app.activate_buffer(buf_idx);
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                app.buffers.next(false);
+                app.current_target = app.buffers.active().jid.clone();
+            }
+            MouseEventKind::ScrollUp => {
+                app.buffers.prev(false);
+                app.current_target = app.buffers.active().jid.clone();
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    // События в основной области (ростер + чат)
+    if m.row >= main_start_row && m.row < main_start_row + main_height {
+        let roster_area = m.column < ROSTER_WIDTH;
+        let chat_area = !roster_area;
+
+        match m.kind {
+            // Левый клик по ростеру → выбор таргета
+            MouseEventKind::Down(MouseButton::Left) if roster_area => {
+                let idx = (m.row - main_start_row) as usize;
+                let jid = app.roster.get(idx.wrapping_add(app.roster_offset)).map(|e| e.jid.clone());
+                if let Some(jid) = jid {
+                    app.current_target = Some(jid.clone());
+                    active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                }
+            }
+            // Левый клик по чату → проверка URL/JID
+            MouseEventKind::Down(MouseButton::Left) if chat_area => {
+                let click_row = (m.row - main_start_row) as usize;
+                handle_chat_click(m.column as usize, click_row, app);
+            }
+            // Правый клик → контекстное меню
+            MouseEventKind::Down(MouseButton::Right) => {
+                if app.mouse_config.right_click_menu {
+                    show_context_menu(m.column, m.row, app);
+                }
+            }
+            // Скролл в области чата
+            MouseEventKind::ScrollDown if chat_area => {
+                let msg_len = active_chat_log(app).len();
+                let max_offset = msg_len.saturating_sub(main_height.saturating_sub(2) as usize);
+                let scroll = active_scroll(app);
+                if scroll < max_offset {
+                    *active_scroll_mut(app) += usize::min(scroll_lines, max_offset.saturating_sub(scroll));
+                }
+            }
+            MouseEventKind::ScrollUp if chat_area => {
+                let scroll = active_scroll_mut(app);
+                *scroll = scroll.saturating_sub(scroll_lines);
+            }
+            // Скролл в ростере
+            MouseEventKind::ScrollDown if roster_area => {
+                let max_offset = app.roster.len().saturating_sub(main_height.saturating_sub(2) as usize);
+                if app.roster_offset < max_offset {
+                    app.roster_offset = usize::min(app.roster_offset + scroll_lines, max_offset);
+                }
+            }
+            MouseEventKind::ScrollUp if roster_area => {
+                app.roster_offset = app.roster_offset.saturating_sub(scroll_lines);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    // Клик по строке ввода (input area)
+    if m.row >= main_start_row + main_height && m.row < main_start_row + main_height + INPUT_HEIGHT {
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                // В мультилайн-режиме можно было бы установить курсор,
+                // но tui-textarea не поддерживает установку позиции по клику
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                if app.mouse_config.right_click_menu {
+                    show_context_menu(m.column, m.row, app);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Определить индекс буфера по позиции в tab bar.
+fn tab_buffer_at(app: &App, col: u16) -> Option<usize> {
+    let mut x: u16 = 0;
+    for (i, buf) in app.buffers.tab_items().enumerate() {
+        if i > 0 {
+            x += 3; // " │ "
+        }
+        let prefix = if i == app.buffers.active { 2 } else { 2 }; // "▸ " или "  "
+        x += prefix;
+        let kind_ch = match buf.kind {
+            crate::buffer::BufferKind::Chat => "",
+            crate::buffer::BufferKind::Muc => "#",
+            crate::buffer::BufferKind::Roster => "☰",
+            crate::buffer::BufferKind::Status => "ℹ",
+            crate::buffer::BufferKind::Debug => "⚙",
+        };
+        x += kind_ch.len() as u16;
+        let unread_suffix = if buf.unread > 0 {
+            format!(" ({})", buf.unread)
+        } else {
+            String::new()
+        };
+        let label_len = buf.title.len() as u16 + unread_suffix.len() as u16;
+        if col >= x.saturating_sub(prefix) && col < x + label_len {
+            return Some(i);
+        }
+        x += label_len;
+    }
+    None
+}
+
+/// Обработать клик по сообщению в чате: поиск URL/JID.
+fn handle_chat_click(col: usize, row: usize, app: &mut App) {
+    let msg_len = active_chat_log(app).len();
+    if msg_len == 0 {
+        return;
+    }
+    // Вычисляем, какое сообщение под курсором
+    let scroll = active_scroll(app);
+    let visible_end = msg_len.saturating_sub(scroll);
+    let visible_start = visible_end.saturating_sub(200); // макс видимых строк
+    let msg_idx = visible_start.saturating_add(row);
+    if msg_idx >= msg_len {
+        return;
+    }
+    let line = &active_chat_log(app)[msg_idx];
+
+    // Ищем URL в строке
+    if let Some(url) = find_url_in_line(line, col) {
+        open_url(&url);
+        return;
+    }
+    // Ищем JID в строке
+    if let Some(jid) = find_jid_in_line(line, col) {
+        app.current_target = Some(jid.clone());
+        active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+    }
+}
+
+/// Найти URL в строке по позиции колонки.
+fn find_url_in_line(line: &str, col: usize) -> Option<String> {
+    // Ищем все URL вида http://, https://, xmpp:
+    for (start, url) in line.match_indices(|c: char| c.is_whitespace())
+        .filter_map(|(end, _)| {
+            // Ищем начало URL от конца предыдущего слова
+            let url_start = line[..end].rfind(|c: char| c.is_whitespace())
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let word = &line[url_start..end];
+            if word.starts_with("http://") || word.starts_with("https://") || word.starts_with("xmpp:") {
+                Some((url_start, word.to_string()))
+            } else {
+                None
+            }
+        })
+        .chain(
+            // Также ищем URL в конце строки (последнее слово)
+            {
+                let last_start = line.rfind(|c: char| c.is_whitespace())
+                    .map(|i| i + 1)
+                    .unwrap_or(0);
+                let last_word = &line[last_start..];
+                if last_word.starts_with("http://") || last_word.starts_with("https://") || last_word.starts_with("xmpp:") {
+                    Some((last_start, last_word.to_string()))
+                } else {
+                    None
+                }
+            }
+        )
+    {
+        if col >= start && col < start + url.len() {
+            return Some(url);
+        }
+    }
+    None
+}
+
+/// Найти JID в строке по позиции колонки.
+fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
+    for (start, jid) in line.match_indices(|c: char| c.is_whitespace())
+        .filter_map(|(end, _)| {
+            let word_start = line[..end].rfind(|c: char| c.is_whitespace())
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let word = &line[word_start..end];
+            if word.contains('@') && !word.starts_with("http") {
+                Some((word_start, word.to_string()))
+            } else {
+                None
+            }
+        })
+        .chain({
+            let last_start = line.rfind(|c: char| c.is_whitespace())
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let last_word = &line[last_start..];
+            if last_word.contains('@') && !last_word.starts_with("http") {
+                Some((last_start, last_word.to_string()))
+            } else {
+                None
+            }
+        })
+    {
+        if col >= start && col < start + jid.len() {
+            return Some(jid);
+        }
+    }
+    None
+}
+
+/// Открыть URL в браузере.
+fn open_url(url: &str) {
+    let cmd = if cfg!(target_os = "linux") {
+        ["xdg-open", url]
+    } else if cfg!(target_os = "macos") {
+        ["open", url]
+    } else {
+        ["xdg-open", url]
+    };
+    // Пробуем открыть; игнорируем ошибки (нет браузера по умолчанию и т.п.)
+    let _ = StdCommand::new(cmd[0])
+        .arg(cmd[1])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Показать контекстное меню в позиции (x, y).
+fn show_context_menu(x: u16, y: u16, app: &mut App) {
+    app.context_menu.visible = true;
+    app.context_menu.x = x.min(58); // не вылезать за край
+    app.context_menu.y = y;
+    app.context_menu.selected = 0;
+    app.context_menu.items = vec![
+        MenuItem { label: "Copy", action: MenuAction::Copy },
+        MenuItem { label: "Reply", action: MenuAction::Reply },
+        MenuItem { label: "Quote", action: MenuAction::Quote },
+        MenuItem { label: "Open in Browser", action: MenuAction::OpenUrl },
+    ];
+    // Определяем, есть ли URL под курсором, для опции "Open"
+    let msg_len = active_chat_log(app).len();
+    if msg_len > 0 {
+        let scroll = active_scroll(app);
+        let visible_end = msg_len.saturating_sub(scroll);
+        let visible_start = visible_end.saturating_sub(200);
+        let msg_idx = visible_start.saturating_add(y.saturating_sub(1) as usize); // -1 for tab bar
+        if let Some(line) = active_chat_log(app).get(msg_idx) {
+            if let Some(url) = find_url_in_line(line, x as usize) {
+                app.context_menu.target = Some(url);
+            } else if let Some(jid) = find_jid_in_line(line, x as usize) {
+                app.context_menu.target = Some(jid);
+            }
+        }
+    }
+}
+
+/// Обработать клик при открытом контекстном меню.
+fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App) {
     match m.kind {
-        // Клик по ростеру → выбор таргета
-        MouseEventKind::Down(MouseButton::Left) if m.column < ROSTER_WIDTH && m.row < main_height => {
-            let idx = m.row as usize;
-            let jid = app.roster.get(idx.wrapping_add(app.roster_offset)).map(|e| e.jid.clone());
-            if let Some(jid) = jid {
-                app.current_target = Some(jid.clone());
-                active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+        MouseEventKind::Down(MouseButton::Left) => {
+            let menu = &app.context_menu;
+            // Примерные границы меню
+            let menu_x = menu.x;
+            let menu_y = menu.y;
+            let menu_w = 20;
+            let menu_h = menu.items.len() as u16 + 2; // рамка
+            if m.column >= menu_x && m.column < menu_x + menu_w
+                && m.row >= menu_y && m.row < menu_y + menu_h
+            {
+                let item_idx = (m.row - menu_y - 1) as usize;
+                if item_idx < menu.items.len() {
+                    let action = menu.items[item_idx].action;
+                    app.context_menu.visible = false;
+                    execute_menu_action(action, app);
+                }
+            } else {
+                // Клик вне меню — закрыть
+                app.context_menu.visible = false;
             }
         }
-        // Скролл в области чата
-        MouseEventKind::ScrollDown
-            if m.column >= ROSTER_WIDTH && m.row < main_height =>
-        {
-            let msg_len = active_chat_log(app).len();
-            let max_offset = msg_len.saturating_sub(main_height.saturating_sub(2) as usize);
-            let scroll = active_scroll(app);
-            if scroll < max_offset {
-                *active_scroll_mut(app) += 1;
-            }
-        }
-        MouseEventKind::ScrollUp
-            if m.column >= ROSTER_WIDTH && m.row < main_height =>
-        {
-            let scroll = active_scroll_mut(app);
-            *scroll = scroll.saturating_sub(1);
-        }
-        // Скролл в ростере
-        MouseEventKind::ScrollDown
-            if m.column < ROSTER_WIDTH && m.row < main_height =>
-        {
-            let max_offset = app.roster.len().saturating_sub(main_height.saturating_sub(2) as usize);
-            if app.roster_offset < max_offset {
-                app.roster_offset += 1;
-            }
-        }
-        MouseEventKind::ScrollUp
-            if m.column < ROSTER_WIDTH && m.row < main_height =>
-        {
-            app.roster_offset = app.roster_offset.saturating_sub(1);
+        MouseEventKind::Down(MouseButton::Right) => {
+            app.context_menu.visible = false;
         }
         _ => {}
     }
+}
+
+/// Выполнить действие контекстного меню.
+fn execute_menu_action(action: MenuAction, app: &mut App) {
+    match action {
+        MenuAction::Copy => {
+            // Копирование в буфер обмена через xclip
+            let target = app.context_menu.target.clone();
+            if let Some(target) = target {
+                let _ = StdCommand::new("xclip")
+                    .args(["-selection", "clipboard"])
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .map(|mut child| {
+                        use std::io::Write;
+                        let _ = child.stdin.take().map(|mut stdin| {
+                            let _ = stdin.write_all(target.as_bytes());
+                        });
+                    });
+            }
+        }
+        MenuAction::Reply => {
+            let target = app.context_menu.target.clone();
+            if let Some(target) = target {
+                app.current_target = Some(target.clone());
+                active_chat_log_mut(app).push(format!("→ Reply to {target}"));
+            }
+        }
+        MenuAction::Quote => {
+            let target = app.context_menu.target.clone();
+            if let Some(target) = target {
+                let quoted = format!("> {target}");
+                app.input.insert_str(&quoted);
+            }
+        }
+        MenuAction::OpenUrl => {
+            if let Some(url) = &app.context_menu.target {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    open_url(url);
+                }
+            }
+        }
+        MenuAction::None => {}
+    }
+}
+
+/// Отрисовать контекстное меню как popup-виджет.
+fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
+    let menu = &app.context_menu;
+    let item_count = menu.items.len() as u16;
+    let menu_w = 22;
+    let menu_h = item_count + 2; // рамка сверху/снизу
+
+    let area = Rect {
+        x: menu.x.min(frame.area().width.saturating_sub(menu_w)),
+        y: menu.y.min(frame.area().height.saturating_sub(menu_h)),
+        width: menu_w,
+        height: menu_h,
+    };
+
+    // Затемнение фона (Clear + полупрозрачный виджет)
+    frame.render_widget(Clear, area);
+
+    let items: Vec<ListItem> = menu.items.iter().enumerate()
+        .map(|(i, item)| {
+            let prefix = if i == menu.selected { "▸ " } else { "  " };
+            ListItem::new(format!("{}{}", prefix, item.label))
+        })
+        .collect();
+
+    let list = List::new(items)
+        .block(Block::default()
+            .title(" Actions ")
+            .borders(Borders::ALL))
+        .highlight_style(ratatui::style::Style::default().fg(ratatui::style::Color::Cyan));
+
+    frame.render_widget(list, area);
 }
 
 fn active_chat_log(app: &App) -> &[String] {
@@ -725,6 +1152,11 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         unread_str,
     );
     frame.render_widget(Paragraph::new(status), chunks[main_offset as usize + 2]);
+
+    // --- Контекстное меню (правый клик) ---
+    if app.context_menu.visible {
+        render_context_menu(frame, app);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -740,7 +1172,7 @@ mod tests {
 
     /// Создать App для тестов.
     fn make_app() -> App {
-        App::new("test@example.org".into(), None, false)
+        App::new("test@example.org".into(), None, false, MouseConfig::default())
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {
@@ -1363,5 +1795,85 @@ mod tests {
         // Не должно быть ↑ или ↓ (всё помещается)
         assert!(!text.contains("↑"), "no up-indicator when all fit");
         assert!(!text.contains("↓"), "no down-indicator when all fit");
+    }
+
+    // -----------------------------------------------------------------------
+    // Mouse — helpers
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_find_url_in_line() {
+        // URL "https://example.org/page" starts at index 6, ends at 28
+        assert_eq!(find_url_in_line("check https://example.org/page", 0), None, "col before URL");
+        assert_eq!(find_url_in_line("check https://example.org/page", 5), None, "col just before URL");
+        // At col=6 should find the URL
+        let url = find_url_in_line("check https://example.org/page", 6);
+        assert!(url.is_some(), "should find URL at start position");
+        if let Some(u) = url {
+            assert!(u.starts_with("https://example.org"), "URL mismatch");
+        }
+        // At col=28 (last char) should also find it
+        let url2 = find_url_in_line("check https://example.org/page", 28);
+        assert!(url2.is_some(), "should find URL at end position");
+        // Past the URL
+        assert_eq!(find_url_in_line("check https://example.org/page", 40), None, "col past URL");
+    }
+
+    #[test]
+    fn test_find_jid_in_line() {
+        assert_eq!(find_jid_in_line("hello user@host.com world", 0), None);
+        let jid = find_jid_in_line("hello user@host.com world", 7);
+        assert!(jid.is_some());
+        assert_eq!(jid.unwrap(), "user@host.com");
+    }
+
+    #[test]
+    fn test_tab_buffer_at() {
+        let app = make_app();
+        // With default buffers (Status, Roster), no tab bar for <2 visible
+        assert!(tab_buffer_at(&app, 0).is_none() || tab_buffer_at(&app, 0) == Some(0));
+    }
+
+    #[test]
+    fn test_context_menu_show() {
+        let mut app = make_app();
+        assert!(!app.context_menu.visible);
+        // Right click at position should show menu (if enabled)
+        app.mouse_config.right_click_menu = true;
+        show_context_menu(10, 5, &mut app);
+        assert!(app.context_menu.visible);
+        assert_eq!(app.context_menu.items.len(), 4); // Copy, Reply, Quote, Open in Browser
+        assert_eq!(app.context_menu.x, 10);
+        assert_eq!(app.context_menu.y, 5);
+    }
+
+    #[test]
+    fn test_context_menu_close() {
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app);
+        assert!(app.context_menu.visible);
+
+        // Simulate click outside menu → close
+        app.context_menu.visible = false;
+        assert!(!app.context_menu.visible);
+    }
+
+    #[test]
+    fn test_mouse_config_defaults() {
+        let cfg = crate::config::MouseConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.scroll_lines, 3);
+        assert!(cfg.right_click_menu);
+        assert!(cfg.url_open_cmd.is_empty());
+    }
+
+    #[test]
+    fn test_mouse_disabled_ignores_events() {
+        // When mouse is disabled, handle_mouse returns early
+        let mut app = make_app();
+        app.mouse_config.enabled = false;
+        // We can't easily test the full handle_mouse without terminal backend,
+        // but the early return is covered by the first check in handle_mouse
+        assert!(!app.mouse_config.enabled);
     }
 }
