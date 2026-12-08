@@ -1,7 +1,10 @@
+pub mod buffer;
 pub mod config;
+pub mod control;
 pub mod history;
 pub mod omemo;
 pub mod secret;
+pub mod spell;
 pub mod terminal;
 pub mod tui;
 pub mod xmpp;

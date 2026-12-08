@@ -1,0 +1,525 @@
+//! Спелл-чекер на основе zspell (Hunspell-совместимые словари).
+//!
+//! Проверка орфографии в реальном времени при вводе текста.
+//! - Загружает системные словари (.aff + .dic)
+//! - Ведёт пользовательский словарь (исключения и добавления)
+//! - Не проверяет: команды (`/`), JID (`@`), URL (`://`)
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// Результат проверки одного слова.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpellCheckResult {
+    /// Слово верное.
+    Correct,
+    /// Слово с ошибкой (с предложениями, если доступны).
+    Misspelled(Vec<String>),
+    /// Слово пропущено (команда, JID, URL — не проверяем).
+    Skipped,
+}
+
+/// Спелл-чекер.
+pub struct SpellChecker {
+    /// Загруженный словарь zspell.
+    dict: Option<zspell::Dictionary>,
+    /// Пользовательский словарь (добавленные слова).
+    custom_words: HashSet<String>,
+    /// Язык (код, например "en_US").
+    lang: String,
+    /// Путь к пользовательскому словарю.
+    custom_dict_path: Option<PathBuf>,
+    /// Флаг: проверять команды (начинающиеся с `/`).
+    check_commands: bool,
+}
+
+impl SpellChecker {
+    /// Создать спелл-чекер.
+    ///
+    /// Пытается найти системный словарь для `lang`. Если не находит —
+    /// проверка орфографии отключена (все слова считаются Correct).
+    ///
+    /// `custom_dict_path` — путь к файлу пользовательского словаря.
+    /// Если `None` — вычисляется через XDG_DATA_HOME.
+    pub fn new(lang: &str, check_commands: bool, custom_dict_path: Option<PathBuf>) -> Self {
+        let dict = Self::load_dictionary(lang);
+        if dict.is_none() {
+            tracing::warn!(
+                "Spell checker: no dictionary found for '{lang}', spell checking disabled"
+            );
+        }
+
+        let custom_dict_path = custom_dict_path.or_else(|| {
+            let base = std::env::var("XDG_DATA_HOME")
+                .unwrap_or_else(|_| {
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    format!("{home}/.local/share")
+                });
+            Some(PathBuf::from(base).join("xmpp-tui").join("dictionary.aff"))
+        });
+
+        let custom_words = Self::load_custom_dict(custom_dict_path.as_ref());
+
+        Self {
+            dict,
+            custom_words,
+            lang: lang.to_string(),
+            custom_dict_path,
+            check_commands,
+        }
+    }
+
+    /// Создать спелл-чекер с отключённой проверкой (все слова Correct).
+    /// Полезно для тестов или когда словарь не найден.
+    pub fn disabled() -> Self {
+        Self {
+            dict: None,
+            custom_words: HashSet::new(),
+            lang: "disabled".into(),
+            custom_dict_path: None,
+            check_commands: false,
+        }
+    }
+
+    /// Проверить слово.
+    pub fn check(&self, word: &str) -> SpellCheckResult {
+        // Пропускаем пустые слова
+        if word.is_empty() {
+            return SpellCheckResult::Skipped;
+        }
+
+        // Команды (начинаются с /)
+        if word.starts_with('/') && !self.check_commands {
+            return SpellCheckResult::Skipped;
+        }
+
+        // JID (содержит @)
+        if word.contains('@') {
+            return SpellCheckResult::Skipped;
+        }
+
+        // URL (содержит ://)
+        if word.contains("://") {
+            return SpellCheckResult::Skipped;
+        }
+
+        // Пользовательский словарь
+        if self.custom_words.contains(&word.to_lowercase()) {
+            return SpellCheckResult::Correct;
+        }
+
+        // Основная проверка
+        match &self.dict {
+            Some(dict) => {
+                if dict.check_word(word) {
+                    SpellCheckResult::Correct
+                } else {
+                    // Пробуем предложения через entry API (unstable-suggestions)
+                    let entry = dict.entry(word);
+                    let suggestions: Vec<String> = entry
+                        .suggest()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| s.to_string())
+                        .collect();
+                    SpellCheckResult::Misspelled(suggestions)
+                }
+            }
+            None => SpellCheckResult::Correct, // без словаря всё считается Correct
+        }
+    }
+
+    /// Разбить строку на слова (для подсветки в input).
+    ///
+    /// Возвращает список (слово, начало, конец, результат проверки).
+    pub fn check_line<'a>(&'a self, line: &'a str) -> Vec<(&'a str, usize, usize, SpellCheckResult)> {
+        let mut results = Vec::new();
+        let mut start = 0;
+        let bytes = line.as_bytes();
+        let len = bytes.len();
+
+        while start < len {
+            // Пропускаем разделители
+            while start < len && is_word_separator(bytes[start]) {
+                start += 1;
+            }
+            if start >= len {
+                break;
+            }
+
+            // Ищем конец слова
+            let mut end = start;
+            while end < len && !is_word_separator(bytes[end]) {
+                end += 1;
+            }
+
+            let word = &line[start..end];
+            let result = self.check(word);
+            results.push((word, start, end, result));
+            start = end;
+        }
+
+        results
+    }
+
+    /// Добавить слово в пользовательский словарь.
+    pub fn add_word(&mut self, word: &str) -> Result<(), String> {
+        let lower = word.to_lowercase();
+        if lower.is_empty() {
+            return Err("Cannot add empty word".into());
+        }
+        self.custom_words.insert(lower.clone());
+
+        // Сохранить на диск
+        if let Some(path) = &self.custom_dict_path {
+            if let Err(e) = self.save_custom_dict(path) {
+                let msg = format!("Failed to save custom dictionary: {e}");
+                tracing::warn!("{msg}");
+                return Err(msg);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Проверить, доступен ли словарь.
+    pub fn is_available(&self) -> bool {
+        self.dict.is_some()
+    }
+
+    /// Вернуть язык.
+    pub fn lang(&self) -> &str {
+        &self.lang
+    }
+
+    // -----------------------------------------------------------------------
+    // Приватные методы
+    // -----------------------------------------------------------------------
+
+    /// Загрузить системный словарь для указанного языка.
+    fn load_dictionary(lang: &str) -> Option<zspell::Dictionary> {
+        // Пути поиска словарей
+        let search_paths: Vec<PathBuf> = vec![
+            PathBuf::from("/usr/share/hunspell"),
+            PathBuf::from("/usr/share/myspell"),
+            PathBuf::from("/usr/share/myspell/dicts"),
+        ];
+
+        // Переменная окружения HUNSPELL_DICTIONARIES (Nix)
+        let env_paths: Vec<PathBuf> = std::env::var("HUNSPELL_DICTIONARIES")
+            .ok()
+            .map(|s| std::env::split_paths(&s).collect())
+            .unwrap_or_default();
+
+        // Пробуем найти .aff файл
+        for base in search_paths.iter().chain(env_paths.iter()) {
+            let aff_path = base.join(format!("{lang}.aff"));
+            let dic_path = base.join(format!("{lang}.dic"));
+            if aff_path.exists() && dic_path.exists() {
+                match Self::load_from_files(&aff_path, &dic_path) {
+                    Ok(dict) => return Some(dict),
+                    Err(e) => {
+                        tracing::warn!("Failed to load dictionary {aff_path:?}: {e}");
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Загрузить словарь из файлов .aff и .dic.
+    fn load_from_files(aff_path: &Path, dic_path: &Path) -> Result<zspell::Dictionary, String> {
+        let aff_content = std::fs::read_to_string(aff_path)
+            .map_err(|e| format!("Cannot read {aff_path:?}: {e}"))?;
+        let dic_content = std::fs::read_to_string(dic_path)
+            .map_err(|e| format!("Cannot read {dic_path:?}: {e}"))?;
+
+        zspell::builder()
+            .config_str(&aff_content)
+            .dict_str(&dic_content)
+            .build()
+            .map_err(|e| format!("Failed to build dictionary: {e}"))
+    }
+
+    /// Загрузить пользовательский словарь.
+    fn load_custom_dict(path: Option<&PathBuf>) -> HashSet<String> {
+        let mut words = HashSet::new();
+
+        if let Some(path) = path {
+            if path.exists() {
+                match std::fs::read_to_string(path) {
+                    Ok(content) => {
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                                words.insert(trimmed.to_lowercase());
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("Cannot read custom dictionary {path:?}: {e}");
+                    }
+                }
+            }
+        }
+
+        words
+    }
+
+    /// Сохранить пользовательский словарь.
+    fn save_custom_dict(&self, path: &Path) -> Result<(), std::io::Error> {
+        // Создаём родительскую директорию
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let mut content = String::new();
+        content.push_str("# xmpp-tui custom dictionary\n");
+        content.push_str("# one word per line, lowercase\n");
+
+        let mut sorted: Vec<&String> = self.custom_words.iter().collect();
+        sorted.sort();
+        for word in &sorted {
+            content.push_str(word);
+            content.push('\n');
+        }
+
+        std::fs::write(path, content)
+    }
+}
+
+/// Проверить, является ли байт разделителем слова.
+fn is_word_separator(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || b == b',' || b == b'.'
+        || b == b'!' || b == b'?'
+        || b == b';' || b == b':'
+        || b == b'"' || b == b'\''
+        || b == b'(' || b == b')'
+        || b == b'[' || b == b']'
+        || b == b'{' || b == b'}'
+        || b == b'_'
+        || b == b'\\'
+        || b == b'|'
+        || b == b'~'
+        || b == b'`'
+        || b == b'@'
+        || b == b'#' || b == b'$'
+        || b == b'%' || b == b'^'
+        || b == b'&' || b == b'*'
+        || b == b'+' || b == b'='
+        || b == b'<' || b == b'>'
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // SpellChecker disabled
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_disabled_checker() {
+        let sc = SpellChecker::disabled();
+        assert!(!sc.is_available());
+        assert_eq!(sc.check("hello"), SpellCheckResult::Correct);
+        assert_eq!(sc.check("asdfxyz"), SpellCheckResult::Correct);
+    }
+
+    // -----------------------------------------------------------------------
+    // Word tokenization (check_line)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_check_line_simple() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("hello world");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, "hello");
+        assert_eq!(results[1].0, "world");
+    }
+
+    #[test]
+    fn test_check_line_punctuation() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("hello, world!");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, "hello");
+        assert_eq!(results[1].0, "world");
+    }
+
+    #[test]
+    fn test_check_line_multiple_spaces() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("hello    world");
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn test_check_line_leading_trailing_spaces() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("  hello world  ");
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn test_check_line_empty() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("");
+        assert!(results.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // Skip logic (commands, JID, URL)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_skip_command() {
+        let sc = SpellChecker::disabled();
+        assert_eq!(sc.check("/say"), SpellCheckResult::Skipped);
+        assert_eq!(sc.check("/msg"), SpellCheckResult::Skipped);
+        assert_eq!(sc.check("/join"), SpellCheckResult::Skipped);
+    }
+
+    #[test]
+    fn test_check_commands_when_enabled() {
+        let sc = SpellChecker {
+            dict: None,
+            custom_words: HashSet::new(),
+            lang: "en_US".into(),
+            custom_dict_path: None,
+            check_commands: true,
+        };
+        // Без словаря всё Correct, но не Skipped
+        assert_eq!(sc.check("/customcmd"), SpellCheckResult::Correct);
+    }
+
+    #[test]
+    fn test_skip_jid() {
+        let sc = SpellChecker::disabled();
+        assert_eq!(sc.check("user@example.org"), SpellCheckResult::Skipped);
+    }
+
+    #[test]
+    fn test_skip_url() {
+        let sc = SpellChecker::disabled();
+        assert_eq!(sc.check("https://example.com"), SpellCheckResult::Skipped);
+        assert_eq!(sc.check("http://example.com"), SpellCheckResult::Skipped);
+    }
+
+    // -----------------------------------------------------------------------
+    // Custom dictionary
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_custom_dict_add_word() {
+        let mut sc = SpellChecker::disabled();
+        sc.add_word("mycustomword").unwrap();
+        assert!(sc.custom_words.contains("mycustomword"));
+    }
+
+    #[test]
+    fn test_custom_dict_empty_word() {
+        let mut sc = SpellChecker::disabled();
+        let result = sc.add_word("");
+        assert!(result.is_err());
+    }
+
+    // -----------------------------------------------------------------------
+    // is_word_separator
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_word_separators() {
+        assert!(is_word_separator(b' '));
+        assert!(is_word_separator(b','));
+        assert!(is_word_separator(b'.'));
+        assert!(is_word_separator(b'!'));
+        assert!(!is_word_separator(b'a'));
+        assert!(!is_word_separator(b'1'));
+    }
+
+    // -----------------------------------------------------------------------
+    // Custom dictionary file I/O
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_custom_dict_file_roundtrip() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let dict_path = dir.path().join("dictionary.aff");
+
+        // Создаём чекер с путём к словарю
+        let mut sc = SpellChecker::disabled();
+        sc.custom_dict_path = Some(dict_path.clone());
+
+        // Добавляем слова
+        sc.add_word("foo").unwrap();
+        sc.add_word("bar").unwrap();
+        sc.add_word("baz").unwrap();
+
+        // Проверяем, что файл создан
+        assert!(dict_path.exists());
+
+        // Перечитываем
+        let loaded = SpellChecker::load_custom_dict(Some(&dict_path));
+        assert!(loaded.contains("foo"));
+        assert!(loaded.contains("bar"));
+        assert!(loaded.contains("baz"));
+        assert_eq!(loaded.len(), 3);
+    }
+
+    #[test]
+    fn test_custom_dict_append() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let dict_path = dir.path().join("dictionary.aff");
+
+        // Создаём предзаполненный файл
+        std::fs::write(&dict_path, "# test\nalice\nbob\n").unwrap();
+
+        let loaded = SpellChecker::load_custom_dict(Some(&dict_path));
+        assert!(loaded.contains("alice"));
+        assert!(loaded.contains("bob"));
+        assert_eq!(loaded.len(), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // SpellChecker::new with env helpers
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_new_disabled_when_no_dict() {
+        // Не должно упасть при отсутствии системного словаря
+        let sc = SpellChecker::new("nonexistent_LANG", false, None);
+        assert!(!sc.is_available());
+        // Все слова Correct при недоступном словаре
+        assert_eq!(sc.check("hello"), SpellCheckResult::Correct);
+    }
+
+    #[test]
+    fn test_check_line_results_correct_without_dict() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("hello world");
+        for (_, _, _, result) in &results {
+            assert_eq!(*result, SpellCheckResult::Correct);
+        }
+    }
+
+    #[test]
+    fn test_check_line_skip_command() {
+        let sc = SpellChecker::disabled();
+        let results = sc.check_line("/say hello world");
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].0, "/say");
+        assert_eq!(results[0].3, SpellCheckResult::Skipped);
+    }
+}

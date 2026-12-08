@@ -55,5 +55,8 @@ curve25519-dalek = "4"
 # Date/time for ISO 8601 formatting
 time = { version = "0.3", features = ["formatting", "macros"] }
 
+# Spell checking (Hunspell-compatible)
+zspell = { version = "0.5", features = ["unstable-suggestions"] }
+
 [dev-dependencies]
 tempfile = "3"

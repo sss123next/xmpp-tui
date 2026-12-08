@@ -3,7 +3,7 @@
 use clap::Parser;
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
-use xmpp_tui::{config, history, secret, tui, xmpp};
+use xmpp_tui::{config, history, secret, spell, tui, xmpp};
 
 #[derive(Parser)]
 #[command(name = "xmpp-tui", version, about = "Terminal XMPP client")]
@@ -128,8 +128,37 @@ async fn main() -> color_eyre::Result<()> {
     // Запуск XMPP-клиента (в отдельной задаче)
     let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, password, history);
 
+    // Управляющий сокет (если включён в конфиге)
+    if cfg.control.enabled {
+        let socket_path = match &cfg.control.socket_path {
+            Some(p) => std::path::PathBuf::from(p),
+            None => xmpp_tui::control::default_socket_path(),
+        };
+        tracing::info!("Control socket enabled at {}", socket_path.display());
+        let cmd_tx = xmpp_client.cmd_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = xmpp_tui::control::ControlServer::listen(&socket_path, cmd_tx).await {
+                tracing::error!("Control socket error: {e}");
+            }
+        });
+    }
+
+    // Спелл-чекер
+    let spell_checker = if cfg.ui.spelling.enabled {
+        Some(spell::SpellChecker::new(
+            &cfg.ui.spelling.lang,
+            cfg.ui.spelling.check_commands,
+            None,
+        ))
+    } else {
+        None
+    };
+    if spell_checker.is_some() {
+        tracing::info!("Spell checker enabled lang={}", cfg.ui.spelling.lang);
+    }
+
     // Запуск TUI (блокирует до выхода)
-    let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx).await;
+    let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx, spell_checker, cfg.ui.tab_bar.enabled).await;
 
     // Даём XMPP-задаче время корректно закрыться
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

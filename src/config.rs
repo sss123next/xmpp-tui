@@ -10,6 +10,8 @@ pub struct Config {
     #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
+    pub control: ControlConfig,
+    #[serde(default)]
     pub secrets: SecretsConfig,
     #[serde(default)]
     pub account: Vec<AccountConfig>,
@@ -21,15 +23,93 @@ pub struct Config {
 pub struct UiConfig {
     #[serde(default = "default_roster_width")]
     pub roster_width: u16,
+    #[serde(default)]
+    pub tab_bar: TabBarConfig,
+    #[serde(default)]
+    pub spelling: SpellingConfig,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { roster_width: default_roster_width() }
+        Self {
+            roster_width: default_roster_width(),
+            tab_bar: TabBarConfig::default(),
+            spelling: SpellingConfig::default(),
+        }
     }
 }
 
+/// Настройки tab bar.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabBarConfig {
+    /// Включить tab bar.
+    #[serde(default = "default_tab_bar_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for TabBarConfig {
+    fn default() -> Self {
+        Self { enabled: default_tab_bar_enabled() }
+    }
+}
+
+fn default_tab_bar_enabled() -> bool { true }
+
 fn default_roster_width() -> u16 { 26 }
+
+/// Настройки управляющего сокета.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlConfig {
+    /// Включить управляющий сокет.
+    #[serde(default = "default_control_enabled")]
+    pub enabled: bool,
+    /// Путь к Unix-сокету (POSIX). Если не задан — `$XDG_DATA_HOME/xmpp-tui/socket`.
+    #[serde(default)]
+    pub socket_path: Option<String>,
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_control_enabled(),
+            socket_path: None,
+        }
+    }
+}
+
+fn default_control_enabled() -> bool { false }
+
+/// Настройки спелл-чекера.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpellingConfig {
+    #[serde(default = "default_spelling_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_spelling_lang")]
+    pub lang: String,
+    #[serde(default = "default_spelling_custom_dict")]
+    pub custom_dict: bool,
+    #[serde(default = "default_spelling_check_commands")]
+    pub check_commands: bool,
+}
+
+impl Default for SpellingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_spelling_enabled(),
+            lang: default_spelling_lang(),
+            custom_dict: default_spelling_custom_dict(),
+            check_commands: default_spelling_check_commands(),
+        }
+    }
+}
+
+fn default_spelling_enabled() -> bool { false }
+fn default_spelling_lang() -> String { "en_US".into() }
+fn default_spelling_custom_dict() -> bool { true }
+fn default_spelling_check_commands() -> bool { false }
 
 /// Аккаунт XMPP.
 #[derive(Debug, Deserialize)]
@@ -319,6 +399,60 @@ tls = "super-duper"
     fn test_ui_defaults() {
         let ui = UiConfig::default();
         assert_eq!(ui.roster_width, 26);
+        assert!(ui.tab_bar.enabled);
+        assert!(!ui.spelling.enabled);
+        assert_eq!(ui.spelling.lang, "en_US");
+        assert!(ui.spelling.custom_dict);
+        assert!(!ui.spelling.check_commands);
+    }
+
+    #[test]
+    fn test_tab_bar_config_enabled() {
+        #[derive(Deserialize)]
+        struct W { ui: UiConfig }
+        let w: W = toml::from_str(r#"
+        [ui]
+        [ui.tab_bar]
+        enabled = false
+        "#).expect("tab_bar config");
+        assert!(!w.ui.tab_bar.enabled);
+    }
+
+    #[test]
+    fn test_tab_bar_config_default() {
+        #[derive(Deserialize)]
+        struct W { ui: UiConfig }
+        let w: W = toml::from_str("[ui]").expect("ui defaults");
+        assert!(w.ui.tab_bar.enabled);
+    }
+
+    #[test]
+    fn test_spelling_config() {
+        #[derive(Deserialize)]
+        struct W { ui: UiConfig }
+        let w: W = toml::from_str(r#"
+        [ui]
+        [ui.spelling]
+        enabled = true
+        lang = "ru_RU"
+        custom_dict = false
+        check_commands = true
+        "#).expect("spelling config");
+        assert!(w.ui.spelling.enabled);
+        assert_eq!(w.ui.spelling.lang, "ru_RU");
+        assert!(!w.ui.spelling.custom_dict);
+        assert!(w.ui.spelling.check_commands);
+    }
+
+    #[test]
+    fn test_spelling_config_defaults() {
+        #[derive(Deserialize)]
+        struct W { ui: UiConfig }
+        let w: W = toml::from_str("[ui]").expect("empty ui");
+        assert!(!w.ui.spelling.enabled);
+        assert_eq!(w.ui.spelling.lang, "en_US");
+        assert!(w.ui.spelling.custom_dict);
+        assert!(!w.ui.spelling.check_commands);
     }
 
     #[test]
