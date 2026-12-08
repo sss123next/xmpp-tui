@@ -16,6 +16,8 @@ use xmpp_parsers::{
     iq::{Iq, IqHeader, IqPayload},
     jid::{BareJid, Jid},
     message::{Lang, Message},
+    mood::{MoodEnum as MoodVariant, Text as MoodText},
+    ns,
     presence::{Presence, Show as PresenceShow, Type as PresenceType},
     stanza::Stanza,
 };
@@ -42,6 +44,8 @@ pub enum XmppEvent {
     MessageReceipt { id: String, from: Jid },
     /// Результат поиска по истории.
     SearchResult { results: Vec<String> },
+    /// Настроение контакта (XEP-0107).
+    MoodReceived { from: Jid, mood: String, text: Option<String> },
     Error(String),
 }
 
@@ -59,6 +63,9 @@ pub enum XmppCommand {
     LeaveRoom { room: String },
     /// Поиск по истории сообщений.
     Search { query: String },
+    /// Установить настроение (XEP-0107).
+    /// `mood: None` — очистить, `Some("happy")` — установить.
+    SetMood { mood: Option<String>, text: Option<String> },
     Disconnect,
 }
 
@@ -151,6 +158,9 @@ async fn run(
         retry_delay = std::time::Duration::from_secs(1);
 
         // Цикл событий: XMPP-события + команды из TUI
+        // Текущее настроение (XEP-0107), сохраняем между командами внутри соединения
+        let mut current_mood: Option<(MoodVariant, Option<String>)> = None;
+
         'connection: loop {
             tokio::select! {
                 event = client.next() => {
@@ -200,7 +210,7 @@ async fn run(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body }) => {
-                            send_message(&mut client, &to, &body).await;
+                            send_message(&mut client, &to, &body, &current_mood).await;
                             store_outgoing(&history, &account.jid, &to.to_string(), &body);
                         }
                         Some(XmppCommand::SendStanza(stanza)) => {
@@ -210,6 +220,31 @@ async fn run(
                         }
                         Some(XmppCommand::SendChatState { to, state }) => {
                             send_chat_state(&mut client, &to, &state).await;
+                        }
+                        Some(XmppCommand::SetMood { mood, text }) => {
+                            if let Some(m) = &mood {
+                                // Парсим строку через XML-элемент (единственный способ для MoodEnum)
+                                let xml = format!("<{m} xmlns='{}'/>", ns::MOOD);
+                                match xml.parse::<minidom::Element>() {
+                                    Ok(elem) => match MoodVariant::try_from(elem) {
+                                        Ok(variant) => {
+                                            current_mood = Some((variant, text));
+                                            tracing::info!("Mood set to {m}");
+                                        }
+                                        Err(e) => {
+                                            let msg = format!("Unknown mood '{m}': {e}");
+                                            let _ = event_tx.send(XmppEvent::Error(msg));
+                                        }
+                                    },
+                                    Err(e) => {
+                                        let msg = format!("Invalid mood name '{m}': {e}");
+                                        let _ = event_tx.send(XmppEvent::Error(msg));
+                                    }
+                                }
+                            } else {
+                                current_mood = None;
+                                tracing::info!("Mood cleared");
+                            }
                         }
                         Some(XmppCommand::JoinRoom { room, nick }) => {
                             // MUC join: presence + muc#user
@@ -401,7 +436,17 @@ async fn handle_event(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
                             store_incoming(history, local_jid, &from.to_string(), &body);
+                            // Извлекаем настроение (XEP-0107) до перемещения msg/from
+                            let mood = extract_mood(&msg);
+                            let mood_from = from.clone();
                             let _ = event_tx.send(XmppEvent::Message(msg, from));
+                            if let Some((mood_variant, mood_text)) = mood {
+                                let _ = event_tx.send(XmppEvent::MoodReceived {
+                                    from: mood_from,
+                                    mood: format!("{mood_variant:?}"),
+                                    text: mood_text,
+                                });
+                            }
                         }
                     }
                 }
@@ -466,14 +511,61 @@ async fn handle_event(
     }
 }
 
+/// Извлечь настроение из payload-элементов сообщения (XEP-0107).
+/// Возвращает `Some((MoodVariant, optional_text))` если найден `<mood>` с MoodEnum-дочерним элементом.
+/// Пустой `<mood/>` (сброс) возвращает `None` — TUI может очистить отображение при следующем событии.
+fn extract_mood(msg: &Message) -> Option<(MoodVariant, Option<String>)> {
+    for payload in &msg.payloads {
+        if !payload.is("mood", ns::MOOD) {
+            continue;
+        }
+        // <mood> — может быть пустым (сброс) или содержать MoodEnum + опц. <text>
+        let mut mood_variant: Option<MoodVariant> = None;
+        let mut mood_text: Option<String> = None;
+
+        for child in payload.children() {
+            // Попробовать распарсить как MoodEnum
+            if let Ok(mood) = MoodVariant::try_from(child.clone()) {
+                mood_variant = Some(mood);
+            } else if child.is("text", ns::MOOD) {
+                if let Ok(t) = MoodText::try_from(child.clone()) {
+                    mood_text = Some(t.0);
+                }
+            }
+        }
+
+        // Если есть variant — возвращаем, иначе пустой <mood/> игнорируем
+        return mood_variant.map(|m| (m, mood_text));
+    }
+    None
+}
+
+/// Построить `<mood>`-элемент (XEP-0107) для включения в исходящее сообщение.
+fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Element {
+    let mut mood_elem = minidom::Element::bare("mood", ns::MOOD);
+    mood_elem.append_child(mood.clone().into());
+    if let Some(t) = text {
+        if !t.is_empty() {
+            let text_elem: minidom::Element = MoodText(t.clone()).into();
+            mood_elem.append_child(text_elem);
+        }
+    }
+    mood_elem
+}
+
 /// Отправить 1-на-1 сообщение с запросом подтверждения (XEP-0184).
-async fn send_message(client: &mut Client, to: &Jid, body: &str) {
+/// Если `current_mood` установлен — добавляет `<mood>`-элемент (XEP-0107).
+async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>) {
     let mut msg = Message::new(Some(to.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
     // Запрашиваем подтверждение доставки
     let receipt_req = minidom::Element::builder("request", "urn:xmpp:receipts")
         .build();
     msg.payloads.push(receipt_req);
+    // Добавляем настроение, если установлено
+    if let Some((mood, text)) = current_mood {
+        msg.payloads.push(build_mood_element(mood, text));
+    }
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send_stanza failed: {e}");
     }
@@ -1202,5 +1294,88 @@ mod tests {
         assert_eq!(msgs[1].direction, Direction::Outgoing);
         assert_eq!(msgs[2].body, "first");
         assert_eq!(msgs[2].direction, Direction::Incoming);
+    }
+
+    // -----------------------------------------------------------------------
+    // Mood (XEP-0107)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_mood_build_element_happy() {
+        let mood = MoodVariant::Happy;
+        let elem = build_mood_element(&mood, &None);
+        assert_eq!(elem.name(), "mood");
+        assert_eq!(elem.ns(), ns::MOOD);
+        // Должен быть ровно один дочерний элемент: <happy/>
+        let children: Vec<_> = elem.children().collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name(), "happy");
+        assert_eq!(children[0].ns(), ns::MOOD);
+    }
+
+    #[test]
+    fn test_mood_build_element_with_text() {
+        let mood = MoodVariant::Happy;
+        let elem = build_mood_element(&mood, &Some("Feeling great!".into()));
+        let children: Vec<_> = elem.children().collect();
+        assert_eq!(children.len(), 2, "should have mood variant + text");
+        // Первый — <happy/>, второй — <text>
+        assert_eq!(children[0].name(), "happy");
+        assert_eq!(children[1].name(), "text");
+        assert_eq!(children[1].text(), "Feeling great!");
+    }
+
+    #[test]
+    fn test_mood_build_element_sad() {
+        let mood = MoodVariant::Sad;
+        let elem = build_mood_element(&mood, &None);
+        let children: Vec<_> = elem.children().collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name(), "sad");
+    }
+
+    #[test]
+    fn test_mood_extract_from_message() {
+        let mood = MoodVariant::InLove;
+        let mood_elem = build_mood_element(&mood, &Some("Very much".into()));
+
+        let mut msg = Message::new(Some(Jid::from_str("test@example").unwrap()));
+        msg.payloads.push(mood_elem);
+
+        let result = extract_mood(&msg);
+        assert!(result.is_some());
+        let (extracted, text) = result.unwrap();
+        assert_eq!(extracted, MoodVariant::InLove);
+        assert_eq!(text, Some("Very much".into()));
+    }
+
+    #[test]
+    fn test_mood_extract_no_mood() {
+        let msg = Message::new(Some(Jid::from_str("test@example").unwrap()));
+        assert!(extract_mood(&msg).is_none());
+    }
+
+    #[test]
+    fn test_mood_event_debug() {
+        let ev = XmppEvent::MoodReceived {
+            from: Jid::from_str("friend@example.org").unwrap(),
+            mood: "Happy".into(),
+            text: Some("Feeling good".into()),
+        };
+        let debug = format!("{ev:?}");
+        assert!(debug.contains("MoodReceived"));
+        assert!(debug.contains("friend@example.org"));
+        assert!(debug.contains("Happy"));
+    }
+
+    #[test]
+    fn test_mood_setmood_debug() {
+        let cmd = XmppCommand::SetMood {
+            mood: Some("happy".into()),
+            text: Some("text".into()),
+        };
+        let debug = format!("{cmd:?}");
+        assert!(debug.contains("SetMood"));
+        assert!(debug.contains("happy"));
     }
 }

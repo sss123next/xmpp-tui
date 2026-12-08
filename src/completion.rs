@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "topic",
     "clear",
     "theme",
+    "mood",
     "quit", "q",
 ];
 

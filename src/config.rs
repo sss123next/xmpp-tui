@@ -32,6 +32,9 @@ pub struct UiConfig {
     /// Имя цветовой темы (edge / dark / light).
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Отправка настроения (XEP-0107). По умолчанию выключено — только приём.
+    #[serde(default)]
+    pub send_mood: bool,
 }
 
 impl Default for UiConfig {
@@ -42,6 +45,7 @@ impl Default for UiConfig {
             mouse: MouseConfig::default(),
             spelling: SpellingConfig::default(),
             theme: default_theme(),
+            send_mood: false,
         }
     }
 }
@@ -446,6 +450,7 @@ tls = "super-duper"
         assert_eq!(ui.spelling.lang, "en_US");
         assert!(ui.spelling.custom_dict);
         assert!(!ui.spelling.check_commands);
+        assert!(!ui.send_mood, "send_mood should default to false");
     }
 
     #[test]

@@ -117,10 +117,16 @@ pub struct App {
     pub tab_state: Option<TabState>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
+    /// Настроения контактов (JID → настроение) из XEP-0107.
+    pub contact_moods: std::collections::HashMap<String, String>,
+    /// Текущее собственное настроение (XEP-0107).
+    pub own_mood: Option<String>,
+    /// Разрешена ли отправка настроения (из конфига).
+    pub send_mood: bool,
 }
 
 impl App {
-    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig, theme: Theme) -> Self {
+    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig, theme: Theme, send_mood: bool) -> Self {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
         let mut buffers = BufferManager::new();
@@ -150,6 +156,9 @@ impl App {
             history_pos: None,
             tab_state: None,
             jid_candidates: Vec::new(),
+            contact_moods: std::collections::HashMap::new(),
+            own_mood: None,
+            send_mood,
         }
     }
 
@@ -410,6 +419,21 @@ impl App {
                     .unwrap_or("?");
                 self.buffers.push_message(status_idx, format!("✓ {nick} received [{id}]"));
             }
+            XmppEvent::MoodReceived { from, mood, text } => {
+                let jid = from.to_string();
+                let old = self.contact_moods.insert(jid.clone(), mood.clone());
+                let display_mood = match &text {
+                    Some(t) if !t.is_empty() => format!("{mood} ({t})"),
+                    _ => mood.clone(),
+                };
+                // Показываем в статус-буфере
+                let nick = from.node()
+                    .map(|n| n.as_ref())
+                    .unwrap_or(&jid);
+                if old.as_ref() != Some(&mood) {
+                    self.buffers.push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
+                }
+            }
             XmppEvent::SearchResult { results } => {
                 // Ищем самый свежий search-буфер
                 let search_idx = self.buffers.buffers.iter().rposition(|b| b.kind == crate::buffer::BufferKind::Search);
@@ -501,6 +525,7 @@ pub async fn run_tui(
     tab_bar_enabled: bool,
     mouse_config: MouseConfig,
     theme: Theme,
+    send_mood: bool,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -513,7 +538,7 @@ pub async fn run_tui(
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config, theme);
+    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config, theme, send_mood);
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -1292,6 +1317,43 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 }
             }
         }
+        "/mood" => {
+            if args.is_empty() {
+                // Показать текущее настроение
+                let msg = match &app.own_mood {
+                    Some(m) => format!("🎭 Current mood: {m}"),
+                    None => "🎭 No mood set. Use /mood <name> [text]".into(),
+                };
+                active_chat_log_mut(app).push(msg);
+                if !app.send_mood {
+                    active_chat_log_mut(app).push("ℹ Mood sending is disabled. Set [ui] send_mood = true in config.".into());
+                }
+            } else if !app.send_mood {
+                active_chat_log_mut(app).push("✋ Mood sending is disabled in config ([ui] send_mood = true). Receiving works always.".into());
+            } else {
+                let (mood_name, mood_text) = match args.split_once(' ') {
+                    Some((name, rest)) => (name, Some(rest.to_string())),
+                    None => (args, None),
+                };
+                if mood_name == "none" {
+                    // Сброс настроения
+                    let _ = cmd_tx.send(XmppCommand::SetMood { mood: None, text: None });
+                    app.own_mood = None;
+                    active_chat_log_mut(app).push("🎭 Mood cleared.".into());
+                } else {
+                    let _ = cmd_tx.send(XmppCommand::SetMood {
+                        mood: Some(mood_name.to_string()),
+                        text: mood_text.clone(),
+                    });
+                    app.own_mood = match mood_text {
+                        Some(t) if !t.is_empty() => Some(format!("{mood_name} ({t})")),
+                        _ => Some(mood_name.to_string()),
+                    };
+                    let msg = format!("🎭 Mood set to: {}", app.own_mood.as_deref().unwrap_or("none"));
+                    active_chat_log_mut(app).push(msg);
+                }
+            }
+        }
         "/topic" if !args.is_empty() => {
             // Установить тему комнаты (пока только в локальный буфер)
             let topic = args.to_string();
@@ -1308,6 +1370,7 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             log.push("  /join <room> [nick]  — join MUC".into());
             log.push("  /leave <room>        — leave MUC".into());
             log.push("  /topic <text>        — set room topic".into());
+            log.push("  /mood [name] [text]  — show/set mood (XEP-0107)".into());
             log.push("  /clear               — clear buffer".into());
             log.push("  /occupants           — show MUC occupants".into());
             log.push("  /theme <name>        — switch color theme".into());
@@ -1392,7 +1455,12 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
 
     let roster_items: Vec<ListItem> = app.roster[roster_from..roster_to]
         .iter()
-        .map(|entry| ListItem::new(entry.display.as_str()))
+        .map(|entry| {
+            let mood_suffix = app.contact_moods.get(&entry.jid)
+                .map(|m| format!(" 🎭{m}"))
+                .unwrap_or_default();
+            ListItem::new(format!("{}{}", entry.display, mood_suffix))
+        })
         .collect();
 
     let roster_title = match (app.roster_offset, roster_below) {
@@ -1447,12 +1515,16 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         String::new()
     };
+    let mood_str = app.own_mood.as_ref()
+        .map(|m| format!(" 🎭{m}"))
+        .unwrap_or_default();
     let status = format!(
-        " {} {}  |  {}  {}{}",
+        " {} {}  |  {}  {}{}{}",
         if app.connected { "●" } else { "○" },
         if app.connected { "Connected" } else { "Disconnected" },
         app.jid,
         app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
+        mood_str,
         unread_str,
     );
     frame.render_widget(Paragraph::new(status), chunks[main_offset as usize + 2]);
@@ -1476,7 +1548,7 @@ mod tests {
 
     /// Создать App для тестов.
     fn make_app() -> App {
-        App::new("test@example.org".into(), None, false, MouseConfig::default(), crate::theme::Theme::edge())
+        App::new("test@example.org".into(), None, false, MouseConfig::default(), crate::theme::Theme::edge(), false)
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {
@@ -1877,6 +1949,96 @@ mod tests {
         handle_command("/gibberish", &mut app, &cmd_tx);
         let last = app.buffers.active().messages.last().unwrap();
         assert!(last.contains("Unknown") || last.contains("Unknown"));
+    }
+
+    // -----------------------------------------------------------------------
+    // handle_command — /mood
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_mood_no_args() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/mood", &mut app, &cmd_tx);
+        let msgs = &app.buffers.active().messages;
+        let has_mood_msg = msgs.iter().any(|m| m.contains("No mood set"));
+        assert!(has_mood_msg, "should show mood status when args empty");
+    }
+
+    #[test]
+    fn test_cmd_mood_set() {
+        let mut app = make_app();
+        app.send_mood = true; // sending must be enabled to set mood
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy", &mut app, &cmd_tx);
+
+        // Проверяем, что команда отправлена
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SetMood { mood, text } => {
+                    assert_eq!(mood, Some("happy".into()));
+                    assert_eq!(text, None);
+                }
+                other => panic!("expected SetMood, got {other:?}"),
+            }
+        } else {
+            panic!("expected SetMood command");
+        }
+        // Проверяем, что own_mood установлен
+        assert!(app.own_mood.as_deref() == Some("happy"));
+    }
+
+    #[test]
+    fn test_cmd_mood_set_with_text() {
+        let mut app = make_app();
+        app.send_mood = true;
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy Feeling great!", &mut app, &cmd_tx);
+
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SetMood { mood, text } => {
+                    assert_eq!(mood, Some("happy".into()));
+                    assert_eq!(text, Some("Feeling great!".into()));
+                }
+                other => panic!("expected SetMood, got {other:?}"),
+            }
+        } else {
+            panic!("expected SetMood command");
+        }
+        assert!(app.own_mood.as_deref() == Some("happy (Feeling great!)"));
+    }
+
+    #[test]
+    fn test_cmd_mood_none() {
+        let mut app = make_app();
+        app.send_mood = true;
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood none", &mut app, &cmd_tx);
+
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SetMood { mood, text } => {
+                    assert!(mood.is_none(), "mood should be None for 'none'");
+                    assert!(text.is_none());
+                }
+                other => panic!("expected SetMood, got {other:?}"),
+            }
+        } else {
+            panic!("expected SetMood command");
+        }
+        assert!(app.own_mood.is_none(), "own_mood should be cleared");
+    }
+
+    #[test]
+    fn test_cmd_mood_send_disabled() {
+        let mut app = make_app();
+        app.send_mood = false; // default, but explicit
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy", &mut app, &cmd_tx);
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("disabled"), "should warn when send is disabled");
+        assert!(app.own_mood.is_none(), "own_mood should not be set");
     }
 
     // -----------------------------------------------------------------------
