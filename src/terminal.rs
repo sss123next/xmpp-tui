@@ -236,6 +236,22 @@ where
         .map_err(|e| color_eyre::eyre::eyre!("Render error: {e}"))
 }
 
+/// Отправить OSC 777 desktop-уведомление.
+///
+/// Используется, когда терминал не в фокусе — показывает native toast
+/// (notify-osd, GNOME Shell, etc.).
+pub fn notify_osc777(title: &str, body: &str) {
+    use std::io::Write;
+    // OSC 777: ESC ] 777 ; notify ; <title> ; <text> ST
+    let _ = write!(
+        std::io::stdout(),
+        "\x1b]777;notify;{};{}\x1b\\",
+        title,
+        body
+    );
+    let _ = std::io::stdout().flush();
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

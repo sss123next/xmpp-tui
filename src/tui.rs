@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
+    style::{Style, Modifier},
+    text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, Paragraph, Clear},
     Terminal,
 };
@@ -14,7 +16,7 @@ use xmpp_parsers::jid::Jid;
 use crate::buffer::BufferManager;
 use crate::config::MouseConfig;
 use crate::spell::SpellChecker;
-use crate::terminal::{render_with_sync, TerminalCapabilities};
+use crate::terminal::{render_with_sync, TerminalCapabilities, notify_osc777};
 use crate::xmpp::{XmppCommand, XmppEvent};
 
 /// Ширина ростера в символах (хардкод до подключения конфига в TUI).
@@ -33,19 +35,18 @@ pub struct RosterEntry {
 
 /// Элемент контекстного меню.
 #[derive(Debug, Clone)]
-struct MenuItem {
-    label: &'static str,
-    action: MenuAction,
+pub struct MenuItem {
+    pub label: &'static str,
+    pub action: MenuAction,
 }
 
 /// Действие контекстного меню.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuAction {
+pub enum MenuAction {
     Copy,
     Reply,
     Quote,
     OpenUrl,
-    None,
 }
 
 /// Контекстное меню (правый клик).
@@ -88,6 +89,10 @@ pub struct App {
     pub tab_bar_enabled: bool,
     pub mouse_config: MouseConfig,
     pub context_menu: ContextMenu,
+    /// Терминал в фокусе (для нотификаций).
+    pub focused: bool,
+    /// Количество участников в комнатах MUC (room_jid → count).
+    pub room_occupants: std::collections::HashMap<String, usize>,
     /// Для double-click detection.
     pub last_click: Option<(Instant, u16, u16)>,
 }
@@ -115,6 +120,8 @@ impl App {
             tab_bar_enabled,
             mouse_config,
             context_menu: ContextMenu::new(),
+            focused: true,
+            room_occupants: std::collections::HashMap::new(),
             last_click: None,
         }
     }
@@ -151,6 +158,15 @@ impl App {
                 // Найти или создать буфер для отправителя
                 let buf_idx = self.buffers.get_or_create_chat(&from.to_string());
                 self.buffers.push_message(buf_idx, line);
+
+                // OSС 777 нотификация, если терминал не в фокусе
+                if !self.focused && !body.is_empty() {
+                    let from_str = from.to_string();
+                    let nick = from.node()
+                        .map(|n| n.as_ref())
+                        .unwrap_or(&from_str);
+                    notify_osc777(nick, body);
+                }
             }
             XmppEvent::Presence(pres, from) => {
                 let show = match pres.show {
@@ -187,6 +203,11 @@ impl App {
                 let line = format!("[{ts}] [{room}] <{nick}> {body}");
                 let buf_idx = self.buffers.get_or_create_chat(&room);
                 self.buffers.push_message(buf_idx, line);
+
+                // OSC 777 нотификация, если терминал не в фокусе
+                if !self.focused && !body.is_empty() {
+                    notify_osc777(&format!("[{room}]"), &body);
+                }
             }
             XmppEvent::RoomPresence { room, nick, available } => {
                 let ts = now();
@@ -194,6 +215,18 @@ impl App {
                 let line = format!("[{ts}] [{room}] {nick} {status}");
                 let buf_idx = self.buffers.get_or_create_chat(&room);
                 self.buffers.push_message(buf_idx, line);
+
+                // Трекинг occupant count
+                let count = self.room_occupants.entry(room.clone()).or_insert(0);
+                if available {
+                    *count += 1;
+                } else {
+                    *count = count.saturating_sub(1);
+                }
+                // Обновляем заголовок буфера с occupant count
+                let current = *count;
+                let title = self.buffers.buffers[buf_idx].title.split(" [" ).next().unwrap_or(&self.buffers.buffers[buf_idx].title).to_string();
+                self.buffers.buffers[buf_idx].title = format!("{} [{}]", title, current);
             }
             XmppEvent::ChatState { from, state } => {
                 let nick = from.node()
@@ -460,10 +493,12 @@ async fn run_loop(
                     app.on_typed(&xmpp_cmd_tx);
                 }
                 Event::FocusGained => {
+                    app.focused = true;
                     tracing::debug!("Focus gained");
                     // Возможно переотправить presence
                 }
                 Event::FocusLost => {
+                    app.focused = false;
                     tracing::debug!("Focus lost");
                     // При потере фокуса → paused
                     if app.composing_sent {
@@ -828,19 +863,13 @@ fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App) {
 fn execute_menu_action(action: MenuAction, app: &mut App) {
     match action {
         MenuAction::Copy => {
-            // Копирование в буфер обмена через xclip
+            // OSC 52 clipboard copy (через crossterm, работает в tmux/ssh)
             let target = app.context_menu.target.clone();
             if let Some(target) = target {
-                let _ = StdCommand::new("xclip")
-                    .args(["-selection", "clipboard"])
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                    .map(|mut child| {
-                        use std::io::Write;
-                        let _ = child.stdin.take().map(|mut stdin| {
-                            let _ = stdin.write_all(target.as_bytes());
-                        });
-                    });
+                let _ = crossterm::execute!(
+                    std::io::stdout(),
+                    crossterm::clipboard::CopyToClipboard::to_clipboard_from(target)
+                );
             }
         }
         MenuAction::Reply => {
@@ -864,7 +893,6 @@ fn execute_menu_action(action: MenuAction, app: &mut App) {
                 }
             }
         }
-        MenuAction::None => {}
     }
 }
 
@@ -915,6 +943,47 @@ fn active_scroll(app: &App) -> usize {
 
 fn active_scroll_mut(app: &mut App) -> &mut usize {
     &mut app.buffers.active_mut().scroll
+}
+
+/// Разобрать строку сообщения на Spans с выделением URL.
+fn make_message_line(msg: &str) -> Line<'static> {
+    let url_style = Style::default()
+        .fg(ratatui::style::Color::Cyan)
+        .add_modifier(Modifier::UNDERLINED);
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut pos = 0;
+
+    while pos < msg.len() {
+        // Ищем начало URL (http://, https://, xmpp:)
+        let remaining = &msg[pos..];
+        let url_start = remaining.find("http://")
+            .or_else(|| remaining.find("https://"))
+            .or_else(|| remaining.find("xmpp:"));
+
+        match url_start {
+            Some(start) => {
+                // Текст до URL
+                if start > 0 {
+                    spans.push(Span::raw(remaining[..start].to_string()));
+                }
+                // Ищем конец URL (пробел или конец строки)
+                let url_text = &remaining[start..];
+                let url_end = url_text.find(|c: char| c.is_whitespace())
+                    .unwrap_or(url_text.len());
+                let url = &url_text[..url_end];
+                spans.push(Span::styled(url.to_string(), url_style));
+                pos += start + url_end;
+            }
+            None => {
+                // Нет больше URL — остаток строки
+                spans.push(Span::raw(remaining.to_string()));
+                break;
+            }
+        }
+    }
+
+    Line::from(spans)
 }
 
 fn send_chat(input: String, app: &App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
@@ -994,6 +1063,16 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             });
             active_chat_log_mut(app).push(format!("🔍 Searching for '{args}'..."));
         }
+        "/clear" => {
+            app.buffers.active_mut().messages.clear();
+            app.buffers.active_mut().scroll = 0;
+        }
+        "/topic" if !args.is_empty() => {
+            // Установить тему комнаты (пока только в локальный буфер)
+            let topic = args.to_string();
+            app.buffers.active_mut().title = format!("{} 📋{}", app.buffers.active().title.split(" 📋").next().unwrap_or(&app.buffers.active().title), topic);
+            active_chat_log_mut(app).push(format!("📋 Topic set to: {topic}"));
+        }
         "/help" | "/h" => {
             let log = active_chat_log_mut(app);
             log.push("Commands:".into());
@@ -1003,6 +1082,8 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             log.push("  /search <query>      — search message history".into());
             log.push("  /join <room> [nick]  — join MUC".into());
             log.push("  /leave <room>        — leave MUC".into());
+            log.push("  /topic <text>        — set room topic".into());
+            log.push("  /clear               — clear buffer".into());
             log.push("  /quit                — exit".into());
             log.push("  Just type to send to current target".into());
         }
@@ -1107,11 +1188,6 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let chat_end = total.saturating_sub(scroll);
     let chat_start = chat_end.saturating_sub(chat_height);
 
-    let mut visible_lines: Vec<String> = Vec::new();
-    for line in &messages[chat_start..chat_end] {
-        visible_lines.push(line.clone());
-    }
-
     let connected_icon = if app.connected { "●" } else { "○" };
     let chat_above = chat_start; // older lines above the visible window
     let chat_title = match (chat_above, scroll) {
@@ -1121,8 +1197,12 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         (a, s) => format!(" Chat {connected_icon} ↑{a} ↓{s} "),
     };
 
-    let log_text = visible_lines.join("\n");
-    let log = Paragraph::new(log_text)
+    // Строим Lines с гиперссылками для URL
+    let chat_lines: Vec<Line<'static>> = messages[chat_start..chat_end]
+        .iter()
+        .map(|msg| make_message_line(msg))
+        .collect();
+    let log = Paragraph::new(chat_lines)
         .block(Block::default().borders(Borders::ALL).title(chat_title));
     frame.render_widget(log, main_chunks[1]);
 
