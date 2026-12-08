@@ -29,6 +29,9 @@ pub struct UiConfig {
     pub mouse: MouseConfig,
     #[serde(default)]
     pub spelling: SpellingConfig,
+    /// Имя цветовой темы (edge / dark / light).
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 impl Default for UiConfig {
@@ -38,9 +41,12 @@ impl Default for UiConfig {
             tab_bar: TabBarConfig::default(),
             mouse: MouseConfig::default(),
             spelling: SpellingConfig::default(),
+            theme: default_theme(),
         }
     }
 }
+
+fn default_theme() -> String { "edge".into() }
 
 /// Настройки мыши.
 #[derive(Debug, Deserialize, Clone)]

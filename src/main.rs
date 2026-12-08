@@ -157,8 +157,15 @@ async fn main() -> color_eyre::Result<()> {
         tracing::info!("Spell checker enabled lang={}", cfg.ui.spelling.lang);
     }
 
+    // Инициализация темы из конфига
+    let theme = xmpp_tui::theme::Theme::from_name(&cfg.ui.theme)
+        .unwrap_or_else(|| {
+            tracing::warn!("Unknown theme '{}', falling back to 'edge'", cfg.ui.theme);
+            xmpp_tui::theme::Theme::edge()
+        });
+
     // Запуск TUI (блокирует до выхода)
-    let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx, spell_checker, cfg.ui.tab_bar.enabled, cfg.ui.mouse.clone()).await;
+    let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx, spell_checker, cfg.ui.tab_bar.enabled, cfg.ui.mouse.clone(), theme).await;
 
     // Даём XMPP-задаче время корректно закрыться
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

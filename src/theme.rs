@@ -1,0 +1,356 @@
+//! Theme system — именованные цветовые схемы.
+//!
+//! Три встроенных темы: `edge` (по умолчанию, Tokyo Night), `dark`, `light`.
+//! Резолвинг глубины цвета делает ratatui автоматически при рендеринге.
+
+use ratatui::style::{Color, Modifier, Style};
+
+/// Имя темы.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeName {
+    Edge,
+    Dark,
+    Light,
+}
+
+impl ThemeName {
+    /// Все известные имена.
+    pub fn all() -> &'static [Self] {
+        &[Self::Edge, Self::Dark, Self::Light]
+    }
+
+    /// Сериализованное имя (toml).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Edge => "edge",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
+impl std::fmt::Display for ThemeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ThemeName {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "edge" => Ok(Self::Edge),
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Полная цветовая палитра TUI.
+#[derive(Debug, Clone)]
+pub struct Theme {
+    pub name: ThemeName,
+
+    // Roster
+    pub roster_border: Color,
+    pub roster_title: Color,
+    pub roster_item: Color,
+    pub roster_highlight: Color,
+
+    // Chat
+    pub chat_border: Color,
+    pub chat_title: Color,
+    pub chat_self: Color,
+    pub chat_other: Color,
+    pub chat_timestamp: Color,
+
+    /// Цвет URL в сообщениях.
+    pub chat_url: Color,
+    /// Модификатор URL (обычно Underlined).
+    pub chat_url_modifier: Modifier,
+
+    // Input
+    pub input_border: Color,
+    pub input_title: Color,
+    pub input_text: Color,
+
+    // Status bar
+    pub status_fg: Color,
+    pub status_connected: Color,
+    pub status_disconnected: Color,
+
+    // Tab bar
+    pub tab_active: Color,
+    /// Модификатор активного таба (обычно Bold).
+    pub tab_active_modifier: Modifier,
+    pub tab_inactive: Color,
+
+    // Context menu
+    pub menu_border: Color,
+    pub menu_highlight: Color,
+    pub menu_item: Color,
+
+    // Semantic
+    pub error: Color,
+    /// Модификатор ошибки (обычно Underlined).
+    pub error_modifier: Modifier,
+}
+
+impl Theme {
+    // ------------------------------------------------------------------
+    // Встроенные темы
+    // ------------------------------------------------------------------
+
+    /// `edge` — Tokyo Night Storm (по умолчанию).
+    pub fn edge() -> Self {
+        Self {
+            name: ThemeName::Edge,
+
+            roster_border:   rgb(0x56, 0x5f, 0x89),
+            roster_title:    rgb(0x7a, 0xa2, 0xf7),
+            roster_item:     rgb(0xa9, 0xb1, 0xd6),
+            roster_highlight: rgb(0x7a, 0xa2, 0xf7),
+
+            chat_border:     rgb(0x56, 0x5f, 0x89),
+            chat_title:      rgb(0x7a, 0xa2, 0xf7),
+            chat_self:       rgb(0xa9, 0xb1, 0xd6),
+            chat_other:      rgb(0xc0, 0xca, 0xf5),
+            chat_timestamp:  rgb(0x56, 0x5f, 0x89),
+            chat_url:        rgb(0x73, 0xda, 0xca),
+            chat_url_modifier: Modifier::UNDERLINED,
+
+            input_border:    rgb(0x56, 0x5f, 0x89),
+            input_title:     rgb(0x7a, 0xa2, 0xf7),
+            input_text:      rgb(0xa9, 0xb1, 0xd6),
+
+            status_fg:       rgb(0xa9, 0xb1, 0xd6),
+            status_connected:  rgb(0x9e, 0xce, 0x6a),
+            status_disconnected: rgb(0xf7, 0x76, 0x8e),
+
+            tab_active:      rgb(0x7a, 0xa2, 0xf7),
+            tab_active_modifier: Modifier::BOLD,
+            tab_inactive:    rgb(0x56, 0x5f, 0x89),
+
+            menu_border:     rgb(0x56, 0x5f, 0x89),
+            menu_highlight:  rgb(0x7a, 0xa2, 0xf7),
+            menu_item:       rgb(0xa9, 0xb1, 0xd6),
+
+            error:           rgb(0xf7, 0x76, 0x8e),
+            error_modifier:  Modifier::UNDERLINED,
+        }
+    }
+
+    /// `dark` — generic 16-colour-safe.
+    pub fn dark() -> Self {
+        Self {
+            name: ThemeName::Dark,
+
+            roster_border:    Color::DarkGray,
+            roster_title:     Color::Cyan,
+            roster_item:      Color::White,
+            roster_highlight: Color::Cyan,
+
+            chat_border:      Color::DarkGray,
+            chat_title:       Color::Cyan,
+            chat_self:        Color::White,
+            chat_other:       Color::Gray,
+            chat_timestamp:   Color::DarkGray,
+            chat_url:         Color::Cyan,
+            chat_url_modifier: Modifier::UNDERLINED,
+
+            input_border:     Color::DarkGray,
+            input_title:      Color::Cyan,
+            input_text:       Color::White,
+
+            status_fg:        Color::White,
+            status_connected:   Color::Green,
+            status_disconnected: Color::Red,
+
+            tab_active:       Color::Cyan,
+            tab_active_modifier: Modifier::BOLD,
+            tab_inactive:     Color::DarkGray,
+
+            menu_border:      Color::DarkGray,
+            menu_highlight:   Color::Cyan,
+            menu_item:        Color::White,
+
+            error:            Color::Red,
+            error_modifier:   Modifier::UNDERLINED,
+        }
+    }
+
+    /// `light` — для терминалов со светлым фоном.
+    pub fn light() -> Self {
+        Self {
+            name: ThemeName::Light,
+
+            roster_border:    Color::Gray,
+            roster_title:     Color::Blue,
+            roster_item:      Color::Black,
+            roster_highlight: Color::Blue,
+
+            chat_border:      Color::Gray,
+            chat_title:       Color::Blue,
+            chat_self:        Color::Black,
+            chat_other:       Color::DarkGray,
+            chat_timestamp:   Color::Gray,
+            chat_url:         Color::Cyan,
+            chat_url_modifier: Modifier::UNDERLINED,
+
+            input_border:     Color::Gray,
+            input_title:      Color::Blue,
+            input_text:       Color::Black,
+
+            status_fg:        Color::Black,
+            status_connected:   Color::Green,
+            status_disconnected: Color::Red,
+
+            tab_active:       Color::Blue,
+            tab_active_modifier: Modifier::BOLD,
+            tab_inactive:     Color::Gray,
+
+            menu_border:      Color::Gray,
+            menu_highlight:   Color::Blue,
+            menu_item:        Color::Black,
+
+            error:            Color::Red,
+            error_modifier:   Modifier::UNDERLINED,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Хелперы стилей
+    // ------------------------------------------------------------------
+
+    /// Style для URL-ссылок.
+    pub fn url_style(&self) -> Style {
+        Style::default()
+            .fg(self.chat_url)
+            .add_modifier(self.chat_url_modifier)
+    }
+
+    /// Style для сообщений об ошибках.
+    pub fn error_style(&self) -> Style {
+        Style::default()
+            .fg(self.error)
+            .add_modifier(self.error_modifier)
+    }
+
+    /// Style для таб-бара (inactive) в зависимости от connected.
+    pub fn tab_style(&self, _connected: bool) -> Style {
+        Style::default().fg(self.tab_inactive)
+    }
+
+    /// Style для активного таба.
+    pub fn tab_active_style(&self) -> Style {
+        Style::default()
+            .fg(self.tab_active)
+            .add_modifier(self.tab_active_modifier)
+    }
+
+    /// Создать тему по имени. Регистр не важен.
+    pub fn from_name(name: &str) -> Option<Self> {
+        name.parse::<ThemeName>().ok().map(|n| match n {
+            ThemeName::Edge => Self::edge(),
+            ThemeName::Dark => Self::dark(),
+            ThemeName::Light => Self::light(),
+        })
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::Rgb(r, g, b)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_theme_name_roundtrip() {
+        use std::str::FromStr;
+        for name in ThemeName::all() {
+            let parsed = ThemeName::from_str(name.as_str()).unwrap();
+            assert_eq!(parsed, *name);
+        }
+    }
+
+    #[test]
+    fn test_theme_name_case_insensitive() {
+        use std::str::FromStr;
+        assert_eq!(ThemeName::from_str("EDGE").ok(), Some(ThemeName::Edge));
+        assert_eq!(ThemeName::from_str("Dark").ok(), Some(ThemeName::Dark));
+        assert_eq!(ThemeName::from_str("LIGHT").ok(), Some(ThemeName::Light));
+    }
+
+    #[test]
+    fn test_theme_name_invalid() {
+        use std::str::FromStr;
+        assert!(ThemeName::from_str("nonexistent").is_err());
+        assert!(ThemeName::from_str("").is_err());
+    }
+
+    #[test]
+    fn test_edge_theme_default() {
+        let t = Theme::edge();
+        assert_eq!(t.name, ThemeName::Edge);
+        // Smoke: все поля заполнены (проверяем несколько)
+        assert_ne!(t.roster_border, Color::Reset);
+        assert_ne!(t.chat_url, Color::Reset);
+        assert_ne!(t.error, Color::Reset);
+        assert_eq!(t.chat_url_modifier, Modifier::UNDERLINED);
+        assert_eq!(t.error_modifier, Modifier::UNDERLINED);
+        assert_eq!(t.tab_active_modifier, Modifier::BOLD);
+    }
+
+    #[test]
+    fn test_dark_theme() {
+        let t = Theme::dark();
+        assert_eq!(t.name, ThemeName::Dark);
+        assert_eq!(t.roster_border, Color::DarkGray);
+    }
+
+    #[test]
+    fn test_light_theme() {
+        let t = Theme::light();
+        assert_eq!(t.name, ThemeName::Light);
+        assert_eq!(t.tab_inactive, Color::Gray);
+    }
+
+    #[test]
+    fn test_url_style() {
+        let t = Theme::edge();
+        let s = t.url_style();
+        assert_eq!(s.fg, Some(t.chat_url));
+        assert!(s.add_modifier & t.chat_url_modifier == t.chat_url_modifier);
+    }
+
+    #[test]
+    fn test_error_style() {
+        let t = Theme::edge();
+        let s = t.error_style();
+        assert_eq!(s.fg, Some(t.error));
+    }
+
+    #[test]
+    fn test_tab_style() {
+        let t = Theme::edge();
+        // tab_style для не-активного таба возвращает inactive цвет
+        let s = t.tab_style(true);
+        assert_eq!(s.fg, Some(t.tab_inactive));
+    }
+
+    #[test]
+    fn test_url_style_difference() {
+        // Разные темы — разные цвета URL
+        let edge = Theme::edge();
+        let dark = Theme::dark();
+        assert_ne!(edge.chat_url, dark.chat_url);
+    }
+}

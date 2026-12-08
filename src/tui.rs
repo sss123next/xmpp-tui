@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Style, Modifier},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, Paragraph, Clear},
     Terminal,
@@ -14,9 +13,11 @@ use tokio::sync::mpsc;
 use tui_textarea::TextArea;
 use xmpp_parsers::jid::Jid;
 use crate::buffer::BufferManager;
+use crate::completion::{self, TabState};
 use crate::config::MouseConfig;
 use crate::spell::SpellChecker;
 use crate::terminal::{render_with_sync, TerminalCapabilities, notify_osc777};
+use crate::theme::Theme;
 use crate::xmpp::{XmppCommand, XmppEvent};
 
 /// Ширина ростера в символах (хардкод до подключения конфига в TUI).
@@ -26,11 +27,22 @@ const INPUT_HEIGHT: u16 = 3;
 /// Высота строки статуса.
 const STATUS_HEIGHT: u16 = 1;
 
+/// Статус присутствия в ростере.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RosterPresence {
+    Online,
+    Away,
+    Dnd,
+    Xa,
+    Offline,
+}
+
 /// Запись в ростере: отображаемое имя + JID для отправки.
 #[derive(Debug, Clone)]
 pub struct RosterEntry {
     pub jid: String,
     pub display: String,
+    pub presence: RosterPresence,
 }
 
 /// Элемент контекстного меню.
@@ -91,14 +103,24 @@ pub struct App {
     pub context_menu: ContextMenu,
     /// Терминал в фокусе (для нотификаций).
     pub focused: bool,
-    /// Количество участников в комнатах MUC (room_jid → count).
-    pub room_occupants: std::collections::HashMap<String, usize>,
+    /// Участники комнат MUC (room_jid → список ников).
+    pub room_occupants: std::collections::HashMap<String, Vec<String>>,
     /// Для double-click detection.
     pub last_click: Option<(Instant, u16, u16)>,
+    /// Текущая цветовая тема.
+    pub theme: Theme,
+    /// История отправленных сообщений (ring buffer).
+    pub input_history: Vec<String>,
+    /// Текущая позиция в истории (None = свежий ввод).
+    pub history_pos: Option<usize>,
+    /// Состояние Tab-completion.
+    pub tab_state: Option<TabState>,
+    /// JID-кандидаты для автодополнения (ростер + недавние).
+    pub jid_candidates: Vec<String>,
 }
 
 impl App {
-    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig) -> Self {
+    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig, theme: Theme) -> Self {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
         let mut buffers = BufferManager::new();
@@ -123,6 +145,11 @@ impl App {
             focused: true,
             room_occupants: std::collections::HashMap::new(),
             last_click: None,
+            theme,
+            input_history: Vec::new(),
+            history_pos: None,
+            tab_state: None,
+            jid_candidates: Vec::new(),
         }
     }
 
@@ -135,6 +162,130 @@ impl App {
     fn activate_buffer(&mut self, idx: usize) {
         self.buffers.activate(idx);
         self.current_target = self.buffers.active().jid.clone();
+    }
+
+    /// Перейти к предыдущему сообщению в истории.
+    fn history_previous(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        let pos = match self.history_pos {
+            Some(p) if p > 0 => p - 1,
+            None => self.input_history.len() - 1,
+            _ => return,
+        };
+        self.history_pos = Some(pos);
+        let text = self.input_history[pos].clone();
+        self.input.clear();
+        self.input.insert_str(&text);
+    }
+
+    /// Перейти к следующему сообщению в истории.
+    fn history_next(&mut self) {
+        match self.history_pos {
+            Some(p) if p + 1 < self.input_history.len() => {
+                let pos = p + 1;
+                self.history_pos = Some(pos);
+                let text = self.input_history[pos].clone();
+                self.input.clear();
+                self.input.insert_str(&text);
+            }
+            Some(_) => {
+                // В конце истории — показываем пустой ввод
+                self.history_pos = None;
+                self.input.clear();
+            }
+            None => {}
+        }
+    }
+
+    /// Добавить сообщение в историю (без дубликатов, макс. 50).
+    fn push_history(&mut self, text: &str) {
+        let text = text.to_string();
+        // Не дублировать последнюю запись
+        if self.input_history.last() == Some(&text) {
+            return;
+        }
+        self.input_history.push(text);
+        if self.input_history.len() > 50 {
+            self.input_history.remove(0);
+        }
+        self.history_pos = None;
+    }
+
+    /// Обновить список JID-кандидатов для автодополнения.
+    fn update_jid_candidates(&mut self) {
+        let mut candidates: Vec<String> = Vec::new();
+        // Из ростера
+        for entry in &self.roster {
+            if !candidates.contains(&entry.jid) {
+                candidates.push(entry.jid.clone());
+            }
+        }
+        // Из буферов чата/MUC (исключая специальные)
+        for buf in self.buffers.buffers.iter() {
+            if buf.kind == crate::buffer::BufferKind::Search { continue; }
+            if buf.kind == crate::buffer::BufferKind::Status { continue; }
+            if buf.kind == crate::buffer::BufferKind::Debug { continue; }
+            if let Some(jid) = &buf.jid {
+                if !candidates.contains(jid) {
+                    candidates.push(jid.clone());
+                }
+            }
+        }
+        self.jid_candidates = candidates;
+    }
+
+    /// Обработать Tab (циклическое дополнение).
+    fn handle_tab(&mut self, shift: bool) {
+        let line = self.input.lines().join("\n");
+        if line.is_empty() && self.tab_state.is_none() {
+            return;
+        }
+
+        let cursor = self.input.cursor();
+        let col = cursor.1 as usize; // column within the line
+
+        // Если уже циклируем — берём prefix/suffix до мутации
+        if self.tab_state.is_some() {
+            let prefix = self.tab_state.as_ref().unwrap().prefix.clone();
+            let suffix = self.tab_state.as_ref().unwrap().suffix.clone();
+            let state_mut = self.tab_state.as_mut().unwrap();
+            let next = if shift {
+                completion::cycle_shift_tab(state_mut)
+            } else {
+                completion::cycle_tab(state_mut)
+            };
+            if let Some(candidate) = next {
+                let final_line = format!("{prefix}{candidate}{suffix}");
+                self.input.clear();
+                self.input.insert_str(&final_line);
+            }
+            return;
+        }
+
+        // Первый Tab — ищем слово и кандидатов
+        let bounds = completion::word_bounds(&line, col);
+        let word = &line[bounds.0..bounds.1];
+
+        self.update_jid_candidates();
+        let candidates = completion::find_candidates(word, &self.jid_candidates);
+
+        if let Some(cands) = candidates {
+            if cands.is_empty() { return; }
+            let prefix = line[..bounds.0].to_string();
+            let suffix = line[bounds.1..].to_string();
+            let candidate = cands[0].clone();
+            self.tab_state = Some(TabState {
+                candidates: cands,
+                current: 1, // первый уже применили
+                prefix: prefix.clone(),
+                suffix: suffix.clone(),
+            });
+            let final_line = format!("{prefix}{candidate}{suffix}");
+            self.input.clear();
+            self.input.insert_str(&final_line);
+        }
     }
 
     pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
@@ -169,28 +320,35 @@ impl App {
                 }
             }
             XmppEvent::Presence(pres, from) => {
-                let show = match pres.show {
+                let show_str = match pres.show {
                     Some(ref s) => format!("{s:?}"),
                     None => "available".into(),
                 };
                 let nick = from.node()
                     .map_or("?", |n| n.as_ref())
                     .to_string();
-                let icon = match pres.show {
-                    Some(xmpp_parsers::presence::Show::Away) => "○ ",
-                    Some(xmpp_parsers::presence::Show::Dnd) => "⛔ ",
-                    Some(xmpp_parsers::presence::Show::Xa) => "◐ ",
-                    _ => "● ",
+                let (icon, presence) = match pres.show {
+                    Some(xmpp_parsers::presence::Show::Away) => ("○ ", RosterPresence::Away),
+                    Some(xmpp_parsers::presence::Show::Dnd) => ("⛔ ", RosterPresence::Dnd),
+                    Some(xmpp_parsers::presence::Show::Xa) => ("◐ ", RosterPresence::Xa),
+                    _ => ("● ", RosterPresence::Online),
                 };
                 let entry = RosterEntry {
                     jid: from.to_string(),
-                    display: format!("{icon}{nick} ({show})"),
+                    display: format!("{icon}{nick}"),
+                    presence,
                 };
-                if !self.roster.iter().any(|e| e.jid == entry.jid) {
+
+                // Обновить существующую запись или добавить новую
+                if let Some(existing) = self.roster.iter_mut().find(|e| e.jid == entry.jid) {
+                    existing.display = entry.display;
+                    existing.presence = entry.presence;
+                } else {
                     self.roster.push(entry);
                 }
+
                 let ts = now();
-                self.buffers.push_message(status_idx, format!("[{ts}] {from} is {show}"));
+                self.buffers.push_message(status_idx, format!("[{ts}] {from} is {show_str}"));
             }
             XmppEvent::Error(err) => {
                 self.buffers.push_message(status_idx, format!("⚠ {err}"));
@@ -216,15 +374,17 @@ impl App {
                 let buf_idx = self.buffers.get_or_create_chat(&room);
                 self.buffers.push_message(buf_idx, line);
 
-                // Трекинг occupant count
-                let count = self.room_occupants.entry(room.clone()).or_insert(0);
+                // Трекинг occupant count и списка ников
+                let occupants = self.room_occupants.entry(room.clone()).or_default();
                 if available {
-                    *count += 1;
+                    if !occupants.contains(&nick) {
+                        occupants.push(nick.clone());
+                    }
                 } else {
-                    *count = count.saturating_sub(1);
+                    occupants.retain(|n| n != &nick);
                 }
                 // Обновляем заголовок буфера с occupant count
-                let current = *count;
+                let current = occupants.len();
                 let title = self.buffers.buffers[buf_idx].title.split(" [" ).next().unwrap_or(&self.buffers.buffers[buf_idx].title).to_string();
                 self.buffers.buffers[buf_idx].title = format!("{} [{}]", title, current);
             }
@@ -251,8 +411,17 @@ impl App {
                 self.buffers.push_message(status_idx, format!("✓ {nick} received [{id}]"));
             }
             XmppEvent::SearchResult { results } => {
-                for line in results {
-                    self.buffers.push_message(status_idx, line);
+                // Ищем самый свежий search-буфер
+                let search_idx = self.buffers.buffers.iter().rposition(|b| b.kind == crate::buffer::BufferKind::Search);
+                if let Some(idx) = search_idx {
+                    for line in results {
+                        self.buffers.push_message(idx, line);
+                    }
+                } else {
+                    // Fallback: в статус
+                    for line in results {
+                        self.buffers.push_message(0, line);
+                    }
                 }
             }
         }
@@ -291,8 +460,6 @@ impl App {
 
     /// Обновить подсветку ошибок в строке ввода.
     fn update_spell_highlights(&mut self) {
-        use ratatui::style::{Style, Color, Modifier};
-
         let checker = match &self.spell_checker {
             Some(c) if c.is_available() => c,
             _ => return,
@@ -300,9 +467,7 @@ impl App {
 
         // Собираем подсветки, чтобы избежать borrow conflict с self.input
         let mut highlights: Vec<((usize, usize), (usize, usize))> = Vec::new();
-        let error_style = Style::default()
-            .fg(Color::Red)
-            .add_modifier(Modifier::UNDERLINED);
+        let error_style = self.theme.error_style();
 
         for (row, line) in self.input.lines().iter().enumerate() {
             let results = checker.check_line(line);
@@ -335,6 +500,7 @@ pub async fn run_tui(
     spell_checker: Option<SpellChecker>,
     tab_bar_enabled: bool,
     mouse_config: MouseConfig,
+    theme: Theme,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -347,7 +513,7 @@ pub async fn run_tui(
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config);
+    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config, theme);
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -443,6 +609,7 @@ async fn run_loop(
                             KeyCode::Enter if key.modifiers.bits() == 0 => {
                                 let text = app.input.lines().join("\n");
                                 if !text.is_empty() {
+                                    app.push_history(&text);
                                     if text.starts_with('/') {
                                         handle_command(&text, app, &xmpp_cmd_tx);
                                     } else {
@@ -480,8 +647,23 @@ async fn run_loop(
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
+                            // Навигация по истории ввода
+                            KeyCode::Up => {
+                                app.history_previous();
+                            }
+                            KeyCode::Down => {
+                                app.history_next();
+                            }
+                            // Tab-completion
+                            KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                app.handle_tab(false);
+                            }
+                            KeyCode::Tab => {
+                                app.handle_tab(true); // Shift+Tab
+                            }
                             // Всё остальное → textarea
                             _ => {
+                                app.tab_state = None;
                                 app.input.input(key);
                                 app.on_typed(&xmpp_cmd_tx);
                             }
@@ -489,6 +671,7 @@ async fn run_loop(
                     }
                 }
                 Event::Paste(text) => {
+                    app.tab_state = None;
                     app.input.insert_str(&text);
                     app.on_typed(&xmpp_cmd_tx);
                 }
@@ -667,6 +850,7 @@ fn tab_buffer_at(app: &App, col: u16) -> Option<usize> {
             crate::buffer::BufferKind::Roster => "☰",
             crate::buffer::BufferKind::Status => "ℹ",
             crate::buffer::BufferKind::Debug => "⚙",
+            crate::buffer::BufferKind::Search => "🔍",
         };
         x += kind_ch.len() as u16;
         let unread_suffix = if buf.unread > 0 {
@@ -924,7 +1108,7 @@ fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
         .block(Block::default()
             .title(" Actions ")
             .borders(Borders::ALL))
-        .highlight_style(ratatui::style::Style::default().fg(ratatui::style::Color::Cyan));
+        .highlight_style(ratatui::style::Style::default().fg(app.theme.menu_highlight));
 
     frame.render_widget(list, area);
 }
@@ -946,10 +1130,8 @@ fn active_scroll_mut(app: &mut App) -> &mut usize {
 }
 
 /// Разобрать строку сообщения на Spans с выделением URL.
-fn make_message_line(msg: &str) -> Line<'static> {
-    let url_style = Style::default()
-        .fg(ratatui::style::Color::Cyan)
-        .add_modifier(Modifier::UNDERLINED);
+fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
+    let url_style = theme.url_style();
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut pos = 0;
@@ -1058,14 +1240,57 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             active_chat_log_mut(app).push(format!("→ Leaving {args}"));
         }
         "/search" if !args.is_empty() => {
+            // Создать или переключиться на search-буфер
+            let title = format!("Search: {args}");
+            let search_jid = format!("search:{args}");
+            let buf_idx = app.buffers.get_or_create_chat(&search_jid);
+            // Меняем заголовок буфера
+            app.buffers.buffers[buf_idx].title = title;
+            app.buffers.buffers[buf_idx].kind = crate::buffer::BufferKind::Search;
+            // Очищаем предыдущие результаты
+            app.buffers.buffers[buf_idx].messages.clear();
+            app.buffers.buffers[buf_idx].scroll = 0;
+            app.activate_buffer(buf_idx);
+            app.buffers.push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
             let _ = cmd_tx.send(XmppCommand::Search {
                 query: args.to_string(),
             });
-            active_chat_log_mut(app).push(format!("🔍 Searching for '{args}'..."));
         }
         "/clear" => {
             app.buffers.active_mut().messages.clear();
             app.buffers.active_mut().scroll = 0;
+        }
+        "/occupants" | "/who" => {
+            let active = app.buffers.active();
+            if let Some(ref room) = active.jid {
+                let occupants = app.room_occupants.get(room).cloned().unwrap_or_default();
+                if occupants.is_empty() {
+                    active_chat_log_mut(app).push("ℹ No occupant info available for this room.".into());
+                } else {
+                    active_chat_log_mut(app).push(format!("👥 {} occupants:", occupants.len()));
+                    for nick in &occupants {
+                        active_chat_log_mut(app).push(format!("  • {nick}"));
+                    }
+                }
+            } else {
+                active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
+            }
+        }
+        "/theme" if !args.is_empty() => {
+            match crate::theme::Theme::from_name(args) {
+                Some(new_theme) => {
+                    let theme_name = new_theme.name.to_string();
+                    app.theme = new_theme;
+                    active_chat_log_mut(app).push(format!("🎨 Theme switched to '{theme_name}'"));
+                }
+                None => {
+                    let names: Vec<&str> = crate::theme::ThemeName::all()
+                        .iter().map(|n| n.as_str()).collect();
+                    active_chat_log_mut(app).push(format!(
+                        "Unknown theme '{}'. Available: {}", args, names.join(", ")
+                    ));
+                }
+            }
         }
         "/topic" if !args.is_empty() => {
             // Установить тему комнаты (пока только в локальный буфер)
@@ -1084,6 +1309,8 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             log.push("  /leave <room>        — leave MUC".into());
             log.push("  /topic <text>        — set room topic".into());
             log.push("  /clear               — clear buffer".into());
+            log.push("  /occupants           — show MUC occupants".into());
+            log.push("  /theme <name>        — switch color theme".into());
             log.push("  /quit                — exit".into());
             log.push("  Just type to send to current target".into());
         }
@@ -1127,6 +1354,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
                 crate::buffer::BufferKind::Roster => "☰",
                 crate::buffer::BufferKind::Status => "ℹ",
                 crate::buffer::BufferKind::Debug => "⚙",
+                crate::buffer::BufferKind::Search => "🔍",
             };
             // Обрезаем заголовок, чтобы помещалось
             let max_title = (tab_area.width.saturating_sub(4).max(5) as usize) / app.buffers.len().max(1);
@@ -1137,11 +1365,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
             };
             tab_text.push_str(&format!("{}{kind}{title}{unread}", prefix));
         }
-        let tab_style = if app.connected {
-            ratatui::style::Style::default().fg(ratatui::style::Color::White)
-        } else {
-            ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray)
-        };
+        let tab_style = ratatui::style::Style::default().fg(app.theme.tab_inactive);
         let tab_widget = Paragraph::new(ratatui::text::Span::styled(tab_text, tab_style));
         frame.render_widget(tab_widget, tab_area);
     }
@@ -1200,7 +1424,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // Строим Lines с гиперссылками для URL
     let chat_lines: Vec<Line<'static>> = messages[chat_start..chat_end]
         .iter()
-        .map(|msg| make_message_line(msg))
+        .map(|msg| make_message_line(msg, &app.theme))
         .collect();
     let log = Paragraph::new(chat_lines)
         .block(Block::default().borders(Borders::ALL).title(chat_title));
@@ -1252,7 +1476,7 @@ mod tests {
 
     /// Создать App для тестов.
     fn make_app() -> App {
-        App::new("test@example.org".into(), None, false, MouseConfig::default())
+        App::new("test@example.org".into(), None, false, MouseConfig::default(), crate::theme::Theme::edge())
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {
@@ -1282,6 +1506,86 @@ mod tests {
         assert_eq!(app.buffers.active().messages.len(), 3);
         assert!(app.buffers.active().messages[0].starts_with("xmpp-tui v"));
         assert!(app.buffers.active().messages[1].contains("test@example.org"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Input history
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_history_empty() {
+        let app = make_app();
+        assert!(app.input_history.is_empty());
+        assert!(app.history_pos.is_none());
+    }
+
+    #[test]
+    fn test_push_history() {
+        let mut app = make_app();
+        app.push_history("hello");
+        assert_eq!(app.input_history.len(), 1);
+        assert_eq!(app.input_history[0], "hello");
+        assert!(app.history_pos.is_none());
+    }
+
+    #[test]
+    fn test_push_history_dedup() {
+        let mut app = make_app();
+        app.push_history("hello");
+        app.push_history("hello");
+        assert_eq!(app.input_history.len(), 1, "duplicate should be skipped");
+    }
+
+    #[test]
+    fn test_history_previous_empty() {
+        let mut app = make_app();
+        app.history_previous(); // не падает на пустой истории
+        assert!(app.history_pos.is_none());
+    }
+
+    #[test]
+    fn test_history_previous_recall() {
+        let mut app = make_app();
+        app.push_history("first msg");
+        app.push_history("second msg");
+
+        // first recall → last item
+        app.history_previous();
+        assert_eq!(app.history_pos, Some(1));
+        assert_eq!(app.input.lines().join("\n"), "second msg");
+    }
+
+    #[test]
+    fn test_history_cycle() {
+        let mut app = make_app();
+        app.push_history("msg1");
+        app.push_history("msg2");
+        app.push_history("msg3");
+
+        // Up: msg3
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "msg3");
+        // Up: msg2
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "msg2");
+        // Down: msg3
+        app.history_next();
+        assert_eq!(app.input.lines().join("\n"), "msg3");
+        // Down: new input (empty)
+        app.history_next();
+        assert!(app.input.lines().join("\n").is_empty());
+        assert!(app.history_pos.is_none());
+    }
+
+    #[test]
+    fn test_history_max_capacity() {
+        let mut app = make_app();
+        for i in 0..60 {
+            app.push_history(&format!("msg{i}"));
+        }
+        assert_eq!(app.input_history.len(), 50, "should cap at 50");
+        assert_eq!(app.input_history[0], "msg10", "oldest should be msg10");
+        assert_eq!(app.input_history[49], "msg59", "newest should be msg59");
     }
 
     // -----------------------------------------------------------------------
@@ -1693,8 +1997,8 @@ mod tests {
     fn test_ui_roster_items() {
         let app = App {
             roster: vec![
-                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy (available)".into() },
-                RosterEntry { jid: "friend@example.org".into(), display: "○ friend (away)".into() },
+                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online },
+                RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away },
             ],
             ..make_app()
         };
@@ -1796,6 +2100,7 @@ mod tests {
             .map(|i| RosterEntry {
                 jid: format!("user{i}@host"),
                 display: format!("● user{i}"),
+                presence: RosterPresence::Online,
             })
             .collect();
         let app = App { roster, roster_offset: 0, ..make_app() };
@@ -1813,6 +2118,7 @@ mod tests {
             .map(|i| RosterEntry {
                 jid: format!("user{i}@host"),
                 display: format!("● user{i}"),
+                presence: RosterPresence::Online,
             })
             .collect();
         let app = App { roster, roster_offset: 10, ..make_app() };
