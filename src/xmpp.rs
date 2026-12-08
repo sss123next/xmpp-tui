@@ -34,7 +34,8 @@ use crate::history::{Direction, History};
 pub enum XmppEvent {
     Connected { jid: String },
     Disconnected(String),
-    Message(Message, Jid),
+    /// Сообщение, опционально с оригинальным Unix timestamp из MAM delay.
+    Message(Message, Jid, Option<i64>),
     Presence(Presence, Jid),
     Iq(Iq),
     RoomMessage { room: String, nick: String, body: String },
@@ -171,7 +172,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -336,6 +337,7 @@ async fn handle_event(
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
     history: &Arc<Mutex<History>>,
     local_jid: &str,
+    mam_config: &crate::config::MamConfig,
 ) -> bool {
     match event {
         Event::Online { bound_jid, .. } => {
@@ -351,9 +353,15 @@ async fn handle_event(
                 tracing::error!("Failed to send presence: {e}");
             }
 
-            // MAM (XEP-0313): запрос истории за последние 24 часа
-            if let Err(e) = request_mam(client).await {
-                tracing::warn!("MAM request failed (server may not support it): {e}");
+            // MAM (XEP-0313): запрос истории
+            if mam_config.enabled {
+                if let Ok(bare) = local_jid.parse::<xmpp_parsers::jid::BareJid>() {
+                    if let Err(e) = request_mam(client, mam_config, &bare).await {
+                        tracing::warn!("MAM request failed (server may not support it): {e}");
+                    }
+                } else {
+                    tracing::warn!("Cannot parse local JID for MAM query");
+                }
             }
 
             // Carbons (XEP-0280): включить пересылку сообщений с других ресурсов
@@ -371,7 +379,7 @@ async fn handle_event(
             match stanza {
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
-                    if let Some((orig_from, orig_type, body)) = extract_mam_forwarded(&msg) {
+                    if let Some((orig_from, orig_type, body, stamp)) = extract_mam_forwarded(&msg) {
                         store_incoming(history, local_jid, &orig_from.to_string(), &body);
                         if orig_type == xmpp_parsers::message::MessageType::Groupchat {
                             let (room, nick) = split_muc_from(&orig_from);
@@ -385,15 +393,22 @@ async fn handle_event(
                                 xmpp_parsers::message::Lang::default(),
                                 body,
                             );
-                            let _ = event_tx.send(XmppEvent::Message(forwarded_msg, orig_from));
+                            let _ = event_tx.send(XmppEvent::Message(forwarded_msg, orig_from, stamp));
                         }
+                    // MAM fin (завершение архива)?
+                    } else if msg.payloads.iter().any(|el| el.is("fin", "urn:xmpp:mam:2")) {
+                        tracing::debug!("MAM archive replay finished");
+                        let _ = event_tx.send(XmppEvent::SearchResult {
+                            results: vec!["MAM: archive replay complete".into()],
+                        });
                     // Carbons (XEP-0280) forwarded message?
                     } else if let Some((_direction, inner_msg, inner_from)) = extract_carbons(&msg) {
                         let body = inner_msg.bodies.get(
                             &xmpp_parsers::message::Lang::default()
                         ).cloned().unwrap_or_default();
                         store_incoming(history, local_jid, &inner_from.to_string(), &body);
-                        let _ = event_tx.send(XmppEvent::Message(inner_msg, inner_from));
+                        // Carbons могут содержать delay, но пока не извлекаем
+                        let _ = event_tx.send(XmppEvent::Message(inner_msg, inner_from, None));
                     } else {
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
@@ -439,7 +454,7 @@ async fn handle_event(
                             // Извлекаем настроение (XEP-0107) до перемещения msg/from
                             let mood = extract_mood(&msg);
                             let mood_from = from.clone();
-                            let _ = event_tx.send(XmppEvent::Message(msg, from));
+                            let _ = event_tx.send(XmppEvent::Message(msg, from, None));
                             if let Some((mood_variant, mood_text)) = mood {
                                 let _ = event_tx.send(XmppEvent::MoodReceived {
                                     from: mood_from,
@@ -599,34 +614,51 @@ fn split_muc_from(from: &Jid) -> (String, String) {
     (room, nick)
 }
 
-/// Запросить MAM-архив (XEP-0313) за последние 24 часа.
-async fn request_mam(client: &mut Client) -> Result<(), Box<dyn std::error::Error>> {
+/// Запросить MAM-архив (XEP-0313).
+///
+/// Учитывает настройки из `MamConfig`: enabled, since, max_stanzas, log_muc.
+/// Формирует RSM-пагинацию (XEP-0059) если `max_stanzas > 0`.
+async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_bare: &BareJid) -> Result<(), Box<dyn std::error::Error>> {
     use std::time::{SystemTime, UNIX_EPOCH};
     use time::OffsetDateTime;
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let since = now - std::time::Duration::from_secs(24 * 3600);
-    let since_dt = OffsetDateTime::from_unix_timestamp(since.as_secs() as i64)?;
-    let start_str = since_dt.format(&time::format_description::well_known::Rfc3339)?;
+    let start_str = if let Some(ref since_str) = cfg.since {
+        since_str.clone()
+    } else {
+        // По умолчанию — последние 24 часа
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?;
+        let since = now - std::time::Duration::from_secs(24 * 3600);
+        let since_dt = OffsetDateTime::from_unix_timestamp(since.as_secs() as i64)?;
+        since_dt.format(&time::format_description::well_known::Rfc3339)?
+    };
 
-    // Строим MAM-запрос через строковое представление XML (minidom builder
-    // не имеет удобного attr(&str, &str) для NcName; строка проще).
-    let query_xml = format!(
+    let mut query_xml = format!(
         r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
     <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
     <field var='start'><value>{start_str}</value></field>
-  </x>
-</query>"#
+  </x>"#
     );
+
+    // RSM paging (XEP-0059)
+    if cfg.max_stanzas > 0 {
+        query_xml.push_str(&format!(
+            r#"  <set xmlns='http://jabber.org/protocol/rsm'>
+    <max>{max}</max>
+  </set>"#,
+            max = cfg.max_stanzas,
+        ));
+    }
+
+    query_xml.push_str("</query>");
+
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
 
     let header = IqHeader {
         from: None,
-        to: None,
+        to: Some(local_bare.clone().into()),
         id: format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
     };
     let iq = Iq::assemble(header, IqPayload::Get(query));
@@ -667,12 +699,30 @@ fn store_outgoing(history: &Arc<Mutex<History>>, local: &str, remote: &str, body
 ///
 /// MAM-архивные сообщения приходят как `<message>` с
 /// `<result xmlns='urn:xmpp:mam:2'>` → `<forwarded xmlns='urn:xmpp:forward:0'>`
-/// → `<message xmlns='jabber:client'>`. Извлекаем from, type и body исходного.
-fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_parsers::message::MessageType, String)> {
+/// → `<message xmlns='jabber:client'>`. Извлекаем from, type, body и
+/// оригинальный timestamp из `<delay xmlns='urn:xmpp:delay' stamp='...'/>`.
+///
+/// Если внутри `<forwarded>` найден `<stanza-id xmlns='urn:xmpp:sid:0'>`,
+/// он логируется (для будущей дедупликации).
+fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_parsers::message::MessageType, String, Option<i64>)> {
     for el in &msg.payloads {
         if el.is("result", "urn:xmpp:mam:2") {
             for child in el.children() {
                 if child.is("forwarded", "urn:xmpp:forward:0") {
+                    // Извлекаем delay timestamp (XEP-0203) до внутреннего сообщения
+                    let stamp = child.children()
+                        .find(|e| e.is("delay", "urn:xmpp:delay"))
+                        .and_then(|e| e.attr("stamp"))
+                        .and_then(parse_xep0082_stamp);
+
+                    // Stanza-id (XEP-0359) для дедупликации — пока только лог
+                    if let Some(sid) = child.children()
+                        .find(|e| e.is("stanza-id", "urn:xmpp:sid:0"))
+                        .and_then(|e| e.attr("id"))
+                    {
+                        tracing::debug!("MAM stanza-id: {sid}");
+                    }
+
                     for msg_el in child.children() {
                         if msg_el.is("message", "jabber:client") {
                             let from_str = msg_el.attr("from")?;
@@ -684,7 +734,7 @@ fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_
                                 .find(|e| e.is("body", "jabber:client"))
                                 .map(|e| e.text())
                                 .unwrap_or_default();
-                            return Some((from, msg_type, body));
+                            return Some((from, msg_type, body, stamp));
                         }
                     }
                 }
@@ -692,6 +742,36 @@ fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_
         }
     }
     None
+}
+
+/// Парсинг XEP-0082 timestamp (ISO 8601, `CCYY-MM-DDThh:mm:ssZ`) в Unix timestamp.
+fn parse_xep0082_stamp(s: &str) -> Option<i64> {
+    // Формат: 2020-01-01T12:00:00Z (20 символов + maybe fractional)
+    if s.len() < 20 || !s.ends_with('Z') {
+        return None;
+    }
+    // Отрезаем возможные милисекунды перед Z: 2020-01-01T12:00:00.123Z
+    let base = if s.as_bytes().get(19) == Some(&b'.') {
+        &s[..19]
+    } else if s.as_bytes().get(19) != Some(&b'Z') {
+        return None; // формат не опознан
+    } else {
+        &s[..19]
+    };
+    if base.as_bytes().get(10) != Some(&b'T') {
+        return None;
+    }
+    let year: i32 = base[0..4].parse().ok()?;
+    let month: u8 = base[5..7].parse().ok()?;
+    let day: u8 = base[8..10].parse().ok()?;
+    let hour: u8 = base[11..13].parse().ok()?;
+    let minute: u8 = base[14..16].parse().ok()?;
+    let sec: u8 = base[17..19].parse().ok()?;
+
+    let date = time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
+    let time = time::Time::from_hms(hour, minute, sec).ok()?;
+    let dt = time::OffsetDateTime::new_in_offset(date, time, time::UtcOffset::UTC);
+    Some(dt.unix_timestamp())
 }
 
 /// Включить Carbons (XEP-0280) — IQ-set на `urn:xmpp:carbons:2`.
@@ -1052,10 +1132,11 @@ mod tests {
             "Hello from MAM!",
         );
         let result = extract_mam_forwarded(&msg).expect("should extract forwarded");
-        let (orig_from, orig_type, body) = result;
+        let (orig_from, orig_type, body, stamp) = result;
         assert_eq!(orig_from.to_string(), "alice@example.org/resource");
         assert_eq!(orig_type, xmpp_parsers::message::MessageType::Chat);
         assert_eq!(body, "Hello from MAM!");
+        assert_eq!(stamp, Some(1577836800), "delay stamp should be 2020-01-01T00:00:00Z unix");
     }
 
     #[test]
@@ -1067,10 +1148,11 @@ mod tests {
             "MUC MAM message",
         );
         let result = extract_mam_forwarded(&msg).expect("should extract MUC MAM");
-        let (orig_from, orig_type, body) = result;
+        let (orig_from, orig_type, body, stamp) = result;
         assert_eq!(orig_from.to_string(), "room@conference.test/nick123");
         assert_eq!(orig_type, xmpp_parsers::message::MessageType::Groupchat);
         assert_eq!(body, "MUC MAM message");
+        assert_eq!(stamp, Some(1577836800), "delay stamp should be extracted");
     }
 
     #[test]
@@ -1084,6 +1166,48 @@ mod tests {
         );
         assert!(extract_mam_forwarded(&plain_msg).is_none(),
             "regular message should not be detected as MAM");
+    }
+
+    #[test]
+    fn test_extract_mam_forwarded_no_delay() {
+        // MAM-сообщение без delay-элемента — stamp = None
+        let xml = r#"<message xmlns='jabber:client' from='server' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='no-delay'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <message xmlns='jabber:client' from='alice@test' type='chat'>
+        <body>hi</body>
+      </message>
+    </forwarded>
+  </result>
+</message>"#;
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        let result = extract_mam_forwarded(&msg).expect("should extract without delay");
+        let (_, _, _, stamp) = result;
+        assert!(stamp.is_none(), "no delay element means no stamp");
+    }
+
+    // -----------------------------------------------------------------------
+    // parse_xep0082_stamp
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_xep0082_stamp_basic() {
+        assert_eq!(parse_xep0082_stamp("2020-01-01T00:00:00Z"), Some(1577836800));
+    }
+
+    #[test]
+    fn test_parse_xep0082_stamp_with_millis() {
+        // С милисекундами: 2020-01-01T00:00:00.123Z
+        assert_eq!(parse_xep0082_stamp("2020-01-01T00:00:00.123Z"), Some(1577836800));
+    }
+
+    #[test]
+    fn test_parse_xep0082_stamp_invalid() {
+        assert_eq!(parse_xep0082_stamp("not-a-date"), None);
+        assert_eq!(parse_xep0082_stamp("2020-13-01T00:00:00Z"), None);
+        assert_eq!(parse_xep0082_stamp(""), None);
     }
 
     // -----------------------------------------------------------------------

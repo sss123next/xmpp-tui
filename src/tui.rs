@@ -308,12 +308,15 @@ impl App {
                 self.connected = false;
                 self.buffers.push_message(status_idx, format!("✗ {reason}"));
             }
-            XmppEvent::Message(msg, from) => {
+            XmppEvent::Message(msg, from, stamp) => {
                 let body = msg.bodies.get("")
                     .map(|s| s.as_str())
                     .unwrap_or("");
-                let ts = now();
-                let line = format!("[{ts}] <{from}> {body}");
+                let ts = stamp
+                    .map(format_ts_unix)
+                    .unwrap_or_else(now);
+                let prefix = if stamp.is_some() { "🕰️ " } else { "" };
+                let line = format!("[{ts}] {prefix}<{from}> {body}");
 
                 // Найти или создать буфер для отправителя
                 let buf_idx = self.buffers.get_or_create_chat(&from.to_string());
@@ -514,6 +517,15 @@ fn now() -> String {
     use time::OffsetDateTime;
     let local = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// Форматировать Unix timestamp (i64) как HH:MM для отображения в чате.
+fn format_ts_unix(ts: i64) -> String {
+    if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
+        format!("{:02}:{:02}", dt.hour(), dt.minute())
+    } else {
+        "??:??".into()
+    }
 }
 
 /// Запустить TUI.
@@ -1559,7 +1571,7 @@ mod tests {
         });
         let mut msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
         msg.bodies.insert(xmpp_parsers::message::Lang::default(), body.to_string());
-        XmppEvent::Message(msg, jid)
+        XmppEvent::Message(msg, jid, None)
     }
 
     // -----------------------------------------------------------------------
@@ -1716,7 +1728,7 @@ mod tests {
         let from = xmpp_parsers::jid::BareJid::from_str("test@example.org")
             .map(Jid::from).unwrap();
         let msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-        app.handle_xmpp_event(XmppEvent::Message(msg, from));
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, None));
         // Буфер для отправителя должен быть создан
         assert!(app.buffers.find_by_jid("test@example.org").is_some(),
                 "buffer for sender should exist");
