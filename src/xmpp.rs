@@ -47,6 +47,8 @@ pub enum XmppEvent {
     SearchResult { results: Vec<String> },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
+    /// Статус Stream Management (XEP-0198).
+    SmStatus { active: bool, resumed: bool },
     Error(String),
 }
 
@@ -340,11 +342,21 @@ async fn handle_event(
     mam_config: &crate::config::MamConfig,
 ) -> bool {
     match event {
-        Event::Online { bound_jid, .. } => {
+        Event::Online { bound_jid, resumed, .. } => {
             let _ = event_tx.send(XmppEvent::Connected {
                 jid: bound_jid.to_string(),
             });
-            tracing::info!("Online as {bound_jid}");
+
+            if resumed {
+                tracing::info!("Online as {bound_jid} (SM resume succeeded)");
+            } else {
+                tracing::info!("Online as {bound_jid} (fresh session)");
+            }
+            // Пробрасываем SM-статус в TUI
+            let _ = event_tx.send(XmppEvent::SmStatus {
+                active: true,
+                resumed,
+            });
 
             // Отправляем присутствие «available для чата»
             let mut pres = Presence::new(PresenceType::None);
@@ -521,6 +533,7 @@ async fn handle_event(
             let reason = format!("{err}");
             tracing::warn!("Disconnected: {reason}");
             let _ = event_tx.send(XmppEvent::Disconnected(reason));
+            let _ = event_tx.send(XmppEvent::SmStatus { active: false, resumed: false });
             false
         }
     }
@@ -1298,6 +1311,7 @@ mod tests {
             network: NetworkConfig::default(),
             auth: AuthConfig::default(),
             mam: MamConfig::default(),
+            sm: crate::config::SmConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();
@@ -1328,6 +1342,7 @@ mod tests {
             network: NetworkConfig::default(),
             auth: AuthConfig::default(),
             mam: MamConfig::default(),
+            sm: crate::config::SmConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();

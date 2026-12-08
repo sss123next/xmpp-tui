@@ -173,6 +173,8 @@ pub struct AccountConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub mam: MamConfig,
+    #[serde(default)]
+    pub sm: SmConfig,
 }
 
 /// Параметры сети.
@@ -251,6 +253,35 @@ impl Default for MamConfig {
 fn default_mam_enabled() -> bool { true }
 fn default_mam_max() -> u32 { 1000 }
 fn default_mam_log_muc() -> bool { false }
+
+/// Настройки Stream Management (XEP-0198).
+///
+/// tokio-xmpp включает SM автоматически если сервер поддерживает.
+/// Эта секция — placeholder для будущей кросс-сессионной персистентности
+/// (previd/h сохраняется в SQLite, resume после перезапуска клиента).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmConfig {
+    /// Включить SM (по умолчанию true). Пока не влияет — tokio-xmpp
+    /// всегда пытается включить SM при поддержке сервера.
+    #[serde(default = "default_sm_enabled")]
+    pub enabled: bool,
+    /// Максимальное время резюме в секундах (0 = бессрочно).
+    /// Пока информационное.
+    #[serde(default)]
+    pub max_resume_time: Option<u32>,
+}
+
+impl Default for SmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_sm_enabled(),
+            max_resume_time: None,
+        }
+    }
+}
+
+fn default_sm_enabled() -> bool { true }
 
 /// Настройки хранилища секретов.
 #[derive(Debug, Deserialize)]
@@ -514,6 +545,43 @@ tls = "super-duper"
     fn test_auth_defaults() {
         let auth = AuthConfig::default();
         assert_eq!(auth.sasl_mechanisms, vec!["scram-sha-256", "scram-sha-1", "plain"]);
+    }
+
+    #[test]
+    fn test_sm_defaults() {
+        let sm = SmConfig::default();
+        assert!(sm.enabled, "SM should be enabled by default");
+        assert!(sm.max_resume_time.is_none());
+    }
+
+    #[test]
+    fn test_sm_config_toml() {
+        #[derive(Deserialize)]
+        struct W { account: Vec<AccountConfig> }
+        let w: W = toml::from_str(r#"
+        [[account]]
+        jid = "u@h"
+        password_command = ["cmd"]
+
+        [account.sm]
+        enabled = false
+        max_resume_time = 600
+        "#).expect("SM config");
+        assert!(!w.account[0].sm.enabled);
+        assert_eq!(w.account[0].sm.max_resume_time, Some(600));
+    }
+
+    #[test]
+    fn test_sm_config_defaults_in_account() {
+        #[derive(Deserialize)]
+        struct W { account: Vec<AccountConfig> }
+        let w: W = toml::from_str(r#"
+        [[account]]
+        jid = "u@h"
+        password_command = ["cmd"]
+        "#).expect("account without SM");
+        assert!(w.account[0].sm.enabled);
+        assert!(w.account[0].sm.max_resume_time.is_none());
     }
 
     #[test]

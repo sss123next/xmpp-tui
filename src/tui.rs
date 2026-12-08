@@ -123,6 +123,10 @@ pub struct App {
     pub own_mood: Option<String>,
     /// Разрешена ли отправка настроения (из конфига).
     pub send_mood: bool,
+    /// Stream Management (XEP-0198) активен.
+    pub sm_active: bool,
+    /// Последнее подключение через SM resume.
+    pub sm_resumed: bool,
 }
 
 impl App {
@@ -159,6 +163,8 @@ impl App {
             contact_moods: std::collections::HashMap::new(),
             own_mood: None,
             send_mood,
+            sm_active: false,
+            sm_resumed: false,
         }
     }
 
@@ -436,6 +442,17 @@ impl App {
                 if old.as_ref() != Some(&mood) {
                     self.buffers.push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
                 }
+            }
+            XmppEvent::SmStatus { active, resumed } => {
+                self.sm_active = active;
+                if resumed {
+                    self.sm_resumed = true;
+                    self.buffers.push_message(status_idx, "↻ Stream resumed (SM)".into());
+                }
+                if !active {
+                    self.sm_resumed = false;
+                }
+                tracing::debug!("SM status: active={active}, resumed={resumed}");
             }
             XmppEvent::SearchResult { results } => {
                 // Ищем самый свежий search-буфер
@@ -1530,13 +1547,19 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let mood_str = app.own_mood.as_ref()
         .map(|m| format!(" 🎭{m}"))
         .unwrap_or_default();
+    let sm_str = if app.sm_active {
+        " 📡"
+    } else {
+        ""
+    };
     let status = format!(
-        " {} {}  |  {}  {}{}{}",
+        " {} {}  |  {}  {}{}{}{}",
         if app.connected { "●" } else { "○" },
         if app.connected { "Connected" } else { "Disconnected" },
         app.jid,
         app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
         mood_str,
+        sm_str,
         unread_str,
     );
     frame.render_widget(Paragraph::new(status), chunks[main_offset as usize + 2]);

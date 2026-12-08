@@ -32,6 +32,17 @@ pub struct HistoryMessage {
     pub mam_id: Option<String>,
 }
 
+/// Stream Management state (XEP-0198).
+#[derive(Debug, Clone)]
+pub struct SmState {
+    pub account: String,
+    pub previd: String,
+    pub h: u32,
+    pub acked_to: u32,
+    pub resumed: bool,
+    pub updated_at: i64,
+}
+
 /// Хранилище истории.
 #[derive(Debug)]
 pub struct History {
@@ -91,7 +102,16 @@ impl History {
                 INSERT INTO messages_fts(messages_fts, rowid, body)
                 VALUES('delete', old.id, old.body);
                 INSERT INTO messages_fts(rowid, body) VALUES (new.id, new.body);
-            END;"
+            END;
+
+            CREATE TABLE IF NOT EXISTS stream_state (
+                account    TEXT PRIMARY KEY,
+                previd     TEXT NOT NULL,
+                h          INTEGER NOT NULL,
+                acked_to   INTEGER NOT NULL DEFAULT 0,
+                resumed    INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );"
         )?;
 
         Ok(Self { conn })
@@ -251,6 +271,62 @@ impl History {
             Some(row) => Ok(Some(row?)),
             None => Ok(None),
         }
+    }
+
+    /// Сохранить SM state для аккаунта (upsert).
+    pub fn save_sm_state(&self, state: &SmState) -> Result<(), Box<dyn std::error::Error>> {
+        self.conn.execute(
+            "INSERT INTO stream_state (account, previd, h, acked_to, resumed, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account) DO UPDATE SET
+                previd = excluded.previd,
+                h = excluded.h,
+                acked_to = excluded.acked_to,
+                resumed = excluded.resumed,
+                updated_at = excluded.updated_at",
+            params![
+                state.account,
+                state.previd,
+                state.h,
+                state.acked_to,
+                state.resumed as i32,
+                state.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Загрузить SM state для аккаунта.
+    pub fn load_sm_state(&self, account: &str) -> Result<Option<SmState>, Box<dyn std::error::Error>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT account, previd, h, acked_to, resumed, updated_at
+             FROM stream_state WHERE account = ?1"
+        )?;
+
+        let mut rows = stmt.query_map(params![account], |row| {
+            Ok(SmState {
+                account: row.get(0)?,
+                previd: row.get(1)?,
+                h: row.get::<_, i64>(2)? as u32,
+                acked_to: row.get::<_, i64>(3)? as u32,
+                resumed: row.get::<_, i32>(4)? != 0,
+                updated_at: row.get(5)?,
+            })
+        })?;
+
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Удалить SM state для аккаунта (при чистом отключении).
+    pub fn delete_sm_state(&self, account: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.conn.execute(
+            "DELETE FROM stream_state WHERE account = ?1",
+            params![account],
+        )?;
+        Ok(())
     }
 }
 
