@@ -714,8 +714,13 @@ pub async fn run_tui(
     crossterm::terminal::enable_raw_mode()?;
 
     // Terminal capabilities detection + enable advanced protocols
-    let caps = TerminalCapabilities::detect()?;
-    caps.enable_all()?;
+    let mut caps = TerminalCapabilities::detect()?;
+    // Захват мыши — только когда она включена в конфиге. Иначе терминал
+    // перестаёт отдавать колесо в собственный скролл-экран и перестаёт
+    // выделять текст, а `handle_mouse` всё равно игнорирует каждое событие:
+    // пользователь получает меньше, чем терминал без поддержки мыши.
+    caps.mouse_capture = ui.mouse.enabled;
+    caps.enable_all(&mut std::io::stdout())?;
     guard.arm(&caps);
 
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
@@ -759,7 +764,7 @@ impl TerminalGuard {
         }
         self.restored = true;
         let protocols = match &self.caps {
-            Some(caps) => caps.disable_all(),
+            Some(caps) => caps.disable_all(&mut std::io::stdout()),
             None => Ok(()),
         };
         let raw = crossterm::terminal::disable_raw_mode();

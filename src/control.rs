@@ -25,7 +25,10 @@ impl ControlServer {
     /// Принимает входящие соединения, читает строки-команды и отправляет
     /// их в `cmd_tx`. Выполняется в фоновой tokio-задаче.
     ///
-    /// `socket_path` — путь к сокету (создаётся при старте, удаляется при выходе).
+    /// `socket_path` — путь к сокету. Создаётся при старте с правами 0600;
+    /// висящий файл от прошлого запуска удаляется перед `bind`, а при выходе
+    /// сокет остаётся на диске — удалять его некому (задача живёт до конца
+    /// процесса), следующий старт сам уберёт мусор.
     /// `cmd_tx` — канал для отправки команд в XMPP-цикл.
     ///
     /// Если `socket_path` — директория, вычисляется `$XDG_DATA_HOME/xmpp-tui/socket`.
@@ -49,6 +52,13 @@ impl ControlServer {
 
         let listener = UnixListener::bind(path)
             .map_err(|e| color_eyre::eyre::eyre!("Cannot bind socket at {path:?}: {e}"))?;
+
+        // Соединение с сокетом — это запись в файл, а `bind` создаёт его как
+        // `0777 & ~umask`: при umask 002 достаточно состоять в группе процесса,
+        // чтобы слать команды от имени пользователя. Права закрепляем явно.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| color_eyre::eyre::eyre!("Cannot restrict socket {path:?}: {e}"))?;
 
         tracing::info!("Control socket listening at {}", path.display());
 
@@ -405,6 +415,41 @@ mod tests {
     // -----------------------------------------------------------------------
     // Socket integration test (требует tokio)
     // -----------------------------------------------------------------------
+
+    /// Сокет принимает команды от любого, у кого есть право на запись в файл,
+    /// а `UnixListener::bind` выдаёт `0777 & ~umask`: при umask 002 этого
+    /// хватает всей группе, чтобы отправить сообщения от имени пользователя.
+    /// Режим должен быть 0600 независимо от umask.
+    #[tokio::test]
+    async fn test_socket_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let socket_path = tmp.path().join("perms.sock");
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+
+        let srv_path = socket_path.clone();
+        let srv = tokio::spawn(async move {
+            let _ = ControlServer::listen(&srv_path, cmd_tx).await;
+        });
+
+        let mut mode = 0;
+        for _ in 0..100 {
+            if let Ok(meta) = std::fs::metadata(&socket_path) {
+                mode = meta.permissions().mode() & 0o777;
+                if mode == 0o600 {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        srv.abort();
+
+        assert_eq!(
+            mode, 0o600,
+            "управляющий сокет обязан принадлежать только владельцу"
+        );
+    }
 
     #[tokio::test]
     async fn test_socket_send_and_receive() {

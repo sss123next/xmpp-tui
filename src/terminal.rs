@@ -39,6 +39,11 @@ pub struct TerminalCapabilities {
     pub pixel_dimensions: Option<(u16, u16)>,
     /// Synchronized updates (DEC-2026)
     pub synchronized_updates: bool,
+    /// Захватывать ли мышь (`ui.mouse.enabled`). Без него `enable_all`
+    /// включал mouse tracking всегда, и при `mouse.enabled = false` терминал
+    /// терял колесо скролла и выделение, а приложение игнорировало каждое
+    /// пришедшее мышиное событие.
+    pub mouse_capture: bool,
     /// Обнаруженный мультиплексор
     pub multiplexer: Option<Multiplexer>,
 }
@@ -53,6 +58,7 @@ impl Default for TerminalCapabilities {
             color_depth: ColorDepth::Color256,
             pixel_dimensions: None,
             synchronized_updates: false,
+            mouse_capture: false,
             multiplexer: None,
         }
     }
@@ -79,35 +85,45 @@ impl TerminalCapabilities {
             .ok()
             .map(|ws| (ws.width, ws.height));
 
-        // Synchronized updates — пробуем отправить последовательность
-        // и проверить, не упало ли (терминал без поддержки игнорирует)
-        let synchronized_updates = probe_synchronized_updates();
+        // Synchronized updates — по белому списку терминалов. Прежний пробник
+        // писал в терминал `ESC[?2026h` и считал успехом то, что запись не
+        // упала (то есть успехом для любого терминала), а парного `l` не
+        // отправлял: паника между детектом и первым кадром оставляла экран в
+        // режиме синхронного обновления — терминал перестаёт выводить вывод.
+        let synchronized_updates = detect_synchronized_updates();
 
         Ok(Self {
             kitty_keyboard,
-            bracketed_paste: true,  // включаетcя всегда; не поддерживающие игнорируют
+            bracketed_paste: true,  // включается всегда; не поддерживающие игнорируют
             focus_events: true,     // всегда; не поддерживающие игнорируют
             true_color,
             color_depth,
             pixel_dimensions,
             synchronized_updates,
+            // Захват мыши решает конфиг (`ui.mouse.enabled`), а не детект, —
+            // это делает `run_tui` до `enable_all`.
+            mouse_capture: false,
             multiplexer,
         })
     }
 
     /// Включить все продвинутые протоколы ввода.
-    pub fn enable_all(&self) -> io::Result<()> {
-        let mut stdout = io::stdout();
-
-        // Mouse capture (SGR через crossterm)
-        crossterm::execute!(
-            stdout,
-            crossterm::event::EnableMouseCapture,
-        )?;
+    ///
+    /// `out` — приёмник последовательностей: в бою `io::stdout()`, в тестах —
+    /// буфер. Иначе «что именно мы включаем» невозможно проверить без
+    /// настоящего терминала.
+    pub fn enable_all(&self, out: &mut impl Write) -> io::Result<()> {
+        // Mouse capture (SGR через crossterm) — только когда мышь включена.
+        if self.mouse_capture {
+            crossterm::execute!(
+                out,
+                crossterm::event::EnableMouseCapture,
+            )?;
+        }
 
         if self.kitty_keyboard {
             crossterm::execute!(
-                stdout,
+                out,
                 crossterm::event::PushKeyboardEnhancementFlags(
                     crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                         | crossterm::event::KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
@@ -116,39 +132,47 @@ impl TerminalCapabilities {
         }
 
         if self.bracketed_paste {
-            crossterm::execute!(stdout, crossterm::event::EnableBracketedPaste)?;
+            crossterm::execute!(out, crossterm::event::EnableBracketedPaste)?;
         }
 
         if self.focus_events {
-            crossterm::execute!(stdout, crossterm::event::EnableFocusChange)?;
+            crossterm::execute!(out, crossterm::event::EnableFocusChange)?;
         }
 
-        stdout.flush()?;
+        out.flush()?;
         Ok(())
     }
 
-    /// Выключить все продвинутые протоколы (при завершении).
-    pub fn disable_all(&self) -> io::Result<()> {
-        let mut stdout = io::stdout();
+    /// Выключить всё, что включил `enable_all` (при завершении). Идемпотентно:
+    /// последовательности `l` безопасны, даже если `h` не отправляли.
+    pub fn disable_all(&self, out: &mut impl Write) -> io::Result<()> {
+        if self.mouse_capture {
+            crossterm::execute!(
+                out,
+                crossterm::event::DisableMouseCapture,
+            )?;
+        }
 
-        crossterm::execute!(
-            stdout,
-            crossterm::event::DisableMouseCapture,
-        )?;
+        // Если кадр оборвался между `?2026h` и `?2026l` (паника внутри
+        // `draw`), без этого терминал остаётся в режиме синхронного
+        // обновления и после выхода клиента продолжает молчать.
+        if self.synchronized_updates {
+            crossterm::execute!(out, crossterm::terminal::EndSynchronizedUpdate)?;
+        }
 
         if self.kitty_keyboard {
-            crossterm::execute!(stdout, crossterm::event::PopKeyboardEnhancementFlags)?;
+            crossterm::execute!(out, crossterm::event::PopKeyboardEnhancementFlags)?;
         }
 
         if self.bracketed_paste {
-            crossterm::execute!(stdout, crossterm::event::DisableBracketedPaste)?;
+            crossterm::execute!(out, crossterm::event::DisableBracketedPaste)?;
         }
 
         if self.focus_events {
-            crossterm::execute!(stdout, crossterm::event::DisableFocusChange)?;
+            crossterm::execute!(out, crossterm::event::DisableFocusChange)?;
         }
 
-        stdout.flush()?;
+        out.flush()?;
         Ok(())
     }
 }
@@ -199,18 +223,18 @@ fn resolve_color_depth(true_color: bool) -> ColorDepth {
     ColorDepth::Color8
 }
 
-/// Проверить поддержку synchronized updates.
+/// Поддерживает ли терминал DEC-2026 (synchronized update).
 ///
-/// Шлём `ESC [ ? 2026 h` и смотрим, не вернул ли терминал ошибку.
-/// Терминалы без поддержки игнорируют последовательность, так что
-/// проверка не всегда надёжна — полагаемся на белый список.
-fn probe_synchronized_updates() -> bool {
-    // Пробуем отправить — если stdout не падает, считаем что работает.
-    // Терминалы без поддержки просто игнорируют ESC [ ? 2026 h/l.
-    let mut stdout = io::stdout();
-    use crossterm::terminal::BeginSynchronizedUpdate;
-    use crossterm::ExecutableCommand;
-    stdout.execute(BeginSynchronizedUpdate).is_ok()
+/// Спрашиваем окружение, а не пробуем написать в терминал: `TERM_PROGRAM`
+/// выставляют эмуляторы, у которых режим реализован. Ошибка в «не ту
+/// сторону» стоит ровно две проигнорированных последовательности на кадр —
+/// терминал без DEC-2026 их просто не замечает, — тогда как пробная запись
+/// оставляла на экране неподтверждённый `?2026h`.
+fn detect_synchronized_updates() -> bool {
+    matches!(
+        std::env::var("TERM_PROGRAM").as_deref(),
+        Ok("kitty") | Ok("WezTerm") | Ok("ghostty") | Ok("contour") | Ok("iTerm.app")
+    )
 }
 
 /// Интеграция с ratatui: обёртка для отрисовки с synchronized update.
@@ -320,6 +344,66 @@ mod tests {
         else { std::env::remove_var("TMUX"); }
         if let Some(v) = saved_no_color { std::env::set_var("NO_COLOR", v); }
         else { std::env::remove_var("NO_COLOR"); }
+    }
+
+    /// DEC-2026 включается только там, где он реализован, и всегда снимается
+    /// при выходе: `?2026h` без парного `?2026l` — это терминал, который после
+    /// краха клиента перестал выводить что-либо.
+    #[test]
+    fn test_synchronized_updates_are_opt_in_and_always_closed() {
+        let _env = crate::EnvGuard::lock();
+        let saved = std::env::var("TERM_PROGRAM").ok();
+
+        std::env::remove_var("TERM_PROGRAM");
+        assert!(!detect_synchronized_updates(), "неизвестный терминал — режим не включаем");
+        std::env::set_var("TERM_PROGRAM", "kitty");
+        assert!(detect_synchronized_updates(), "kitty реализует DEC-2026");
+        std::env::set_var("TERM_PROGRAM", "Apple_Terminal");
+        assert!(!detect_synchronized_updates(), "Apple Terminal не реализует DEC-2026");
+
+        match saved {
+            Some(v) => std::env::set_var("TERM_PROGRAM", v),
+            None => std::env::remove_var("TERM_PROGRAM"),
+        }
+
+        let mut caps = TerminalCapabilities::default();
+        let mut out = Vec::new();
+        caps.disable_all(&mut out).expect("выключение в буфер");
+        let seq = String::from_utf8(out).expect("последовательности ASCII");
+        assert!(!seq.contains("?2026"), "без поддержки ничего не шлём: {seq:?}");
+
+        caps.synchronized_updates = true;
+        let mut out = Vec::new();
+        caps.disable_all(&mut out).expect("выключение в буфер");
+        let seq = String::from_utf8(out).expect("последовательности ASCII");
+        assert!(seq.contains("?2026l"), "включённый режим обязан сниматься: {seq:?}");
+    }
+
+    /// Захват мыши — следствие `ui.mouse.enabled`, а не результат детекта.
+    /// Пока `enable_all` слал `?1000h…?1006h` безусловно, при
+    /// `mouse.enabled = false` терминал лишался колеса скролла и выделения
+    /// текста, а `handle_mouse` всё равно игнорировал каждое событие.
+    #[test]
+    fn test_mouse_capture_follows_the_config() {
+        let mut caps = TerminalCapabilities::default();
+        assert!(!caps.mouse_capture, "по умолчанию мышь не захватываем");
+
+        let mut out = Vec::new();
+        caps.enable_all(&mut out).expect("включение в буфер");
+        let seq = String::from_utf8(out).expect("последовательности ASCII");
+        assert!(!seq.contains("?1003h"), "без mouse_capture мышь не включаем: {seq:?}");
+
+        caps.mouse_capture = true;
+        let mut out = Vec::new();
+        caps.enable_all(&mut out).expect("включение в буфер");
+        let seq = String::from_utf8(out).expect("последовательности ASCII");
+        assert!(seq.contains("?1003h"), "с mouse_capture мышь включается: {seq:?}");
+
+        caps.mouse_capture = false;
+        let mut out = Vec::new();
+        caps.disable_all(&mut out).expect("выключение в буфер");
+        let seq = String::from_utf8(out).expect("последовательности ASCII");
+        assert!(!seq.contains("?1003l"), "выключение симметрично включению: {seq:?}");
     }
 
     #[test]

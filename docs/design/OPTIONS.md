@@ -67,14 +67,28 @@
 | `theme` | `String` | `"edge"` | читается; неизвестное имя → warn + фолбэк на `edge`. От выбранной палитры до экрана доживает 19 цветов из 22 и все 3 модификатора — [`THEMES.md`](THEMES.md) |
 | `send_mood` | `bool` | `false` | читается (`XEP-0107` в исходящих) |
 | `tab_bar.enabled` | `bool` | `true` | читается; tab bar показывается только при >1 буфера |
-| `mouse.enabled` | `bool` | `true` | читается (`terminal.rs`: включение мыши crossterm) |
+| `mouse.enabled` | `bool` | `true` | читается: `run_tui` переносит его в `TerminalCapabilities::mouse_capture`; при `false` `?1000h…?1006h` не отправляются вообще |
 | `mouse.scroll_lines` | `u16` | `3` | читается; `max(1)` при применении. Шаг и у колеса, и у `PageUp`/`PageDown` один ограничитель — `scroll_chat`, высота берётся из внутренней высоты блока (`chat_inner` для чата, `roster_inner` для ростера), а не из «основной зоны минус 2»: с 2026-12-09 геометрия мыши и рендера живёт в одной `screen_layout` (`Screen`). Знак для чата разворачивает `chat_scroll_delta` (тамошний `scroll` — смещение от нового конца), так что колесо вниз в чате и в ростере теперь двигает оба в одну сторону; раньше в чате направление было обратным, а `PageUp` не ограничивался вовсе и уводил окно в пустой экран |
 | `mouse.right_click_menu` | `bool` | `true` | читается; контекстное меню по правому клику |
 | `mouse.url_open_cmd` | `Vec<String>` | `[]` | читается с 2026-12-09 — argv для открытия ссылок: первый элемент программа, `{url}` в аргументе заменяется адресом, без плейсхолдера адрес доезжает последним. Пусто (дефолт) → `xdg-open` (Linux/прочее) или `open` (macOS). Действует и на левом клике по URL в чате, и на «Open in Browser»; ошибка запуска не глотается — `⚠ Cannot open …` в активный чат. `url_open_args` + 5 тестов |
-| `spelling.enabled` | `bool` | `false` | читается |
+| `spelling.enabled` | `bool` | `false` | читается: при `true` `main.rs` создаёт `SpellChecker`, при `false` — `None`, и подчёркиваний в строке ввода нет вовсе |
 | `spelling.lang` | `String` | `"en_US"` | читается; при отсутствии словаря — warn и проверка молча выключается |
-| `spelling.check_commands` | `bool` | `false` | читается |
+| `spelling.check_commands` | `bool` | `false` | читается: `SpellChecker::check`; с `false` слово, начинающееся с `/`, помечается `Skipped` — как и JID (содержит `@`) и URL (содержит `://`) |
 | `spelling.custom_dict` | `bool` | `true` | читается с 2026-12-09: `true` → пользовательский словарь `$XDG_DATA_HOME/xmpp-tui/dictionary.aff` (читается на старте, пишется в `add_word`), `false` → `CustomDict::Off`: файл не читается и не пишется, добавленные слова живут до конца процесса |
+
+> **Реальность (2026-12-09, `src/spell.rs`).** Из всей поверхности
+> `SpellChecker` до приложения доживают три метода: `new` (`main.rs`),
+> `is_available` и `check_line` (`update_spell_highlights` в `src/tui.rs`).
+> `add_word` не вызван из TUI **никем** — слова добавляют только тесты, так что
+> «пишется в `add_word`» выше описывает механику, а не пользовательский путь.
+> Подсказок «возможно, вы имели в виду» тоже нет: `check` честно запрашивает
+> кандидатов через `entry(word).suggest()` и кладёт их в
+> `SpellCheckResult::Misspelled(Vec<String>)`, а `update_spell_highlights`
+> проверяет только `matches!(.., Misspelled(_))` и ставит `custom_highlight`
+> с `theme.error_style()` — то есть труд по подбору кандидатов выполняется на
+> каждое слово и выбрасывается. `persists_custom_dict`, `lang`, `disabled` —
+> тестовые геттеры. Ничего не удалено: `add_word` и кандидаты — задел,
+> остальное держат тесты, а удаление — отдельное решение.
 
 Секции `[ui.tab_bar]`, `[ui.mouse]`, `[ui.spelling]` — вложенные таблицы, не
 префиксные ключи вида `mouse = true`.
@@ -84,7 +98,7 @@
 | Ключ | Тип | По умолчанию | Статус |
 |---|---|---|---|
 | `enabled` | `bool` | `false` | читается |
-| `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается |
+| `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается: `control::ControlServer::listen`; сокет создаётся с правами 0600, при выходе не убирается |
 
 Протокол сокета — текстовые slash-команды: `/say`, `/msg`, `/join`, `/leave`,
 `/search`, `/quit` (`/q`, `/exit`). См. `src/control.rs`.
