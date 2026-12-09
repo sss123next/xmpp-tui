@@ -62,6 +62,50 @@ fn presence_icon(p: RosterPresence) -> &'static str {
     }
 }
 
+/// Имя `@type` presence-станции на языке протокола — для журнала. `Debug`
+/// выдал бы `Subscribed` там, где на проводе `subscribed`.
+fn presence_type_name(t: &xmpp_parsers::presence::Type) -> &'static str {
+    use xmpp_parsers::presence::Type;
+    match t {
+        Type::None => "available",
+        Type::Error => "error",
+        Type::Probe => "probe",
+        Type::Subscribe => "subscribe",
+        Type::Subscribed => "subscribed",
+        Type::Unavailable => "unavailable",
+        Type::Unsubscribe => "unsubscribe",
+        Type::Unsubscribed => "unsubscribed",
+    }
+}
+
+/// Причина отказа из `<error/>`: поля для ошибки у `Presence` нет, станция
+/// несёт её в `payloads`. Конфликт ника (`conflict`, XEP-0045 §7.3) обязан
+/// называться своим именем — «presence error» без условия человеку не говорит
+/// ничего, а разбирать `StanzaError` нельзя: он падает на станции, где сервер
+/// добавил что-то не то, а ронять из-за этого приём событий нельзя.
+fn presence_error_text(pres: &xmpp_parsers::presence::Presence) -> String {
+    const STANZA_NS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
+    let Some(err) = pres.payloads.iter().find(|el| el.name() == "error") else {
+        return "no <error/> payload".to_string();
+    };
+    let condition = err
+        .children()
+        .find(|c| c.ns() == STANZA_NS && c.name() != "text")
+        .map(|c| c.name().to_string());
+    let note = err
+        .children()
+        .find(|c| c.name() == "text")
+        .map(|c| c.text())
+        .unwrap_or_default();
+    let note = note.trim();
+    match (condition, note.is_empty()) {
+        (Some(c), true) => c,
+        (Some(c), false) => format!("{c}: {note}"),
+        (None, true) => "undefined condition".to_string(),
+        (None, false) => note.to_string(),
+    }
+}
+
 /// Запись в ростере: отображаемое имя + JID для отправки.
 #[derive(Debug, Clone)]
 pub struct RosterEntry {
@@ -512,8 +556,35 @@ impl App {
                 // Нотификация не нужна: это собственная реплика.
             }
             XmppEvent::Presence(pres, from) => {
-                // `type="unavailable"` (и отписка по подписке) — контакт ушёл; show в такой
-                // станзе не при чём, а раньше все они попадали в ветку «онлайн».
+                // О доступности говорят только `available` (без `@type`) и
+                // `unavailable`, плюс отписка по подписке — она значит «больше
+                // Presence не придёт». `error` — отказ на нашу станцию, и RFC
+                // 6121 §4.4.2 прямо велит доступность не менять; `probe`,
+                // `subscribe`, `subscribed` — служебный обмен подпиской. Раньше
+                // все четверо попадали в ветку «онлайн»: отказ конфликта ников
+                // рисовал в ростере живую комнату, а `subscribe` возвращал из
+                // мёртвых контакт, ушедший час назад.
+                if !matches!(
+                    pres.type_,
+                    xmpp_parsers::presence::Type::None
+                        | xmpp_parsers::presence::Type::Unavailable
+                        | xmpp_parsers::presence::Type::Unsubscribed
+                        | xmpp_parsers::presence::Type::Unsubscribe
+                ) {
+                    let ts = now();
+                    let line = if pres.type_ == xmpp_parsers::presence::Type::Error {
+                        format!(
+                            "[{ts}] ⚠ {from} refused our presence — {}",
+                            presence_error_text(&pres)
+                        )
+                    } else {
+                        format!("[{ts}] {from} sent presence `{}`", presence_type_name(&pres.type_))
+                    };
+                    self.buffers.push_message(status_idx, line);
+                    return;
+                }
+                // `type="unavailable"` (и отписка по подписке) — контакт ушёл;
+                // `show` в такой станзе не при чём.
                 let offline = matches!(
                     pres.type_,
                     xmpp_parsers::presence::Type::Unavailable
@@ -5613,6 +5684,58 @@ mod tests {
             app.roster[0].presence,
             RosterPresence::Offline,
             "голый unavailable — контакт ушёл целиком, ресурсы не держат его «онлайн»"
+        );
+    }
+    /// `<error/>` внутри presence-станции: в `Presence` отдельного поля для
+    /// ошибки нет, сервер кладёт её в `payloads`.
+    fn presence_error_payload(condition: &str, text: &str) -> minidom::Element {
+        use minidom::Element;
+        let stanza_ns = "urn:ietf:params:xml:ns:xmpp-stanzas";
+        let mut err = Element::bare("error", "https://jabber.org/ns/protocol-subset#");
+        err.append_child(Element::bare(condition, stanza_ns));
+        let mut note = Element::bare("text", stanza_ns);
+        note.append_text_node(text);
+        err.append_child(note);
+        err
+    }
+
+    /// Отказ конфликта ников — `presence type='error'` от комнаты. Про
+    /// доступности такая станция не говорит ничего (RFC 6121 §4.4.2), а
+    /// рисовала комнату живым контактом в ростере.
+    #[test]
+    fn test_a_presence_error_does_not_make_the_room_a_contact() {
+        let mut app = make_app();
+        let mut pres =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Error);
+        pres.payloads.push(presence_error_payload("conflict", "Nickname not allowed"));
+        app.handle_xmpp_event(XmppEvent::Presence(
+            pres,
+            "meeting@conf.example".parse::<Jid>().expect("valid test JID"),
+        ));
+        assert!(app.roster.is_empty(), "error-станция не создаёт контакт: {:?}", app.roster);
+        let line = app.buffers.buffers[0].messages.last().expect("строка в Status").clone();
+        assert!(line.contains("conflict"), "отказ обязан называться своим именем: {line}");
+        assert!(!line.contains("is available"), "error не должен читаться как «в сети»: {line}");
+    }
+
+    /// Просьба о подписке — не присутствие: человек, ушедший час назад, обязан
+    /// оставаться ушедшим, сколько бы `subscribe` ни прилетало.
+    #[test]
+    fn test_a_subscribe_request_does_not_claim_the_contact_is_online() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event("dave@example.org/laptop", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_event("dave@example.org/laptop", xmpp_parsers::presence::Type::Unavailable));
+        assert_eq!(app.roster[0].presence, RosterPresence::Offline, "контакт ушёл");
+        app.handle_xmpp_event(presence_event("dave@example.org", xmpp_parsers::presence::Type::Subscribe));
+        assert_eq!(
+            app.roster[0].presence,
+            RosterPresence::Offline,
+            "`subscribe` не имеет права поднимать ушедшего контакта"
+        );
+        let line = app.buffers.buffers[0].messages.last().expect("строка в Status").clone();
+        assert!(
+            line.to_lowercase().contains("subscribe"),
+            "просьбу о подписке терять нельзя: {line}"
         );
     }
 }
