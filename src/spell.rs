@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 pub enum SpellCheckResult {
     /// Слово верное.
     Correct,
-    /// Слово с ошибкой (с предложениями, если доступны).
-    Misspelled(Vec<String>),
+    /// Слово с ошибкой. Предложения — отдельным вызовом (`suggestions`):
+    /// единственный читатель результата — подсветка поля ввода, которая
+    /// пересчитывается на каждое нажатие клавиши и предложений не показывает.
+    Misspelled,
     /// Слово пропущено (команда, JID, URL — не проверяем).
     Skipped,
 }
@@ -91,6 +93,9 @@ impl SpellChecker {
     }
 
     /// Персистентен ли пользовательский словарь (`false` при `CustomDict::Off`).
+    ///
+    /// Из клиента не вызывается: показать это в интерфейсе негде — см.
+    /// [`add_word`].
     pub fn persists_custom_dict(&self) -> bool {
         self.custom_dict_path.is_some()
     }
@@ -135,18 +140,31 @@ impl SpellChecker {
                 if dict.check_word(word) {
                     SpellCheckResult::Correct
                 } else {
-                    // Пробуем предложения через entry API (unstable-suggestions)
-                    let entry = dict.entry(word);
-                    let suggestions: Vec<String> = entry
-                        .suggest()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|s| s.to_string())
-                        .collect();
-                    SpellCheckResult::Misspelled(suggestions)
+                    SpellCheckResult::Misspelled
                 }
             }
             None => SpellCheckResult::Correct, // без словаря всё считается Correct
+        }
+    }
+
+    /// Предложения к слову.
+    ///
+    /// Самый дорогой ход словаря: поиск по редакционным расстояниям, а не
+    /// проверка наличия. Поэтому вызывается отдельно, а не вместе с `check` —
+    /// `check` живёт в подсветке ввода и на длинной строке зовётся с каждого
+    /// нажатия клавиши. Из интерфейса предложений пока не просит никто
+    /// (подсказок и меню «заменить» нет), функция остаётся публичной и
+    /// протестированной, чтобы меню опиралось уже на готовый ход.
+    pub fn suggestions(&self, word: &str) -> Vec<String> {
+        match &self.dict {
+            Some(dict) => dict
+                .entry(word)
+                .suggest()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.to_string())
+                .collect(),
+            None => Vec::new(),
         }
     }
 
@@ -211,6 +229,11 @@ impl SpellChecker {
     ///
     /// При `CustomDict::Off` слово живёт до конца процесса: пути нет, на диск
     /// не пишем — это и есть обещание `custom_dict = false`.
+    ///
+    /// Из интерфейса не вызывается ниоткуда: команды добавления слова и пункта
+    /// меню «в словарь» нет, так что на диск файл пользовательского словаря
+    /// пишут только тесты. Читается же он на старте как обещано — слова,
+    /// записанные в файл руками, работают.
     pub fn add_word(&mut self, word: &str) -> Result<(), String> {
         let lower = word.to_lowercase();
         if lower.is_empty() {
@@ -235,7 +258,7 @@ impl SpellChecker {
         self.dict.is_some()
     }
 
-    /// Вернуть язык.
+    /// Код языка словаря. Клиент его не спрашивает: в интерфейсе язык не показывается.
     pub fn lang(&self) -> &str {
         &self.lang
     }
@@ -375,6 +398,32 @@ fn is_word_separator(b: u8) -> bool {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Спелл-чекер с крошечным словарём из `words` — для тестов соседних модулей.
+/// Без загруженного словаря любое слово считается `Correct`, а поля структуры
+/// из чужого модуля не видны. Файлы живут ровно до сборки словаря: zspell
+/// строится из строк и диск не держит.
+#[cfg(test)]
+pub(crate) fn for_test(words: &[&str]) -> SpellChecker {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-spell-fixture-").expect("tempdir");
+    let aff = dir.path().join("t.aff");
+    let dic = dir.path().join("t.dic");
+    let mut body = format!("{}\n", words.len());
+    for w in words {
+        body.push_str(w);
+        body.push('\n');
+    }
+    std::fs::write(&aff, "SET UTF-8\n").expect("аффиксный файл");
+    std::fs::write(&dic, body).expect("файл слов");
+    let dict = SpellChecker::load_from_files(&aff, &dic).expect("минимальный словарь");
+    SpellChecker {
+        dict: Some(dict),
+        custom_words: HashSet::new(),
+        lang: "t".into(),
+        custom_dict_path: None,
+        check_commands: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,21 +524,20 @@ mod tests {
     /// Словарь из двух слов. Нужен именно словарь: без него любое слово —
     /// `Correct`, и «в строке нет ошибок» ничего не проверяло бы.
     fn checker_with_tiny_dict() -> SpellChecker {
-        use tempfile::TempDir;
-        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
-        let aff = dir.path().join("t.aff");
-        let dic = dir.path().join("t.dic");
-        std::fs::write(&aff, "SET UTF-8\n").unwrap();
-        std::fs::write(&dic, "2\nhello\nworld\n").unwrap();
-        let dict =
-            SpellChecker::load_from_files(&aff, &dic).expect("минимальные .aff/.dic должны собираться");
-        SpellChecker {
-            dict: Some(dict),
-            custom_words: HashSet::new(),
-            lang: "t".into(),
-            custom_dict_path: None,
-            check_commands: false,
-        }
+        for_test(&["hello", "world"])
+    }
+
+    /// Предложения считает `suggestions`, а не `check`: единственный потребитель
+    /// `check_line` — подсветка поля ввода, которая пересчитывается на каждое
+    /// нажатие клавиши, — их не показывает вовсе.
+    #[test]
+    fn test_suggestions_are_opt_in() {
+        let sc = checker_with_tiny_dict();
+        assert_eq!(sc.check("helo"), SpellCheckResult::Misspelled);
+        assert!(
+            sc.suggestions("helo").contains(&"hello".to_string()),
+            "предложения обязаны быть доступны по запросу"
+        );
     }
 
     /// Адрес — не токен. `@` стоит в списке разделителей, поэтому JID рвался на
@@ -503,7 +551,7 @@ mod tests {
         assert!(sc.is_available(), "без словаря тест ничего не проверяет");
         // Предпосылка: словарь живой — неизвестное слово действительно Misspelled.
         assert!(
-            matches!(sc.check("zqxwr"), SpellCheckResult::Misspelled(_)),
+            matches!(sc.check("zqxwr"), SpellCheckResult::Misspelled),
             "предпосылка теста: словаря нет или он не читает слова"
         );
 

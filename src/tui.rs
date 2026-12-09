@@ -125,6 +125,11 @@ pub struct App {
     pub last_typed: Instant,
     pub composing_sent: bool,
     pub spell_checker: Option<SpellChecker>,
+    /// Текст и стиль, на которых последний раз считалась подсветка
+    /// орфографии (`None` — ещё не считалась). `update_spell_highlights`
+    /// зовётся каждым витком цикла рисования — на каждый тик, каждое событие
+    /// XMPP и каждый сигнал, — а ответ зависит только от этих двух величин.
+    spell_highlights_for: Option<(Vec<String>, Style)>,
     /// Настройки `[ui]`: ширина ростера, tab bar, мышь, send_mood.
     pub ui: UiConfig,
     pub context_menu: ContextMenu,
@@ -170,6 +175,9 @@ impl App {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
         input.set_style(Style::default().fg(theme.input_text));
+        // Дефолт `TextArea` подчёркивает всю строку курсора — с ним подсветка
+        // опечатки не отличалась бы от обычного текста ни в одной теме.
+        input.set_cursor_line_style(Style::default());
         let mut buffers = BufferManager::new();
         // Стартовое приветствие в Status-буфер
         buffers.push_message(0, format!("xmpp-tui v{}", env!("CARGO_PKG_VERSION")));
@@ -186,6 +194,7 @@ impl App {
             last_typed: Instant::now(),
             composing_sent: false,
             spell_checker,
+            spell_highlights_for: None,
             ui,
             context_menu: ContextMenu::new(),
             focused: true,
@@ -683,10 +692,18 @@ impl App {
         let mut highlights: Vec<((usize, usize), (usize, usize))> = Vec::new();
         let error_style = self.theme.error_style();
 
+        // Пересчёт — только когда изменился ввод или тема: цикл рисования
+        // зовёт эту функцию на каждом витке, а без проверки на длинной строке
+        // словарь перебирался бы по несколько раз за нажатие клавиши.
+        let key = (self.input.lines().to_vec(), error_style);
+        if self.spell_highlights_for.as_ref() == Some(&key) {
+            return;
+        }
+
         for (row, line) in self.input.lines().iter().enumerate() {
             let results = checker.check_line(line);
             for (_word, start, end, result) in &results {
-                if matches!(result, crate::spell::SpellCheckResult::Misspelled(_)) {
+                if matches!(result, crate::spell::SpellCheckResult::Misspelled) {
                     highlights.push(((row, *start), (row, *end)));
                 }
             }
@@ -697,6 +714,7 @@ impl App {
         for (range_start, range_end) in highlights {
             self.input.custom_highlight((range_start, range_end), error_style, 1);
         }
+        self.spell_highlights_for = Some(key);
     }
 }
 
@@ -890,6 +908,9 @@ async fn run_loop(
     let mut signals = Signals::new();
 
     loop {
+        // Каждое событие и каждый тик сюда приходят, а ответ зависит только от
+        // строки ввода и темы: пересчёт словаря на лишний виток не нужен,
+        // он кэшируется в `spell_highlights_for`.
         app.update_spell_highlights();
         render_with_sync(caps, terminal, |f| ui(f, app))?;
 
@@ -4746,6 +4767,120 @@ mod tests {
         assert_eq!(
             app.buffers.buffers[chat].unread, 0,
             "счётчик не имеет права пережить строки, которые считал"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Подсветка орфографии
+    // ------------------------------------------------------------------
+
+    /// App со спелл-чекером на словарике из двух слов.
+    fn make_app_with_spell() -> App {
+        let mut ui = UiConfig::default();
+        ui.tab_bar.enabled = false;
+        App::new(
+            "test@example.org".into(),
+            Some(crate::spell::for_test(&["hello", "world"])),
+            ui,
+            Theme::edge(),
+            false,
+        )
+    }
+
+    /// Сколько ячеек поля ввода нарисовано цветом ошибки из темы: в поле
+    /// ввода его ставит только подсветка опечаток (`error_style`).
+    fn error_cells(app: &App) -> usize {
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|f| f.render_widget(&app.input, f.area()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|c| c.style().fg == Some(app.theme.error))
+            .count()
+    }
+
+    /// Цикл рисования зовёт подсветку на каждом витке — на каждый тик, каждое
+    /// событие XMPP и каждый сигнал, — хотя ответ зависит только от строки
+    /// ввода и темы.
+    #[test]
+    fn test_spell_highlights_are_not_recomputed_for_unchanged_text() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello zqxwr");
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "премисса: слова нет в словарике");
+
+        app.input.clear_custom_highlight();
+        app.update_spell_highlights();
+        assert_eq!(
+            error_cells(&app),
+            0,
+            "текст не менялся — пересчёта и новой работы быть не должно"
+        );
+    }
+
+    /// Кэш подсветки не имеет права переживший изменившийся текст: иначе
+    /// опечатка доехала бы до собеседника неотмеченной.
+    #[test]
+    fn test_spell_highlights_follow_the_text() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello world");
+        app.update_spell_highlights();
+        assert_eq!(error_cells(&app), 0, "оба слова из словарика");
+
+        app.input.insert_str(" zqxwr");
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "новое слово обязано подсветиться");
+    }
+
+    /// `/theme` меняет стиль подсветки, а текст — нет. Если стиль не участвует
+    /// в ключе кэша, прежние цвета висели бы до следующего нажатия клавиши.
+    #[test]
+    fn test_spell_highlights_follow_the_theme_too() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello zqxwr");
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "премисса: слово подсвечено");
+
+        app.theme = Theme::dark();
+        app.input.clear_custom_highlight();
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "после смены темы подсветка обязана вернуться");
+    }
+    /// Сколько ячеек поля ввода нарисовано подчёркиванием.
+    fn underlined_cells(app: &App) -> usize {
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|f| f.render_widget(&app.input, f.area()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|c| {
+                c.style()
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::UNDERLINED)
+            })
+            .count()
+    }
+
+    /// Подчёркивание в поле ввода обязано принадлежать только опечатке: дефолт
+    /// `TextArea` подчёркивает всю строку курсора, и с ним ошибка выглядела бы
+    /// как обычный текст в любой теме.
+    #[test]
+    fn test_spell_underlines_only_the_typo() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello zqxwr");
+        app.update_spell_highlights();
+        assert_eq!(
+            underlined_cells(&app),
+            5,
+            "подчёркнуто только битое слово, а не вся строка"
         );
     }
 }
