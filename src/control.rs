@@ -357,6 +357,7 @@ mod tests {
 
     #[test]
     fn test_default_socket_path_xdg_set() {
+        let _env = crate::EnvGuard::lock();
         let saved = std::env::var("XDG_DATA_HOME").ok();
         std::env::set_var("XDG_DATA_HOME", "/tmp/xdg-data");
 
@@ -369,6 +370,7 @@ mod tests {
 
     #[test]
     fn test_default_socket_path_home_fallback() {
+        let _env = crate::EnvGuard::lock();
         let saved_data = std::env::var("XDG_DATA_HOME").ok();
         let saved_home = std::env::var("HOME").ok();
         std::env::remove_var("XDG_DATA_HOME");
@@ -385,6 +387,7 @@ mod tests {
 
     #[test]
     fn test_default_socket_path_no_home() {
+        let _env = crate::EnvGuard::lock();
         let saved_data = std::env::var("XDG_DATA_HOME").ok();
         let saved_home = std::env::var("HOME").ok();
         std::env::remove_var("XDG_DATA_HOME");

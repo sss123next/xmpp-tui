@@ -262,6 +262,7 @@ mod tests {
 
     #[test]
     fn test_env_var_dependent() {
+        let _env = crate::EnvGuard::lock();
         // Все env-var тесты в одном — race condition на глобальном окружении
         let saved_color = std::env::var("COLORTERM").ok();
         let saved_term = std::env::var("TERM").ok();

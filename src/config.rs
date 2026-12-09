@@ -642,6 +642,7 @@ tls = "super-duper"
 
     #[test]
     fn test_config_path_no_xdg_falls_to_home() {
+        let _env = crate::EnvGuard::lock();
         // Без XDG_CONFIG_HOME читает HOME. Используем temp dir как HOME,
         // чтобы не полагаться на глобальное состояние.
         let home_dir = tempfile::tempdir().unwrap();
@@ -664,6 +665,7 @@ tls = "super-duper"
 
     #[test]
     fn test_config_path_no_home() {
+        let _env = crate::EnvGuard::lock();
         let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
         let saved_home = std::env::var("HOME").ok();
 
@@ -686,6 +688,7 @@ tls = "super-duper"
 
     #[test]
     fn test_load_nonexistent() {
+        let _env = crate::EnvGuard::lock();
         // Создаём пустую директорию без config.toml,
         // чтобы не зависеть от глобального XDG_CONFIG_HOME
         let tmp = tempfile::tempdir().unwrap();
