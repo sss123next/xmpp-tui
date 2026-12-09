@@ -201,6 +201,18 @@ impl App {
         self.current_target = self.buffers.active().jid.clone();
     }
 
+    /// Буфер с результатами поиска по `query`; создаётся, если его ещё нет —
+    /// запрос мог прийти не из TUI (`/search` через управляющий сокет).
+    /// Адрес буфера (`search:<query>`) и есть связь «запрос → ответ», поэтому
+    /// отдельная таблица соответствий была бы лишней.
+    fn search_buffer_for(&mut self, query: &str) -> usize {
+        let idx = self.buffers.get_or_create_chat(&format!("search:{query}"));
+        let buf = &mut self.buffers.buffers[idx];
+        buf.kind = crate::buffer::BufferKind::Search;
+        buf.title = format!("Search: {query}");
+        idx
+    }
+
     /// Перейти к предыдущему сообщению в истории.
     fn history_previous(&mut self) {
         if self.input_history.is_empty() {
@@ -513,18 +525,18 @@ impl App {
                 self.ox_active = active;
                 tracing::debug!("OX status: active={active}");
             }
-            XmppEvent::SearchResult { results } => {
-                // Ищем самый свежий search-буфер
-                let search_idx = self.buffers.buffers.iter().rposition(|b| b.kind == crate::buffer::BufferKind::Search);
-                if let Some(idx) = search_idx {
-                    for line in results {
-                        self.buffers.push_message(idx, line);
-                    }
-                } else {
-                    // Fallback: в статус
-                    for line in results {
-                        self.buffers.push_message(0, line);
-                    }
+            XmppEvent::SearchResult { query, results } => {
+                // Результат едет в буфер того самого запроса: search-буфер
+                // адресуется псевдо-JID `search:<query>`, так что `query` —
+                // это и есть адрес. `rposition` по «последнему search-буферу»
+                // относил результаты второго поиска ко второму буферу, даже
+                // если запрос задавал первый.
+                let idx = match &query {
+                    Some(q) => self.search_buffer_for(q),
+                    None => status_idx,
+                };
+                for line in results {
+                    self.buffers.push_message(idx, line);
                 }
             }
         }
@@ -1311,16 +1323,38 @@ fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-fn send_chat(input: String, app: &App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
-    if let Some(target) = &app.current_target {
-        match target.parse::<xmpp_parsers::jid::Jid>() {
-            Ok(to) => {
-                let _ = cmd_tx.send(XmppCommand::SendMessage { to, body: input });
-            }
-            Err(e) => tracing::error!("Invalid target JID '{target}': {e}"),
+/// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
+/// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
+/// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
+/// означает молча потерянное сообщение.
+fn send_to_target(
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+    target: &str,
+    body: String,
+) -> bool {
+    match target.parse::<xmpp_parsers::jid::Jid>() {
+        Ok(to) => {
+            let _ = cmd_tx.send(XmppCommand::SendMessage { to, body });
+            true
         }
-    } else {
-        tracing::warn!("No target set — use /msg <jid> first");
+        Err(e) => {
+            tracing::error!("Invalid target JID '{target}': {e}");
+            active_chat_log_mut(app).push(format!("⚠ Not sent to '{target}': not a JID ({e})"));
+            false
+        }
+    }
+}
+
+fn send_chat(input: String, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+    match app.current_target.clone() {
+        Some(target) => {
+            send_to_target(app, cmd_tx, &target, input);
+        }
+        None => {
+            tracing::warn!("No target set — use /msg <jid> first");
+            active_chat_log_mut(app).push("ℹ No target set — use /msg <jid> <text>".into());
+        }
     }
 }
 
@@ -1334,24 +1368,18 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let _ = cmd_tx.send(XmppCommand::Disconnect);
             std::process::exit(0);
         }
-        "/say" if !args.is_empty() => {
-            if let Some(target) = &app.current_target.clone() {
-                if let Ok(to) = target.parse::<xmpp_parsers::jid::Jid>() {
-                    let _ = cmd_tx.send(XmppCommand::SendMessage {
-                        to,
-                        body: args.to_string(),
-                    });
-                }
-            }
-        }
+        // /say — ровно то же, что Enter с непустым current_target: одна дорога,
+        // чтобы ветки не разъезжались в обработке ошибок отправки.
+        "/say" if !args.is_empty() => send_chat(args.to_string(), app, cmd_tx),
         "/msg" => {
             let parts: Vec<&str> = args.splitn(2, ' ').collect();
             if parts.len() == 2 {
                 let jid = parts[0].to_string();
                 let body = parts[1].to_string();
-                app.current_target = Some(jid.clone());
-                if let Ok(to) = jid.parse::<xmpp_parsers::jid::Jid>() {
-                    let _ = cmd_tx.send(XmppCommand::SendMessage { to, body });
+                // Адрес меням только если он валиден: иначе одна опечатка в JID
+                // перенацеливает и все последующие сообщения (`/say`, Enter).
+                if send_to_target(app, cmd_tx, &jid, body) {
+                    app.current_target = Some(jid);
                 }
             } else {
                 active_chat_log_mut(app).push("Usage: /msg <jid> <text>".into());
@@ -1383,14 +1411,8 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             active_chat_log_mut(app).push(format!("→ Leaving {args}"));
         }
         "/search" if !args.is_empty() => {
-            // Создать или переключиться на search-буфер
-            let title = format!("Search: {args}");
-            let search_jid = format!("search:{args}");
-            let buf_idx = app.buffers.get_or_create_chat(&search_jid);
-            // Меняем заголовок буфера
-            app.buffers.buffers[buf_idx].title = title;
-            app.buffers.buffers[buf_idx].kind = crate::buffer::BufferKind::Search;
-            // Очищаем предыдущие результаты
+            let buf_idx = app.search_buffer_for(args);
+            // Новый поиск в тот же запрос не должен оставлять старые результаты
             app.buffers.buffers[buf_idx].messages.clear();
             app.buffers.buffers[buf_idx].scroll = 0;
             app.activate_buffer(buf_idx);
@@ -1398,6 +1420,9 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let _ = cmd_tx.send(XmppCommand::Search {
                 query: args.to_string(),
             });
+        }
+        "/search" => {
+            active_chat_log_mut(app).push("Usage: /search <query>".into());
         }
         "/clear" => {
             app.buffers.active_mut().messages.clear();
@@ -2046,14 +2071,12 @@ mod tests {
         assert_eq!(app.current_target.as_deref(), Some("friend@example.org"));
 
         // Проверяем, что команда отправлена
-        if let Ok(cmd) = cmd_rx.try_recv() {
-            match cmd {
-                XmppCommand::SendMessage { to, body } => {
-                    assert_eq!(body, "hello there");
-                    assert!(to.to_string().contains("friend@example.org"));
-                }
-                _ => panic!("expected SendMessage"),
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body } => {
+                assert_eq!(body, "hello there");
+                assert!(to.to_string().contains("friend@example.org"));
             }
+            other => panic!("expected SendMessage, got {other:?}"),
         }
     }
 
@@ -2088,14 +2111,12 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/say hello", &mut app, &cmd_tx);
 
-        if let Ok(cmd) = cmd_rx.try_recv() {
-            match cmd {
-                XmppCommand::SendMessage { to, body } => {
-                    assert_eq!(body, "hello");
-                    assert!(to.to_string().contains("friend@example.org"));
-                }
-                _ => panic!("expected SendMessage"),
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body } => {
+                assert_eq!(body, "hello");
+                assert!(to.to_string().contains("friend@example.org"));
             }
+            other => panic!("expected SendMessage, got {other:?}"),
         }
     }
 
@@ -2103,10 +2124,12 @@ mod tests {
     fn test_cmd_say_no_target() {
         let mut app = make_app();
         // current_target is None
-        let (cmd_tx, _) = mpsc::unbounded_channel();
-        // Не должно упасть, просто ничего не отправляем
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/say hello", &mut app, &cmd_tx);
-        // Сообщений в логе быть не должно
+
+        assert!(cmd_rx.try_recv().is_err(), "нечего отправлять без таргета");
+        let last = app.buffers.active().messages.last().expect("подсказка в логе");
+        assert!(last.contains("No target"), "лог сказал '{last}'");
     }
 
     #[test]
@@ -2228,33 +2251,202 @@ mod tests {
 
     #[test]
     fn test_send_chat_with_target() {
-        let _app = make_app();
-        // Сетапим таргет через мутабельное поле (обходим &mut App)
-        // Создаём app с нужным таргетом через новую структуру
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        let app = App {
+        let mut app = App {
             current_target: Some("friend@example.org".into()),
             ..make_app()
         };
 
-        send_chat("hello".into(), &app, &cmd_tx);
-        if let Ok(cmd) = cmd_rx.try_recv() {
-            match cmd {
-                XmppCommand::SendMessage { to: _, body } => {
-                    assert_eq!(body, "hello");
-                }
-                _ => panic!("expected SendMessage"),
+        send_chat("hello".into(), &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body } => {
+                assert_eq!(body, "hello");
+                assert_eq!(to.to_string(), "friend@example.org");
             }
+            _ => panic!("expected SendMessage"),
         }
     }
 
     #[test]
     fn test_send_chat_no_target() {
-        let app = make_app();
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        send_chat("hello".into(), &mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "nothing may be sent without a target");
+        let last = app.buffers.active().messages.last().expect("usage hint in log");
+        assert!(last.contains("No target"), "log said '{last}'");
+    }
+
+    /// Enter в search-буфере: его адрес (`search:<query>`) — не JID, и раньше
+    /// сообщение исчезало молча: оставалась только запись в tracing-лог, которого
+    /// в TUI не видно.
+    #[test]
+    fn test_send_chat_to_search_pseudo_jid_reports_failure() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("search:не_jid".into()),
+            ..make_app()
+        };
+
+        send_chat("text".into(), &mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "a pseudo-JID must not be sent");
+        let last = app.buffers.active().messages.last().expect("failure visible in log");
+        assert!(last.contains("Not sent"), "log said '{last}'");
+    }
+
+    #[test]
+    fn test_cmd_msg_invalid_jid_keeps_previous_target() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("good@example.org".into()),
+            ..make_app()
+        };
+
+        handle_command("/msg user@@example.org hi", &mut app, &cmd_tx);
+
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("good@example.org"),
+            "опечатка в JID не должна перенацеливать последующие сообщения"
+        );
+        assert!(cmd_rx.try_recv().is_err());
+        let last = app.buffers.active().messages.last().expect("failure visible in log");
+        assert!(last.contains("Not sent"), "log said '{last}'");
+    }
+
+    // -----------------------------------------------------------------------
+    // /search и доставка результатов
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cmd_search_creates_buffer_for_query() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+
+        handle_command("/search привет", &mut app, &cmd_tx);
+
+        match cmd_rx.try_recv().expect("Search command must be queued") {
+            XmppCommand::Search { query } => assert_eq!(query, "привет"),
+            other => panic!("expected Search, got {other:?}"),
+        }
+        let buf = app.buffers.active();
+        assert!(matches!(buf.kind, crate::buffer::BufferKind::Search), "active buffer is {:?}", buf.kind);
+        assert_eq!(buf.title, "Search: привет");
+        assert_eq!(buf.jid.as_deref(), Some("search:привет"));
+    }
+
+    #[test]
+    fn test_cmd_search_no_args_shows_usage() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let before = app.buffers.len();
+
+        handle_command("/search", &mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "пустой запрос не должен уходить в XMPP");
+        assert_eq!(app.buffers.len(), before, "пустой запрос не создаёт буфер");
+        let last = app.buffers.active().messages.last().expect("usage hint in log");
+        assert!(last.contains("Usage"), "log said '{last}'");
+    }
+
+    /// Результат обязан прийти в буфер того запроса, который его задал: раньше
+    /// `rposition` выбирал последний search-буфер.
+    #[test]
+    fn test_search_result_goes_to_matching_query() {
+        let mut app = make_app();
+        let alpha = app.search_buffer_for("alpha");
+        let beta = app.search_buffer_for("beta");
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("beta".into()),
+            results: vec!["строка из beta".into()],
+        });
+
+        let in_alpha = app.buffers.buffers[alpha]
+            .messages
+            .iter()
+            .any(|m| m.contains("beta"));
+        let in_beta = app.buffers.buffers[beta]
+            .messages
+            .iter()
+            .any(|m| m.contains("строка из beta"));
+        assert!(!in_alpha, "результат beta утёк в буфер alpha");
+        assert!(in_beta, "результат не дошёл до буфера beta");
+    }
+
+    /// Запрос мог прийти не из TUI (управляющий сокет) — буфер должен создаться
+    /// под дорогой `query`, а не выбираться «последний попавшийся search».
+    #[test]
+    fn test_search_result_creates_buffer_for_unknown_query() {
+        let mut app = make_app();
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("remote".into()),
+            results: vec!["hit".into()],
+        });
+
+        let buf = app
+            .buffers
+            .buffers
+            .iter()
+            .find(|b| matches!(b.kind, crate::buffer::BufferKind::Search))
+            .expect("search buffer must be created from the result itself");
+        assert_eq!(buf.title, "Search: remote");
+    }
+
+    /// Строки, к поиску не относящиеся (`query: None`, например fin MAM), не имеют
+    /// права оккупировать search-буфер.
+    #[test]
+    fn test_search_result_without_query_goes_to_status() {
+        let mut app = make_app();
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: None,
+            results: vec!["MAM: archive replay complete".into()],
+        });
+
+        assert!(
+            app.buffers.buffers[0]
+                .messages
+                .iter()
+                .any(|m| m.contains("MAM: archive replay complete")),
+            "служебная строка должна попасть в статус-буфер"
+        );
+        assert!(
+            !app.buffers
+                .buffers
+                .iter()
+                .any(|b| matches!(b.kind, crate::buffer::BufferKind::Search)),
+            "служебная строка не должна создавать search-буфер"
+        );
+    }
+
+    /// Повторный `/search` по тому же запросу не обязан копить старые результаты.
+    #[test]
+    fn test_cmd_search_reuses_buffer_and_clears_results() {
         let (cmd_tx, _) = mpsc::unbounded_channel();
-        // Не должно упасть, просто warn в tracing
-        send_chat("hello".into(), &app, &cmd_tx);
-        // Ничего не отправлено
+        let mut app = make_app();
+
+        handle_command("/search foo", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("foo".into()),
+            results: vec!["старый результат".into()],
+        });
+        let count_after_first = app.buffers.buffers.len();
+
+        handle_command("/search foo", &mut app, &cmd_tx);
+
+        assert_eq!(app.buffers.buffers.len(), count_after_first, "буфер должен переиспользоваться");
+        let buf = app.buffers.active();
+        assert_eq!(buf.title, "Search: foo");
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("старый результат")),
+            "старые результаты остались: {:?}",
+            buf.messages
+        );
     }
 
     // -----------------------------------------------------------------------

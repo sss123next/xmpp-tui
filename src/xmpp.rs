@@ -44,8 +44,11 @@ pub enum XmppEvent {
     ChatState { from: Jid, state: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
-    /// Результат поиска по истории.
-    SearchResult { results: Vec<String> },
+    /// Результат поиска по истории. `query` — строка запроса: по ней
+    /// TUI находит буфер, который этот запрос задал. `None` — служебная
+    /// строка, к поиску не относящаяся (например, завершение MAM-проигрывания);
+    /// ей место в статус-буфере.
+    SearchResult { query: Option<String>, results: Vec<String> },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
@@ -327,6 +330,7 @@ async fn run(
                                     Err(e) => {
                                         tracing::error!("Search failed: {e}");
                                         let _ = event_tx.send(XmppEvent::SearchResult {
+                                            query: Some(query.clone()),
                                             results: vec![format!("⚠ Search error: {e}")],
                                         });
                                         continue;
@@ -335,6 +339,7 @@ async fn run(
                             };
                             if results.is_empty() {
                                 let _ = event_tx.send(XmppEvent::SearchResult {
+                                    query: Some(query.clone()),
                                     results: vec![format!("🔍 No results for '{query}'")],
                                 });
                             } else {
@@ -350,7 +355,10 @@ async fn run(
                                     let ts = format_ts(msg.timestamp);
                                     lines.push(format!("  {dir} [{ts}] {}: {}", msg.jid_remote, msg.body));
                                 }
-                                let _ = event_tx.send(XmppEvent::SearchResult { results: lines });
+                                let _ = event_tx.send(XmppEvent::SearchResult {
+                                    query: Some(query.clone()),
+                                    results: lines,
+                                });
                             }
                         }
                         Some(XmppCommand::Disconnect) | None => {
@@ -470,6 +478,7 @@ async fn handle_event(
                     } else if msg.payloads.iter().any(|el| el.is("fin", "urn:xmpp:mam:2")) {
                         tracing::debug!("MAM archive replay finished");
                         let _ = event_tx.send(XmppEvent::SearchResult {
+                            query: None,
                             results: vec!["MAM: archive replay complete".into()],
                         });
                     // Carbons (XEP-0280) forwarded message?
