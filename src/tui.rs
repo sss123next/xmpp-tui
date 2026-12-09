@@ -1376,7 +1376,7 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             if parts.len() == 2 {
                 let jid = parts[0].to_string();
                 let body = parts[1].to_string();
-                // Адрес меням только если он валиден: иначе одна опечатка в JID
+                // Адрес меняем только если он валиден: иначе одна опечатка в JID
                 // перенацеливает и все последующие сообщения (`/say`, Enter).
                 if send_to_target(app, cmd_tx, &jid, body) {
                     app.current_target = Some(jid);

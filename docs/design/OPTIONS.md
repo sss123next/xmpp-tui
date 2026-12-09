@@ -28,7 +28,7 @@
 
 ## 2. Strict-валидация
 
-Все 10 структур конфига помечены `#[serde(deny_unknown_fields)]`. Неизвестный
+Все 11 структур конфига помечены `#[serde(deny_unknown_fields)]`. Неизвестный
 ключ — **фатальная ошибка старта**, не предупреждение:
 
 ```
@@ -37,7 +37,7 @@
    2 | id               = "priv"
      | ^^
      unknown field `id`, expected one of `jid`, `password_command`, `resource`,
-     `nick`, `network`, `auth`, `mam`, `sm`, `openpgp`
+     `nick`, `network`, `mam`, `openpgp`
 ```
 
 Подсказок по Левенштейну **нет** — serde перечисляет допустимые поля как есть.
@@ -109,25 +109,41 @@
 |---|---|---|---|
 | `jid` | `String` | — (обязателен) | читается |
 | `password_command` | `Vec<String>` | — (обязателен) | читается; один элемент с `@` → `SecretRef`, иначе argv-команда |
-| `resource` | `String?` | `null` | читается |
+| `resource` | `String?` | `null` | читается: подставляется в JID соединения (`connection_jid`), а `tokio-xmpp` берёт из него ресурс для `<bind/>` (`stanzastream/negotiation.rs`). Без него ресурс выбирает сервер. Невалидный ресурс — ошибка старта, а не «сервер выбрал за тебя»; стартовый лог печатает полный JID, так что ресурс видно |
 | `nick` | `String?` | `null` | читается (MUC nick) |
-| `network.server` | `String?` | `null` | **не читается** — адрес берётся из XMPP-SRV по домену JID |
-| `network.port` | `u16?` | `null` | **не читается** |
-| `network.tls` | `"required"`\|`"opportunistic"`\|`"disabled"` | `"required"` | **не читается** — `TlsPolicy` десериализуется и больше не нужен: за пределами `config.rs` поле `account.network` не обращается ни разу. Режим TLS задаётся фичами `tokio-xmpp` в `Cargo.toml` (`direct-tls`, `starttls`), поэтому `tls = "disabled"` соединения не отключит |
-| `auth.sasl_mechanisms` | `Vec<String>` | `["scram-sha-256","scram-sha-1","plain"]` | **не читается** — механизм выбирает tokio-xmpp по объявленным сервером |
+| `network.server` | `String?` | `null` | читается: хост вместо SRV-запроса (`DnsConfig::NoSrv`); без него — `_xmpp-client._tcp` домена JID |
+| `network.port` | `u16?` | `null` | читается: с `server` — порт соединения, без `server` — fallback-порт при неудачном SRV; по умолчанию 5222 |
+| `network.tls` | `"required"`\|`"opportunistic"`\|`"disabled"` | `"required"` | читается: `required`/`opportunistic` → `Client::new_starttls`, `disabled` → `Client::new_plaintext` (ради него в `Cargo.toml` включена фича `insecure-tcp`). См. оговорку про `opportunistic` ниже |
 | `mam.enabled` | `bool` | `true` | читается |
 | `mam.max_stanzas` | `u32` | `1000` | читается; `0` = без RSM-пагинации |
 | `mam.since` | `String?` | `null` | читается (ISO-8601, начало окна backfill) |
-| `mam.log_muc` | `bool` | `false` | **не читается** — упоминается только в doc-комментарии `xmpp.rs` |
-| `sm.enabled` | `bool` | `true` | **не читается** — SM включает tokio-xmpp, если поддерживает сервер |
-| `sm.max_resume_time` | `u32?` | `null` | **не читается** |
+| `mam.log_muc` | `bool` | `false` | читается: писать ли комнатные сообщения в историю (`stores_in_history`). На показ не влияет — только на запись в БД |
 | `openpgp.enabled` | `bool` | `false` | читается (`XEP-0373`) |
 | `openpgp.auto_publish` | `bool` | `false` | читается — публикация ключа через PEP при коннекте |
 
+Секций **`[account.auth]` и `[account.sm]` в схеме больше нет** (были
+`auth.sasl_mechanisms`, `sm.enabled`, `sm.max_resume_time`). Их невозможно
+соблюдать: порядок SASL-механизмов зашит в `tokio-xmpp`
+(`client/login.rs`: SCRAM-SHA-256 → SCRAM-SHA-1 → PLAIN → ANONYMOUS, а «разрешённый
+список» туда приходит *от сервера*, так что фильтровать его нечем), SM
+торгуется в `stanzastream/stream_management.rs` автоматически, а
+`max_resume_time` — атрибут серверного `<enabled/>`, а не клиентское желание.
+При `deny_unknown_fields` конфиг, который их просит, падает на старте с
+`unknown field \`auth\``, вместо того чтобы делать вид.
+
+`network.tls = "opportunistic"` физически неотличим от `"required"`:
+`StartTlsServerConnector::connect` возвращает `ProtocolError::NoTls`, если
+сервер не предложил STARTTLS, — незашифрованного съезда у стека нет. Клиент не
+делает из этого секрета и пишет в статус-буфер строку
+`tls="opportunistic" is served as "required": no plaintext fallback`.
+`"disabled"` симметрично предупреждает, что логин и переписка идут открытым
+текстом.
+
 Вложенные секции аккаунта называются **без имени аккаунта**: `[account.network]`,
-`[account.auth]`, `[account.mam]`, `[account.sm]`, `[account.openpgp]`. Вариант
-`[account.priv.auth]` из раннего дизайна — ошибка в схеме (`id` ведь тоже нет).
-Несколько аккаунтов в конфиге парсятся, но клиент работает с **первым**.
+`[account.mam]`, `[account.openpgp]`; `[account.auth]` и `[account.sm]` —
+ошибка схемы. Вариант `[account.priv.auth]` из раннего дизайна — ошибка и подавно
+(`id` ведь тоже нет). Несколько аккаунтов в конфиге парсятся, но клиент работает с
+**первым**.
 
 ---
 
@@ -167,20 +183,15 @@ resource = "laptop"
 nick = "sss"
 
 [account.network]
-tls = "required"                       # принято, не используется
-
-[account.auth]
-sasl_mechanisms = ["scram-sha-256", "scram-sha-1", "plain"]   # принято, не используется
+server = "im.example.org"            # без него — SRV по домену JID
+port = 5222                          # с server — порт соединения; без него — fallback при неудачном SRV
+tls = "required"                     # "opportunistic" == "required", "disabled" = plaintext
 
 [account.mam]
 enabled = true
 max_stanzas = 1000
 since = "2020-01-01"
-log_muc = false                        # принято, не используется
-
-[account.sm]
-enabled = true                         # принято, не используется
-max_resume_time = 600                  # принято, не используется
+log_muc = false                      # комнатные сообщения в историю
 
 [account.openpgp]
 enabled = false
@@ -199,46 +210,80 @@ password_command = ["secret-tool", "lookup", "xmpp", "user"]
 
 ## 9. Проверка примера
 
-Пример выше прогнан реальным бинарём (`--config`, конфиг валиден, дальше он
-падает на отсутствующем tty — это ожидаемо):
+Пример выше прогнан реальным бинарём (`--config`). Единственная поправка на время
+прогона — `password_command = ["printf", "hunter2"]` вместо `secret-tool`: без
+неё `resolve_password` падает ещё до коннекта, а проверить `network` и `resource`
+хочется.
 
 ```
-$ timeout 20 env -u DBUS_SESSION_BUS_ADDRESS HOME=/tmp/xtui-dochk \
+$ timeout 8 env -u DBUS_SESSION_BUS_ADDRESS HOME=/tmp/xtui-dochk \
     XDG_STATE_HOME=/tmp/xtui-dochk/state \
-    /tmp/xmpp-tui-target/debug/xmpp-tui --config /tmp/xtui-dochk/full.toml
+    /tmp/xmpp-tui-target/debug/xmpp-tui --config /tmp/xtui-dochk/full2.toml
 # $XDG_STATE_HOME/xmpp-tui/xmpp-tui.log:
-2026-12-09T07:32:07.265315Z  INFO Loaded 1 account(s)
-2026-12-09T07:32:07.267536Z  INFO History store opened
-2026-12-09T07:32:07.267579Z  WARN No secret store available — passwords from password_command only
-2026-12-09T07:32:07.269886Z  INFO Connecting as user@example.org
+2026-12-09T08:59:19.882484Z  INFO Loaded 1 account(s)
+2026-12-09T08:59:19.883374Z  INFO History store opened
+2026-12-09T08:59:19.884120Z  WARN D-Bus unavailable, fallback to builtin: D-Bus handshake failed: …
+2026-12-09T08:59:19.896944Z  WARN Builtin store unavailable: password_command exited with exit status: 1
+2026-12-09T08:59:19.896978Z  WARN No secret store available — passwords from password_command only
+2026-12-09T08:59:19.896997Z  INFO Secret store opened (available=false)
+2026-12-09T08:59:19.898440Z  INFO Connecting as user@example.org/laptop
+2026-12-09T08:59:19.952142Z ERROR Failed to connect: Dns(NoRecordsFound(… query: Query {
+     name: Name("im.example.org."), query_type: A …})). Retrying in 1s.
+```
+
+Две строки в конце — это и есть доказательство, что новые ключи живут:
+
+* `Connecting as user@example.org/laptop` — `account.resource` доехал до JID
+  соединения (до 2026-12-09 лог печатал `account.jid`, ресурс терялся);
+* `query_type: A` для `im.example.org` — запрос шёл напрямую к `network.server`,
+  без SRV-записи `_xmpp-client._tcp.example.org`. Домен JID при этом остался
+  `example.org`: хост и домен больше не одно и то же.
+
+Мёртвые секции ловятся на старте, как и обещано в §7:
+
+```
+$ xmpp-tui --config oldauth.toml     # [account.auth] sasl_mechanisms = ["plain"]
+   0: Config parse error in "…/oldauth.toml": TOML parse error at line 5, column 10
+        |
+      5 | [account.auth]
+        |          ^^^^
+      unknown field `auth`, expected one of `jid`, `password_command`, `resource`,
+     `nick`, `network`, `mam`, `openpgp`
 ```
 
 ---
 
 ## 10. Чинить или терпеть
 
-Итог переписи: **32** листа опции в схеме (`AccountConfig`+`UiConfig`+ … без
-4 секционных полей корня), из них **23 читаются** и **9 игнорируются**:
+Итог переписи 2026-12-09: **29** листов опции в схеме (`AccountConfig`+`UiConfig`+ …
+без 4 секционных полей корня), из них **27 читаются** и **2 игнорируются**:
 
-`ui.mouse.url_open_cmd` · `ui.spelling.custom_dict` ·
-`account.network.server` · `account.network.port` · `account.network.tls` ·
-`account.auth.sasl_mechanisms` · `account.mam.log_muc` · `account.sm.enabled` ·
-`account.sm.max_resume_time`
+`ui.mouse.url_open_cmd` · `ui.spelling.custom_dict`
 
-`ui.roster_width` из списка выбыл 2026-12-09 — применяется.
+Ещё вчера список игнора был в пять раз длиннее — 9 ключей из 32. Судьба каждого:
 
-Хуже всех `network.tls`: он единственный из списка обещает **безопасность**.
-Конфиг с `tls = "disabled"` пройдёт strict-валидацию и будет молча шифровать
-как раньше — человек, который отключил TLS осознанно (отладка через локальный
-прокси), получит не то, что заказал, а человек, который поверил, что политика
-работает, проверит это слишком поздно.
+| Ключ | Что сделано |
+|---|---|
+| `account.network.server`, `account.network.port` | ✅ **реализованы** — `dns_config()`: `DnsConfig::NoSrv` при заданном хосте, `UseSrv` с собственным `fallback_port` при одном порте, иначе `srv_default_client()` |
+| `account.network.tls` | ✅ **реализован** — `build_client()`: `Client::new_starttls` / `Client::new_plaintext` (отсюда фича `insecure-tcp` в `Cargo.toml`). `disabled` и `opportunistic` объявляют себя строкой в статус-буфере |
+| `account.mam.log_muc` | ✅ **реализован** — `stores_in_history()` на всех трёх точках записи в историю; путь показа не тронут |
+| `account.auth.sasl_mechanisms` | ❌ **удалён из схемы** — клиентский фильтр механизмов невозможен без форка `tokio-xmpp` (§7) |
+| `account.sm.enabled`, `account.sm.max_resume_time` | ❌ **удалены из схемы** — SM торгуется внутри `tokio-xmpp`, `max_resume_time` приходит от сервера |
+| `ui.mouse.url_open_cmd` | ⏳ **отложен** — `open_url()` в `tui.rs` существует как свободная функция с собственным разбором `{url}`; чтобы она прочитала конфиг, в неё нужно протащить `App.ui` (или адрес `App`), а это переделка сигнатур + тесты. Отдельная задача, не поправка одной строкой |
+| `ui.spelling.custom_dict` | ⏳ **отложен** — ключ обещает пользовательский словарь на диске; `SpellChecker::new` путь принимает, но `main.rs` передаёт `None` (тогда используется XDG-путь по умолчанию), а `false` должно значить «не трогать персистентность». Тоже отдельная задача |
+
+Удалённые секции — не «документатор струсил». Смысл `deny_unknown_fields` в том,
+чтобы конфиг врал как можно раньше: просить `sasl_mechanisms = ["plain"]` теперь
+нельзя, и вместо тишины пользователь получает `unknown field \`auth\`` на старте.
 
 Ключи со статусом **не читается** — не выдумки документатора, а живой конфиг-API:
-сердитый пользователь уже может выставить `sasl_mechanisms = ["plain"]`,
-получить ноль эффекта и написать issue. Два варианта, оба честные:
+сердитый пользователь уже мог выставить `tls = "disabled"`, получить шифрование и
+написать issue. Два варианта, оба честные:
 
-1. **Реализовать** — `network.server/port`, `auth.sasl_mechanisms` дают
-   измеримую пользу; `url_open_cmd` и `custom_dict` дёшевы.
+1. **Реализовать** — что и сделано с шестью ключами из девяти.
 2. **Удалить из схемы** — тогда unknown key ловится на старте, а не тишиной.
+   Применяем, когда реализовать нельзя, а не когда лень.
 
-Худший вариант — оставить как есть и помалкивать.
+Худший вариант — оставить как есть и помалкивать. Он и был худшим: `network.tls`
+единственный из списка обещал **безопасность**, и конфиг с `tls = "disabled"`
+проходил strict-валидацию, молча шифруя трафик как раньше.

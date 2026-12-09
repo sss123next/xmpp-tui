@@ -11,7 +11,7 @@ use futures::stream::StreamExt;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
-use tokio_xmpp::{Client, Event};
+use tokio_xmpp::{connect::DnsConfig, xmlstream::Timeouts, Client, Event};
 use xmpp_parsers::{
     iq::{Iq, IqHeader, IqPayload},
     jid::{BareJid, Jid},
@@ -135,10 +135,79 @@ fn resolve_password(cmd: &[String]) -> Result<String, Box<dyn std::error::Error>
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Запасной порт для `_xmpp-client._tcp`, когда SRV не ответил (RFC 6120 §3.2.3).
+const DEFAULT_XMPP_PORT: u16 = 5222;
+
+/// Адрес сервера по `network.server` / `network.port`.
+///
+/// Явный `server` отключает SRV-запрос (`NoSrv`), `port` без `server` меняет
+/// только запасной порт, когда SRV не найден. Без обоих — стандартный
+/// `_xmpp-client._tcp` с fallback 5222, то есть поведение до появления ключей.
+fn dns_config(net: &crate::config::NetworkConfig, domain: &str) -> DnsConfig {
+    match (&net.server, net.port) {
+        (Some(host), port) => DnsConfig::NoSrv {
+            host: host.clone(),
+            port: port.unwrap_or(DEFAULT_XMPP_PORT),
+            resolver: None,
+        },
+        (None, Some(port)) => DnsConfig::UseSrv {
+            host: domain.to_string(),
+            srv: "_xmpp-client._tcp".into(),
+            fallback_port: port,
+            resolver: None,
+        },
+        (None, None) => DnsConfig::srv_default_client(domain),
+    }
+}
+
+/// JID для подключения. `account.resource` уходит в bind как есть —
+/// `StanzaStream` биндит ресурс из переданного JID, голый JID означает
+/// «пусть сервер выберет сам». Битый ресурс — ошибка старта, а не тихая
+/// подмена серверным ресурсом.
+fn connection_jid(bare: &BareJid, resource: Option<&str>) -> Result<Jid, String> {
+    match resource {
+        Some(res) => Jid::new(&format!("{bare}/{res}"))
+            .map_err(|e| format!("invalid account.resource \"{res}\": {e}")),
+        None => Ok(bare.clone().into()),
+    }
+}
+
+/// Клиент под `network.tls`.
+///
+/// «required» держит не наша проверка: `StartTlsServerConnector` отвечает
+/// `ProtocolError::NoTls`, если сервер не предложил STARTTLS, и на plaintext
+/// не съезжает. Plaintext-транспорт существует только потому, что подключена
+/// фича `insecure-tcp` — иначе `disabled` было бы невыполнимым обещанием.
+fn build_client(account: &AccountConfig, jid: Jid, password: &str) -> Client {
+    let dns = dns_config(&account.network, jid.domain().as_ref());
+    let timeouts = Timeouts::default();
+    match account.network.tls {
+        crate::config::TlsPolicy::Required
+        | crate::config::TlsPolicy::Opportunistic => Client::new_starttls(jid, password, dns, timeouts),
+        crate::config::TlsPolicy::Disabled => Client::new_plaintext(jid, password, dns, timeouts),
+    }
+}
+
+/// TLS-политика, о которой пользователь должен узнать не из журнала:
+/// `XmppEvent::Error` рисуется в статус-буфере как `⚠ …`.
+fn warn_about_tls(policy: &crate::config::TlsPolicy, event_tx: &mpsc::UnboundedSender<XmppEvent>) {
+    let msg = match policy {
+        crate::config::TlsPolicy::Disabled => {
+            "TLS disabled by config — credentials and traffic are NOT encrypted".into()
+        }
+        crate::config::TlsPolicy::Opportunistic => {
+            "tls=\"opportunistic\" is served as \"required\": no plaintext fallback".into()
+        }
+        crate::config::TlsPolicy::Required => return,
+    };
+    tracing::warn!("{msg}");
+    let _ = event_tx.send(XmppEvent::Error(msg));
+}
+
 /// Основной цикл XMPP-соединения.
 ///
 /// 1. Получает пароль
-/// 2. Создаёт `Client::new(bare_jid, password)` — без `?`, без `.await`
+/// 2. Создаёт клиента по `account.network` (`build_client`) — без `.await`
 /// 3. В цикле обрабатывает события и команды
 /// 4. При разрыве — переподключается с экспоненциальной задержкой
 /// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
@@ -152,6 +221,8 @@ async fn run(
     history: Arc<Mutex<History>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare_jid: BareJid = account.jid.parse()?;
+    let connect_jid = connection_jid(&bare_jid, account.resource.as_deref())?;
+    warn_about_tls(&account.network.tls, event_tx);
 
     // OX (XEP-0373) — инициализация
     let ox_enabled = account.openpgp.enabled;
@@ -180,11 +251,13 @@ async fn run(
     const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(180); // XEP-0199 keepalive
 
     loop {
-        // Client::new() — НЕ возвращает Result, просто создаёт клиента
-        // Он сам делает DNS (happy eyeballs), TLS (StartTLS), SASL, bind, SM
-        let mut client = Client::new(bare_jid.clone(), password.clone());
+        // Клиент собирается на каждой попытке: сам он одноразовый, а DNS (happy
+        // eyeballs), TLS, SASL, bind и SM настраиваются из account.network.
+        let mut client = build_client(&account, connect_jid.clone(), &password);
 
-        tracing::info!("Connecting as {}", account.jid);
+        // Полным JID с ресурсом: иначе по логу не проверить, подхватился ли
+        // `account.resource` — а в <bind/> уходит именно он.
+        tracing::info!("Connecting as {}", connect_jid);
 
         // Таймер keepalive ping
         let mut ping_interval = tokio::time::interval(PING_INTERVAL);
@@ -459,8 +532,12 @@ async fn handle_event(
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
                     if let Some((orig_from, orig_type, body, stamp)) = extract_mam_forwarded(&msg) {
-                        store_incoming(history, local_jid, &orig_from.to_string(), &body);
-                        if orig_type == xmpp_parsers::message::MessageType::Groupchat {
+                        let archived_groupchat =
+                            orig_type == xmpp_parsers::message::MessageType::Groupchat;
+                        if stores_in_history(archived_groupchat, mam_config.log_muc) {
+                            store_incoming(history, local_jid, &orig_from.to_string(), &body);
+                        }
+                        if archived_groupchat {
                             let (room, nick) = split_muc_from(&orig_from);
                             let _ = event_tx.send(XmppEvent::RoomMessage {
                                 room, nick, body,
@@ -522,7 +599,10 @@ async fn handle_event(
                             let body = msg.bodies.get(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
-                            store_incoming(history, local_jid, &room, &body);
+                            // Комнатное сообщение: в историю — только по log_muc
+                            if stores_in_history(true, mam_config.log_muc) {
+                                store_incoming(history, local_jid, &room, &body);
+                            }
                             let _ = event_tx.send(XmppEvent::RoomMessage {
                                 room, nick, body,
                             });
@@ -789,6 +869,13 @@ async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_
     client.send_stanza(iq.into()).await?;
     tracing::info!("MAM query sent (since {start_str})");
     Ok(())
+}
+
+/// Писать ли сообщение в историю. `mam.log_muc = false` (по умолчанию)
+/// оставляет в БД только личные: комнатный флуд занимает FTS5-индекс и
+/// всплывает в `/search` по личному разговору.
+fn stores_in_history(groupchat: bool, log_muc: bool) -> bool {
+    !groupchat || log_muc
 }
 
 /// Сохранить входящее сообщение в историю.
@@ -1067,7 +1154,7 @@ fn format_ts(timestamp: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AuthConfig, MamConfig, NetworkConfig};
+    use crate::config::{MamConfig, NetworkConfig, TlsPolicy};
     use std::str::FromStr;
     use tempfile::TempDir;
 
@@ -1470,9 +1557,7 @@ mod tests {
             resource: None,
             nick: None,
             network: NetworkConfig::default(),
-            auth: AuthConfig::default(),
             mam: MamConfig::default(),
-            sm: crate::config::SmConfig::default(),
             openpgp: crate::config::OxConfig::default(),
         };
 
@@ -1502,9 +1587,7 @@ mod tests {
             resource: None,
             nick: None,
             network: NetworkConfig::default(),
-            auth: AuthConfig::default(),
             mam: MamConfig::default(),
-            sm: crate::config::SmConfig::default(),
             openpgp: crate::config::OxConfig::default(),
         };
 
@@ -1679,5 +1762,103 @@ mod tests {
         let debug = format!("{cmd:?}");
         assert!(debug.contains("SetMood"));
         assert!(debug.contains("happy"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Транспорт: network.server / network.port / network.tls / account.resource
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_dns_config_without_overrides_is_srv_default() {
+        let d = dns_config(&NetworkConfig::default(), "example.org");
+        let dbg = format!("{d:?}");
+        assert!(dbg.contains("UseSrv"), "{dbg}");
+        assert!(dbg.contains("_xmpp-client._tcp"), "{dbg}");
+        assert!(dbg.contains("5222"), "{dbg}");
+        assert_eq!(d.to_string(), "example.org");
+    }
+
+    #[test]
+    fn test_dns_config_port_only_changes_srv_fallback() {
+        let net = NetworkConfig { server: None, port: Some(6222), tls: TlsPolicy::Required };
+        let dbg = format!("{:?}", dns_config(&net, "example.org"));
+        assert!(dbg.contains("UseSrv"), "{dbg}");
+        assert!(dbg.contains("6222"), "{dbg}");
+    }
+
+    #[test]
+    fn test_dns_config_explicit_host_skips_srv() {
+        let net = NetworkConfig {
+            server: Some("im.example.org".into()),
+            port: Some(5280),
+            tls: TlsPolicy::Required,
+        };
+        let d = dns_config(&net, "example.org");
+        let dbg = format!("{d:?}");
+        assert!(dbg.contains("NoSrv"), "{dbg}");
+        assert_eq!(d.to_string(), "im.example.org:5280");
+    }
+
+    #[test]
+    fn test_dns_config_host_without_port_uses_default_port() {
+        let net = NetworkConfig {
+            server: Some("im.example.org".into()),
+            port: None,
+            tls: TlsPolicy::Required,
+        };
+        assert_eq!(dns_config(&net, "example.org").to_string(), "im.example.org:5222");
+    }
+
+    #[test]
+    fn test_connection_jid_without_resource_is_bare() {
+        let bare = BareJid::from_str("user@example.org").unwrap();
+        let jid = connection_jid(&bare, None).unwrap();
+        assert_eq!(jid.to_string(), "user@example.org");
+        assert!(jid.resource().is_none());
+    }
+
+    #[test]
+    fn test_connection_jid_carries_configured_resource() {
+        let bare = BareJid::from_str("user@example.org").unwrap();
+        let jid = connection_jid(&bare, Some("laptop")).unwrap();
+        assert_eq!(jid.to_string(), "user@example.org/laptop");
+    }
+
+    #[test]
+    fn test_connection_jid_rejects_bad_resource() {
+        let bare = BareJid::from_str("user@example.org").unwrap();
+        // Ресурс проверяет resourceprep (пустой — Error::ResourceEmpty). Тишина
+        // здесь означала бы «ресурс выбрал сервер», хотя просили конкретный.
+        let err = connection_jid(&bare, Some("")).expect_err("пустой ресурс — не ресурс");
+        assert!(err.contains("account.resource"), "{err}");
+    }
+
+    #[test]
+    fn test_stores_in_history_respects_log_muc() {
+        assert!(stores_in_history(false, false), "личное пишется всегда");
+        assert!(stores_in_history(true, true), "комнатное — по флагу");
+        assert!(!stores_in_history(true, false), "log_muc=false отсекает MUC");
+    }
+
+    #[test]
+    fn test_warn_about_tls_required_is_silent() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
+        warn_about_tls(&TlsPolicy::Required, &tx);
+        assert!(rx.try_recv().is_err(), "про required молчим");
+        warn_about_tls(&TlsPolicy::Disabled, &tx);
+        match rx.try_recv().expect("disabled обязан предупреждать") {
+            XmppEvent::Error(msg) => assert!(msg.contains("NOT encrypted"), "{msg}"),
+            other => panic!("ожидался Error, получен {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_warn_about_tls_opportunistic_reports_no_fallback() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
+        warn_about_tls(&TlsPolicy::Opportunistic, &tx);
+        match rx.try_recv().expect("opportunistic обязан предупреждать") {
+            XmppEvent::Error(msg) => assert!(msg.contains("plaintext fallback"), "{msg}"),
+            other => panic!("ожидался Error, получен {other:?}"),
+        }
     }
 }

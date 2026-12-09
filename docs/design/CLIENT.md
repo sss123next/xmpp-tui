@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 9 856 строк
-> в 15 модулях, 259 тестов. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 10 001 строка
+> в 15 модулях, 267 тестов. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -13,8 +13,10 @@
 > Честно о том, чего нет: OMEMO (XEP-0384) — ключевая инфраструктура в
 > `src/omemo.rs` есть, вызовов из клиента нет; TUI-prompt мастер-пароля,
 > `/secrets change-master-pass`, `/config`, `/rawxml`, vi-режим, `Ctrl+F`,
-> `[history]`/`[keys]`/`[events]` — не реализованы. Часть опций конфига
-> парсится, но игнорируется (полный список — в `OPTIONS.md`).
+> `[history]`/`[keys]`/`[events]` — не реализованы. Две опции конфига всё ещё
+> парсятся вхолостую (`ui.mouse.url_open_cmd`, `ui.spelling.custom_dict`);
+> мёртвые секции `auth`/`sm` из схемы вычеркнуты — просить их теперь ошибка
+> старта (полная карта — в `OPTIONS.md`).
 
 Версия 2 — переработана после загрузки:
 - БЗ mcabber (18 сущностей: архитектура, сборка, команды, крипто, ростер, XEP…)
@@ -74,9 +76,9 @@
 | **UI** | `ratatui` v0.30 + `crossterm` v0.29 | Буферный дифф-рендер, `TestBackend` для золотых тестов. 16k★, 2100+ dependents (Netflix bpftop, OpenAI, Vercel). На 30–40% меньше памяти и на 15% меньше CPU, чем BubbleTea (Go). **Cursive** (4.7k★, retained-mode) отвергнут — его Elm-подход сложнее совместить с асинхронным XMPP-циклом. crossterm 0.29: NO_COLOR, pixel window_size, bracketed paste, synchronized updates, kitty keyboard protocol |
 | **Runtime** | `tokio` multi-thread | Асинхронщина без GC-джиттера в рендере. В Go GC-паузы дают jitter в момент отрисовки. **Реальность — multi-thread, не current-thread:** цикл TUI крутит блокирующие `crossterm::event::poll/read` внутри async-цикла, и на одном потоке это останавливает весь XMPP I/O вместе с таймерами SM/ping (`src/main.rs`, flavor multi_thread) |
 | **XMPP** | `tokio-xmpp` v6.0.0 + `xmpp-parsers` v0.23.0 | **Самая полная XMPP-библиотека в любом языке.** 60+ XEP-парсеров из коробки (MAM, SM, Carbons, OMEMO, PubSub, RSM…). Активный мейнтейнинг: 6.0.0 — июнь 2026, последний коммит 1 нед. назад (jid 0.12.4). Реальный клиент: **crabber** (v0.9.7, tokio-xmpp 6.0.0) — референсная имплементация. **libxmpp** (v0.3.1) рассмотрен и отвергнут: нет MAM, нет DIGEST-MD5/EXTERNAL/ANONYMOUS, одиночный мейнтейнер |
-| **SASL** | `sasl` (транзитивно от tokio-xmpp) v0.5.2 | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS. Выбор механизма — автоматический по intersection (возможности сервера ∩ возможности клиента). **Реальность:** механизм выбирает tokio-xmpp; `auth.sasl_mechanisms` из конфига не читается ни в одном модуле |
+| **SASL** | `sasl` (транзитивно от tokio-xmpp) v0.5.2 | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS. Выбор механизма — автоматический по intersection (возможности сервера ∩ возможности клиента). **Реальность:** механизм выбирает tokio-xmpp, и клиент тут не при чём — список в `client/login.rs` зашит (SCRAM-SHA-256 → SCRAM-SHA-1 → PLAIN → ANONYMOUS), а «разрешённый набор» ему передаётся **от сервера** (`features.sasl_mechanisms`), так что фильтровать его нечем. Ключа `auth.sasl_mechanisms` в схеме конфига больше нет (§4, [`OPTIONS.md`](OPTIONS.md) §7) |
 | **XML** | `minidom` v0.19.0 (из xmpp-rs) | DOM-модель, используемая xmpp-parsers. Замена на `xso` (derive-макросы FromXml/IntoXml) — в перспективе |
-| **TLS** | `rustls` (**ring**) | Без FFI на OpenSSL, предсказуемая сборка. **Реальность — `ring`, не `aws_lc_rs`:** `aws-lc-sys` не собирается в нашем окружении (GCC 16.2 + `_FORTIFY_SOURCE` при `-O0`), фича `ring` включена в `Cargo.toml`, провайдер ставится в `main.rs`. ktls не используется |
+| **TLS** | `rustls` (**ring**) | Без FFI на OpenSSL, предсказуемая сборка. **Реальность — `ring`, не `aws_lc_rs`:** `aws-lc-sys` не собирается в нашем окружении (GCC 16.2 + `_FORTIFY_SOURCE` при `-O0`), фича `ring` включена в `Cargo.toml`, провайдер ставится в `main.rs`. Из фич транспорта там же `starttls`, `direct-tls` и `insecure-tcp` — последняя нужна ровно для `account.network.tls = "disabled"` (`Client::new_plaintext`), см. §4. ktls не используется |
 | **Хранилище** | `rusqlite` (bundled) v0.34 + FTS5 | См. §5 |
 | **Крипто** | `pgp` v0.21 + `xmpp-parsers::openpgp` (XEP-0373) | **Реальность:** OpenPGP делает крейт `pgp` (генерация/подпись/расшифровка, `src/openpgp.rs`), `xmpp-parsers::openpgp` — только для публикации ключа через PEP. `legacy_omemo` не задействован: в `Cargo.toml` лежат `ed25519-dalek`/`curve25519-dalek`, в `src/omemo.rs` — 395 строк ключевой инфраструктуры **без единого вызова из клиента** (XEP-0384 фактически не работает) |
 | **Ввод** | `tui-textarea-2` v0.14 + crossterm | **Реальность:** импорт `tui_textarea::TextArea` (lib-name форка), vi-режим **не включён** — ни одного вызова `set_vi_mode` |
@@ -225,8 +227,10 @@ pub trait ServerConnector {
 > **Реальность (2026-12-09).** Ни «реализуются через `tokio-sasl`», ни
 > самописного слоя нет: аутентификацию целиком делает `tokio_xmpp::client::login::auth`
 > поверх транзитивного `sasl` 0.5.2. Клиент список механизмов **не выбирает и
-> не передаёт** — `auth.sasl_mechanisms` парсится и игнорируется (§4,
-> OPTIONS.md §7). Порядок зашит в `tokio-xmpp` 6.0.0 (`login.rs:35–41`) и
+> не передаёт** — ключа `auth.sasl_mechanisms` в схеме конфига больше нет: он
+> физически нечем не фильтруется, а делать вид перестали вместе с секцией
+> (`unknown field \`auth\`` на старте, §4 и OPTIONS.md §7). Порядок зашит в
+> `tokio-xmpp` 6.0.0 (`login.rs:35–41`) и
 > выглядит так: `SCRAM-SHA-256` → `SCRAM-SHA-1` → `PLAIN` → `ANONYMOUS`,
 > берётся первый, имя которого объявлено сервером. Отсюда:
 >
@@ -331,25 +335,18 @@ password_command = ["secret-tool", "lookup", "xmpp", "user@example.org"]
 jid              = "user@example.org"
 password_command = ["secret-tool", "lookup", "xmpp", "user@example.org"]
 nick             = "sss"
-resource         = "laptop"
-
-[account.auth]
-sasl_mechanisms = ["scram-sha-256", "scram-sha-1", "plain"]  # парсится, НЕ применяется
+resource         = "laptop"        # уходит в <bind/> вместе с JID соединения
 
 [account.network]
-server = null                      # парсится, НЕ применяется: адрес по SRV из домена JID
-port   = null                      # парсится, НЕ применяется
-tls    = "required"                # парсится, НЕ применяется: режим задают фичи tokio-xmpp; "disabled" не отключит TLS
+server = null                      # null → SRV `_xmpp-client._tcp` домена JID; строка → DnsConfig::NoSrv
+port   = null                      # с server — порт соединения; без — fallback при неудачном SRV; по умолчанию 5222
+tls    = "required"                # required|opportunistic → new_starttls; disabled → new_plaintext (фича insecure-tcp)
 
 [account.mam]
 enabled = true                     # по умолчанию true
 max_stanzas = 1000                 # лимит на один backfill; 0 = без RSM-пагинации
 since = "2020-01-01"               # не грузить старше
-log_muc = false                    # парсится, НЕ применяется
-
-[account.sm]
-enabled = true                     # парсится, НЕ применяется: SM включает tokio-xmpp
-max_resume_time = 600              # парсится, НЕ применяется
+log_muc = false                    # писать ли комнатные сообщения в историю (показ не трогает)
 
 [account.openpgp]                  # XEP-0373; в v1 этого раздела не было
 enabled = false
@@ -390,10 +387,13 @@ check_commands = false
 приоритеты presence клиент не выставляет (реализован дефолтный tokio-xmpp).
 
 Полная карта со статусом каждого ключа — [`OPTIONS.md`](OPTIONS.md). Цифры
-переписи: **32** листа опции, **22** читаются по назначению, **10**
-десериализуются и выбрасываются молча (перечислены в OPTIONS.md §10);
-единственный из них с декларированным эффектом на безопасность —
-`account.network.tls`.
+переписи на 2026-12-09: **29** листов опции, **27** читаются по назначению, **2**
+десериализуются и выбрасываются молча (`ui.mouse.url_open_cmd`,
+`ui.spelling.custom_dict` — оба отложены отдельными задачами, см. OPTIONS.md §10).
+Секций `[account.auth]` и `[account.sm]` в схеме больше нет: их невозможно
+соблюсти средствами `tokio-xmpp`, а врать о них перестали — запрос такой секции
+роняет старт как unknown field. Раньше перепись читала **32** ключа, из них 9–10
+были декоративными, и один из них — `account.network.tls` — обещал безопасность.
 
 ---
 
@@ -716,8 +716,8 @@ CREATE TABLE stream_state(               -- DDL совпадает с текст
 |---|---|
 | FTS5-поиск по истории | ✅ `messages_fts` (external content) + триггеры, `History::search` |
 | WAL, писатель не блокирует читателей | ✅ WAL + `synchronous=NORMAL` |
-| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы (`mam.log_muc` поэтому и не читается) |
-| **«dedup сливает MAM-backfill и carbons в одну запись»** | ❌ **дедупликации нет.** Ни `UNIQUE`-индекса, ни `ON CONFLICT`, ни проверки по `stanza_id`/`mam_id`. `set_stanza_id`/`set_mam_id` не вызываются нигде, кроме тестов самого модуля истории: `store_incoming`/`store_outgoing` (`src/xmpp.rs:795`, `:809`) вставляют строку на каждое сообщение. Carbons-дубль и MAM-копия того же сообщения лежат двумя отдельными строками и удваивают выдачу `/search` |
+| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`, `src/xmpp.rs:877`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё равно не умеет |
+| **«dedup сливает MAM-backfill и carbons в одну запись»** | ❌ **дедупликации нет.** Ни `UNIQUE`-индекса, ни `ON CONFLICT`, ни проверки по `stanza_id`/`mam_id`. `set_stanza_id`/`set_mam_id` не вызываются нигде, кроме тестов самого модуля истории: `store_incoming`/`store_outgoing` (`src/xmpp.rs:882`, `:896`) вставляют строку на каждое сообщение. Carbons-дубль и MAM-копия того же сообщения лежат двумя отдельными строками и удваивают выдачу `/search` |
 | SM-state в БД | ⚠️ таблица и API (`save_sm_state`/`load_sm_state`/`delete_sm_state`) есть, **вызовов из `xmpp.rs` ноль** → resume после перезапуска клиента не работает (само SM держит tokio-xmpp в рамках сессии) |
 | Путь к БД | `$XDG_CONFIG_HOME/xmpp-tui/history.db` — в **конфиг**-директории (`history::config_dir`), а не в data/state, как следовало бы из XDG |
 
@@ -1424,7 +1424,7 @@ SASL-механизмы расширены.
 > | Веха | Статус | Что не доехало |
 > |---|---|---|
 > | **M0** | ✅ | — (соединение, TLS на `ring`, SASL через tokio-xmpp, 1-на-1, ростер, TUI) |
-> | **M1** | 🟡 ~80 % | дедупликация истории ❌ (§5), resume SM через рестарт ❌ (`stream_state` пуста), `mam.log_muc` ❌, «мигрированные 11 лет» ❌ (§6) |
+> | **M1** | 🟡 ~85 % | дедупликация истории ❌ (§5), resume SM через рестарт ❌ (`stream_state` пуста), «мигрированные 11 лет» ❌ (§6). `mam.log_muc` доехал 2026-12-09 — комнатные сообщения пишутся в историю только по нему (`stores_in_history`) |
 > | **M2** | 🟡 ~75 % | hotlist ❌ (упомянут только в doc-комментарии `src/buffer.rs:1`), affiliations/roles/XEP-0249 invite/OGTags в MUC ❌ (0 вхождений; список участников — только ники), OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), сокет односторонний (§8) |
 > | **M3** | 🔴 ~5 % | OMEMO — 395 строк `src/omemo.rs` без единого вызова, адаптеры миграции ❌, межкомнатные ссылки ❌ (OSC 8 нет) |
 >
@@ -1486,17 +1486,20 @@ SASL-механизмы расширены.
 > |---|---|
 > | Удалены `password` (plaintext) | ✅ поля `password` нет, пароль только через `password_command` (`@dbus:` / `@builtin:` / argv) |
 > | Удалены `fifo_*` | ✅ вместо них `[control] enabled` + `socket_path` |
-> | `ssl`/`tls` → `tls = "required\|opportunistic\|disabled"` | ✅ ровно так, лежит в `[account.network]` |
-> | Добавлены `sasl_mechanisms`, `sm.*`, `mam.*`, `socket_path`, `tab_bar.enabled` | ✅ все присутствуют; из них `sasl_mechanisms`, `sm.enabled`, `sm.max_resume_time` парсятся и **игнорируются**, `mam.log_muc` — тоже |
+> | `ssl`/`tls` → `tls = "required\|opportunistic\|disabled"` | ✅ ровно так, лежит в `[account.network]` — и с 2026-12-09 читается: `required`/`opportunistic` → `Client::new_starttls`, `disabled` → `Client::new_plaintext` |
+> | Добавлены `sasl_mechanisms`, `sm.*`, `mam.*`, `socket_path`, `tab_bar.enabled` | 🟡 `mam.*` (включая `log_muc`), `socket_path`, `tab_bar.enabled` — присутствуют и читаются. `sasl_mechanisms` и `sm.*` из схемы **удалены** 2026-12-09: соблюдения от `tokio-xmpp` не выпросить, а врать дальше было хуже, чем молчать; `[account.auth]`/`[account.sm]` теперь — `unknown field` на старте |
 > | Добавлены `search.*`, `history_search` | ❌ таких секций/ключей нет; `/search` есть как команда, настроек поиска — нет |
 > | `[ui.mouse]: enable`, `right_click`, `drag_roster`, `url_cmd` | реальные имена — `enabled`, `right_click_menu`, `url_open_cmd`. `drag_roster` **нет** ни в схеме, ни в коде; `url_open_cmd` игнорируется (§7.6) |
 > | `beep_on_message` → `events.sound` | ❌ секции `[events]` не существует, `[history]` тоже. Звука в клиенте нет вообще: `beep`/BEL — 0 вхождений; уведомления только OSC 777 (§7.8.7) |
 > | `clear_unread_on_carbon` → `history.deduplicate_carbons` | ❌ ключа нет, и дедупа carbons тоже нет (§5) — перенимать нечего |
 >
 > Итого из 112 опций mcabber до живой схемы дожило **32** ключа (полный
-> перечень — OPTIONS.md §4–§7), и **10** из них парсятся, ни на что не влияя.
-> Отдельно горький пункт: `tls` в этой таблице отмечен ✅ как переехавший, но
-> читается он ровно так же, как `sasl_mechanisms` — то есть никак.
+> перечень — OPTIONS.md §4–§7). К 2026-12-09 трое из них вычеркнуты как
+> невыполнимые (`auth.sasl_mechanisms`, `sm.enabled`, `sm.max_resume_time`) —
+> осталось **29**, и вхолостую парсятся только **2**. «Горький пункт» прошлой
+> ревизии — `tls`, который читался «ровно как `sasl_mechanisms`, то есть никак», —
+> прочитан: политика транспорта применяется в `build_client`, а `opportunistic`
+> вдобавок объявляет себя в статус-буфере, потому что физически им не является.
 
 ---
 
@@ -1525,7 +1528,7 @@ SASL-механизмы расширены.
 
 | Способ | Что им установлено |
 |---|---|
-| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для всех 9 ключей; `add_word`/`hotlist`/`set_permissions`/`SPELLLANG`/OSC 8/сигналы = 0 вхождений; вызовы `store_incoming`/`set_stanza_id` |
+| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `add_word`/`hotlist`/`set_permissions`/`SPELLLANG`/OSC 8/сигналы = 0 вхождений; вызовы `store_incoming`/`set_stanza_id` |
 | Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`src/tui.rs:873–882`), `TerminalCapabilities` |
 | Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES` |
 | Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи |

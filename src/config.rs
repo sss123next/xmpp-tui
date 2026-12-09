@@ -158,11 +158,18 @@ fn default_spelling_custom_dict() -> bool { true }
 fn default_spelling_check_commands() -> bool { false }
 
 /// Аккаунт XMPP.
+///
+/// Порядок SASL-механизмов и Stream Management не настраиваются — их выбирает
+/// tokio-xmpp: SCRAM-SHA-256 → SCRAM-SHA-1 → PLAIN → ANONYMOUS из
+/// предложенного сервером, а SM включается всегда, если сервер умеет (кросс-
+/// сессионный resume ему не отдан). Секций `auth` и `sm` в схеме нет намеренно:
+/// конфиг, который их просит, должен падать на старте, а не делать вид.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConfig {
     pub jid: String,
     pub password_command: Vec<String>,
+    /// Ресурс для bind; без него ресурс выбирает сервер.
     #[serde(default)]
     pub resource: Option<String>,
     #[serde(default)]
@@ -170,11 +177,7 @@ pub struct AccountConfig {
     #[serde(default)]
     pub network: NetworkConfig,
     #[serde(default)]
-    pub auth: AuthConfig,
-    #[serde(default)]
     pub mam: MamConfig,
-    #[serde(default)]
-    pub sm: SmConfig,
     #[serde(default)]
     pub openpgp: OxConfig,
 }
@@ -183,8 +186,11 @@ pub struct AccountConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
+    /// Хост вместо SRV-запроса `_xmpp-client._tcp` домена JID.
     #[serde(default)]
     pub server: Option<String>,
+    /// Порт: без `server` — запасной порт при неудачном SRV, с `server` — порт
+    /// соединения (по умолчанию 5222).
     #[serde(default)]
     pub port: Option<u16>,
     #[serde(default = "default_tls")]
@@ -197,6 +203,14 @@ impl Default for NetworkConfig {
     }
 }
 
+/// Политика TLS (`account.network.tls`).
+///
+/// `required` — это поведение самого коннектора: `StartTlsServerConnector`
+/// обрывает соединение с `ProtocolError::NoTls`, если сервер не предложил
+/// STARTTLS. `opportunistic` сегодня даёт то же самое — незашифрованного
+/// съезда у стека нет, и клиент пишет об этом в статус-буфер, чтобы расхождение
+/// не оставалось тайной. `disabled` — plaintext (`insecure-tcp`): логин и
+/// переписка идут открытым текстом, о чем клиент тоже сообщает в статус-буфер.
 #[derive(Debug, Deserialize)]
 pub enum TlsPolicy {
     #[serde(rename = "required")]
@@ -209,24 +223,6 @@ pub enum TlsPolicy {
 
 fn default_tls() -> TlsPolicy { TlsPolicy::Required }
 
-fn default_sasl() -> Vec<String> {
-    vec!["scram-sha-256".into(), "scram-sha-1".into(), "plain".into()]
-}
-
-/// Настройки SASL.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuthConfig {
-    #[serde(default = "default_sasl")]
-    pub sasl_mechanisms: Vec<String>,
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        Self { sasl_mechanisms: default_sasl() }
-    }
-}
-
 /// Настройки MAM (XEP-0313).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,6 +233,9 @@ pub struct MamConfig {
     pub max_stanzas: u32,
     #[serde(default)]
     pub since: Option<String>,
+    /// Писать ли комнатные сообщения в историю (XEP-0045). По умолчанию нет:
+    /// иначе MUC-флуд занимает FTS5-индекс и всплывает в `/search` по личному
+    /// разговору. Отключённый флаг не влияет на показ — только на запись в БД.
     #[serde(default = "default_mam_log_muc")]
     pub log_muc: bool,
 }
@@ -255,35 +254,6 @@ impl Default for MamConfig {
 fn default_mam_enabled() -> bool { true }
 fn default_mam_max() -> u32 { 1000 }
 fn default_mam_log_muc() -> bool { false }
-
-/// Настройки Stream Management (XEP-0198).
-///
-/// tokio-xmpp включает SM автоматически если сервер поддерживает.
-/// Эта секция — placeholder для будущей кросс-сессионной персистентности
-/// (previd/h сохраняется в SQLite, resume после перезапуска клиента).
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SmConfig {
-    /// Включить SM (по умолчанию true). Пока не влияет — tokio-xmpp
-    /// всегда пытается включить SM при поддержке сервера.
-    #[serde(default = "default_sm_enabled")]
-    pub enabled: bool,
-    /// Максимальное время резюме в секундах (0 = бессрочно).
-    /// Пока информационное.
-    #[serde(default)]
-    pub max_resume_time: Option<u32>,
-}
-
-impl Default for SmConfig {
-    fn default() -> Self {
-        Self {
-            enabled: default_sm_enabled(),
-            max_resume_time: None,
-        }
-    }
-}
-
-fn default_sm_enabled() -> bool { true }
 
 /// Настройки OpenPGP (XEP-0373).
 #[derive(Debug, Deserialize)]
@@ -409,8 +379,9 @@ server = "xmpp.example.com"
 port = 5223
 tls = "opportunistic"
 
-[account.auth]
-sasl_mechanisms = ["scram-sha-256", "plain"]
+[account.mam]
+max_stanzas = 50
+log_muc = true
 "#;
         let cfg: Config = toml::from_str(toml_str).expect("valid full config");
         assert_eq!(cfg.ui.roster_width, 30);
@@ -422,7 +393,8 @@ sasl_mechanisms = ["scram-sha-256", "plain"]
         assert_eq!(a.network.server.as_deref(), Some("xmpp.example.com"));
         assert_eq!(a.network.port, Some(5223));
         assert!(matches!(a.network.tls, TlsPolicy::Opportunistic));
-        assert_eq!(a.auth.sasl_mechanisms, vec!["scram-sha-256", "plain"]);
+        assert_eq!(a.mam.max_stanzas, 50);
+        assert!(a.mam.log_muc);
     }
 
     #[test]
@@ -562,23 +534,27 @@ tls = "super-duper"
     }
 
     #[test]
-    fn test_auth_defaults() {
-        let auth = AuthConfig::default();
-        assert_eq!(auth.sasl_mechanisms, vec!["scram-sha-256", "scram-sha-1", "plain"]);
+    fn test_auth_section_is_rejected() {
+        // Порядок SASL-механизмов выбирает tokio-xmpp — ключ в схеме был ручкой,
+        // которая ничего не двигала. Теперь её наличие ломает старт, а не
+        // обещает настройку.
+        let err = toml::from_str::<Config>(r#"
+        [[account]]
+        jid = "u@h"
+        password_command = ["cmd"]
+
+        [account.auth]
+        sasl_mechanisms = ["plain"]
+        "#)
+            .expect_err("auth section must not parse");
+        assert!(err.to_string().contains("auth"), "{err}");
     }
 
     #[test]
-    fn test_sm_defaults() {
-        let sm = SmConfig::default();
-        assert!(sm.enabled, "SM should be enabled by default");
-        assert!(sm.max_resume_time.is_none());
-    }
-
-    #[test]
-    fn test_sm_config_toml() {
-        #[derive(Deserialize)]
-        struct W { account: Vec<AccountConfig> }
-        let w: W = toml::from_str(r#"
+    fn test_sm_section_is_rejected() {
+        // SM включает библиотека; `enabled`/`max_resume_time` ни на что не
+        // влияли, а max_time — атрибут ответа сервера.
+        let err = toml::from_str::<Config>(r#"
         [[account]]
         jid = "u@h"
         password_command = ["cmd"]
@@ -586,22 +562,9 @@ tls = "super-duper"
         [account.sm]
         enabled = false
         max_resume_time = 600
-        "#).expect("SM config");
-        assert!(!w.account[0].sm.enabled);
-        assert_eq!(w.account[0].sm.max_resume_time, Some(600));
-    }
-
-    #[test]
-    fn test_sm_config_defaults_in_account() {
-        #[derive(Deserialize)]
-        struct W { account: Vec<AccountConfig> }
-        let w: W = toml::from_str(r#"
-        [[account]]
-        jid = "u@h"
-        password_command = ["cmd"]
-        "#).expect("account without SM");
-        assert!(w.account[0].sm.enabled);
-        assert!(w.account[0].sm.max_resume_time.is_none());
+        "#)
+            .expect_err("sm section must not parse");
+        assert!(err.to_string().contains("sm"), "{err}");
     }
 
     #[test]

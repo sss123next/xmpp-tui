@@ -10,7 +10,9 @@ license = "GPL-3.0-only"
 tokio = { version = "1", features = ["full"] }
 
 # XMPP
-tokio-xmpp = { version = "6", default-features = false, features = ["direct-tls", "starttls", "ring", "rustls-native-certs"] }
+# insecure-tcp — только ради network.tls = "disabled": без него клиент не умеет
+# незашифрованный транспорт и обязан был бы молчать про эту настройку.
+tokio-xmpp = { version = "6", default-features = false, features = ["direct-tls", "starttls", "insecure-tcp", "ring", "rustls-native-certs"] }
 xmpp-parsers = "0.23"
 
 # TUI
