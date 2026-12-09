@@ -57,7 +57,12 @@ fn resolve_password(
     Ok(secret.as_str().to_string())
 }
 
-#[tokio::main(flavor = "current_thread")]
+// Multi-thread обязателен: синхронный API секретов (secret.rs) мостит
+// sync->async через tokio::task::block_in_place + Handle::block_on, что
+// законно только на multi-thread рантайме. Плюс TUI крутит блокирующие
+// crossterm::event::poll/read прямо в async-цикле (tui.rs), что на
+// одиночном потоке останавливает весь XMPP I/O и таймеры SM/ping.
+#[tokio::main(flavor = "multi_thread")]
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
