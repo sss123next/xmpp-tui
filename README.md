@@ -2,8 +2,8 @@
 
 **Терминальный XMPP-клиент на Rust.** Замена mcabber, который не менялся архитектурно 15 лет.
 
-Статус: **работающий клиент** (декабрь 2026). 15 493 строк Rust в `src/`,
-448 тест, собирается `nix develop --command cargo build`. Клиент подключается,
+Статус: **работающий клиент** (декабрь 2026). 15 573 строк Rust в `src/`,
+451 тест, собирается `nix develop --command cargo build`. Клиент подключается,
 держит 1-на-1 и MUC, пишет историю в SQLite с FTS5, тянет архив через MAM,
 переживает обрыв через Stream Management, подписывает исходящие и проверяет входящие
 через OpenPGP (XEP-0373; шифрования нет), переключение
@@ -162,7 +162,7 @@ fallback для headless/WSL/tmux. Мастер-пароль только в п�
 
 ### 7. Rust, не C
 
-Без UAF, без double-free, без GC-джиттера. **15 493** строк Rust против ~27k LOC C
+Без UAF, без double-free, без GC-джиттера. **15 573** строк Rust против ~27k LOC C
 у mcabber — и это честная цифра на 2026-12-09, а не плановые «25k». Memory
 safety без потери производительности.
 
@@ -271,6 +271,7 @@ paste, focus events). Проверено под настоящим pty: в жу�
 
 `/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/search`,
 `/clear`, `/occupants` (`/who`), `/theme`, `/mood`, `/topic`, `/help` (`/h`).
+Команда, которой нужен аргумент, без него печатает свою строку usage (`/say <text>`), а не «Unknown»: список подсказки и список `/help` — один и тот же (`COMMAND_HELP`).
 Из запланированного не реализовано ничего лишнего: `/connect`, `/disconnect`,
 `/room`, `/nick`, `/status`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
 `/rawxml`, `/binds`, `/secrets`, `/config`, `/alias`, `/history`, `/save`,

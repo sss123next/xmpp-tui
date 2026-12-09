@@ -1916,6 +1916,50 @@ fn send_chat(input: String, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCo
     }
 }
 
+/// Справка об одной команде: строка для `/help` и подсказка для вызова без
+/// аргументов.
+#[derive(Debug, Clone, Copy)]
+struct CommandHelp {
+    /// Имя без ведущего `/` — им же ищется совпадение со списком Tab-дополнения.
+    name: &'static str,
+    usage: &'static str,
+    about: &'static str,
+    /// Обязательны ли аргументы: если да, вызов без них приходит в ветку `_`.
+    requires_args: bool,
+}
+
+/// Единственный список команд — и для `/help`, и для подсказки «команда без
+/// аргументов».
+///
+/// Раньше справка была набором литералов внутри ветки `/help`, а подсказка —
+/// отдельными ветками `/search` и `/topic`, то есть только там, где автор о ней
+/// вспомнил. Команды с guard'ом `!args.is_empty()` (`/say`, `/target`, `/join`,
+/// `/leave`, `/theme`) без аргументов проваливались в `_` и человек читал
+/// «Unknown: /theme. Try /help» о команде, которую диспетчер знает. Теперь обе
+/// ветки читают эту таблицу: расходиться нечему.
+const COMMAND_HELP: &[CommandHelp] = &[
+    CommandHelp { name: "msg", usage: "/msg <jid> <text>", about: "send to JID", requires_args: true },
+    CommandHelp { name: "target", usage: "/target <jid>", about: "set current target", requires_args: true },
+    CommandHelp { name: "say", usage: "/say <text>", about: "send to current target", requires_args: true },
+    CommandHelp { name: "search", usage: "/search <query>", about: "search message history", requires_args: true },
+    CommandHelp { name: "join", usage: "/join <room> [nick]", about: "join MUC", requires_args: true },
+    CommandHelp { name: "leave", usage: "/leave <room>", about: "leave MUC", requires_args: true },
+    CommandHelp { name: "topic", usage: "/topic <text>", about: "set room topic", requires_args: true },
+    CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
+    CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
+    CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
+    CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
+    CommandHelp { name: "quit", usage: "/quit", about: "exit", requires_args: false },
+];
+
+/// Команда из справочника, которую вызвали без обязательных аргументов: её
+/// ветка отфильтрована guard'ом, так что в `_` она попала не потому, что её не
+/// знают.
+fn command_without_args(cmd: &str) -> Option<&'static CommandHelp> {
+    let name = cmd.strip_prefix('/')?;
+    COMMAND_HELP.iter().find(|c| c.name == name && c.requires_args)
+}
+
 fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
     let parts: Vec<&str> = input.splitn(2, ' ').collect();
     let cmd = parts[0].to_lowercase();
@@ -2017,9 +2061,6 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let _ = cmd_tx.send(XmppCommand::Search {
                 query: args.to_string(),
             });
-        }
-        "/search" => {
-            active_chat_log_mut(app).push("Usage: /search <query>".into());
         }
         "/clear" => {
             // Строки, окно и счётчик непрочитанного — одно состояние: `Buffer::push`
@@ -2151,29 +2192,20 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 }
             }
         }
-        "/topic" => {
-            active_chat_log_mut(app).push("Usage: /topic <text>".into());
-        }
         "/help" | "/h" => {
             let log = active_chat_log_mut(app);
             log.push("Commands:".into());
-            log.push("  /msg <jid> <text>    — send to JID".into());
-            log.push("  /target <jid>        — set current target".into());
-            log.push("  /say <text>          — send to current target".into());
-            log.push("  /search <query>      — search message history".into());
-            log.push("  /join <room> [nick]  — join MUC".into());
-            log.push("  /leave <room>        — leave MUC".into());
-            log.push("  /topic <text>        — set room topic".into());
-            log.push("  /mood [name] [text]  — show/set mood (XEP-0107)".into());
-            log.push("  /clear               — clear buffer".into());
-            log.push("  /occupants           — show MUC occupants".into());
-            log.push("  /theme <name>        — switch color theme".into());
-            log.push("  /quit                — exit".into());
+            for c in COMMAND_HELP {
+                log.push(format!("  {:<21}— {}", c.usage, c.about));
+            }
             log.push("  Just type to send to current target".into());
         }
-        _ => {
-            active_chat_log_mut(app).push(format!("Unknown: {cmd}. Try /help"));
-        }
+        // Команда из справочника, у которой ветка отфильтрована guard'ом
+        // `!args.is_empty()`, — это неполный вызов, а не неизвестная команда.
+        _ => match command_without_args(&cmd) {
+            Some(c) => active_chat_log_mut(app).push(format!("Usage: {}", c.usage)),
+            None => active_chat_log_mut(app).push(format!("Unknown: {cmd}. Try /help")),
+        },
     }
 }
 
@@ -4958,5 +4990,53 @@ mod tests {
             !buf.visible_lines(4).is_empty(),
             "свежие результаты обязаны быть видны"
         );
+    }
+
+    /// Команду, которую диспетчер знает, но вызвали без аргументов, обязаны
+    /// объяснять, а не отрицать: ветки с guard'ом `!args.is_empty()` (`/say`,
+    /// `/target`, `/join`, `/leave`, `/theme`) при пустом аргументе проваливаются
+    /// в `_` и врали, что команды не существует. `/search` и `/topic` от этого
+    /// защищены отдельными ветками — то есть правило «известная команда без
+    /// аргументов = usage» держалось на аккуратности автора отдельной ветки.
+    #[test]
+    fn test_bare_command_shows_usage_not_unknown() {
+        for line in ["/say", "/target", "/join", "/leave", "/theme"] {
+            let mut app = make_app();
+            let (cmd_tx, _rx) = mpsc::unbounded_channel();
+            handle_command(line, &mut app, &cmd_tx);
+            let log = app.buffers.active().messages.join("\n");
+            assert!(log.contains("Usage"), "`{line}` обязан дать usage: {log}");
+            assert!(!log.contains("Unknown"), "`{line}` не неизвестная команда: {log}");
+        }
+    }
+
+    /// Справочник и список Tab-дополнения обязаны говорить об одних и тех же
+    /// командах: `/occupants` уже гулял сам по себе (команда работала, Tab её не
+    /// дополнял). Проверка идёт через `find_candidates`, а не через приватный
+    /// список, — иначе тест закрепил бы внутреннее устройство модуля.
+    #[test]
+    fn test_every_documented_command_is_completable() {
+        let completable = crate::completion::find_candidates("/", &[])
+            .expect("Tab по одному слэшу обязан дополнять команды");
+        for c in COMMAND_HELP {
+            let with_slash = format!("/{}", c.name);
+            assert!(
+                completable.contains(&with_slash),
+                "`{with_slash}` описан в `/help`, но Tab его не дополняет: {completable:?}"
+            );
+        }
+    }
+
+    /// Строки `/help` обязывают: каждая описанная команда действительно
+    /// распознаётся диспетчером и не отвечает «Unknown» на вызов без аргументов.
+    #[test]
+    fn test_documented_commands_are_dispatched() {
+        for c in COMMAND_HELP {
+            let mut app = make_app();
+            let (cmd_tx, _rx) = mpsc::unbounded_channel();
+            handle_command(&format!("/{}", c.name), &mut app, &cmd_tx);
+            let log = app.buffers.active().messages.join("\n");
+            assert!(!log.contains("Unknown"), "`/{}` описана, но неизвестна: {log}", c.name);
+        }
     }
 }
