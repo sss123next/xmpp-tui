@@ -24,6 +24,7 @@ use xmpp_parsers::{
 
 use crate::config::AccountConfig;
 use crate::history::{Direction, History};
+use crate::openpgp::{build_ox_element, extract_ox_payload, OxManager};
 
 // ---------------------------------------------------------------------------
 // События для TUI
@@ -47,8 +48,12 @@ pub enum XmppEvent {
     SearchResult { results: Vec<String> },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
+    /// Результат OX-верификации входящего сообщения (XEP-0373).
+    OxSignature { from: Jid, valid: bool, fingerprint: Option<String> },
     /// Статус Stream Management (XEP-0198).
     SmStatus { active: bool, resumed: bool },
+    /// Статус OpenPGP для XMPP (XEP-0373).
+    OxStatus { active: bool },
     Error(String),
 }
 
@@ -69,8 +74,13 @@ pub enum XmppCommand {
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
+    /// Опубликовать OX публичный ключ через PEP (XEP-0373 §4).
+    PublishOxKey,
     Disconnect,
 }
+
+/// Кэш публичных ключей контактов (BareJid → ASCII-armored public key).
+type OxKeyCache = std::collections::HashMap<xmpp_parsers::jid::BareJid, String>;
 
 // ---------------------------------------------------------------------------
 // XmppClient — публичный интерфейс
@@ -140,6 +150,26 @@ async fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare_jid: BareJid = account.jid.parse()?;
 
+    // OX (XEP-0373) — инициализация
+    let ox_enabled = account.openpgp.enabled;
+    let mut ox_manager: Option<OxManager> = if ox_enabled {
+        match OxManager::open() {
+            Ok(mut mgr) => {
+                if let Err(e) = mgr.ensure_key() {
+                    tracing::warn!("OX key setup failed: {e}");
+                }
+                Some(mgr)
+            }
+            Err(e) => {
+                tracing::warn!("OX init failed: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut ox_key_cache: OxKeyCache = OxKeyCache::new();
+
     // Основной reconnect-цикл
     #[allow(unused_assignments)]
     let mut retry_delay = std::time::Duration::from_secs(1);
@@ -157,12 +187,12 @@ async fn run(
         let mut ping_interval = tokio::time::interval(PING_INTERVAL);
         // Сброс первого тика: не пинговать сразу после коннекта
         ping_interval.reset();
-        // После успешного подключения сбрасываем retry_delay
-        retry_delay = std::time::Duration::from_secs(1);
 
         // Цикл событий: XMPP-события + команды из TUI
         // Текущее настроение (XEP-0107), сохраняем между командами внутри соединения
         let mut current_mood: Option<(MoodVariant, Option<String>)> = None;
+        // Флаг: хоть раз успешно подключились в этой итерации reconnect-цикла
+        let mut ever_been_online = false;
 
         'connection: loop {
             tokio::select! {
@@ -174,12 +204,22 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, ox_manager.as_ref(), &mut ox_key_cache).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
                                 }
                                 break 'connection;
+                            }
+
+                            // После успешного Event::Online — сброс backoff и авто-публикация OX
+                            if is_online {
+                                ever_been_online = true;
+                                if account.openpgp.auto_publish {
+                                    if let Some(ref mgr) = ox_manager {
+                                        publish_ox_key(&mut client, mgr).await;
+                                    }
+                                }
                             }
                         }
                         None => {
@@ -213,7 +253,7 @@ async fn run(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body }) => {
-                            send_message(&mut client, &to, &body, &current_mood).await;
+                            send_message(&mut client, &to, &body, &current_mood, ox_manager.as_ref()).await;
                             store_outgoing(&history, &account.jid, &to.to_string(), &body);
                         }
                         Some(XmppCommand::SendStanza(stanza)) => {
@@ -320,12 +360,25 @@ async fn run(
                             ));
                             return Ok(());
                         }
+                        Some(XmppCommand::PublishOxKey) => {
+                            if let Some(ref mgr) = ox_manager {
+                                publish_ox_key(&mut client, mgr).await;
+                            } else {
+                                let _ = event_tx.send(XmppEvent::Error(
+                                    "OX not enabled for this account".into()
+                                ));
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Reconnect с экспоненциальной задержкой
+        // Сброс backoff если мы были онлайн (graceful disconnect),
+        // иначе экспоненциальный рост до MAX_RETRY_DELAY
+        if ever_been_online {
+            retry_delay = std::time::Duration::from_secs(1);
+        }
         tracing::info!("Reconnecting in {retry_delay:?}...");
         tokio::time::sleep(retry_delay).await;
         retry_delay = std::cmp::min(retry_delay * 2, MAX_RETRY_DELAY);
@@ -340,6 +393,8 @@ async fn handle_event(
     history: &Arc<Mutex<History>>,
     local_jid: &str,
     mam_config: &crate::config::MamConfig,
+    ox_manager: Option<&OxManager>,
+    ox_key_cache: &mut OxKeyCache,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
@@ -356,6 +411,10 @@ async fn handle_event(
             let _ = event_tx.send(XmppEvent::SmStatus {
                 active: true,
                 resumed,
+            });
+            // Пробрасываем OX-статус в TUI
+            let _ = event_tx.send(XmppEvent::OxStatus {
+                active: ox_manager.is_some(),
             });
 
             // Отправляем присутствие «available для чата»
@@ -463,6 +522,39 @@ async fn handle_event(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
                             store_incoming(history, local_jid, &from.to_string(), &body);
+
+                            // OX (XEP-0373): проверка подписи входящего сообщения
+                            if let Some(ox_payload) = extract_ox_payload(&msg) {
+                                if let Some(mgr) = ox_manager {
+                                    let bare_from = from.to_bare();
+                                    if let Some(armored_key) = ox_key_cache.get(&bare_from) {
+                                        match OxManager::verify(armored_key, body.as_bytes(), &ox_payload) {
+                                            Ok(true) => {
+                                                tracing::debug!("OX signature valid from {bare_from}");
+                                                let _ = event_tx.send(XmppEvent::OxSignature {
+                                                    from: from.clone(),
+                                                    valid: true,
+                                                    fingerprint: mgr.fingerprint().ok(),
+                                                });
+                                            }
+                                            Ok(false) => {
+                                                tracing::warn!("OX signature INVALID from {bare_from}");
+                                                let _ = event_tx.send(XmppEvent::OxSignature {
+                                                    from: from.clone(),
+                                                    valid: false,
+                                                    fingerprint: mgr.fingerprint().ok(),
+                                                });
+                                            }
+                                            Err(e) => {
+                                                tracing::debug!("OX verify error from {bare_from}: {e}");
+                                            }
+                                        }
+                                    } else {
+                                        tracing::debug!("OX payload from {bare_from} but key not cached");
+                                    }
+                                }
+                            }
+
                             // Извлекаем настроение (XEP-0107) до перемещения msg/from
                             let mood = extract_mood(&msg);
                             let mood_from = from.clone();
@@ -534,6 +626,7 @@ async fn handle_event(
             tracing::warn!("Disconnected: {reason}");
             let _ = event_tx.send(XmppEvent::Disconnected(reason));
             let _ = event_tx.send(XmppEvent::SmStatus { active: false, resumed: false });
+            let _ = event_tx.send(XmppEvent::OxStatus { active: false });
             false
         }
     }
@@ -583,13 +676,22 @@ fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Ele
 
 /// Отправить 1-на-1 сообщение с запросом подтверждения (XEP-0184).
 /// Если `current_mood` установлен — добавляет `<mood>`-элемент (XEP-0107).
-async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>) {
+/// Если `ox_manager` установлен — подписывает тело сообщения (XEP-0373).
+async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>) {
     let mut msg = Message::new(Some(to.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
     // Запрашиваем подтверждение доставки
     let receipt_req = minidom::Element::builder("request", "urn:xmpp:receipts")
         .build();
     msg.payloads.push(receipt_req);
+    // Добавляем OX-подпись, если ключи есть
+    if let Some(mgr) = ox_manager {
+        if let Ok(sig) = mgr.sign(body.as_bytes()) {
+            msg.payloads.push(build_ox_element(&sig));
+        } else {
+            tracing::warn!("OX signing failed for message to {to}");
+        }
+    }
     // Добавляем настроение, если установлено
     if let Some((mood, text)) = current_mood {
         msg.payloads.push(build_mood_element(mood, text));
@@ -755,6 +857,56 @@ fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_
         }
     }
     None
+}
+
+/// Опубликовать OX публичный ключ через PEP (XEP-0373 §4).
+///
+/// Публикует ключ в узел `urn:xmpp:openpgp:0:public-keys:{fingerprint}`.
+async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
+    use xmpp_parsers::iq::{Iq, IqHeader, IqPayload};
+    use xmpp_parsers::openpgp::{PubKey, PubKeyData};
+    use xmpp_parsers::pubsub::pubsub::{Item as PubItem, Publish};
+    use xmpp_parsers::pubsub::NodeName;
+
+    let armored = match mgr.public_key_armored() {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!("Cannot get OX public key: {e}");
+            return;
+        }
+    };
+    let fingerprint = match mgr.fingerprint() {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::error!("Cannot get OX fingerprint: {e}");
+            return;
+        }
+    };
+
+    let pubkey = PubKey {
+        date: None,
+        data: PubKeyData {
+            data: armored.into_bytes(),
+        },
+    };
+    let item = PubItem::new(None, None, Some(pubkey));
+    let publish = Publish {
+        node: NodeName(format!("{}:{fingerprint}", xmpp_parsers::ns::OX_PUBKEYS)),
+        items: vec![item],
+    };
+
+    let pubsub_elem: minidom::Element = publish.into();
+    let header = IqHeader {
+        from: None,
+        to: None, // PEP: to=empty means own server
+        id: format!("ox-pub-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+    };
+    let iq = Iq::assemble(header, IqPayload::Set(pubsub_elem));
+    if let Err(e) = client.send_stanza(iq.into()).await {
+        tracing::error!("OX key publish failed: {e}");
+    } else {
+        tracing::info!("OX public key published (fpr: {fingerprint})");
+    }
 }
 
 /// Парсинг XEP-0082 timestamp (ISO 8601, `CCYY-MM-DDThh:mm:ssZ`) в Unix timestamp.
@@ -1312,6 +1464,7 @@ mod tests {
             auth: AuthConfig::default(),
             mam: MamConfig::default(),
             sm: crate::config::SmConfig::default(),
+            openpgp: crate::config::OxConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();
@@ -1343,6 +1496,7 @@ mod tests {
             auth: AuthConfig::default(),
             mam: MamConfig::default(),
             sm: crate::config::SmConfig::default(),
+            openpgp: crate::config::OxConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();

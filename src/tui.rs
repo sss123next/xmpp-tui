@@ -127,10 +127,12 @@ pub struct App {
     pub sm_active: bool,
     /// Последнее подключение через SM resume.
     pub sm_resumed: bool,
+    /// OX (XEP-0373) — подпись сообщений активна.
+    pub ox_active: bool,
 }
 
 impl App {
-    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig, theme: Theme, send_mood: bool) -> Self {
+    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig, theme: Theme, send_mood: bool, ox_enabled: bool) -> Self {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
         let mut buffers = BufferManager::new();
@@ -165,6 +167,7 @@ impl App {
             send_mood,
             sm_active: false,
             sm_resumed: false,
+            ox_active: ox_enabled,
         }
     }
 
@@ -443,6 +446,21 @@ impl App {
                     self.buffers.push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
                 }
             }
+            XmppEvent::OxSignature { from, valid, fingerprint } => {
+                let from_str = from.to_string();
+                let nick: &str = from.node()
+                    .map(|n| n.as_ref())
+                    .unwrap_or(&from_str);
+                if valid {
+                    if let Some(fpr) = fingerprint {
+                        self.buffers.push_message(status_idx, format!("🔑 {nick} signed (OX v4: {fpr:.16}…)"));
+                    } else {
+                        self.buffers.push_message(status_idx, format!("🔑 {nick} signed (OX)"));
+                    }
+                } else {
+                    self.buffers.push_message(status_idx, format!("⚠ {nick} OX signature INVALID"));
+                }
+            }
             XmppEvent::SmStatus { active, resumed } => {
                 self.sm_active = active;
                 if resumed {
@@ -453,6 +471,10 @@ impl App {
                     self.sm_resumed = false;
                 }
                 tracing::debug!("SM status: active={active}, resumed={resumed}");
+            }
+            XmppEvent::OxStatus { active } => {
+                self.ox_active = active;
+                tracing::debug!("OX status: active={active}");
             }
             XmppEvent::SearchResult { results } => {
                 // Ищем самый свежий search-буфер
@@ -555,6 +577,7 @@ pub async fn run_tui(
     mouse_config: MouseConfig,
     theme: Theme,
     send_mood: bool,
+    ox_enabled: bool,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -567,7 +590,7 @@ pub async fn run_tui(
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config, theme, send_mood);
+    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config, theme, send_mood, ox_enabled);
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -1552,14 +1575,20 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         ""
     };
+    let ox_str = if app.ox_active {
+        " 🔑"
+    } else {
+        ""
+    };
     let status = format!(
-        " {} {}  |  {}  {}{}{}{}",
+        " {} {}  |  {}  {}{}{}{}{}",
         if app.connected { "●" } else { "○" },
         if app.connected { "Connected" } else { "Disconnected" },
         app.jid,
         app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
         mood_str,
         sm_str,
+        ox_str,
         unread_str,
     );
     frame.render_widget(Paragraph::new(status), chunks[main_offset as usize + 2]);
@@ -1583,7 +1612,7 @@ mod tests {
 
     /// Создать App для тестов.
     fn make_app() -> App {
-        App::new("test@example.org".into(), None, false, MouseConfig::default(), crate::theme::Theme::edge(), false)
+        App::new("test@example.org".into(), None, false, MouseConfig::default(), crate::theme::Theme::edge(), false, false)
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {

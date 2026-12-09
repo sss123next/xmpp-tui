@@ -175,6 +175,8 @@ pub struct AccountConfig {
     pub mam: MamConfig,
     #[serde(default)]
     pub sm: SmConfig,
+    #[serde(default)]
+    pub openpgp: OxConfig,
 }
 
 /// Параметры сети.
@@ -282,6 +284,24 @@ impl Default for SmConfig {
 }
 
 fn default_sm_enabled() -> bool { true }
+
+/// Настройки OpenPGP (XEP-0373).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OxConfig {
+    /// Включить OX: подписывать исходящие сообщения и проверять входящие.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Автоматически публиковать публичный ключ через PEP при подключении.
+    #[serde(default)]
+    pub auto_publish: bool,
+}
+
+impl Default for OxConfig {
+    fn default() -> Self {
+        Self { enabled: false, auto_publish: false }
+    }
+}
 
 /// Настройки хранилища секретов.
 #[derive(Debug, Deserialize)]

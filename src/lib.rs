@@ -4,6 +4,7 @@ pub mod config;
 pub mod control;
 pub mod history;
 pub mod omemo;
+pub mod openpgp;
 pub mod secret;
 pub mod spell;
 pub mod terminal;

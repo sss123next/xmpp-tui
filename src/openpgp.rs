@@ -1,0 +1,472 @@
+//! OpenPGP for XMPP (XEP-0373) — ключи, подпись и верификация.
+//!
+//! Использует rpgp (`pgp` крейт) как pure Rust OpenPGP-бэкенд.
+//!
+//! ## Компоненты
+//! - Генерация ключей (Ed25519 signing + X25519 encryption subkey)
+//! - Armor-сериализация/десериализация
+//! - Создание и верификация detached-подписей для сообщений
+//! - Построение `<openpgp>` payload (XEP-0373)
+//!
+//! ## Хранение
+//! `~/.config/xmpp-tui/openpgp/`:
+//! - `secret.key` — Transferable Secret Key (ASCII-armor)
+//! - `public.key` — Transferable Public Key (ASCII-armor)
+
+use pgp::composed::{
+    ArmorOptions, Deserializable, KeyType, SecretKeyParamsBuilder, SignedPublicKey,
+    SignedSecretKey, SubkeyParamsBuilder,
+};
+use pgp::crypto::{ecc_curve::ECCCurve, hash::HashAlgorithm};
+use pgp::ser::Serialize;
+use pgp::types::{KeyDetails, Password};
+use rand::rngs::OsRng;
+use std::path::{Path, PathBuf};
+
+// ---------------------------------------------------------------------------
+// Дирректория хранения
+// ---------------------------------------------------------------------------
+
+fn openpgp_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
+        PathBuf::from(dir).join("xmpp-tui/openpgp")
+    } else if let Ok(home) = std::env::var("HOME") {
+        PathBuf::from(home).join(".config/xmpp-tui/openpgp")
+    } else {
+        PathBuf::from(".config/xmpp-tui/openpgp")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Менеджер OpenPGP-ключей
+// ---------------------------------------------------------------------------
+
+/// Менеджер для OX (XEP-0373) — ключи и подпись.
+#[derive(Debug)]
+pub struct OxManager {
+    dir: PathBuf,
+    secret_key: Option<SignedSecretKey>,
+    public_key: Option<SignedPublicKey>,
+}
+
+impl OxManager {
+    /// Открыть (или создать) OX key store в стандартной директории.
+    pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_at(&openpgp_dir())
+    }
+
+    /// Открыть (или создать) OX key store в указанной директории.
+    pub fn open_at(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        std::fs::create_dir_all(dir)?;
+
+        let (secret_key, public_key) = Self::load_keys(dir)?;
+
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            secret_key,
+            public_key,
+        })
+    }
+
+    /// Загрузить ключи с диска.
+    fn load_keys(
+        dir: &Path,
+    ) -> Result<
+        (Option<SignedSecretKey>, Option<SignedPublicKey>),
+        Box<dyn std::error::Error>,
+    > {
+        let sec_path = dir.join("secret.key");
+        let pub_path = dir.join("public.key");
+
+        let secret_key = if sec_path.exists() {
+            let data = std::fs::read_to_string(&sec_path)?;
+            match SignedSecretKey::from_string(&data) {
+                Ok((key, _)) => Some(key),
+                Err(e) => {
+                    tracing::warn!("Failed to load OX secret key: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let public_key = if pub_path.exists() {
+            let data = std::fs::read_to_string(&pub_path)?;
+            match SignedPublicKey::from_string(&data) {
+                Ok((key, _)) => Some(key),
+                Err(e) => {
+                    tracing::warn!("Failed to load OX public key: {e}");
+                    None
+                }
+            }
+        } else if let Some(ref secret) = secret_key {
+            // Public можно вывести из secret
+            let public = secret.to_public_key();
+            // Сохраняем на будущее
+            let armored = public.to_armored_string(ArmorOptions::default())?;
+            std::fs::write(&pub_path, &armored)?;
+            Some(public)
+        } else {
+            None
+        };
+
+        Ok((secret_key, public_key))
+    }
+
+    /// Сгенерировать новую пару ключей (Ed25519 + X25519 encryption subkey).
+    pub fn generate_key(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        use pgp::composed::EncryptionCaps;
+        use pgp::crypto::sym::SymmetricKeyAlgorithm;
+        use smallvec::smallvec;
+
+        let mut rng = OsRng;
+
+        let mut key_params = SecretKeyParamsBuilder::default();
+        key_params
+            .key_type(KeyType::Ed25519Legacy)
+            .can_certify(true)
+            .can_sign(true)
+            .primary_user_id(format!("xmpp-tui <{}>", whoami()?).into())
+            .preferred_symmetric_algorithms(smallvec![SymmetricKeyAlgorithm::AES128])
+            .preferred_hash_algorithms(smallvec![HashAlgorithm::Sha256])
+            .preferred_compression_algorithms(smallvec![])
+            .subkeys(vec![
+                SubkeyParamsBuilder::default()
+                    .key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy))
+                    .can_encrypt(EncryptionCaps::All)
+                    .build()
+                    .map_err(|e| format!("subkey params: {e}"))?,
+            ]);
+
+        let secret_key_params = key_params
+            .build()
+            .map_err(|e| format!("key params: {e}"))?;
+
+        let signed_secret_key: SignedSecretKey = secret_key_params
+            .generate(&mut rng)
+            .map_err(|e| format!("key generation: {e}"))?;
+
+        let signed_public_key: SignedPublicKey = signed_secret_key.to_public_key();
+
+        // Сохраняем на диск
+        let sec_armored = signed_secret_key.to_armored_string(ArmorOptions::default())?;
+        let pub_armored = signed_public_key.to_armored_string(ArmorOptions::default())?;
+
+        std::fs::write(self.dir.join("secret.key"), &sec_armored)?;
+        std::fs::write(self.dir.join("public.key"), &pub_armored)?;
+
+        self.secret_key = Some(signed_secret_key);
+        self.public_key = Some(signed_public_key);
+
+        tracing::info!("OX key pair generated");
+
+        Ok(())
+    }
+
+    /// Убедиться, что ключи есть (сгенерировать при первом вызове).
+    pub fn ensure_key(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.secret_key.is_none() {
+            self.generate_key()?;
+        }
+        Ok(())
+    }
+
+    /// Получить public key (armored).
+    pub fn public_key_armored(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let pub_key = self
+            .public_key
+            .as_ref()
+            .ok_or("OX keys not generated yet")?;
+        Ok(pub_key.to_armored_string(ArmorOptions::default())?)
+    }
+
+    /// OpenPGP v4 fingerprint публичного ключа (hex).
+    pub fn fingerprint(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let pub_key = self
+            .public_key
+            .as_ref()
+            .ok_or("OX keys not generated yet")?;
+        // V4 fingerprint: SHA1 hash of the public key packet (20 bytes -> 40 hex chars)
+        Ok(hex::encode(pub_key.fingerprint().as_bytes()))
+    }
+
+    /// Подписать данные detached-подписью.
+    ///
+    /// Возвращает бинарную подпись (не armored).
+    pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        use pgp::composed::DetachedSignature;
+
+        let secret = self
+            .secret_key
+            .as_ref()
+            .ok_or("OX keys not generated yet")?;
+        let mut rng = OsRng;
+
+        let sig = DetachedSignature::sign_binary_data(
+            &mut rng,
+            &secret.primary_key,
+            &Password::empty(),
+            HashAlgorithm::Sha256,
+            data,
+        )?;
+
+        let bytes = sig.to_bytes()?;
+        Ok(bytes)
+    }
+
+    /// Верифицировать detached-подпись.
+    ///
+    /// `public_key_armored` — ASCII-armor публичного ключа отправителя.
+    /// `data` — оригинальные данные.
+    /// `signature` — бинарная подпись.
+    pub fn verify(
+        public_key_armored: &str,
+        data: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        use pgp::composed::DetachedSignature;
+
+        let (pub_key, _) = SignedPublicKey::from_string(public_key_armored)?;
+
+        let sig = DetachedSignature::from_bytes(signature)?;
+        match sig.verify(&pub_key, data) {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                tracing::debug!("OX signature verification failed: {e}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// Получить ссылку на secret key (для encryption API).
+    pub fn secret_key(&self) -> Option<&SignedSecretKey> {
+        self.secret_key.as_ref()
+    }
+
+    /// Получить ссылку на public key.
+    pub fn public_key(&self) -> Option<&SignedPublicKey> {
+        self.public_key.as_ref()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OX Payload (XEP-0373)
+// ---------------------------------------------------------------------------
+
+/// Построить `<openpgp xmlns='urn:xmpp:openpgp:0'>` элемент с payload.
+///
+/// `payload_bytes` — бинарные OpenPGP данные (например detached-подпись).
+pub fn build_ox_element(payload_bytes: &[u8]) -> minidom::Element {
+    use base64::Engine;
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(payload_bytes);
+    let inner = format!("<payload xmlns='urn:xmpp:openpgp:0'>{b64}</payload>");
+    let inner_elem: minidom::Element = inner.parse().expect("valid OX payload XML");
+
+    let mut outer = minidom::Element::bare("openpgp", xmpp_parsers::ns::OX);
+    outer.append_child(inner_elem);
+    outer
+}
+
+/// Извлечь payload из `<openpgp>` элемента в сообщении.
+///
+/// Возвращает `Some(decoded_bytes)` если найден валидный `<openpgp>` с payload.
+pub fn extract_ox_payload(
+    msg: &xmpp_parsers::message::Message,
+) -> Option<Vec<u8>> {
+    use base64::Engine;
+
+    for el in &msg.payloads {
+        if !el.is("openpgp", xmpp_parsers::ns::OX) {
+            continue;
+        }
+        for child in el.children() {
+            if child.is("payload", xmpp_parsers::ns::OX) {
+                let b64 = child.text();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .ok()?;
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Попытаться получить имя пользователя для primary_user_id ключа.
+fn whoami() -> Result<String, Box<dyn std::error::Error>> {
+    let output = std::process::Command::new("whoami")
+        .output()
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                String::from_utf8(o.stdout).ok()
+            } else {
+                None
+            }
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "xmpp-tui-user".into());
+
+    let hostname = std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                String::from_utf8(o.stdout).ok()
+            } else {
+                None
+            }
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "localhost".into());
+
+    Ok(format!("{output}@{hostname}"))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn open_test_manager(prefix: &str) -> (OxManager, TempDir) {
+        let dir = TempDir::with_prefix(format!("xmpp-tui-ox-{prefix}-")).unwrap();
+        let path = dir.path().to_path_buf();
+        let mgr = OxManager::open_at(&path).expect("open OX manager");
+        (mgr, dir)
+    }
+
+    #[test]
+    fn test_generate_key() {
+        let (mut mgr, _dir) = open_test_manager("gen");
+        mgr.generate_key().expect("generate key");
+        assert!(mgr.secret_key.is_some());
+        assert!(mgr.public_key.is_some());
+    }
+
+    #[test]
+    fn test_key_persistence() {
+        let dir = TempDir::with_prefix("xmpp-tui-ox-persist-").unwrap();
+        let path = dir.path().to_path_buf();
+
+        let fpr_before;
+        {
+            let mut mgr = OxManager::open_at(&path).expect("open");
+            mgr.generate_key().expect("gen");
+            fpr_before = mgr.fingerprint().expect("fingerprint");
+        }
+
+        let mgr = OxManager::open_at(&path).expect("reopen");
+        assert!(mgr.secret_key.is_some(), "secret key should persist");
+        let fpr_after = mgr.fingerprint().expect("fingerprint");
+        assert_eq!(fpr_before, fpr_after, "fingerprints should match");
+    }
+
+    #[test]
+    fn test_public_key_armored() {
+        let (mut mgr, _dir) = open_test_manager("armor");
+        mgr.generate_key().expect("generate key");
+
+        let armored = mgr.public_key_armored().expect("get armored");
+        assert!(
+            armored.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"),
+            "should start with PGP header: {armored:.50}"
+        );
+        assert!(
+            armored.contains("END PGP PUBLIC KEY BLOCK"),
+            "should contain PGP footer"
+        );
+    }
+
+    #[test]
+    fn test_sign_and_verify() {
+        let (mut mgr, _dir) = open_test_manager("sign");
+        mgr.generate_key().expect("generate key");
+
+        let data = b"Hello, XMPP!";
+        let signature = mgr.sign(data).expect("sign");
+
+        let pub_armored = mgr.public_key_armored().expect("get armored");
+        let valid = OxManager::verify(&pub_armored, data, &signature).expect("verify");
+        assert!(valid, "signature should verify");
+    }
+
+    #[test]
+    fn test_verify_wrong_data() {
+        let (mut mgr, _dir) = open_test_manager("wrong");
+        mgr.generate_key().expect("generate key");
+
+        let data = b"Hello, XMPP!";
+        let signature = mgr.sign(data).expect("sign");
+
+        let pub_armored = mgr.public_key_armored().expect("get armored");
+        let valid =
+            OxManager::verify(&pub_armored, b"Wrong data", &signature).expect("verify");
+        assert!(!valid, "signature should NOT verify wrong data");
+    }
+
+    #[test]
+    fn test_ox_build_and_extract() {
+        let (mut mgr, _dir) = open_test_manager("ox_payload");
+        mgr.generate_key().expect("generate key");
+
+        let data = b"Signed body";
+        let sig = mgr.sign(data).expect("sign");
+
+        let elem = build_ox_element(&sig);
+
+        // Создаём сообщение с этим элементом
+        use std::str::FromStr;
+        use xmpp_parsers::jid::Jid;
+        use xmpp_parsers::message::Message;
+        let to = Jid::from_str("friend@example.org").unwrap();
+        let mut msg = Message::new(Some(to));
+        msg.payloads.push(elem);
+
+        let extracted = extract_ox_payload(&msg);
+        assert!(extracted.is_some(), "should extract payload");
+        assert_eq!(extracted.unwrap(), sig, "payload should match signature");
+    }
+
+    #[test]
+    fn test_ox_extract_no_payload() {
+        use std::str::FromStr;
+        use xmpp_parsers::jid::Jid;
+        use xmpp_parsers::message::Message;
+        let to = Jid::from_str("friend@example.org").unwrap();
+        let msg = Message::new(Some(to));
+        assert!(
+            extract_ox_payload(&msg).is_none(),
+            "no OX should return None"
+        );
+    }
+
+    #[test]
+    fn test_ensure_key_generates() {
+        let (mut mgr, _dir) = open_test_manager("ensure");
+        mgr.ensure_key().expect("ensure key");
+        assert!(mgr.secret_key.is_some(), "ensure should generate keys");
+    }
+
+    #[test]
+    fn test_fingerprint_format() {
+        let (mut mgr, _dir) = open_test_manager("fpr");
+        mgr.generate_key().expect("generate key");
+        let fpr = mgr.fingerprint().expect("fingerprint");
+        // V4 fingerprint is 20 bytes = 40 hex chars
+        assert_eq!(fpr.len(), 40, "fingerprint should be 40 hex chars");
+        assert!(fpr.chars().all(|c| c.is_ascii_hexdigit()), "should be hex");
+    }
+}
+

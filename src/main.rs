@@ -106,6 +106,9 @@ async fn main() -> color_eyre::Result<()> {
 
     tracing::info!("Loaded {} account(s)", cfg.account.len());
 
+    // OX должен быть проверен до перемещения cfg.account
+    let ox_enabled = cfg.account[0].openpgp.enabled;
+
     let account = cfg.account.into_iter().next()
         .ok_or_else(|| color_eyre::eyre::eyre!("No accounts in config"))?;
 
@@ -165,7 +168,7 @@ async fn main() -> color_eyre::Result<()> {
         });
 
     // Запуск TUI (блокирует до выхода)
-    let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx, spell_checker, cfg.ui.tab_bar.enabled, cfg.ui.mouse.clone(), theme, cfg.ui.send_mood).await;
+    let res = tui::run_tui(jid, &mut xmpp_event_rx, xmpp_client.cmd_tx, spell_checker, cfg.ui.tab_bar.enabled, cfg.ui.mouse.clone(), theme, cfg.ui.send_mood, ox_enabled).await;
 
     // Даём XMPP-задаче время корректно закрыться
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
