@@ -247,7 +247,7 @@ async fn run(
 
     // OX (XEP-0373) — инициализация
     let ox_enabled = account.openpgp.enabled;
-    let mut ox_manager: Option<OxManager> = if ox_enabled {
+    let ox_manager: Option<OxManager> = if ox_enabled {
         match OxManager::open() {
             Ok(mut mgr) => {
                 if let Err(e) = mgr.ensure_key() {

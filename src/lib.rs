@@ -21,7 +21,12 @@ pub mod xmpp;
 /// глобальный lock до конца области видимости (RAII), пропуская env-тесты
 /// строго по одному.
 #[cfg(test)]
-pub(crate) struct EnvGuard(std::sync::MutexGuard<'static, ()>);
+pub(crate) struct EnvGuard(
+    // Значение поля не читает никто — в этом и смысл RAII-хранителя: guard
+    // держит lock до `Drop`. Компилатор этого не знает и считает поле мёртвым.
+    #[allow(dead_code)]
+    std::sync::MutexGuard<'static, ()>,
+);
 
 #[cfg(test)]
 impl EnvGuard {

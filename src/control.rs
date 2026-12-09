@@ -408,10 +408,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_socket_send_and_receive() {
-        use tokio::io::{AsyncWriteExt, BufReader};
+        use tokio::io::AsyncWriteExt;
         use tokio::time::{timeout, Duration};
-        use std::sync::Arc;
-        use tokio::sync::Mutex as TokioMutex;
 
         let tmp = tempfile::tempdir().unwrap();
         let socket_path = tmp.path().join("test.sock");

@@ -1709,11 +1709,14 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
 fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
 
-    // Определяем layout с опциональным tab bar
-    let (tab_height, main_offset, input_offset, status_offset) = if app.ui.tab_bar.enabled && app.buffers.len() > 1 {
-        (1u16, 1u16, 2u16, 3u16)
+    // Определяем layout с опциональным tab bar. Смещения input/status здесь
+    // не нужны: ниже они выводятся из main_offset как chunks[main_offset + 1]
+    // и [+2], третьим и четвёртым элементом кортежа когда-то лежали вручную —
+    // эти константы не читал никто.
+    let (tab_height, main_offset) = if app.ui.tab_bar.enabled && app.buffers.len() > 1 {
+        (1u16, 1u16)
     } else {
-        (0u16, 1u16, 2u16, 3u16)
+        (0u16, 1u16)
     };
 
     let chunks = Layout::default()

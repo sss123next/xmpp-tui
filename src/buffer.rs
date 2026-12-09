@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn test_buffer_creation() {
-        let mut bm = BufferManager::new();
+        let bm = BufferManager::new();
         assert_eq!(bm.len(), 2); // Status + Roster
         assert_eq!(bm.active, 0);
     }
@@ -318,7 +318,6 @@ mod tests {
         bm.next(false);
         assert_ne!(bm.active, active, "next should change buffer");
 
-        let active2 = bm.active;
         bm.prev(false);
         assert_eq!(bm.active, active, "prev should return to original");
     }
@@ -330,7 +329,6 @@ mod tests {
         let active = bm.active;
         bm.next(false);
         assert_ne!(bm.active, active, "next should switch buffer when >1 exist");
-        let active2 = bm.active;
         bm.prev(false);
         assert_eq!(bm.active, active, "prev should return to original");
     }
