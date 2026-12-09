@@ -23,8 +23,8 @@
 
 - **Юнит-тесты** — в том же файле, что и код, в `#[cfg(test)] mod tests`.
 - **Интеграционные тесты** — в `tests/` на уровне крейта (для сквозных сценариев,
-  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 323
-  теста — модульные (`314` в lib + `9` в `main.rs`). Правило остаётся
+  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 327
+  теста — модульные (`318` в lib + `9` в `main.rs`). Правило остаётся
   разрешённым, но не задействованным.*
 - **Одна проверка на тест** — название отражает что проверяется:
   `test_handle_message_empty_body`, `test_resolve_password_failed_status`.
@@ -130,7 +130,7 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 |--------|---------|
 | **TLS backend** | `ring`, не `aws_lc_rs`. `aws-lc-sys` несовместим с GCC 16.2 + `_FORTIFY_SOURCE` + `-O0`. Фича `ring` в Cargo.toml для tokio-xmpp |
 | **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `main.rs:100`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
-> (`src/secret.rs:704`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
+> (`src/secret.rs:767–768`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
 | **Каналы** | `mpsc::unbounded_channel()` для XmppCommand/XmppEvent. В тестах с `try_recv()` или `timeout` |
 | **Stanza** | `xmpp_parsers::stanza::Stanza` — не из корня, а из модуля `stanza` с маленькой буквы |
 | **Jid** | `Jid::from(BareJid)` вместо deprecated `Jid::Bare`. `bound_jid` — поле в `Event::Online` |
@@ -152,7 +152,7 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 5. Тесты новой функциональности написаны до или вместе с кодом
 
 > Срез на 2026-12-09: пункт 1 выполнен — `cargo test` даёт
-> **314 + 9 passed, 0 failed**. Пункты 2 и 3 — нет: 10 предупреждений rustc и
+> **318 + 9 passed, 0 failed**. Пункты 2 и 3 — нет: 10 предупреждений rustc и
 > 21 clippy (детали и разбор — §2.4). Ни один из этих пунктов не блокировал
 > коммиты последних вех, то есть определение DONE работает как ориентир, а не
 > как приёмочный барьер. Либо чинить фон, либо признать порог «не добавлять
@@ -231,7 +231,7 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 > | Метрика | Лимит | Факт | Статус |
 > |---|---|---|---|
 > | Строк в одном `.rs` | ≤1500 | **3262** (`src/tui.rs`), дальше **2708** (`src/xmpp.rs`) | 🔴 превышен в 2.17×, второй файл — в 1.81× |
-> | Строк в крейте | ≤5000 | **11892** (`src/*.rs`, 15 модулей) | 🔴 превышен в 2.38× |
+> | Строк в крейте | ≤5000 | **11947** (`src/*.rs`, 15 модулей) | 🔴 превышен в 2.39× |
 > | Публичных типов в модуле | ≤20 | **12** (`config.rs`; было 14, пока из схемы не выгнали `AuthConfig` и `SmConfig`), далее 6 (`tui.rs`, `omemo.rs`) | 🟢 в пределах |
 > | Глубина вложенности | ≤6 | **13** уровней (`src/xmpp.rs:774`, 52 пробела при шаге 4) | 🔴 превышена вдвое |
 >
@@ -276,6 +276,6 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 > |---|---|
 > | 1. M0 — скелет: соединение, TUI, конфиг, тесты | ✅ |
 > | 2. M1 — MAM, Stream Management, IQ-обработка | ✅ MAM + RSM-`<max>`, ✅ ping/receipts/chatstates/carbons, IQ-обработка есть; resume через рестарт — нет и недостижим (`stream_state` пуста, `previd` не покидает `tokio-xmpp`), окно офлайна закрыто MAM-докачкой от последнего сохранённого |
-> | 3. M2 — Secret Storage + D-Bus | ✅ `zbus` 6 + builtin AES-GCM/Argon2id; из двух дефектов, описанных в CLIENT.md §4а, остался один — теряющийся мастер-пароль первого запуска (0644 на `secrets.enc` исправлен 2026-12-09: файл пишется через `write_private` с `0600` и чинит права над уже созданным) |
+> | 3. M2 — Secret Storage + D-Bus | ✅ `zbus` 6 + builtin AES-GCM/Argon2id; оба дефекта из CLIENT.md §4а закрыты 2026-12-09: 0644 на `secrets.enc` (`write_private` + `0600`, чинит права над уже созданным файл) и теряющийся мастер-пароль первого запуска (случайный пароль больше не генерируется, `secrets.enc` на нём не создаётся; `BuiltinOpen::Uninitialized`, а при явном `store = "builtin"` — ошибка старта). TUI-prompt мастер-пароля — по-прежнему план |
 > | 4. M3 — SQLite история + FTS5 | ✅ `rusqlite` bundled, FTS5, WAL; дедуп по XEP-0359-идентификаторам сделан 2026-12-09 (`message_ids` + `insert_with_ids` + `migrate_dedup`) |
 > | 5. M4 — OMEMO, MUC, финальный TUI | 🟡 MUC есть (join/leave/topic, `/occupants` с 2026-12-09 печатает `affiliation`/`role`/jid участника, буфер комнаты типа `Muc`), остального нет: OMEMO не подключён, hotlist нет, «финальный TUI» = 3262 строки в одном файле |

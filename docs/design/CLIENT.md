@@ -484,12 +484,15 @@ impl Secrets {
 }
 ```
 
-**Реальность (`src/secret.rs`, 665 строк).** `SecretRef` — не `Deserialize`, а
+**Реальность (`src/secret.rs`, 786 строк).** `SecretRef` — не `Deserialize`, а
 ручной `SecretRef::parse(&str)` (`@dbus:label[:account]`, `@builtin:key`, иначе
 argv). Неизвестный `@`-префикс — ошибка; «похоже на `@dbus`» не подсказывается.
 Фасад называется так же, но типы другие:
 
 ```rust
+/// Исход открытия builtin-хранилища (с 2026-12-09).
+pub enum BuiltinOpen { Ready(BuiltinStore), Uninitialized }
+
 pub struct Secrets { dbus: Option<DbusStore>, builtin: Option<BuiltinStore> }
 
 impl Secrets {
@@ -530,7 +533,9 @@ impl Secrets {
 store = "auto"                     # auto | dbus | builtin
 # Для builtin: команда, возвращающая мастер-пароль (argv, не shell).
 # В ЗАМЫСЛЕ: если не задана — мастер-пароль запрашивается через TUI при старте.
-# В КОДЕ: TUI-prompt не реализован, см. таблицу «Мастер-пароль» ниже.
+# В КОДЕ: TUI-prompt не реализован, см. таблицу «Мастер-пароль» ниже. Без
+# команды builtin-хранилище просто не создаётся (с 2026-12-09), а не шифруется
+# забытым случайным паролем.
 builtin_master_command = ["secret-tool", "lookup", "xmpp-tui", "master"]
 
 [[account]]
@@ -640,17 +645,34 @@ encrypt AES-256-GCM → запись. **Не TOML**, как утверждал �
 | Сценарий | Замысел v1 | Что делает код |
 |---|---|---|
 | `builtin_master_command` задан | argv, stdout = пароль | ✅ так и есть: команда запускается, stdout тримится |
-| Первый запуск, файла нет, команды нет | TUI-prompt + подтверждение | **TUI-prompt не реализован.** Генерируется случайный мастер-пароль (32 байты → base64), им шифруется пустое хранилище, и **он нигде не сохраняется** |
-| Повторный запуск, файл есть, команды нет | TUI-prompt | `Error: Master password required but no master_command set. Configure [secrets].builtin_master_command or enter password via TUI` |
+| Первый запуск, файла нет, команды нет | TUI-prompt + подтверждение | **TUI-prompt не реализован**, но и файл больше не создаётся: `BuiltinStore::open_at` возвращает `BuiltinOpen::Uninitialized`, `secrets.enc` на диске нет (с 2026-12-09) |
+| Повторный запуск, файл есть, команды нет | TUI-prompt | Ошибка старта с подсказкой: `no master password for existing <путь>: set [secrets].builtin_master_command (argv, prints the password to stdout) or delete the file to start over` |
 | Неверный мастер-пароль | диалог Retry / Reset | нет диалога: `Decryption failed (wrong master password?)` из AEAD-tag |
 
-**Из первой строки «первого запуска» следует реальная потеря данных:** файл
-создан на одноразовом случайном пароле → после выхода (`SecretString::drop`
-затирает его) расшифровать его невозможно, а на следующем старте клиент уже
-требует `builtin_master_command`. То есть всё, что успели положить в
-`@builtin:` до настройки `builtin_master_command`, безвозвратно. Это не
-косметика и не «TUI-обвес»: либо генерацию случайного пароля убирают (тогда
-первый запуск честно требует команду), либо реализуют промпт из замысла.
+**Потеря данных первого запуска — закрыта 2026-12-09.** Прежний код на ветке
+«файла нет, команды нет» генерировал 32 случайных байта, шифровал ими пустое
+хранилище и тут же ронял `SecretString` в `Drop`: со второго запуска
+`secrets.enc` не открывался уже никогда, а всё, что успело лечь в `@builtin:`
+до настройки `builtin_master_command`, было безвозвратно. Из двух вариантов,
+которые предлагал этот абзац, выбран первый — **генерацию случайного пароля
+убрали**: `open_at` отдаёт `BuiltinOpen::{Ready, Uninitialized}`, на пустом
+месте файла не появляется, а первый запуск честно требует
+`builtin_master_command` (или D-Bus). Промпт из замысла не реализован —
+он остаётся планом, и владение фактом «без команды builtin-хранилища нет» теперь
+единственная защита пользователя. Закрыто тестами
+`test_builtin_first_run_without_password_is_uninitialized` (в том числе
+утверждением «файла нет»),
+`test_builtin_existing_file_without_password_is_actionable` (текст ошибки не
+обещает несуществующий промпт), `test_secrets_explicit_builtin_without_store_fails`
+и `test_secrets_auto_never_leaves_orphan_store`.
+
+**Явный `store = "builtin"` больше не подменяется ничем** (тот же день): отказать
+в открытии builtin-хранилища при явно запрошенном `builtin` — фатальная ошибка
+старта, ровно как это уже делалось для `store = "dbus"`. Раньше обе ветки
+(`Uninitialized` и настоящая ошибка) глодали в `tracing::warn!` и клиент
+продолжал работу с «password_command only», то есть конфигурация «обязательно
+builtin» тихо не выполнялась. При `auto` поведение прежнее: сообщение в журнал и
+внешние команды.
 
 **Кэш:** мастер-пароль живёт в `SecretString` внутри `BuiltinStore` и затирается
 в `Drop`. **Явного zeroize при `/disconnect` нет — команды `/disconnect` в
@@ -674,7 +696,7 @@ encrypt AES-256-GCM → запись. **Не TOML**, как утверждал �
   `SecretString` (`master_password`, значения `SecretString`)
 - `Drop` гарантирует затирание и при панике — да
 - **Файл `secrets.enc` защищён правами `0600` (с 2026-12-09):** запись идёт
-  через `write_private` (`src/secret.rs:443`) — `OpenOptions::mode(0o600)` при
+  через `write_private` (`src/secret.rs:464`) — `OpenOptions::mode(0o600)` при
   создании **плюс** `set_permissions` (fchmod по уже открытому дескриптору)
   следом. Второе не лишнее: `mode()` действует только при создании файла, а
   файл, созданный более ранней сборкой через `std::fs::write`

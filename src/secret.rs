@@ -138,11 +138,23 @@ impl Secrets {
                     None => BuiltinStore::open(master_cmd),
                 };
                 match store_result {
-                    Ok(s) => {
+                    Ok(BuiltinOpen::Ready(s)) => {
                         tracing::info!("Secret store: builtin encrypted file");
                         Some(s)
                     }
+                    Ok(BuiltinOpen::Uninitialized) => {
+                        let msg = "builtin store not initialized: no secrets.enc and no \
+                                   [secrets].builtin_master_command";
+                        if store_kind == "builtin" {
+                            return Err(msg.into());
+                        }
+                        tracing::info!("{msg} — nothing to encrypt with, skipping builtin");
+                        None
+                    }
                     Err(e) => {
+                        if store_kind == "builtin" {
+                            return Err(format!("Builtin store required but unavailable: {e}").into());
+                        }
                         tracing::warn!("Builtin store unavailable: {e}");
                         None
                     }
@@ -309,14 +321,32 @@ pub struct BuiltinStore {
     master_password: SecretString,
 }
 
+/// Исход попытки открыть builtin-хранилище.
+#[derive(Debug)]
+pub enum BuiltinOpen {
+    /// Хранилище открыто — можно читать и писать.
+    Ready(BuiltinStore),
+    /// `secrets.enc` нет и `builtin_master_command` не задан: шифровать
+    /// нечем и нечего читать.
+    ///
+    /// Хранилище здесь **не создаётся**. Прежняя реализация на этом пути
+    /// генерировала случайные 32 байта, шифровала им пустой файл и забывала
+    /// сам пароль: со второго запуска `secrets.enc` не открывался уже никогда,
+    /// а `builtin_set` до этого момента успешно писал в хранилище-сироту.
+    Uninitialized,
+}
+
 impl BuiltinStore {
     /// Открыть (или создать) builtin store в стандартной директории.
-    pub fn open(master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(master_cmd: &[String]) -> Result<BuiltinOpen, Box<dyn std::error::Error>> {
         Self::open_at(&data_dir(), master_cmd)
     }
 
-    /// Открыть (или создать) builtin store в указанной директории.
-    pub fn open_at(dir: &Path, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+    /// Открыть builtin store в указанной директории.
+    ///
+    /// Файл создаётся при первом `store()`, и только когда мастер-пароль
+    /// действительно есть — см. [`BuiltinOpen::Uninitialized`].
+    pub fn open_at(dir: &Path, master_cmd: &[String]) -> Result<BuiltinOpen, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join("secrets.enc");
 
@@ -324,23 +354,14 @@ impl BuiltinStore {
             resolve_password_command(master_cmd)?
                 .ok_or("master_command returned empty password")?
         } else if path.exists() {
-            return Err("Master password required but no master_command set. \
-                        Configure [secrets].builtin_master_command or enter password via TUI"
-                .into());
+            return Err(format!(
+                "no master password for existing {}: set [secrets].builtin_master_command \
+                 (argv, prints the password to stdout) or delete the file to start over",
+                path.display()
+            )
+            .into());
         } else {
-            // Первый запуск: генерируем случайный мастер-пароль
-            // (для headless-режима; в норме TUI запрашивает у пользователя)
-            let mut buf = vec![0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
-            let pwd = SecretString::new(base64_encode(&buf));
-            // При первом запуске файла нет — создадим пустое хранилище
-            let new_store = Self {
-                path: path.clone(),
-                secrets: HashMap::new(),
-                master_password: pwd.clone(),
-            };
-            new_store.flush()?;
-            pwd
+            return Ok(BuiltinOpen::Uninitialized);
         };
 
         let mut store = Self {
@@ -349,7 +370,7 @@ impl BuiltinStore {
             master_password,
         };
         store.load()?;
-        Ok(store)
+        Ok(BuiltinOpen::Ready(store))
     }
 
     /// Загрузить и расшифровать файл.
@@ -487,34 +508,6 @@ fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box
     Ok(Some(SecretString::new(s)))
 }
 
-/// Base64-encode (без зависимости на base64 крейт).
-fn base64_encode(data: &[u8]) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::new();
-    for chunk in data.chunks(3) {
-        match chunk.len() {
-            1 => {
-                result.push(CHARS[(chunk[0] >> 2) as usize] as char);
-                result.push(CHARS[((chunk[0] & 0x03) << 4) as usize] as char);
-                result.push_str("==");
-            }
-            2 => {
-                result.push(CHARS[(chunk[0] >> 2) as usize] as char);
-                result.push(CHARS[((chunk[0] & 0x03) << 4 | chunk[1] >> 4) as usize] as char);
-                result.push(CHARS[((chunk[1] & 0x0f) << 2) as usize] as char);
-                result.push('=');
-            }
-            _ => {
-                result.push(CHARS[(chunk[0] >> 2) as usize] as char);
-                result.push(CHARS[((chunk[0] & 0x03) << 4 | chunk[1] >> 4) as usize] as char);
-                result.push(CHARS[((chunk[1] & 0x0f) << 2 | chunk[2] >> 6) as usize] as char);
-                result.push(CHARS[(chunk[2] & 0x3f) as usize] as char);
-            }
-        };
-    }
-    result
-}
-
 // ---------------------------------------------------------------------------
 // Пути
 // ---------------------------------------------------------------------------
@@ -542,6 +535,14 @@ mod tests {
     /// Создать временную директорию для тестов секретов.
     fn test_dir(prefix: &str) -> TempDir {
         TempDir::with_prefix(format!("xmpp-tui-secrets-{prefix}-")).unwrap()
+    }
+
+    /// Открыть заведомо готовое хранилище (мастер-команда в тестах всегда есть).
+    fn open_ready(dir: &Path, cmd: &[String]) -> BuiltinStore {
+        match BuiltinStore::open_at(dir, cmd).expect("открытие builtin-хранилища") {
+            BuiltinOpen::Ready(store) => store,
+            BuiltinOpen::Uninitialized => panic!("с мастер-командой хранилище обязано быть готовым"),
+        }
     }
 
     #[test]
@@ -599,21 +600,18 @@ mod tests {
         let dir = test_dir("roundtrip");
 
         // Создаём с мастер-командой
-        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "master-password-123".into()])
-            .expect("open with master cmd");
+        let mut store = open_ready(dir.path(), &["echo".into(), "master-password-123".into()]);
         store.store("test@example.org", "hunter2").unwrap();
         let val = store.retrieve("test@example.org").unwrap().expect("should exist");
         assert_eq!(val.as_str(), "hunter2");
 
         // Переоткрываем — читает зашифрованный файл
-        let store2 = BuiltinStore::open_at(dir.path(), &["echo".into(), "master-password-123".into()])
-            .expect("reopen");
+        let store2 = open_ready(dir.path(), &["echo".into(), "master-password-123".into()]);
         let val2 = store2.retrieve("test@example.org").unwrap().expect("should still exist");
         assert_eq!(val2.as_str(), "hunter2");
 
         // Удаляем
-        let mut store3 = BuiltinStore::open_at(dir.path(), &["echo".into(), "master-password-123".into()])
-            .expect("reopen");
+        let mut store3 = open_ready(dir.path(), &["echo".into(), "master-password-123".into()]);
         store3.delete("test@example.org").unwrap();
         assert!(store3.retrieve("test@example.org").unwrap().is_none());
     }
@@ -622,8 +620,7 @@ mod tests {
     fn test_builtin_store_wrong_password() {
         let dir = test_dir("wrongpwd");
 
-        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "correct-pw".into()])
-            .expect("open");
+        let mut store = open_ready(dir.path(), &["echo".into(), "correct-pw".into()]);
         store.store("key1", "value1").unwrap();
 
         // Неправильный пароль
@@ -636,9 +633,77 @@ mod tests {
     #[test]
     fn test_builtin_store_empty() {
         let dir = test_dir("empty");
-        let store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
-            .expect("open");
+        let store = open_ready(dir.path(), &["echo".into(), "pw".into()]);
         assert!(store.retrieve("nonexistent").unwrap().is_none());
+    }
+
+    /// Первый запуск без мастер-пароля: хранилище не готово, и — главное —
+    /// файл не создаётся. Прежняя реализация генерировала случайные 32 байта,
+    /// шифровала им пустой `secrets.enc` и забывала пароль: со второго запуска
+    /// файл не открывался уже никогда.
+    #[test]
+    fn test_builtin_first_run_without_password_is_uninitialized() {
+        let dir = test_dir("uninit");
+        match BuiltinStore::open_at(dir.path(), &[]).expect("это не ошибка") {
+            BuiltinOpen::Uninitialized => {}
+            BuiltinOpen::Ready(_) => panic!("без мастер-пароля хранилище не готово"),
+        }
+        assert!(
+            !dir.path().join("secrets.enc").exists(),
+            "хранилище-сироту с забытым паролем создавать нельзя"
+        );
+    }
+
+    /// Файл есть, пароля нет — ошибка обязана говорить, что делать, и не
+    /// обещать TUI-prompt, которого в клиенте нет.
+    #[test]
+    fn test_builtin_existing_file_without_password_is_actionable() {
+        let dir = test_dir("nopwd");
+        open_ready(dir.path(), &["echo".into(), "pw".into()])
+            .store("k", "v")
+            .unwrap();
+
+        let err = format!("{}", BuiltinStore::open_at(dir.path(), &[]).unwrap_err());
+        assert!(err.contains("builtin_master_command"), "подсказки нет: {err}");
+        assert!(!err.contains("via TUI"), "обещание несуществующего промпта: {err}");
+    }
+
+    /// Явный `store = "builtin"` без хранилища — отказ, а не тихий перевод
+    /// на «password_command only» (ср. с веткой `store = "dbus"`).
+    #[tokio::test]
+    async fn test_secrets_explicit_builtin_without_store_fails() {
+        let dir = test_dir("explicit");
+        let result = Secrets::open_at("builtin", &[], Some(dir.path())).await;
+        let err = match result {
+            Err(e) => e,
+            Ok(_) => panic!("явно запрошенное builtin-хранилище нельзя подменять ничем"),
+        };
+        assert!(format!("{err}").contains("not initialized"), "текст: {err}");
+        assert!(!dir.path().join("secrets.enc").exists());
+    }
+
+    #[tokio::test]
+    async fn test_secrets_explicit_builtin_with_password_works() {
+        let dir = test_dir("explicit-ok");
+        let secrets = Secrets::open_at("builtin", &["echo".into(), "pw".into()], Some(dir.path()))
+            .await
+            .expect("с мастер-командой builtin обязан открыться");
+        assert!(secrets.is_any_available());
+    }
+
+    /// `store = "auto"` без мастер-пароля не роняет клиент и не оставляет
+    /// полу-созданного хранилища — независимо от наличия session bus.
+    #[tokio::test]
+    async fn test_secrets_auto_never_leaves_orphan_store() {
+        let dir = test_dir("auto");
+        let secrets = Secrets::open_at("auto", &[], Some(dir.path()))
+            .await
+            .expect("auto не должен ошибоваться из-за неинициализированного builtin");
+        assert!(
+            !dir.path().join("secrets.enc").exists(),
+            "auto без мастер-пароля оставил secrets.enc"
+        );
+        let _ = secrets.is_any_available();
     }
 
     /// secrets.enc содержит шифртекст, salt и nonce — на файле обязан стоять 0600.
@@ -647,8 +712,7 @@ mod tests {
     fn test_builtin_store_file_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = test_dir("perms");
-        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
-            .expect("open");
+        let mut store = open_ready(dir.path(), &["echo".into(), "pw".into()]);
         store.store("test@example.org", "hunter2").unwrap();
 
         let path = dir.path().join("secrets.enc");
@@ -665,8 +729,7 @@ mod tests {
         let dir = test_dir("perms-fix");
         let path = dir.path().join("secrets.enc");
 
-        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
-            .expect("open");
+        let mut store = open_ready(dir.path(), &["echo".into(), "pw".into()]);
         store.store("test@example.org", "hunter2").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -709,14 +772,6 @@ mod tests {
         if let Ok(secrets) = Secrets::open("dbus", &[]).await {
             assert!(secrets.is_any_available());
         }
-    }
-
-    #[test]
-    fn test_base64_encode() {
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
     }
 
     #[test]
