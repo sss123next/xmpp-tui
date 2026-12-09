@@ -791,8 +791,9 @@ async fn handle_event(
                             return true;
                         }
 
-                        // XEP-0184: запрос подтверждения — отвечаем автоматически
-                        if has_receipt_request(&msg) {
+                        // XEP-0184: запрос подтверждения — отвечаем
+                        // автоматически, но не комнатный (`should_answer_receipt`)
+                        if should_answer_receipt(&msg) {
                             let receipt_id = msg.id.as_ref().map(|id| id.0.as_str());
                             send_receipt(client, &from, receipt_id).await;
                         }
@@ -1047,7 +1048,8 @@ fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Ele
 }
 
 /// Станция исходящего тела: адресат, `@id`, `<body/>`, запрос рекордов
-/// (XEP-0184), OX-подпись (XEP-0373) и настроение (XEP-0107).
+/// (XEP-0184; только 1-на-1, см. [`should_answer_receipt`]), OX-подпись
+/// (XEP-0373) и настроение (XEP-0107).
 ///
 /// Тип станции следует за разговором. Комната обязана видеть
 /// `type='groupchat'` (XEP-0045 §8.1): станция `type='chat'`, приехавшая на
@@ -1072,8 +1074,14 @@ fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option
     let id = next_message_id();
     msg.id = Some(Id(id.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
-    // Подтверждение доставки просим и в комнате: рекорд шлёт сам участник.
-    msg.payloads.push(minidom::Element::builder("request", "urn:xmpp:receipts").build());
+    // Подтверждение доставки просим только в 1-на-1. XEP-0184 §5.3 не
+    // рекомендует `<request/>` в `type='groupchat'`: ack приходит по одному от
+    // каждого участника, так что реплика в комнате на N человек стоит N лишних
+    // станций. Комната ещё и возвращает мою же станцию как есть, поэтому
+    // улетевший в комнату запрос возвращался ко мне самому.
+    if !groupchat {
+        msg.payloads.push(minidom::Element::builder("request", "urn:xmpp:receipts").build());
+    }
     if let Some(sig) = ox_sig {
         msg.payloads.push(build_ox_element(sig));
     }
@@ -1742,6 +1750,21 @@ fn extract_chat_state(msg: &Message) -> Option<String> {
 fn has_receipt_request(msg: &Message) -> bool {
     let ns = "urn:xmpp:receipts";
     msg.payloads.iter().any(|el| el.is("request", ns))
+}
+
+/// Отвечать ли на пришедший `<request/>`.
+///
+/// Только на личное сообщение. Рекорд собирается на адрес автора станции, а
+/// автор комнатной реплики — `room@conf/nick`; станция на полный JID
+/// участника есть личное сообщение этому участнику (XEP-0045 §8.3). Значит,
+/// одно чтение комнаты заводило приватную переписку: ответ улетал каждому,
+/// кто просит подтверждение, и отдельно мне самому — комната возвращает мою
+/// же станцию с моим `<request/>`. Даже отвечать на комнатный запрос нельзя
+/// «по-правильному»: XEP-0184 §7 требует слать такой рекорд на голый JID
+/// комнаты, а не участнику. Не отвечаем вовсе — см. [`body_message`], куда
+/// запрос в комнату больше не уходит.
+fn should_answer_receipt(msg: &Message) -> bool {
+    msg.type_ != xmpp_parsers::message::MessageType::Groupchat && has_receipt_request(msg)
 }
 
 /// XEP-0184: извлечь id подтверждения доставки из сообщения.
@@ -3449,6 +3472,68 @@ mod tests {
             parse_xep0082_stamp(&start),
             Some(0),
             "окно не уезжает в прошлое дальше «сейчас»: {start}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Рекорды доставки в комнате (XEP-0184 §5.3)
+    // -----------------------------------------------------------------------
+
+    /// Комнатная станция не обязана просить подтверждение доставки: XEP-0184
+    /// §5.3 не рекомендует `<request/>` в `type='groupchat'`, потому что ack
+    /// приходит по одному от каждого участника — трафик в комнате кратен её
+    /// населённости. Комната к тому же возвращает мою же станцию как есть, так
+    /// что улетевший в комнату запрос возвращается мне самому и автоответ на
+    /// него (см. `test_a_receipt_request_from_the_room_goes_unanswered`) бьёт
+    /// приватным сообщением в меня же.
+    #[test]
+    fn test_a_room_stanza_does_not_ask_for_a_receipt() {
+        let room = Jid::from_str("room@conf.test").expect("valid JID");
+        let (msg, _) = body_message(&room, "Привет всем", &None, None, true);
+        assert!(
+            !has_receipt_request(&msg),
+            "запрос рекорда в groupchat — по ack от каждого участника комнаты"
+        );
+    }
+
+    /// В 1-на-1 запрос остаётся (XEP-0184 §5.1): правка не обязана вырезать
+    /// подтверждение доставки из клиента целиком.
+    #[test]
+    fn test_a_personal_stanza_still_asks_for_a_receipt() {
+        let to = Jid::from_str("alice@example.org").expect("valid JID");
+        let (msg, _) = body_message(&to, "привет", &None, None, false);
+        assert!(has_receipt_request(&msg), "в личном чате запрос подтверждений остаётся");
+    }
+
+    /// `<request xmlns='urn:xmpp:receipts'/>` — элемент, которым собеседник
+    /// требует подтверждение доставки.
+    fn receipt_request() -> minidom::Element {
+        minidom::Element::builder("request", "urn:xmpp:receipts").build()
+    }
+
+    /// Комнатный `<request/>` обязан остаться без ответа. Рекорд собирается на
+    /// автора станции, а автор комнатной реплики — `room@conf/nick`, и станция
+    /// на такой адрес есть личное сообщение участнику (XEP-0045 §8.3).
+    /// Значит, раньше одно чтение комнаты заводило приватную переписку: ответ
+    /// улетал каждому, кто просит подтверждение, и отдельно мне самому —
+    /// комната возвращает мою же станцию с моим `<request/>`. Личное
+    /// сообщение с тем же элементом подтверждаться не перестает.
+    #[test]
+    fn test_a_receipt_request_from_the_room_goes_unanswered() {
+        let occupant = Jid::from_str("room@conf.test/nerdanova").expect("valid JID");
+
+        let mut in_room = Message::groupchat(Some(occupant.clone()));
+        in_room.payloads.push(receipt_request());
+        assert!(
+            !should_answer_receipt(&in_room),
+            "ответ на комнатный запрос — приватное сообщение участнику комнаты"
+        );
+
+        let mut dm = Message::new(Some(occupant));
+        dm.payloads.push(receipt_request());
+        assert!(
+            should_answer_receipt(&dm),
+            "личное сообщение с запросом обязано быть подтверждено"
         );
     }
 }
