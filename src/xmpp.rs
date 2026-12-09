@@ -1239,6 +1239,11 @@ fn now_unix() -> i64 {
 /// Сколько часов архива просить при пустой истории (первый запуск).
 const MAM_FIRST_RUN_WINDOW_SECS: i64 = 24 * 3600;
 
+/// Самая ранняя дата, которую сервер MAM обычно соглашается принять как
+/// `start` (2010-01-01). Нижняя граница окна в [`mam_start`] — но только пока
+/// она не оказалась позже верхней: см. кламп там же.
+const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
+
 /// С какой даты просить MAM-архив (поле `start`, XEP-0082).
 ///
 /// SM-resume нам недоступен (см. [`crate::history::History::save_sm_state`]),
@@ -1271,9 +1276,19 @@ fn mam_start(cfg: &crate::config::MamConfig, last_seen: Option<i64>, now: i64) -
         None => now.saturating_sub(MAM_FIRST_RUN_WINDOW_SECS),
     };
     // Часы могли смотреть вперёд: старт в будущем сервер прочитал бы как
-    // «ничего не надо». Нижняя граница — 2010-01-01, раньше серверы дату
-    // выборки обычно не принимают.
-    let start = start.clamp(1_262_304_000, now);
+    // «ничего не надо». Нижняя граница — [`MAM_QUERY_FLOOR_TS`], раньше серверы
+    // дату выборки обычно не принимают.
+    //
+    // Границы окна нельзя расставлять вразноброс: `clamp` на `min > max` не
+    // считает окно пустым, он panic'ится, а `now` — часы машины, и они вполне
+    // могут смотреть раньше 2010-го (сбитый RTC, контейнер без часов, VM,
+    // восстановленная из снапшота; `now_unix` на времени до эпохи вообще
+    // отдаёт 0). Паника досталась не вводу, а задаче соединения — ровно на
+    // `Event::Online`, где граница и считается. На таких часах верхняя
+    // граница и есть пол: отсчитывать окно не от чего, кроме «сейчас»;
+    // выборку всё равно ограничит `mam.max_stanzas`, а повторы — дедупликация
+    // в `insert_with_ids`.
+    let start = start.clamp(MAM_QUERY_FLOOR_TS.min(now), now);
     OffsetDateTime::from_unix_timestamp(start)
         .ok()?
         .format(&time::format_description::well_known::Rfc3339)
@@ -3405,6 +3420,35 @@ mod tests {
             extract_delay(&delayed),
             Some(1_577_836_800),
             "03:00 при +03:00 — это полночь по UTC"
+        );
+    }
+
+    #[test]
+    fn test_a_clock_behind_the_floor_still_gets_a_boundary() {
+        // Часы машины могут смотреть в 1970-й: `now_unix` на времени до эпохи
+        // отдаёт 0 (`duration_since` ошибается, `unwrap_or_default` молчит).
+        // Нижняя граница окна при этом не двигается — 2010-01-01 — и `clamp`
+        // на min > max окно пустым не считает: он panic'ится.
+        let cfg = mam_cfg(30, None);
+        let start = mam_start(&cfg, None, 0).expect("граница есть и на мёртвых часах");
+        assert_eq!(
+            parse_xep0082_stamp(&start),
+            Some(0),
+            "отсчитывать не от чего, кроме «сейчас»: {start}"
+        );
+    }
+
+    #[test]
+    fn test_a_clock_stepped_backwards_still_bounds_the_window_by_now() {
+        // Часы шагнули назад (NTP-коррекция, VM, восстановленная из снапшота):
+        // последнее сохранённое сообщение новее «сейчас». Верхняя граница
+        // обязана оставаться верхней, а нижняя — не перепрыгивать её.
+        let cfg = mam_cfg(30, None);
+        let start = mam_start(&cfg, Some(T2020), 0).expect("граница есть");
+        assert_eq!(
+            parse_xep0082_stamp(&start),
+            Some(0),
+            "окно не уезжает в прошлое дальше «сейчас»: {start}"
         );
     }
 }
