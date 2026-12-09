@@ -1546,6 +1546,18 @@ fn jid_rejection(target: &str) -> Option<String> {
     target.parse::<Jid>().err().map(|e| e.to_string())
 }
 
+/// Канонический голой JID: `Jid` приводит адрес к нижнему регистру
+/// (`Room@Conf.Test` → `room@conf.test`). Именовать так комнату обязаны и
+/// вкладка, и список участников, и уходящая на сервер станция: события
+/// комнаты `xmpp.rs` выдаёт уже нормализованными (`from.to_bare()`), так что
+/// ключ, взятый из напечатанной строки, с ключом события расходится.
+fn canonical_bare_jid(raw: &str) -> Result<String, String> {
+    match raw.parse::<Jid>() {
+        Ok(jid) => Ok(jid.to_bare().to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Текст строки лога без метки времени (`[чч:мм] `): «Quote» обязан цитировать
 /// сообщение, а не служебный префикс отрисовки.
 fn line_text(line: &str) -> &str {
@@ -2052,24 +2064,28 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let parts: Vec<&str> = args.splitn(2, ' ').collect();
             let room = parts[0];
             let nick: Option<&str> = parts.get(1).copied();
+            // Комнату называет парсер, а не человек: по напечатанному ключу
+            // вкладка и список участников разошлись бы с ключом события.
+            let (room, rejection) = match canonical_bare_jid(room) {
+                Ok(room) => (room, None),
+                Err(reason) => (room.to_string(), Some(reason)),
+            };
             // Проверяем ровно то, о чём можем судить: с названным ником —
             // полный MUC-JID (иначе вкладка и «→ Joining» были бы нарисованы
             // при неверном нике), без ника — только комнату. Ник по умолчанию
             // разрешает соединение: `[account] nick` TUI не виден.
-            let target = match nick {
-                Some(n) => format!("{room}/{n}"),
-                None => room.to_string(),
-            };
-            match jid_rejection(&target) {
+            let rejection = rejection
+                .or_else(|| nick.map(|n| format!("{room}/{n}")).and_then(|t| jid_rejection(&t)));
+            match rejection {
                 Some(reason) => active_chat_log_mut(app)
                     .push(format!("⚠ Cannot join '{room}' ({reason})")),
                 None => {
                     let _ = cmd_tx.send(XmppCommand::JoinRoom {
-                        room: room.to_string(),
+                        room: room.clone(),
                         nick: nick.map(str::to_string),
                     });
                     // Создаём/переключаемся на буфер комнаты
-                    let idx = app.buffers.get_or_create_muc(room);
+                    let idx = app.buffers.get_or_create_muc(&room);
                     app.activate_buffer(idx);
                     match nick {
                         Some(n) => active_chat_log_mut(app)
@@ -2080,17 +2096,20 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             }
         }
         "/leave" if !args.is_empty() => {
-            match jid_rejection(args) {
-                Some(reason) => active_chat_log_mut(app)
+            match canonical_bare_jid(args) {
+                Err(reason) => active_chat_log_mut(app)
                     .push(format!("⚠ Cannot leave '{args}' ({reason}) — not a JID")),
-                None => {
+                Ok(room) => {
                     let _ = cmd_tx.send(XmppCommand::LeaveRoom {
-                        room: args.to_string(),
+                        room: room.clone(),
                     });
                     // Список участников больше не актуален: из комнаты вышли, её
-                    // вещание перестали получать.
-                    app.room_occupants.remove(args);
-                    active_chat_log_mut(app).push(format!("→ Leaving {args}"));
+                    // вещание перестали получать. Ключ — канонический JID, тот
+                    // же, что у `/join` и у событий комнаты: по напечатанной
+                    // строке `/leave ROOM@conf.test` записи не находил, и
+                    // собранный в прошлый вход список переживал выход.
+                    app.room_occupants.remove(&room);
+                    active_chat_log_mut(app).push(format!("→ Leaving {room}"));
                 }
             }
         }
@@ -5349,6 +5368,63 @@ mod tests {
             mood_beside_contact(&rows),
             "настроение не доехало до ростера:\n{}",
             rows.join("\n")
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Идентичность комнаты: `/join` и `/leave` против нормализованного JID
+    // -----------------------------------------------------------------------
+
+    /// `Jid` нормализует адрес: `Room@Conf.Test` обращается в
+    /// `room@conf.test`, и `xmpp.rs` выдаёт события комнаты уже под
+    /// нормализованным JID (`from.to_bare()`). Команды же брали адрес из
+    /// строки как есть: `/join Room@Conf.Test` рисовал вкладку под чужим
+    /// ключом, а первое же событие комнаты заводило вторую вкладку той же
+    /// комнаты — и человек смотрел в пустой чат.
+    #[test]
+    fn test_join_buffers_the_room_under_its_canonical_jid() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join Room@Conf.Test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            body: "привет".into(),
+        });
+        let muc = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == BufferKind::Muc)
+            .count();
+        assert_eq!(muc, 1, "у одной комнаты не может быть двух вкладок");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("привет"),
+            "сообщение уехало не в тот буфер, что открыл /join:\n{log}"
+        );
+    }
+
+    /// `/leave` обязан звать список участников по тому же ключу, что и всё
+    /// остальное. Пока ключ брался из строки как есть, `/leave ROOM@conf.test`
+    /// промахивался: список, собранный в прошлый вход, переживал выход и при
+    /// новом входе выдавался за актуальный.
+    #[test]
+    fn test_leave_clears_the_room_typed_in_another_case() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join Room@Conf.Test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        assert!(
+            app.room_occupants.contains_key("room@conf.test"),
+            "событие комнаты ключуется нормализованным JID: {:?}",
+            app.room_occupants.keys().collect::<Vec<_>>()
+        );
+        handle_command("/leave ROOM@conf.test", &mut app, &cmd_tx);
+        assert!(
+            !app.room_occupants.contains_key("room@conf.test"),
+            "`/leave` не нашёл список участников из-за регистра: {:?}",
+            app.room_occupants.keys().collect::<Vec<_>>()
         );
     }
 }

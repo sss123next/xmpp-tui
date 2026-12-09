@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 15 885 строк
-> в 15 модулях, 458 тест. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 15 961 строк
+> в 15 модулях, 460 тест. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -1048,8 +1048,8 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/say <text>` | ✅ в текущий target; пустой ввод без слэша — то же самое |
 | `/msg <jid> <text>` | ✅ |
 | `/target <jid>` | ✅ |
-| `/join <room> [nick]` | ✅ вход в MUC, буфер — `Muc` (`get_or_create_muc`). Ник разрешается цепочкой `resolve_muc_nick`: названный здесь → `[account] nick` (пустой = не задан) → `xmpp-tui`. Без аргумента-ника TUI шлёт `None`: `[account] nick` ему не виден, и ник придумывает соединение (`test_join_without_a_nick_defers_to_the_account`, `test_the_join_nick_prefers_the_command_then_the_config`). Строка отчёта зависит от ника честно: «→ Joining room» без ника и «→ Joining room as bob» с ним |
-| `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`handle_command`) — раньше список участников переживал выход и всплывал при следующем входе |
+| `/join <room> [nick]` | ✅ вход в MUC, буфер — `Muc` (`get_or_create_muc`). Ник разрешается цепочкой `resolve_muc_nick`: названный здесь → `[account] nick` (пустой = не задан) → `xmpp-tui`. Без аргумента-ника TUI шлёт `None`: `[account] nick` ему не виден, и ник придумывает соединение (`test_join_without_a_nick_defers_to_the_account`, `test_the_join_nick_prefers_the_command_then_the_config`). Строка отчёта зависит от ника честно: «→ Joining room» без ника и «→ Joining room as bob» с ним. Комната называется по парсеру, а не по строке человека: `Jid` приводит адрес к нижнему регистру, а события комнаты `xmpp.rs` выдаёт уже нормализованными (`from.to_bare()`), — `/join Room@Conf.Test` рисовал вкладку под чужим ключом, и первое же событие комнаты заводило вторую вкладку той же (`canonical_bare_jid`, `test_join_buffers_the_room_under_its_canonical_jid`) |
+| `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`handle_command`) — раньше список участников переживал выход и всплывал при следующем входе; с 2026-12-09 ключ списка приведён к каноническому JID (`canonical_bare_jid`): `/leave ROOM@conf.test` чистит тот же список, что собрал `/join Room@Conf.Test` — по напечатанной строке запись не находилась, и список прошлой сессии комнаты снова выдавался за актуальный (`test_leave_clears_the_room_typed_in_another_case`) |
 | `/topic <text>` | ✅ с 2026-12-09: уходит станция XEP-0045 §8.2 — `<message to='room' type='groupchat'><subject/></message>` (`room_topic_message`, `send_room_topic`). До этого команда не слала ничего: тема писалась в `Buffer::title` с префиксом ` 📋`, комната о ней не узнавала, а чужие смены темы терялись и в обратную сторону — `<subject/>` не разбирался нигде. Теперь `<subject/>` комнаты → `XmppEvent::RoomTopic` → строка `*** nick changed the topic to: …` в буфере комнаты; в заголовок тема не лезет, его режет `tab_max_title`. Вне комнаты — «Not a MUC room», без аргумента — usage (`test_cmd_topic_reaches_the_connection`, `test_cmd_topic_outside_a_room_refuses`, `test_cmd_topic_without_args_shows_usage`, `test_room_topic_event_lands_in_the_room_buffer`) |
 | `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (обе ветки в `handle_command`; первая закрыта `test_cmd_occupants_in_private_chat_says_not_a_room` и `test_cmd_who_is_alias_of_occupants`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию; кавычки, `NOT`, `OR`, дефис и URL в тексте запроса не ломают поиск (`fts5_expression`) |
@@ -1872,6 +1872,6 @@ SASL-механизмы расширены.
 Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
 0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
 `zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
-на текущем HEAD ветки `feat/tab-bar` (15 885 строк, 458 тест: 446 в lib +
+на текущем HEAD ветки `feat/tab-bar` (15 961 строк, 460 тест: 448 в lib +
 12 в `main.rs`). Номера строк в цитатах расходятся с каждым пакетом правок —
 при расхождении ориентируйтесь на имя функции, а не на номер.
