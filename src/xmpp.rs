@@ -527,43 +527,10 @@ async fn run(
                             }
                         }
                         Some(XmppCommand::Search { query }) => {
-                            let results = {
-                                let history = history.lock().unwrap();
-                                match history.search(&query, 50) {
-                                    Ok(msgs) => msgs,
-                                    Err(e) => {
-                                        tracing::error!("Search failed: {e}");
-                                        let _ = event_tx.send(XmppEvent::SearchResult {
-                                            query: Some(query.clone()),
-                                            results: vec![format!("⚠ Search error: {e}")],
-                                        });
-                                        continue;
-                                    }
-                                }
-                            };
-                            if results.is_empty() {
-                                let _ = event_tx.send(XmppEvent::SearchResult {
-                                    query: Some(query.clone()),
-                                    results: vec![format!("🔍 No results for '{query}'")],
-                                });
-                            } else {
-                                let mut lines = vec![
-                                    format!("🔍 Search results for '{query}' ({}):", results.len()),
-                                    String::new(),
-                                ];
-                                for msg in &results {
-                                    let dir = match msg.direction {
-                                        Direction::Incoming => "→",
-                                        Direction::Outgoing => "←",
-                                    };
-                                    let ts = format_ts(msg.timestamp);
-                                    lines.push(format!("  {dir} [{ts}] {}: {}", msg.jid_remote, msg.body));
-                                }
-                                let _ = event_tx.send(XmppEvent::SearchResult {
-                                    query: Some(query.clone()),
-                                    results: lines,
-                                });
-                            }
+                            let _ = event_tx.send(XmppEvent::SearchResult {
+                                query: Some(query.clone()),
+                                results: search_history_lines(&history, &query),
+                            });
                         }
                         Some(XmppCommand::Disconnect) | None => {
                             client.send_end().await?;
@@ -1820,6 +1787,47 @@ fn format_ts(timestamp: i64) -> String {
         return "--:--".into();
     };
     format!("{:02}:{:02}", dt.hour(), dt.minute())
+}
+
+/// Строки ответа на `/search`: заголовок, пустая строка и найденные сообщения.
+///
+/// Замок истории общий с записью входящих сообщений, а отравление мьютекса
+/// необратимо и локально не предотвратимо. `unwrap()` здесь был единственным
+/// из четырёх обращений к этому мьютексу, кто отравления не прощал: любая
+/// паника, заставшая замок занятым, делала каждое последующее `/search`
+/// паникой задачи XMPP, а с задачей умирал и канал событий — TUI выходил,
+/// приняв обрыв за штатный разрыв. Отказ отвечает той же строкой с `⚠`, что и
+/// сорванный запрос, и оставляет клиента в сети.
+fn search_history_lines(history: &Arc<Mutex<History>>, query: &str) -> Vec<String> {
+    let results = {
+        let Ok(store) = history.lock() else {
+            tracing::error!("Search refused: history lock is poisoned");
+            return vec!["⚠ Search error: history is unavailable (poisoned lock)".to_string()];
+        };
+        match store.search(query, 50) {
+            Ok(msgs) => msgs,
+            Err(e) => {
+                tracing::error!("Search failed: {e}");
+                return vec![format!("⚠ Search error: {e}")];
+            }
+        }
+    };
+    if results.is_empty() {
+        return vec![format!("🔍 No results for '{query}'")];
+    }
+    let mut lines = vec![
+        format!("🔍 Search results for '{query}' ({}):", results.len()),
+        String::new(),
+    ];
+    for msg in &results {
+        let dir = match msg.direction {
+            Direction::Incoming => "→",
+            Direction::Outgoing => "←",
+        };
+        let ts = format_ts(msg.timestamp);
+        lines.push(format!("  {dir} [{ts}] {}: {}", msg.jid_remote, msg.body));
+    }
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -3308,5 +3316,54 @@ mod tests {
             !room_message_is_new(&history, &ids),
             "та же станция вторично — уже показанная, порядок вызовов обязан это учитывать"
         );
+    }
+
+    /// Выборка из истории обязана отвечать всегда, в том числе когда замок
+    /// отравлен. `Search` был единственным из четырёх обращений к общему
+    /// мьютексу истории, кто звал `unwrap()`, а отравление необратимо: одна
+    /// паника при записи входящего сообщения делала каждое последующее
+    /// `/search` паникой уже в задаче XMPP — то есть мёртвым клиентом.
+    #[test]
+    fn test_a_poisoned_history_lock_answers_instead_of_killing_the_client() {
+        let dir = TempDir::with_prefix("xmpp-tui-search-poison-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+
+        let doomed = Arc::clone(&history);
+        let killer = std::thread::spawn(move || {
+            let _store = doomed.lock().unwrap();
+            panic!("запись сообщения упала с ножом");
+        });
+        assert!(killer.join().is_err(), "тред-убийца обязан упасть сам");
+        assert!(history.lock().is_err(), "ожидание: замок отравлен");
+
+        let lines = search_history_lines(&history, "привет");
+        assert_eq!(lines.len(), 1, "ответ — одна строка, а не паника: {lines:?}");
+        assert!(lines[0].starts_with('⚠'), "отказ обязан быть виден: {lines:?}");
+    }
+
+    /// Живая история отвечает по-прежнему: заголовок, пустая строка, строки
+    /// находок; промах — одна строка с лупой.
+    #[test]
+    fn test_search_lines_still_reports_hits_and_misses() {
+        let dir = TempDir::with_prefix("xmpp-tui-search-lines-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+        let _ = store_message(
+            &history,
+            "me@test",
+            "them@test",
+            "привет",
+            Direction::Outgoing,
+            None,
+            &[],
+        );
+
+        let hits = search_history_lines(&history, "привет");
+        assert_eq!(&hits[0], "🔍 Search results for 'привет' (1):", "{hits:?}");
+        assert_eq!(hits[1], "", "между заголовком и находками пустая строка");
+        assert!(hits[2].contains("them@test"), "{hits:?}");
+        assert!(hits[2].contains("←"), "исходящее помечается стрелкой: {hits:?}");
+
+        let miss = search_history_lines(&history, "отсутствует");
+        assert_eq!(miss, vec!["🔍 No results for 'отсутствует'".to_string()]);
     }
 }
