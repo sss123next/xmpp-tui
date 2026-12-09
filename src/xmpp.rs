@@ -274,6 +274,20 @@ fn warn_about_tls(policy: &crate::config::TlsPolicy, event_tx: &mpsc::UnboundedS
 /// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
 static PING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// id исходящего сообщения.
+///
+/// Счётчик один на процесс и стартует с нуля, так что без pid два клиента на
+/// одном аккаунте выдавали бы одинаковые `xtui-N`. Для ping- и MAM-IQ это
+/// безразлично (их id ни с чем не сопоставляются), но `@id` сообщения ложится в
+/// `message_ids` и служит ключом дедупа: carbon-копия реплики, ушедшей со
+/// второго устройства, попадала на ключ, уже занятый первым, и гасла как
+/// дубликат — и из ленты, и из базы. XEP-0359 §5 тем и требует, чтобы id
+/// создавал один создатель: pid делает это пространство имён моим.
+fn next_message_id() -> String {
+    let n = PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("xtui-{}-{n}", std::process::id())
+}
+
 /// Основной цикл XMPP-соединения.
 ///
 /// 1. Получает пароль
@@ -1063,18 +1077,21 @@ fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Ele
 /// её некому. Личный чат — `type='chat'` (RFC 6121 §5.1), его и даёт
 /// `Message::new`.
 ///
-/// Станза получает собственный `@id`: это единственный ключ, который есть у
-/// моего сообщения ещё до того, как сервер его заклеймит, и именно он
-/// переезжает в carbon-копию и в архив (`<origin-id>`) — без него моя же
-/// реплика, вернувшаяся из MAM, была бы для истории новым сообщением.
-/// PING_COUNTER — общий счётчик id станз (ping/mam/carbons/сообщения).
+/// Станза получает собственный `@id` ([`next_message_id`]): это единственный
+/// ключ, который есть у моего сообщения ещё до того, как сервер его
+/// заклеймит, и он переживает и carbon (`<sent/>` пересылает станцию как
+/// есть), и архив — без него моя же реплика, вернувшаяся из MAM, была бы для
+/// истории новым сообщением. `<origin-id/>` наружу мы не добавляем: по
+/// XEP-0359 §4.1.2 его ставит отправитель, когда сервер вправе переписать
+/// `@id`, а [`message_ids`] читает все три ключа — `@id`, `<origin-id>`,
+/// `<stanza-id>` — какой из них сервер соизволит оставить.
 fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_sig: Option<&[u8]>, groupchat: bool) -> (Message, String) {
     let mut msg = if groupchat {
         Message::groupchat(Some(to.clone()))
     } else {
         Message::new(Some(to.clone()))
     };
-    let id = format!("xtui-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let id = next_message_id();
     msg.id = Some(Id(id.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
     // Подтверждение доставки просим и в комнате: рекорд шлёт сам участник.
@@ -3155,6 +3172,24 @@ mod tests {
             msg.type_,
             xmpp_parsers::message::MessageType::Chat,
             "личное тело не обязано притворяться комнатным"
+        );
+    }
+
+    /// `@id` исходящего сообщения — ключ дедупа истории (`message_ids`), и он
+    /// обязан различать процессы. Счётчик один на процесс и стартует с нуля,
+    /// поэтому два клиента на одном аккаунте выдавали одинаковые `xtui-N`:
+    /// carbon-копия реплики, ушедшей со второго устройства, попадала на ключ,
+    /// уже занятый первым, и гасла как дубликат — и из ленты, и из базы.
+    #[test]
+    fn test_the_message_id_namespaces_the_process() {
+        let to = Jid::from_str("alice@example.org").expect("valid JID");
+        let (_, first) = body_message(&to, "раз", &None, None, false);
+        let (_, second) = body_message(&to, "два", &None, None, false);
+        assert_ne!(first, second, "id двух станз не обязан повторяться");
+        assert!(
+            first.starts_with(&format!("xtui-{}-", std::process::id())),
+            "id станции обязан нести pid, иначе второй клиент на том же аккаунте\n\
+             займёт тот же ключ и чужая копия сообщения утонет как дубликат: {first}"
         );
     }
 }

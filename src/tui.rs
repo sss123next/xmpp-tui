@@ -2085,9 +2085,9 @@ fn send_to_target(
             let _ = cmd_tx.send(XmppCommand::SendMessage { to: to.clone(), body, groupchat });
             // Локальное эхо. Без него отправленное видно только когда вернётся
             // carbon `<sent/>` — то есть никогда, если карбоны на сервере
-            // выключены. Дубля не будет: станза отправлена с `@id`, carbon
-            // несёт тот же `origin-id`, а дедуп по им в истории гасит вторую
-            // дорогу (см. `XmppEvent::OwnMessage`).
+            // выключены. Дубля не будет: станза уходит со своим `@id`, carbon
+            // пересылает её как есть — с тем же `@id`, — и дедуп по
+            // `message_ids` гасит вторую дорогу (см. `XmppEvent::OwnMessage`).
             let buf_idx = app.buffers.get_or_create_chat(&to.to_bare().to_string());
             let ts = now();
             app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
