@@ -725,13 +725,6 @@ async fn handle_event(
                             );
                             let _ = event_tx.send(XmppEvent::Message(forwarded_msg, from, stamp));
                         }
-                    // MAM fin (завершение архива)?
-                    } else if msg.payloads.iter().any(|el| el.is("fin", "urn:xmpp:mam:2")) {
-                        tracing::debug!("MAM archive replay finished");
-                        let _ = event_tx.send(XmppEvent::SearchResult {
-                            query: None,
-                            results: vec!["MAM: archive replay complete".into()],
-                        });
                     // Carbons (XEP-0280) forwarded message?
                     } else if let Some(carbon) = extract_carbons(&msg) {
                         let Carbon { sent, inner, from, ids, stamp } = carbon;
@@ -985,8 +978,21 @@ async fn handle_event(
                                 tracing::error!("Failed to respond to IQ: {e}");
                             }
                         }
-                        // Result/Error — пробрасываем в TUI (для MAM, disco)
+                        // Result/Error — пробрасываем в TUI (для MAM, disco).
+                        // `<fin/>` XEP-0313 §4 живёт именно здесь, внутри
+                        // `<iq type='result'/>`, а не в сообщении: прежняя
+                        // проверка искала его в payloads входящих сообщений и
+                        // не срабатывала никогда.
                         other => {
+                            if let Iq::Result { payload: Some(el), .. } = &other {
+                                if let Some(status) = mam_fin_status(el) {
+                                    tracing::debug!("MAM archive replay finished");
+                                    let _ = event_tx.send(XmppEvent::SearchResult {
+                                        query: None,
+                                        results: vec![status.into()],
+                                    });
+                                }
+                            }
                             let _ = event_tx.send(XmppEvent::Iq(other));
                         }
                     }
@@ -1251,6 +1257,27 @@ const MAM_FIRST_RUN_WINDOW_SECS: i64 = 24 * 3600;
 /// `start` (2010-01-01). Нижняя граница окна в [`mam_start`] — но только пока
 /// она не оказалась позже верхней: см. кламп там же.
 const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
+
+/// Статус выгрузки архива по `<fin/>` (XEP-0313 §4); `None`, если станция к
+/// MAM отношения не имеет.
+///
+/// `<fin/>` приезжает внутри `<iq type='result'/>`, а не сообщением. Про
+/// `complete` ловушка: сервер обязан поставить `complete='true'` только на
+/// последней странице, а «страница не последняя» он вправе выразить либо
+/// `complete='false'`, либо отсутствием атрибута. Значит, отсутствующий
+/// атрибут читается как «не закончено»: оптимистичная ветка («атрибута нет,
+/// значит complete») врула бы ровно тогда, когда часть архива отрезали по
+/// размеру страницы. RSM-пагинации у клиента нет, поэтому недочитанное
+/// остаётся недочитанным — но известным.
+fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
+    if !payload.is("fin", "urn:xmpp:mam:2") {
+        return None;
+    }
+    Some(match payload.attr("complete") {
+        Some("true") => "MAM: archive replay complete",
+        _ => "MAM: archive replay incomplete (page limit, no RSM paging)",
+    })
+}
 
 /// С какой даты просить MAM-архив (поле `start`, XEP-0082).
 ///
@@ -3535,5 +3562,50 @@ mod tests {
             should_answer_receipt(&dm),
             "личное сообщение с запросом обязано быть подтверждено"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Конец выгрузки архива (XEP-0313 §4)
+    // -----------------------------------------------------------------------
+
+    /// `<fin/>` приходит внутри `<iq type='result'/>`, поэтому и проверяем
+    /// элемент отдельно от станции.
+    fn fin_element(xml: &str) -> minidom::Element {
+        xml.parse::<minidom::Element>().expect("элемент fin")
+    }
+
+    /// `complete='true'` — страница последняя, выгрузка закончена.
+    #[test]
+    fn test_mam_fin_reports_a_completed_replay() {
+        let fin = fin_element("<fin xmlns='urn:xmpp:mam:2' complete='true'/>");
+        assert_eq!(
+            mam_fin_status(&fin),
+            Some("MAM: archive replay complete"),
+            "последняя страница обязана быть названа последней"
+        );
+    }
+
+    /// XEP-0313 §4: «страница не последняя» сервер выражает либо
+    /// `complete='false'`, либо отсутствием атрибута. Прочитать отсутствие как
+    /// «закончено» значило бы соврать ровно в том случае, когда архив обрезали
+    /// по размеру страницы.
+    #[test]
+    fn test_mam_fin_without_the_complete_attribute_is_not_complete() {
+        let omitted = fin_element("<fin xmlns='urn:xmpp:mam:2'/>");
+        let flagged = fin_element("<fin xmlns='urn:xmpp:mam:2' complete='false'/>");
+        let expected = Some("MAM: archive replay incomplete (page limit, no RSM paging)");
+        assert_eq!(mam_fin_status(&omitted), expected, "атрибута нет — страница не последняя");
+        assert_eq!(
+            mam_fin_status(&flagged), expected,
+            "complete='false' — страница не последняя"
+        );
+    }
+
+    /// Чужой элемент — не fin: `<result/>` той же выгрузки не обязан объявлять
+    /// архив закрытым.
+    #[test]
+    fn test_a_page_of_results_is_not_a_fin() {
+        let page = fin_element("<result xmlns='urn:xmpp:mam:2' id='r1'/>");
+        assert_eq!(mam_fin_status(&page), None, "страница результатов — не завершение");
     }
 }
