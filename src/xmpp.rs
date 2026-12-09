@@ -1610,18 +1610,27 @@ fn extract_receipt(msg: &Message) -> Option<String> {
     None
 }
 
+/// XEP-0184: элемент `<received/>` для подтверждения доставки.
+///
+/// `msg_id` — `@id` входящей станции, то есть данные собеседника, а не наши.
+/// Собирать станцию приходилось бы перебором и `.expect()` на разборе
+/// собственной строки, если подставлять id в шаблон: `&` в идентификаторе
+/// (на проводе `&amp;`, а у нас уже разэкранированная) делал XML битым и
+/// ронял XMPP-задачу, а кавычка обрывала атрибут — значение портилось молча,
+/// а следующее за ней оказалось бы разметкой в станции, отправленной от нашего
+/// имени. minidom экранирует значение сам и разбора не требует.
+fn receipt_element(msg_id: Option<&str>) -> minidom::Element {
+    let mut builder = minidom::Element::builder("received", "urn:xmpp:receipts");
+    if let Some(id) = msg_id {
+        builder = builder.attr(minidom::rxml::xml_ncname!("id").to_owned(), id);
+    }
+    builder.build()
+}
+
 /// XEP-0184: отправить подтверждение доставки.
 async fn send_receipt(client: &mut Client, to: &Jid, msg_id: Option<&str>) {
-    let ns = "urn:xmpp:receipts";
-    let xml = if let Some(id) = msg_id {
-        format!(r#"<received xmlns="{ns}" id="{id}"/>"#)
-    } else {
-        format!(r#"<received xmlns="{ns}"/>"#)
-    };
-    let payload: minidom::Element = xml.parse()
-        .expect("valid receipt XML");
     let mut msg = Message::new(Some(to.clone()));
-    msg.payloads.push(payload);
+    msg.payloads.push(receipt_element(msg_id));
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send receipt failed: {e}");
     }
@@ -2117,6 +2126,60 @@ mod tests {
         let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
         let msg = Message::try_from(stanza).unwrap();
         assert_eq!(extract_room_topic(&msg).as_deref(), Some("Topic"));
+    }
+
+    /// XEP-0184: подтверждение станции без `@id` не должно выдумывать идентификатор.
+    #[test]
+    fn test_receipt_element_without_an_id() {
+        let el = receipt_element(None);
+        assert_eq!(el.name(), "received");
+        assert_eq!(el.ns(), "urn:xmpp:receipts");
+        assert_eq!(el.attr("id"), None, "просили без id — вставлять нечего");
+    }
+
+    /// Обычный id возвращается дословно.
+    #[test]
+    fn test_receipt_element_keeps_a_plain_id() {
+        assert_eq!(receipt_element(Some("abc123")).attr("id"), Some("abc123"));
+    }
+
+    /// `&` в `@id` — не атака, а штатные данные: на проводе это `&amp;`, и
+    /// парсер станций отдаёт нам уже разэкранированную `&`. Подстановка в
+    /// шаблон без экранирования даёт битый XML, а `.expect()` на нём — panic
+    /// XMPP-задачи: вместе с подтверждением умирал весь сеанс, включая таймеры
+    /// Stream Management и пинга.
+    #[test]
+    fn test_receipt_element_survives_an_ampersand_id() {
+        let el = receipt_element(Some("a&b"));
+        let mut buf = Vec::new();
+        el.write_to(&mut buf).expect("сериализация подтверждения");
+        let xml = String::from_utf8(buf).expect("XML пишется в UTF-8");
+        let round: minidom::Element = xml.parse().expect("разбирается обратно");
+        assert_eq!(round.attr("id"), Some("a&b"), "id обязан дойти целым: {xml}");
+    }
+
+    /// `@id` входящей станции — данные собеседника, а не наши. Прежний код
+    /// подставлял их в XML-строку и парсил результат с `.expect()`: кавычка в
+    /// id роняла XMPP-задачу вместе со всеми таймерами SM и пинга, а удачно
+    /// подобранное значение дописало бы чужие элементы в исходящую станцию —
+    /// ту, что уходит от нашего имени.
+    #[test]
+    fn test_receipt_element_survives_a_hostile_id() {
+        let hostile = r#"x"/><evil xmlns="urn:xmpp:evil"/>"#;
+        let el = receipt_element(Some(hostile));
+        assert_eq!(el.name(), "received", "подтверждение остаётся подтверждением");
+        assert_eq!(el.children().count(), 0, "чужих элементов в станции нет");
+        let mut buf = Vec::new();
+        el.write_to(&mut buf).expect("сериализация подтверждения");
+        let xml = String::from_utf8(buf).expect("XML пишется в UTF-8");
+        let round: minidom::Element = xml
+            .parse()
+            .expect("сериализованное подтверждение обязано разбираться");
+        assert_eq!(
+            round.attr("id"),
+            Some(hostile),
+            "значение обязано остаться данными, а не разметкой: {xml}"
+        );
     }
 
     /// `<stanza-id>` обёртки `<forwarded>` — id записи внутри архива, `@id` и
