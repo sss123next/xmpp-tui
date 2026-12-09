@@ -1547,10 +1547,11 @@ fn jid_rejection(target: &str) -> Option<String> {
 }
 
 /// Канонический голой JID: `Jid` приводит адрес к нижнему регистру
-/// (`Room@Conf.Test` → `room@conf.test`). Именовать так комнату обязаны и
-/// вкладка, и список участников, и уходящая на сервер станция: события
-/// комнаты `xmpp.rs` выдаёт уже нормализованными (`from.to_bare()`), так что
-/// ключ, взятый из напечатанной строки, с ключом события расходится.
+/// (`Room@Conf.Test` → `room@conf.test`). Именовать так адрес обязано и
+/// вкладку, и список участников, и `current_target`, и уходящую на сервер
+/// станцию: события `xmpp.rs` выдаёт уже нормализованными
+/// (`from.to_bare()`), так что ключ, взятый из напечатанной строки, с
+/// ключом события расходится.
 fn canonical_bare_jid(raw: &str) -> Result<String, String> {
     match raw.parse::<Jid>() {
         Ok(jid) => Ok(jid.to_bare().to_string()),
@@ -2039,7 +2040,11 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 // Адрес меняем только если он валиден: иначе одна опечатка в JID
                 // перенацеливает и все последующие сообщения (`/say`, Enter).
                 if send_to_target(app, cmd_tx, &jid, body) {
-                    app.current_target = Some(jid);
+                    // Станция ушла адресу с ресурсом, а целью остаётся
+                    // контакт: `current_target` сверяется с `Buffer::jid` и
+                    // `RosterEntry::jid`, а те всегда голые и в нижнем
+                    // регистре (`canonical_bare_jid`).
+                    app.current_target = canonical_bare_jid(&jid).ok();
                 }
             } else {
                 active_chat_log_mut(app).push("Usage: /msg <jid> <text>".into());
@@ -2049,14 +2054,17 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             // Адрес проверяется здесь, а не в момент отправки: команда успевала
             // завести буфер и отрапортовать об успехе, а отказывало следующее
             // сообщение — уже с мусорным адресатом в `current_target`.
-            match jid_rejection(args) {
-                Some(reason) => active_chat_log_mut(app)
+            match canonical_bare_jid(args) {
+                Err(reason) => active_chat_log_mut(app)
                     .push(format!("⚠ '{args}' is not a JID ({reason}) — target unchanged")),
-                None => {
-                    // Переключиться на буфер с указанным JID или создать новый
-                    let idx = app.buffers.get_or_create_chat(args);
+                Ok(peer) => {
+                    // Переключиться на буфер с указанным JID или создать новый.
+                    // Ключ — канонический адрес: события `xmpp.rs` ключуются
+                    // `from.to_bare()`, так что по напечатанной строке вкладка
+                    // не увидела бы ни входящих, ни собственного эха.
+                    let idx = app.buffers.get_or_create_chat(&peer);
                     app.activate_buffer(idx);
-                    active_chat_log_mut(app).push(format!("→ Target set to {args}"));
+                    active_chat_log_mut(app).push(format!("→ Target set to {peer}"));
                 }
             }
         }
@@ -5425,6 +5433,61 @@ mod tests {
             !app.room_occupants.contains_key("room@conf.test"),
             "`/leave` не нашёл список участников из-за регистра: {:?}",
             app.room_occupants.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// `/target` ключовал чат напечатанной строкой, а входящие события
+    /// приходят под нормализованным JID: `/target Alice@Example.org` заводил
+    /// вкладку, в которую не приезжало ни входящее, ни собственное эхо.
+    #[test]
+    fn test_target_buffers_the_contact_under_its_canonical_jid() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target Alice@Example.org", &mut app, &cmd_tx);
+        app.handle_xmpp_event(make_msg_event("привет", "alice@example.org/телефон"));
+        let chats: Vec<String> = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == BufferKind::Chat)
+            .map(|b| b.jid.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(chats, ["alice@example.org"], "у контакта не может быть двух вкладок");
+        assert!(
+            app.buffers.active().messages.iter().any(|l| l.contains("привет")),
+            "входящее должно приехать в тот же буфер, что открыл /target"
+        );
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("alice@example.org"),
+            "цель обязана совпадать с ключом буфера: на неё смотрит ростер"
+        );
+    }
+
+    /// Станция уходит адресату с ресурсом, а целью и ключом буфера остаётся
+    /// контакт: `current_target` сверяется и с `RosterEntry::jid`, и с
+    /// `Buffer::jid`, а те всегда голые и в нижнем регистре.
+    #[test]
+    fn test_msg_targets_the_contact_and_sends_to_the_device() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/msg Alice@Example.org/laptop hello", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body } => {
+                assert_eq!(body, "hello");
+                assert_eq!(to.to_string(), "alice@example.org/laptop");
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("alice@example.org"),
+            "цель — контакт, а не сессия одного девайса"
+        );
+        assert!(
+            app.buffers.buffers.iter().any(|b| b.jid.as_deref() == Some("alice@example.org")
+                && b.messages.iter().any(|l| l.contains("hello"))),
+            "эхо обязано остаться в буфере контакта"
         );
     }
 }
