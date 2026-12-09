@@ -966,7 +966,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — `Muc` (`get_or_create_muc`, `src/tui.rs:1522`) |
 | `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`src/tui.rs:1535`) — раньше список участников переживал выход и всплывал при следующем входе |
 | `/topic <text>` | ✅ |
-| `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (`src/tui.rs:1592`, `:1599`) |
+| `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (обе ветки в `handle_command`; первая закрыта `test_cmd_occupants_in_private_chat_says_not_a_room` и `test_cmd_who_is_alias_of_occupants`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию |
 | `/theme <name>` | ✅ edge/dark/light, переключение на лету |
 | `/mood [name] [text]` | ✅ XEP-0107 (отправка — только при `ui.send_mood = true`) |
@@ -1398,9 +1398,9 @@ pub struct TerminalCapabilities {
 > | 7.8.1 Kitty keyboard | ✅ `src/terminal.rs:74` пробит через `supports_keyboard_enhancement()`, флаги ровно как в скетче (`DISAMBIGUATE_ESCAPE_CODES \| REPORT_ALL_KEYS_AS_ESCAPE_CODES`), push/pop в `enable_all`/`disable_all` (`src/terminal.rs:111`, `:140`) |
 > | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:818`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
 > | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:938`), многострочный paste не разлетается на команды |
-> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:380`, `:467`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:946`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
+> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`App::handle_xmpp_event`, оба места — `DM` и `RoomMessage`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (ветка `Event::FocusGained` в `run_loop`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
 > | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
-> | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`src/terminal.rs:280–299`) и ни на что не влияет |
+> | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`test_env_var_dependent` в `src/terminal.rs`) и ни на что не влияет |
 > | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
 > | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1331`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
 > | 7.8.7 OSC 777 | ✅ `notify_osc777` (`src/terminal.rs:243`) — байт в байт как в документе |
