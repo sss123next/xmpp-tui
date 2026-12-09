@@ -462,8 +462,11 @@ impl BuiltinStore {
 /// открытому дескриптору, без окна между «открыли» и «починили»). Иначе
 /// `secrets.enc`, созданный под обычной umask 022, навсегда оставался бы
 /// world-readable — с шифртекстом, salt и nonce внутри.
+///
+/// `pub(crate)`: приватный файл здесь не только `secrets.enc` — секретный ключ
+/// OpenPGP пишется в другом модуле и защищён ровно так же (`openpgp`).
 #[cfg(unix)]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -479,8 +482,31 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, data)
+}
+
+/// Сузить права уже существующего приватного файла до 0600.
+///
+/// Нужен там, где файл пишется один раз и больше не переписывается: ключ
+/// OpenPGP генерируется однажды, и 0644 от прежней версии клиента прожил бы бы
+/// вечно. Возвращает `true`, если права и впрямь были распоясаны — чтобы
+/// вызывающий сообщил об этом владельцу, а не чинил молча.
+#[cfg(unix)]
+pub(crate) fn tighten_private(path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+    if mode == 0o600 {
+        return Ok(false);
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn tighten_private(_path: &Path) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// Вывести ключ AES-256 из мастер-пароля через Argon2id.

@@ -10,7 +10,9 @@
 //!
 //! ## Хранение
 //! `~/.config/xmpp-tui/openpgp/`:
-//! - `secret.key` — Transferable Secret Key (ASCII-armor)
+//! - `secret.key` — Transferable Secret Key (ASCII-armor), права 0600: ключ
+//!   без пароля, а `secret::write_private`/`secret::tighten_private` не дают
+//!   ему ни создаться 0644, ни пережить обновление клиента в таком виде
 //! - `public.key` — Transferable Public Key (ASCII-armor)
 
 use pgp::composed::{
@@ -80,6 +82,16 @@ impl OxManager {
         let pub_path = dir.join("public.key");
 
         let secret_key = if sec_path.exists() {
+            // Файл мог достаться от прежней версии, писавшей его под umask 022,
+            // а перезаписи здесь больше не будет: `generate_key` вызывается
+            // ровно однажды. Чиним права при открытии.
+            match crate::secret::tighten_private(&sec_path) {
+                Ok(true) => tracing::warn!(
+                    "Права на {sec_path:?} сужены до 0600 — секретный ключ OpenPGP читали все"
+                ),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("Не удалось сузить права на {sec_path:?}: {e}"),
+            }
             let data = std::fs::read_to_string(&sec_path)?;
             match SignedSecretKey::from_string(&data) {
                 Ok((key, _)) => Some(key),
@@ -154,7 +166,11 @@ impl OxManager {
         let sec_armored = signed_secret_key.to_armored_string(ArmorOptions::default())?;
         let pub_armored = signed_public_key.to_armored_string(ArmorOptions::default())?;
 
-        std::fs::write(self.dir.join("secret.key"), &sec_armored)?;
+        // Секретный ключ лежит без пароля (`sign` зовёт `Password::empty()`), а
+        // обычный `fs::write` под umask 022 создаёт его 0644 — идентичность
+        // читалась бы всеми локальными пользователями. Публичный, напротив,
+        // открыт по определению.
+        crate::secret::write_private(&self.dir.join("secret.key"), sec_armored.as_bytes())?;
         std::fs::write(self.dir.join("public.key"), &pub_armored)?;
 
         self.secret_key = Some(signed_secret_key);
@@ -669,5 +685,58 @@ mod tests {
             mine.fingerprint().unwrap(),
             "свой отпечаток, приписанный чужой подписи — это подмена"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Права секретного ключа
+    // -----------------------------------------------------------------------
+
+    /// `secret.key` несёт Ed25519-материал без пароля: подпись идёт
+    /// `Password::empty()`, генерация — без passphrase. Под обычной umask 022
+    /// `fs::write` создаёт файл 0644, и прочесть ключ может любой, у кого есть
+    /// аккаунт на этой машине: он подпишет сообщения от имени пользователя и
+    /// расшифрует адресованные ему. `secrets.enc` от этого уже защищён, ключ — нет.
+    #[cfg(unix)]
+    #[test]
+    fn test_the_secret_key_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut mgr, _dir) = open_test_manager("perms");
+        mgr.ensure_key().expect("ключ");
+
+        let mode = std::fs::metadata(mgr.dir.join("secret.key"))
+            .expect("secret.key")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "секретный ключ создан world-readable");
+    }
+
+    /// Ключ, созданный прежней версией, сам не чинится: `generate_key` больше не
+    /// вызывается, а `load_keys` файла не переписывает. Без правки при открытии
+    /// 0644 пережил бы обновление клиента бесконечно.
+    #[cfg(unix)]
+    #[test]
+    fn test_an_old_loose_secret_key_is_tightened_on_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::with_prefix("xmpp-tui-ox-permsfix-").unwrap();
+        let path = dir.path().to_path_buf();
+        {
+            let mut mgr = OxManager::open_at(&path).expect("open");
+            mgr.ensure_key().expect("gen");
+            std::fs::set_permissions(
+                path.join("secret.key"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
+
+        let mgr = OxManager::open_at(&path).expect("reopen");
+        let mode = std::fs::metadata(path.join("secret.key"))
+            .expect("secret.key")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "права не починены при открытии хранилища");
+        assert!(mgr.secret_key().is_some(), "ключ обязан остаться читаемым");
     }
 }

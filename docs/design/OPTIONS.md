@@ -19,6 +19,7 @@
 | Файл журнала | `$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, иначе `$HOME/.local/state/xmpp-tui/xmpp-tui.log`. Открывается на **append**: журнал переживает рестарт, каждая сессия начинается строкой `=== xmpp-tui <версия> pid <pid> ===`. Ротации нет — `tracing-appender` был в зависимостях, но не вызывался ни в одном модуле и 2026-12-09 удалён из `Cargo.toml`; размер журнала растёт только вверх, чистить надо руками |
 | База истории | `$XDG_CONFIG_HOME/xmpp-tui/history.db` (`history::History::open`) — **note: в конфиг-директории, не в data/state** |
 | Builtin-секреты | `$XDG_DATA_HOME/xmpp-tui/secrets.enc`, иначе `$HOME/.local/share/xmpp-tui/secrets.enc`. Файл пишется с правами `0600` (`write_private` в `secret.rs`), уже существующий файл с более широкими правами чинится при первом же сохранении |
+| Ключи OpenPGP | `$XDG_CONFIG_HOME/xmpp-tui/openpgp/` (`openpgp_dir` в `src/openpgp.rs`): `secret.key` + `public.key`. Секретный лежит **без пароля**, поэтому пишется тем же `write_private` с `0600`, а файл, доставшийся от прежней сборки (`0644`), сузится при первом открытии хранилища (`tighten_private`, вызов из `OxManager::load_keys`) |
 | Управляющий сокет | `$XDG_DATA_HOME/xmpp-tui/socket` (`control::default_socket_path`) |
 | Пользовательский словарь | `$XDG_DATA_HOME/xmpp-tui/dictionary.aff` (`spell::SpellChecker::new`) |
 
@@ -26,7 +27,7 @@
 
 ### 1.1. Правило XDG для всех путей (2026-12-09)
 
-Все шесть путей выше строятся одним хелпером — `xdg_dir` (`src/lib.rs`), и он
+Все семь путей выше строятся одним хелпером — `xdg_dir` (`src/lib.rs`), и он
 следует спецификации: переменная задаёт путь, только если она **непустая**
 («if it is either not set or empty, a default equal to `$HOME/…` should be
 used»).
