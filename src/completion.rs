@@ -35,6 +35,9 @@ pub struct TabState {
     pub suffix: String,
 }
 
+/// Разделители слов: пробел, таб и перевод строки.
+const SEPARATORS: [char; 3] = [' ', '\t', '\n'];
+
 /// Определить начало и конец слова под курсором.
 ///
 /// `col` — позиция курсора **в символах** (0-based), ровно то, что отдаёт
@@ -42,6 +45,12 @@ pub struct TabState {
 /// всегда лежат на границе символа: режет строку по байтам под символьным
 /// индексом — и первый Tab на кириллице валил клиент с `byte index is not a
 /// char boundary`.
+///
+/// Разделитель — пробел, таб и перевод строки. Последний обязателен: ввод
+/// многострочный (вставка из буфера, Enter с модификатором), а `App::handle_tab`
+/// подаёт всю вводную зону одной строкой (`lines().join("\n")`). Без `\n` слово
+/// на второй строке тянулось через перевод до первой — и дополнялось то, что
+/// давно уехало из-под каретки.
 pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
     let chars = line.chars().count();
     if line.is_empty() || col > chars {
@@ -51,13 +60,13 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
     let col = line.char_indices().nth(col).map(|(i, _)| i).unwrap_or(line.len());
     // Идём назад от col до разделителя
     let start = line[..col]
-        .rfind([' ', '\t'])
+        .rfind(SEPARATORS)
         .map(|i| i + 1)
         .unwrap_or(0);
     // Идём вперёд от col до разделителя
     let after = &line[col..];
     let end = col + after
-        .find([' ', '\t'])
+        .find(SEPARATORS)
         .unwrap_or(after.len());
     (start, end)
 }
@@ -90,8 +99,14 @@ pub fn find_candidates(word: &str, jid_candidates: &[String]) -> Option<Vec<Stri
     }
 }
 
-/// Выполнить дополнение: подставить первый кандидат.
-/// Возвращает новую строку целиком.
+/// Выполнить дополнение: подставить кандидата вместо слова `[start, end)`.
+/// Возвращает новую строку целиком. `start`/`end` — байты ровно те, что вернул
+/// [`word_bounds`], то есть на границе символа.
+///
+/// Зовёт его первый Tab: у него на руках исходная строка и границы слова.
+/// Обратный цикл (`Shift+Tab`) пересобирает строку из сохранённых
+/// `prefix`/`suffix` — к тому моменту ввод уже изменён, и границ слова в нём
+/// больше нет.
 pub fn apply_completion(line: &str, (start, end): (usize, usize), candidate: &str) -> String {
     let prefix = &line[..start];
     let suffix = &line[end..];
@@ -371,5 +386,21 @@ mod tests {
         };
         assert_eq!(cycle_tab(&mut state), Some("b"), "7 % 3 = 1");
         assert_eq!(state.current, 2);
+    }
+
+    /// `handle_tab` подаёт всю вводную зону одной строкой (`lines().join("\n")`),
+    /// поэтому перевод строки — такой же разделитель слов, как пробел: иначе Tab
+    /// на второй строке дополнял то, что написано на первой.
+    #[test]
+    fn test_word_bounds_stops_at_a_newline() {
+        let line = "привет\n/me";
+        // Колонка каретки считается как символы предыдущих строк плюс перевод —
+        // ровно так, как это делает `App::handle_tab`.
+        let col = "привет".chars().count() + 1 + "/me".chars().count();
+        assert_eq!(
+            word_bounds(line, col),
+            (13, 16),
+            "слово — только `/me` второй строки, а не вся вводная зона"
+        );
     }
 }

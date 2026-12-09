@@ -366,7 +366,6 @@ impl App {
         if let Some(cands) = candidates {
             if cands.is_empty() { return; }
             let prefix = line[..bounds.0].to_string();
-            let suffix = line[bounds.1..].to_string();
             let candidate = cands[0].clone();
             let n = cands.len();
             self.tab_state = Some(TabState {
@@ -376,9 +375,9 @@ impl App {
                 // 0, а не 1 (иначе второй Tab читал candidates[1] при len == 1).
                 current: 1 % n,
                 prefix: prefix.clone(),
-                suffix: suffix.clone(),
+                suffix: line[bounds.1..].to_string(),
             });
-            let final_line = format!("{prefix}{candidate}{suffix}");
+            let final_line = completion::apply_completion(&line, bounds, &candidate);
             let head = format!("{prefix}{candidate}");
             self.input.clear();
             self.input.insert_str(&final_line);
@@ -4881,6 +4880,23 @@ mod tests {
             underlined_cells(&app),
             5,
             "подчёркнуто только битое слово, а не вся строка"
+        );
+    }
+
+    /// Ввод многострочен: вставка из буфера (`Event::Paste`) и Enter с
+    /// модификатором прилетают в `TextArea` целиком. Tab при этом склеивает все
+    /// строки в одну, а перевод строки разделителем не считался — команда
+    /// второй строки искалась вместе с текстом первой и не дополнялась вовсе.
+    #[test]
+    fn test_tab_completes_only_the_line_under_the_cursor() {
+        let mut app = make_app();
+        app.input
+            .set_lines(vec!["привет мир".to_string(), "/the".to_string()], (1, 4));
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["привет мир", "/theme"],
+            "дополнение касается только строки под кареткой"
         );
     }
 }
