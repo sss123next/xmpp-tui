@@ -172,6 +172,10 @@ pub struct AccountConfig {
     /// Ресурс для bind; без него ресурс выбирает сервер.
     #[serde(default)]
     pub resource: Option<String>,
+    /// Ник по умолчанию для входа в комнату: `/join room@conf` без
+    /// аргумента-ника. Названный в команде ник всегда важнее; когда не задан
+    /// ни там ни там — `xmpp-tui`. Разрешает порядок `resolve_muc_nick`
+    /// (`src/xmpp.rs`) — единственный, кто видит это значение.
     #[serde(default)]
     pub nick: Option<String>,
     #[serde(default)]

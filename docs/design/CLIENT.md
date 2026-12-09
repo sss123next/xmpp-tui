@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 14 663 строки
-> в 15 модулях, 427 тестов. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 14 758 строк
+> в 15 модулях, 430 тестов. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -825,7 +825,7 @@ https://example.org/a?b=1` падало с `no such column: https`, а `NOT`, в
 |---|---|
 | FTS5-поиск по истории | ✅ `messages_fts` (external content) + триггеры, `History::search` |
 | WAL, писатель не блокирует читателей | ✅ WAL + `synchronous=NORMAL` |
-| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. Добавлено сверх v1 — таблица `message_ids` (см. схему выше). `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`, `src/xmpp.rs:1139`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё ещё не умеет |
+| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. Добавлено сверх v1 — таблица `message_ids` (см. схему выше). `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё ещё не умеет |
 | «dedup сливает MAM-backfill и carbons в одну запись» | ✅ **с 2026-12-09.** Ключ — не колонка, а таблица `message_ids(sid, kind, message_id)`: станза приносит до трёх id (`@id`/`origin-id` = `origin`, `stanza-id` живой доставки = `stanza`, `result-id` обёртки `<result>` = `result`), `insert_with_ids` (`src/history.rs:219`) в одной транзакции ищет любой из них и при попадании не вставляет ничего (`Ok(None)`). `store_message` (`src/xmpp.rs:1236`) — единственная точка записи из `xmpp.rs`, она же решает, показывать ли строку в TUI (`StoreOutcome::Duplicate` → не показывать). Уже накопленные дубликаты убирает `migrate_dedup` при открытии базы. Разговоры ключуются голым JID (`bare_key`), так что `/search` и `recent` больше не размываются по ресурсам |
 | SM-state в БД | ⚠️ таблица и API (`save_sm_state`/`load_sm_state`/`delete_sm_state`/`stream_state`) есть и покрыты тестами, **вызовов из `xmpp.rs` по-прежнему ноль** — и быть не может: `tokio-xmpp 6` держит `SmState` и `resume_info()` как `pub(super)`, наружу отдаётся только `Event::Online { resumed }`, то есть `previd` физически недоступен клиенту. Оффлайн-окно закрывается не resume'ом, а MAM-докачкой от последнего сохранённого сообщения (`mam_start`, §3.3). Альтернативы на будущее — форк/PR в `tokio-xmpp` либо свой SM-слой поверх `xmpp-sasl` — не выбраны; API оставлен как задел и отмечен doc-комментарием у `SmState` |
 | Путь к БД | `$XDG_CONFIG_HOME/xmpp-tui/history.db` — в **конфиг**-директории (`history::config_dir`), а не в data/state, как следовало бы из XDG |
@@ -1015,7 +1015,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/say <text>` | ✅ в текущий target; пустой ввод без слэша — то же самое |
 | `/msg <jid> <text>` | ✅ |
 | `/target <jid>` | ✅ |
-| `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — `Muc` (`get_or_create_muc`) |
+| `/join <room> [nick]` | ✅ вход в MUC, буфер — `Muc` (`get_or_create_muc`). Ник разрешается цепочкой `resolve_muc_nick`: названный здесь → `[account] nick` (пустой = не задан) → `xmpp-tui`. Без аргумента-ника TUI шлёт `None`: `[account] nick` ему не виден, и ник придумывает соединение (`test_join_without_a_nick_defers_to_the_account`, `test_the_join_nick_prefers_the_command_then_the_config`). Строка отчёта зависит от ника честно: «→ Joining room» без ника и «→ Joining room as bob» с ним |
 | `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`handle_command`) — раньше список участников переживал выход и всплывал при следующем входе |
 | `/topic <text>` | ✅ с 2026-12-09: уходит станция XEP-0045 §8.2 — `<message to='room' type='groupchat'><subject/></message>` (`room_topic_message`, `send_room_topic`). До этого команда не слала ничего: тема писалась в `Buffer::title` с префиксом ` 📋`, комната о ней не узнавала, а чужие смены темы терялись и в обратную сторону — `<subject/>` не разбирался нигде. Теперь `<subject/>` комнаты → `XmppEvent::RoomTopic` → строка `*** nick changed the topic to: …` в буфере комнаты; в заголовок тема не лезет, его режет `tab_max_title`. Вне комнаты — «Not a MUC room», без аргумента — usage (`test_cmd_topic_reaches_the_connection`, `test_cmd_topic_outside_a_room_refuses`, `test_cmd_topic_without_args_shows_usage`, `test_room_topic_event_lands_in_the_room_buffer`) |
 | `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (обе ветки в `handle_command`; первая закрыта `test_cmd_occupants_in_private_chat_says_not_a_room` и `test_cmd_who_is_alias_of_occupants`) |
@@ -1792,6 +1792,6 @@ SASL-механизмы расширены.
 Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
 0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
 `zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
-на текущем HEAD ветки `feat/tab-bar` (14 663 строки, 427 тестов: 415 в lib +
+на текущем HEAD ветки `feat/tab-bar` (14 758 строк, 430 тестов: 418 в lib +
 12 в `main.rs`). Номера строк в цитатах расходятся с каждым пакетом правок —
 при расхождении ориентируйтесь на имя функции, а не на номер.

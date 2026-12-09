@@ -1939,23 +1939,31 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
         "/join" if !args.is_empty() => {
             let parts: Vec<&str> = args.splitn(2, ' ').collect();
             let room = parts[0];
-            let nick = parts.get(1).copied().unwrap_or("xmpp-tui");
-            // Полный MUC-JID разбирается заранее: `xmpp.rs` при неудачном
-            // разборе молчит, а вкладка комнаты и «→ Joining» были бы уже
-            // нарисованы.
-            let full = format!("{room}/{nick}");
-            match jid_rejection(&full) {
+            let nick: Option<&str> = parts.get(1).copied();
+            // Проверяем ровно то, о чём можем судить: с названным ником —
+            // полный MUC-JID (иначе вкладка и «→ Joining» были бы нарисованы
+            // при неверном нике), без ника — только комнату. Ник по умолчанию
+            // разрешает соединение: `[account] nick` TUI не виден.
+            let target = match nick {
+                Some(n) => format!("{room}/{n}"),
+                None => room.to_string(),
+            };
+            match jid_rejection(&target) {
                 Some(reason) => active_chat_log_mut(app)
-                    .push(format!("⚠ Cannot join '{room}' as '{nick}' ({reason})")),
+                    .push(format!("⚠ Cannot join '{room}' ({reason})")),
                 None => {
                     let _ = cmd_tx.send(XmppCommand::JoinRoom {
                         room: room.to_string(),
-                        nick: nick.to_string(),
+                        nick: nick.map(str::to_string),
                     });
                     // Создаём/переключаемся на буфер комнаты
                     let idx = app.buffers.get_or_create_muc(room);
                     app.activate_buffer(idx);
-                    active_chat_log_mut(app).push(format!("→ Joining {room} as {nick}"));
+                    match nick {
+                        Some(n) => active_chat_log_mut(app)
+                            .push(format!("→ Joining {room} as {n}")),
+                        None => active_chat_log_mut(app).push(format!("→ Joining {room}")),
+                    }
                 }
             }
         }
@@ -2846,7 +2854,7 @@ mod tests {
     #[test]
     fn test_cmd_join_refuses_a_room_that_is_not_a_jid() {
         assert!(
-            "@conf.example/xmpp-tui".parse::<Jid>().is_err(),
+            "@conf.example".parse::<Jid>().is_err(),
             "предпосылка теста: пустой nodepart парсер отвергает"
         );
 
@@ -4662,5 +4670,48 @@ mod tests {
         assert!(!app.quit_requested, "свежий клиент выходить не собирается");
         handle_command("/q", &mut app, &cmd_tx);
         assert!(app.quit_requested);
+    }
+
+    /// `/join` без ника не вправе выдумывать его сам: ник берётся из
+    /// `[account] nick`, а это знает только соединение. Прежний литерал
+    /// `"xmpp-tui"` превращал задокументированный ключ в декорацию — в
+    /// комнату клиент входил под ним, каким бы ни был `nick` в конфиге.
+    #[test]
+    fn test_join_without_a_nick_defers_to_the_account() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        let sent = drain_commands(&mut cmd_rx)
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                XmppCommand::JoinRoom { room, nick } => Some((room, nick)),
+                _ => None,
+            })
+            .expect("`/join` обязан послать JoinRoom");
+        assert_eq!(sent.0, "room@conf.test");
+        assert_eq!(
+            sent.1, None,
+            "ник подставляет соединение, а не TUI — у TUI нет доступа к `[account] nick`"
+        );
+    }
+
+    /// Названный ник едет в станцию как назван: `resolve_muc_nick` на нём
+    /// даже не смотрит в конфиг.
+    #[test]
+    fn test_join_with_a_named_nick_sends_it_through() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        let sent = drain_commands(&mut cmd_rx)
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                XmppCommand::JoinRoom { room, nick } => Some((room, nick)),
+                _ => None,
+            })
+            .expect("`/join` обязан послать JoinRoom");
+        assert_eq!(sent.0, "room@conf.test");
+        assert_eq!(sent.1.as_deref(), Some("bob"));
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Joining room@conf.test as bob"), "отчёт обязан называть ник, под которым реально заходят: {log}");
     }
 }

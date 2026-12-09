@@ -96,7 +96,11 @@ pub enum XmppCommand {
     SendMessage { to: Jid, body: String },
     SendStanza(Stanza),
     SendChatState { to: Jid, state: String },
-    JoinRoom { room: String, nick: String },
+    /// Вход в комнату (XEP-0045). `nick` — ник, который назвал человек;
+    /// `None` значит «не назван», и тогда ник берётся из `[account] nick` —
+    /// решение о нике по умолчанию принимает соединение, потому что только
+    /// ему доступен аккаунт (см. [`resolve_muc_nick`]).
+    JoinRoom { room: String, nick: Option<String> },
     LeaveRoom { room: String },
     /// Сменить тему комнаты (XEP-0045 §8.2). `room` — bare JID комнаты,
     /// станция уходит на него сама: ресурс-ник в адресате серверу не нужен.
@@ -109,6 +113,26 @@ pub enum XmppCommand {
     /// Опубликовать OX публичный ключ через PEP (XEP-0373 §4).
     PublishOxKey,
     Disconnect,
+}
+
+/// Ник по умолчанию, если не назван ни в команде, ни в `[account] nick`.
+const DEFAULT_MUC_NICK: &str = "xmpp-tui";
+
+/// Разрешить ник для входа в комнату: команда → `[account] nick` → литерал.
+///
+/// Порядок важен: ник — свойство аккаунта, а конфиг аккаунта виден только
+/// здесь, поэтому `/join room@conf` без аргумента-ника обязан прийти сюда
+/// пустым, а не с придуманным TUI значением. До 2026-12-09 `account.nick` не
+/// читал никто, и ключ, обещанный в документации, не работал ни в TUI, ни в
+/// управляющем сокете.
+///
+/// Пустая строка (или одна whitespace) — то же, что не задано: `{room}/` в
+/// JID не разбирается, а входить в комнату с ником «пробел» нечестно.
+fn resolve_muc_nick<'a>(cmd: Option<&'a str>, account_nick: Option<&'a str>) -> &'a str {
+    cmd.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| account_nick.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or(DEFAULT_MUC_NICK)
 }
 
 /// Кэш публичных ключей контактов (BareJid → ASCII-armored public key).
@@ -414,6 +438,7 @@ async fn run(
                         }
                         Some(XmppCommand::JoinRoom { room, nick }) => {
                             // MUC join: presence + muc#user
+                            let nick = resolve_muc_nick(nick.as_deref(), account.nick.as_deref());
                             let full_jid = format!("{room}/{nick}");
                             match Jid::from_str(&full_jid) {
                                 Ok(to) => {
@@ -1820,11 +1845,23 @@ mod tests {
     fn test_xmpp_command_join_debug() {
         let cmd = XmppCommand::JoinRoom {
             room: "room@conference.t".into(),
-            nick: "test".into(),
+            nick: Some("test".into()),
         };
         let s = format!("{cmd:?}");
         assert!(s.contains("JoinRoom"));
         assert!(s.contains("room@conference.t"));
+    }
+
+    /// Ник комнаты: названный в команде важнее конфига, конфиг важнее литерала,
+    /// а пустой (или из одних пробелов) — всё равно что не названный. Прежний
+    /// порядок был «литерал вместо конфига»: `account.nick` не читал никто.
+    #[test]
+    fn test_the_join_nick_prefers_the_command_then_the_config() {
+        assert_eq!(resolve_muc_nick(Some("bob"), Some("sss")), "bob");
+        assert_eq!(resolve_muc_nick(None, Some("sss")), "sss");
+        assert_eq!(resolve_muc_nick(None, None), DEFAULT_MUC_NICK);
+        assert_eq!(resolve_muc_nick(Some("   "), Some("sss")), "sss");
+        assert_eq!(resolve_muc_nick(Some(""), Some("")), DEFAULT_MUC_NICK);
     }
 
     #[test]

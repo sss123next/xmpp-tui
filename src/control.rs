@@ -158,17 +158,17 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
                 body: body.to_string(),
             }))
         }
-        // /join <room> [nick]
+        // /join <room> [nick] — без ника идёт `None`: ник по умолчанию знает
+        // только соединение (`[account] nick`), сокету он недоступен.
         "/join" => {
             if args.is_empty() {
                 return Err("Usage: /join <room> [nick]".into());
             }
             let sub: Vec<&str> = args.splitn(2, ' ').collect();
             let room = sub[0];
-            let nick = sub.get(1).copied().unwrap_or("xmpp-tui");
             Ok(Some(XmppCommand::JoinRoom {
                 room: room.to_string(),
-                nick: nick.to_string(),
+                nick: sub.get(1).copied().map(str::to_string),
             }))
         }
         // /leave <room>
@@ -272,7 +272,10 @@ mod tests {
         match cmd {
             XmppCommand::JoinRoom { room, nick } => {
                 assert_eq!(room, "room@conference.example");
-                assert_eq!(nick, "xmpp-tui"); // default nick
+                assert_eq!(
+                    nick, None,
+                    "ник по умолчанию — дело соединения (`[account] nick`), сокет его не знает"
+                );
             }
             _ => panic!("expected JoinRoom"),
         }
@@ -284,7 +287,7 @@ mod tests {
         match cmd {
             XmppCommand::JoinRoom { room, nick } => {
                 assert_eq!(room, "room@conf.example");
-                assert_eq!(nick, "mynick");
+                assert_eq!(nick.as_deref(), Some("mynick"));
             }
             _ => panic!("expected JoinRoom"),
         }

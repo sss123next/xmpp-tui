@@ -167,7 +167,7 @@ user-юните, `ENV XDG_DATA_HOME=` в образе) означало, что 
 | `jid` | `String` | — (обязателен) | читается |
 | `password_command` | `Vec<String>` | — (обязателен) | читается; один элемент с `@` → `SecretRef`, иначе argv-команда |
 | `resource` | `String?` | `null` | читается: подставляется в JID соединения (`connection_jid`), а `tokio-xmpp` берёт из него ресурс для `<bind/>` (`stanzastream/negotiation.rs`). Без него ресурс выбирает сервер. Невалидный ресурс — ошибка старта, а не «сервер выбрал за тебя»; стартовый лог печатает полный JID, так что ресурс видно |
-| `nick` | `String?` | `null` | читается (MUC nick) |
+| `nick` | `String?` | `null` | читается: ник по умолчанию для входа в комнату. Порядок разрешения — `resolve_muc_nick`: названный в `/join <room> <nick>` → `account.nick` (пустой или из одних пробелов = не задан) → `DEFAULT_MUC_NICK` = `xmpp-tui`. До 2026-12-09 ключ не читал никто: и TUI, и управляющий сокет подставляли литерал `xmpp-tui`, так что в комнату клиент входил под ним при любом `nick` (`test_the_join_nick_prefers_the_command_then_the_config`, `test_join_without_a_nick_defers_to_the_account`) |
 | `network.server` | `String?` | `null` | читается: хост вместо SRV-запроса (`DnsConfig::NoSrv`); без него — `_xmpp-client._tcp` домена JID |
 | `network.port` | `u16?` | `null` | читается: с `server` — порт соединения, без `server` — fallback-порт при неудачном SRV; по умолчанию 5222 |
 | `network.tls` | `"required"`\|`"opportunistic"`\|`"disabled"` | `"required"` | читается: `required`/`opportunistic` → `Client::new_starttls`, `disabled` → `Client::new_plaintext` (ради него в `Cargo.toml` включена фича `insecure-tcp`). См. оговорку про `opportunistic` ниже |
