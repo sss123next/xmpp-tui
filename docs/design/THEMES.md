@@ -31,15 +31,15 @@
 | Механизм | Поведение |
 |---|---|
 | Конфиг | `ui.theme = "edge"` (строка, по умолчанию `edge`) |
-| Регистр | не важен: `ThemeName::from_str` режет `trim().to_lowercase()` — `"EDGE"`, `" Dark "` сработают (`src/theme.rs:42`) |
-| Неизвестное имя в конфиге | **не** ошибка старта: `tracing::warn!("Unknown theme '{}', falling back to 'edge'")` и работа на `edge` (`src/main.rs:223–227`) |
-| Смена на лету | `/theme <имя>`; на неизвестное имя — в лог буфера `Unknown theme '…'. Available: edge, dark, light` (`src/tui.rs:1603–1620`). Там же перекрашивается поле ввода: `input.set_style(input_text)`, иначе текст набранного остаётся старого цвета |
+| Регистр | не важен: `ThemeName::from_str` режет `trim().to_lowercase()` — `"EDGE"`, `" Dark "` сработают (`src/theme.rs`) |
+| Неизвестное имя в конфиге | **не** ошибка старта: `tracing::warn!("Unknown theme '{}', falling back to 'edge'")` и работа на `edge` (`src/main.rs`) |
+| Смена на лету | `/theme <имя>`; на неизвестное имя — в лог буфера `Unknown theme '…'. Available: edge, dark, light` (`src/tui.rs`). Там же перекрашивается поле ввода: `input.set_style(input_text)`, иначе текст набранного остаётся старого цвета |
 | Список тем | `ThemeName::all()` → `[Edge, Dark, Light]`. Других тем нет |
 | Свои темы | ❌ не поддерживаются: ни `[theme.*]` в конфиге (unknown key уронил бы старт), ни чтения палитр из файлов. Добавить тему = правка `theme.rs` + `ThemeName` + `FromStr` |
 
 Отдельно про API: `Theme::tab_style()` больше не принимает аргументов.
 Мёртвый параметр `_connected: bool`, который по док-комментарию обещал
-зависимость стиля от состояния соединения, при сверке убран (`src/theme.rs:242`)
+зависимость стиля от состояния соединения, при сверке убран (`src/theme.rs`)
 — реализация всегда отдавала `tab_inactive`, а различий на нём всё равно никто
 не строил: соединение красится только в строке состояния
 (`status_connected` / `status_disconnected`).

@@ -125,9 +125,9 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 >   (например, `nick` для MUC) уже потребует `#[allow]`.
 > - Оговорка про «поля конфига с `// TODO: used in M1+`» **не про текущий
 >   код**: таких маркеров в `src/` ноль, а `#[allow(dead_code)]` стоят не на
->   конфигах, а на `fn resolve_password` (`xmpp.rs:146`, дубль основной
+>   конфигах, а на `fn resolve_password` (`src/xmpp.rs`, дубль основной
 >   реализации из `main.rs`) и на тестовом хэлпере `assert_send`
->   (`xmpp.rs:1706`).
+>   (`src/xmpp.rs`).
 >
 > Номера строк в этом разделе — самый ветхий вид документации: правка секретов
 > сдвинула `too_many_arguments` с 397 на 470, MUC-правка — ещё на 486;
@@ -146,8 +146,8 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 | Аспект | Правило |
 |--------|---------|
 | **TLS backend** | `ring`, не `aws_lc_rs`. `aws-lc-sys` несовместим с GCC 16.2 + `_FORTIFY_SOURCE` + `-O0`. Фича `ring` в Cargo.toml для tokio-xmpp |
-| **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `main.rs:100`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
-> (`src/secret.rs:767–768`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
+| **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `src/main.rs`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
+> (`src/secret.rs`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
 | **Каналы** | `mpsc::unbounded_channel()` для XmppCommand/XmppEvent. В тестах с `try_recv()` или `timeout` |
 | **Stanza** | `xmpp_parsers::stanza::Stanza` — не из корня, а из модуля `stanza` с маленькой буквы |
 | **Jid** | `Jid::from(BareJid)` вместо deprecated `Jid::Bare`. `bound_jid` — поле в `Event::Online` |
@@ -258,7 +258,7 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 > | Строк в одном `.rs` | ≤1500 | **6010** (`src/tui.rs`), дальше **3454** (`src/xmpp.rs`) | 🔴 превышен в 4.01×, второй файл — в 2.30× |
 > | Строк в крейте | ≤5000 | **17171** (`src/*.rs`, 15 модулей) | 🔴 превышен в 3.43× |
 > | Публичных типов в модуле | ≤20 | **12** (`config.rs`; было 14, пока из схемы не выгнали `AuthConfig` и `SmConfig`), далее 6 (`tui.rs`, `omemo.rs`) | 🟢 в пределах |
-> | Глубина вложенности | ≤6 | **13** уровней (`src/xmpp.rs:774`, 52 пробела при шаге 4) | 🔴 превышена вдвое |
+> | Глубина вложенности | ≤6 | **13** уровней (`handle_event`, `src/xmpp.rs`, 52 пробела при шаге 4) | 🔴 превышена вдвое |
 >
 > Формулировка «пока далека от лимитов» больше не верна: три метрики из четырёх
 > уже за порогом. Лимиты **не отменяются** под фактом нарушения — они висят как
