@@ -1169,7 +1169,9 @@ fn handle_chat_click(col: usize, row: usize, app: &mut App) {
 
     // Ищем URL в строке
     if let Some(url) = find_url_in_line(line, col) {
-        open_url(&url);
+        if let Err(e) = open_url(&url, &app.ui.mouse.url_open_cmd) {
+            active_chat_log_mut(app).push(format!("⚠ {e}"));
+        }
         return;
     }
     // Ищем JID в строке
@@ -1250,21 +1252,35 @@ fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
     None
 }
 
-/// Открыть URL в браузере.
-fn open_url(url: &str) {
-    let cmd = if cfg!(target_os = "linux") {
-        ["xdg-open", url]
-    } else if cfg!(target_os = "macos") {
-        ["open", url]
-    } else {
-        ["xdg-open", url]
-    };
-    // Пробуем открыть; игнорируем ошибки (нет браузера по умолчанию и т.п.)
-    let _ = StdCommand::new(cmd[0])
-        .arg(cmd[1])
+/// Аргументы командной строки для открытия URL: `{url}` в `cmd` заменяется
+/// ссылкой; нет плейсхолдера — URL дописывается последним аргументом (чтобы
+/// `["firefox", "--private-window"]` открывал ссылку, а не молча её терял).
+/// Пустой или отсутствующий `cmd` — системный дефолт.
+fn url_open_args(url: &str, cmd: &[String]) -> (String, Vec<String>) {
+    if cmd.first().is_none_or(|p| p.is_empty()) {
+        let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        return (prog.to_string(), vec![url.to_string()]);
+    }
+    let append_url = !cmd.iter().any(|a| a.contains("{url}"));
+    let mut args: Vec<String> = cmd[1..].iter().map(|a| a.replace("{url}", url)).collect();
+    if append_url {
+        args.push(url.to_string());
+    }
+    (cmd[0].clone(), args)
+}
+
+/// Открыть URL: `ui.mouse.url_open_cmd` (argv, `{url}` → ссылка), иначе
+/// `xdg-open` (Linux и прочее) / `open` (macOS). Ошибка запуска отдаётся
+/// наружу — вызывающий пишет её в лог чата.
+fn open_url(url: &str, cmd: &[String]) -> Result<(), String> {
+    let (program, args) = url_open_args(url, cmd);
+    StdCommand::new(&program)
+        .args(&args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Cannot open {url} with `{program}`: {e}"))
 }
 
 /// Показать контекстное меню в позиции (x, y).
@@ -1355,9 +1371,10 @@ fn execute_menu_action(action: MenuAction, app: &mut App) {
             }
         }
         MenuAction::OpenUrl => {
-            if let Some(url) = &app.context_menu.target {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    open_url(url);
+            let url = app.context_menu.target.clone();
+            if let Some(url) = url.filter(|u| u.starts_with("http://") || u.starts_with("https://")) {
+                if let Err(e) = open_url(&url, &app.ui.mouse.url_open_cmd) {
+                    active_chat_log_mut(app).push(format!("⚠ {e}"));
                 }
             }
         }
@@ -3056,6 +3073,61 @@ mod tests {
         assert!(url2.is_some(), "should find URL at end position");
         // Past the URL
         assert_eq!(find_url_in_line("check https://example.org/page", 40), None, "col past URL");
+    }
+
+    /// Строковый список → argv для `ui.mouse.url_open_cmd`.
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn test_url_open_args_empty_cmd_uses_os_default() {
+        let (program, args) = url_open_args("https://example.org", &[]);
+        let expected = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        assert_eq!(program, expected, "пустой url_open_cmd — штатный обработчик ОС");
+        assert_eq!(args, argv(&["https://example.org"]), "url — единственный аргумент");
+    }
+
+    #[test]
+    fn test_url_open_args_blank_program_falls_back_to_default() {
+        // `url_open_cmd = [""]` из TOML не должен порождать попытку запустить
+        // программу с пустым именем.
+        let (program, args) = url_open_args("https://example.org", &argv(&[""]));
+        let expected = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        assert_eq!(program, expected);
+        assert_eq!(args, argv(&["https://example.org"]));
+    }
+
+    #[test]
+    fn test_url_open_args_substitutes_placeholder_in_place() {
+        let (program, args) = url_open_args(
+            "https://example.org",
+            &argv(&["firefox", "--new-window", "{url}"]),
+        );
+        assert_eq!(program, "firefox", "первый элемент — программа");
+        assert_eq!(
+            args,
+            argv(&["--new-window", "https://example.org"]),
+            "{{url}} подставляется на своё место, а не в конец"
+        );
+    }
+
+    #[test]
+    fn test_url_open_args_appends_url_when_no_placeholder() {
+        let (program, args) = url_open_args("https://example.org", &argv(&["firefox", "--kiosk"]));
+        assert_eq!(program, "firefox");
+        assert_eq!(
+            args,
+            argv(&["--kiosk", "https://example.org"]),
+            "без {{url}} адрес доезжает последним аргументом"
+        );
+    }
+
+    #[test]
+    fn test_url_open_args_does_not_duplicate_url_after_placeholder() {
+        let (_, args) = url_open_args("https://e.org", &argv(&["sh", "{url}", "--"]));
+        assert_eq!(args, argv(&["https://e.org", "--"]), "повторного url в хвосте быть не должно");
+        assert_eq!(args.iter().filter(|a| a.contains("https://e.org")).count(), 1);
     }
 
     #[test]
