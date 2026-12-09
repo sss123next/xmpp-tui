@@ -403,7 +403,7 @@ impl App {
                 let ts = stamp
                     .map(format_ts_unix)
                     .unwrap_or_else(now);
-                let prefix = if stamp.is_some() { "🕰️ " } else { "" };
+                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
                 let line = format!("[{ts}] {prefix}<{from}> {body}");
 
                 // Буфер — на голый JID: история тоже ключуется по нему, иначе
@@ -426,7 +426,7 @@ impl App {
                 // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
                 // в окно доставки могло не попасть — кладём в тот же буфер.
                 let ts = stamp.map(format_ts_unix).unwrap_or_else(now);
-                let prefix = if stamp.is_some() { "🕰️ " } else { "" };
+                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
                 let line = format!("[{ts}] {prefix}<me> {body}");
                 let buf_idx = self.buffers.get_or_create_chat(&peer.to_bare().to_string());
                 self.buffers.push_message(buf_idx, line);
@@ -1732,16 +1732,66 @@ fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
     *active_scroll_mut(app) = next as usize;
 }
 
-/// Разобрать строку сообщения на Spans с выделением URL.
+/// Маркер строки, приехавшей из архива (MAM) или из carbon: часы перед временем
+/// отправки. Его пишут `IncomingMessage` / `OwnMessage`, его же узнаёт
+/// `is_own_chat_line` — менять надо в одном месте.
+const BACKFILL_MARK: &str = "🕰️ ";
+
+/// Время в начале строки чата: (`[HH:MM]`, остаток) или пустое время, если
+/// строка служебная (`✓ Connected as …`, `xmpp-tui v0.1.0`). Формат задают
+/// `now()` и `format_ts_unix`, оба печатают `%H:%M`.
+fn split_timestamp(msg: &str) -> (&str, &str) {
+    let b = msg.as_bytes();
+    let is_time = b.len() >= 7
+        && b[0] == b'['
+        && b[6] == b']'
+        && b[3] == b':'
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[4].is_ascii_digit()
+        && b[5].is_ascii_digit();
+    if is_time {
+        (&msg[..7], &msg[7..])
+    } else {
+        ("", msg)
+    }
+}
+
+/// Своя ли реплика. Локальное эхо и собственное сообщение из carbon/MAM пишут
+/// `<me>` сразу за временем (архивное — через `BACKFILL_MARK`), а чужая строка
+/// начинается с тега комнаты или `<собеседник>`. Поэтому участник комнаты с
+/// ником `me` своей строкой не считается.
+fn is_own_chat_line(body: &str) -> bool {
+    let body = body.trim_start();
+    let body = body.strip_prefix(BACKFILL_MARK).unwrap_or(body);
+    body.starts_with("<me>")
+}
+
+/// Разобрать строку сообщения на Spans: время, текст (свой или собеседника) и
+/// URL своим стилем. Без цвета здесь оставался только `Span::raw`, у которого
+/// цвета нет по определению — то есть чат печатался цветом терминала и палитра
+/// `/theme` до текста переписки не доходила.
 fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
     let url_style = theme.url_style();
+    let (time, body) = split_timestamp(msg);
+    let body_style = Style::default().fg(if is_own_chat_line(body) {
+        theme.chat_self
+    } else {
+        theme.chat_other
+    });
 
     let mut spans: Vec<Span<'static>> = Vec::new();
+    if !time.is_empty() {
+        spans.push(Span::styled(
+            time.to_string(),
+            Style::default().fg(theme.chat_timestamp),
+        ));
+    }
     let mut pos = 0;
 
-    while pos < msg.len() {
+    while pos < body.len() {
         // Ищем начало URL (http://, https://, xmpp:)
-        let remaining = &msg[pos..];
+        let remaining = &body[pos..];
         let url_start = remaining.find("http://")
             .or_else(|| remaining.find("https://"))
             .or_else(|| remaining.find("xmpp:"));
@@ -1750,7 +1800,7 @@ fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
             Some(start) => {
                 // Текст до URL
                 if start > 0 {
-                    spans.push(Span::raw(remaining[..start].to_string()));
+                    spans.push(Span::styled(remaining[..start].to_string(), body_style));
                 }
                 // Ищем конец URL (пробел или конец строки)
                 let url_text = &remaining[start..];
@@ -1762,7 +1812,7 @@ fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
             }
             None => {
                 // Нет больше URL — остаток строки
-                spans.push(Span::raw(remaining.to_string()));
+                spans.push(Span::styled(remaining.to_string(), body_style));
                 break;
             }
         }
@@ -3598,6 +3648,75 @@ mod tests {
         // Минуты 00-59
         let m: u32 = parts[1].parse().expect("minutes should be numeric");
         assert!(m < 60, "minutes should be 0-59, got {m}");
+    }
+
+    // -----------------------------------------------------------------------
+    // Раскраска строк чата: chat_self / chat_other / chat_timestamp
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_message_line_paints_time_and_own_text() {
+        let theme = Theme::edge();
+        let line = make_message_line("[12:34] <me> привет", &theme);
+        let text: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        assert_eq!(text, "[12:34] <me> привет", "краска не должна есть текст");
+        assert_eq!(line.spans.len(), 2, "время отдельным span, тело — своим цветом");
+        assert_eq!(line.spans[0].content.to_string(), "[12:34]");
+        assert_eq!(line.spans[0].style.fg, Some(theme.chat_timestamp));
+        assert_eq!(line.spans[1].content.to_string(), " <me> привет");
+        assert_eq!(line.spans[1].style.fg, Some(theme.chat_self));
+    }
+
+    #[test]
+    fn test_message_line_colors_come_from_the_sender() {
+        let theme = Theme::edge();
+        assert_ne!(theme.chat_self, theme.chat_other, "предпосылка: в edge это разные цвета");
+
+        let other = make_message_line("[12:34] <peer@example.org> привет", &theme);
+        assert_eq!(other.spans[1].style.fg, Some(theme.chat_other));
+
+        // Комната: своя реплика пишется без тега комнаты, так что участник с
+        // ником `me` — не мы.
+        let room = make_message_line("[12:34] [conf@room.example] <me> привет", &theme);
+        assert_eq!(room.spans[1].style.fg, Some(theme.chat_other), "ник me в комнате — не мы");
+
+        // Сообщения из архива помечены часами — собственное остаётся собственным.
+        let back = make_message_line("[12:34] 🕰️ <me> привет", &theme);
+        assert_eq!(back.spans[1].style.fg, Some(theme.chat_self), "своё из MAM/carbon");
+    }
+
+    #[test]
+    fn test_message_line_keeps_url_style_and_paints_bare_lines() {
+        let theme = Theme::edge();
+        let line = make_message_line("[12:34] смотри https://example.org/x", &theme);
+        assert_eq!(line.spans.len(), 3, "время / текст до ссылки / ссылка");
+        assert_eq!(line.spans[2].content.to_string(), "https://example.org/x");
+        assert_eq!(line.spans[2].style, theme.url_style(), "ссылка красится палитрой ссылок");
+
+        // Строка без времени — заголовок буфера, `✓ Connected as …`, версия.
+        let bare = make_message_line("xmpp-tui v0.1.0", &theme);
+        assert_eq!(bare.spans.len(), 1);
+        assert_eq!(bare.spans[0].style.fg, Some(theme.chat_other));
+    }
+
+    /// THEMES.md упрекал тесты правдой: они смотрели в `Cell::symbol()` и ни разу
+    /// в цвет ячейки. Здесь ровно цвет. `chat_other` в палитре `edge` не занимает
+    /// никто больше, так что совпадение означает «это покрасил чат», а не рамка.
+    #[test]
+    fn test_chat_body_reaches_the_screen_colored() {
+        let mut app = make_app();
+        app.theme = Theme::edge();
+        let idx = app.buffers.get_or_create_chat("peer@example.org");
+        app.buffers.push_message(idx, "[12:34] <peer@example.org> текст".into());
+        app.activate_buffer(idx);
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert!(
+            buf.content().iter().any(|c| c.fg == app.theme.chat_other),
+            "тело чата дошло до экрана цветом терминала — значит оно всё ещё Span::raw"
+        );
     }
 
     // -----------------------------------------------------------------------
