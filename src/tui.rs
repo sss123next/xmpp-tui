@@ -26,6 +26,15 @@ const INPUT_HEIGHT: u16 = 3;
 /// Высота строки статуса.
 const STATUS_HEIGHT: u16 = 1;
 
+/// Сколько молчания гасит индикатор «печатает» (XEP-0085).
+///
+/// Клиент, который печатает, обязан повторять `composing` не реже раза в
+/// полминуты, поэтому отметка старше минуты означает «молчит», а не «забыл
+/// прислать `paused`». Ждать `paused` без срока нельзя: у собеседника могли
+/// убить процесс или оборвать соединение, и «печатает…» висело бы до конца
+/// сессии.
+const TYPING_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Статус присутствия в ростере.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterPresence {
@@ -124,6 +133,12 @@ pub struct App {
     pub roster_offset: usize,
     pub last_typed: Instant,
     pub composing_sent: bool,
+    /// Кто из контактов печатает прямо сейчас (XEP-0085 `composing`) и когда
+    /// это заметили, по голому JID.
+    ///
+    /// Индикатор, а не строка в буфере: «печатает…» описывает текущую минуту
+    /// разговора, а не событие, которое стоит перечитывать через неделю.
+    typing: Vec<(String, Instant)>,
     pub spell_checker: Option<SpellChecker>,
     /// Текст и стиль, на которых последний раз считалась подсветка
     /// орфографии (`None` — ещё не считалась). `update_spell_highlights`
@@ -193,6 +208,7 @@ impl App {
             roster_offset: 0,
             last_typed: Instant::now(),
             composing_sent: false,
+            typing: Vec::new(),
             spell_checker,
             spell_highlights_for: None,
             ui,
@@ -566,20 +582,17 @@ impl App {
                 self.buffers.buffers[buf_idx].title = format!("{} [{}]", title, current);
             }
             XmppEvent::ChatState { from, state } => {
-                let nick = from.node()
-                    .map(|n| n.as_ref())
-                    .unwrap_or("?");
-                match state.as_str() {
-                    "composing" => {
-                        self.buffers.push_message(status_idx, format!("✎ {nick} is typing..."));
-                    }
-                    "paused" => {
-                        self.buffers.push_message(status_idx, format!("… {nick} stopped typing"));
-                    }
-                    _ => {
-                        tracing::debug!("chat state {state} from {from}");
-                    }
-                }
+                // Индикатор относится к разговору, а не к устройству:
+                // `composing` приходит с ресурсом (`alice@example.org/телефон`),
+                // а человек смотрит в буфер голого JID.
+                let bare = from.to_bare().to_string();
+                // Зажигает только `composing`, всё остальное гасит. Раньше
+                // `paused` дописывал в Status вторую строку, а `active`,
+                // `inactive` и `gone` уходили в debug-лог: собеседник закрыл
+                // чат и ушёл, а «печатает…» осталось висеть в скроллбэке
+                // навсегда — и в том буфере, где его никто не ждёт.
+                self.set_typing(&bare, state == "composing", Instant::now());
+                tracing::debug!("chat state {state} from {from}");
             }
             XmppEvent::MessageReceipt { id, from } => {
                 let nick = from.node()
@@ -683,6 +696,30 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Запомнить или снять отметку «печатает» для голого JID.
+    ///
+    /// `now` передаётся извне, а не берётся внутри: иначе срок годности
+    /// отметки нельзя было бы проверить нигде, кроме как проспав минуту.
+    /// Заодно чистит протухшие отметки — иначе список рос бы на каждый
+    /// приходящий `composing` до конца сессии.
+    fn set_typing(&mut self, jid: &str, typing: bool, now: Instant) {
+        self.typing.retain(|(other, _)| other != jid);
+        if typing {
+            self.typing.push((jid.to_string(), now));
+        }
+        self.typing
+            .retain(|(_, at)| now.saturating_duration_since(*at) < TYPING_TIMEOUT);
+    }
+
+    /// Печатает ли владелец этого голого JID. Буфер комнаты светится тоже:
+    /// `composing` участника приходит как `room@conf/nick`, а голый JID у него
+    /// комнатный — знак тогда означает «кто-то в комнате печатает».
+    fn is_typing(&self, jid: &str, now: Instant) -> bool {
+        self.typing
+            .iter()
+            .any(|(j, at)| j == jid && now.saturating_duration_since(*at) < TYPING_TIMEOUT)
     }
 
     /// Обновить подсветку ошибок в строке ввода.
@@ -2209,6 +2246,23 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
     }
 }
 
+/// Заголовок окна чата: значок соединения, сколько строк осталось за верхом и
+/// низом окна и печатает ли собеседник.
+///
+/// Вынесено из тела `ui`, потому что заголовок — единственное место, где
+/// `composing` уместен (см. `App::typing`), и именно его теперь проверяет
+/// тест, а не глаза на живом терминале.
+fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) -> String {
+    let icon = if connected { "●" } else { "○" };
+    let mark = if typing { " ✎" } else { "" };
+    match (above, scroll) {
+        (0, 0) => format!(" Chat {icon}{mark} "),
+        (a, 0) => format!(" Chat {icon}{mark} ↑{a} "),
+        (0, s) => format!(" Chat {icon}{mark} ↓{s} "),
+        (a, s) => format!(" Chat {icon}{mark} ↑{a} ↓{s} "),
+    }
+}
+
 fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
 
@@ -2304,14 +2358,17 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let scroll = app.buffers.active().scroll;
     let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
 
-    let connected_icon = if app.connected { "●" } else { "○" };
     let chat_above = chat_start; // older lines above the visible window
-    let chat_title = match (chat_above, scroll) {
-        (0, 0) => format!(" Chat {connected_icon} "),
-        (a, 0) => format!(" Chat {connected_icon} ↑{a} "),
-        (0, s) => format!(" Chat {connected_icon} ↓{s} "),
-        (a, s) => format!(" Chat {connected_icon} ↑{a} ↓{s} "),
-    };
+    // Индикатор относится к открытому разговору; у комнаты он горит, когда
+    // печатает любой участник — `composing` участника приходит с голым JID
+    // самой комнаты.
+    let typing = app
+        .buffers
+        .active()
+        .jid
+        .as_deref()
+        .is_some_and(|jid| app.is_typing(jid, Instant::now()));
+    let chat_header = chat_title(app.connected, chat_above, scroll, typing);
 
     // Строим Lines с гиперссылками для URL
     let chat_lines: Vec<Line<'static>> = messages[chat_start..chat_end]
@@ -2320,7 +2377,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .collect();
     let chat_block = Block::default()
         .borders(Borders::ALL)
-        .title(chat_title)
+        .title(chat_header)
         .border_style(Style::default().fg(app.theme.chat_border))
         .title_style(Style::default().fg(app.theme.chat_title));
     let log = Paragraph::new(chat_lines).block(chat_block);
@@ -5038,5 +5095,105 @@ mod tests {
             let log = app.buffers.active().messages.join("\n");
             assert!(!log.contains("Unknown"), "`/{}` описана, но неизвестна: {log}", c.name);
         }
+    }
+
+    // -------------------------------------------------------------------
+    // XEP-0085: индикатор «собеседник печатает»
+    // -------------------------------------------------------------------
+
+    /// Индикатор относится к разговору, а не к чужому буферу: `composing`
+    /// приходил строкой в Status-буфер, где его не видел никто — человек
+    /// смотрит на чат с тем, кто печатает. Строкой в буфере он обязан не
+    /// становиться и в своём чате: «печатает…» описывает текущую минуту, а не
+    /// событие, которое стоит перечитывать через неделю.
+    #[test]
+    fn test_incoming_composing_lights_the_sender_chat() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        let status_before = app.buffers.buffers[0].messages.len();
+        let chat_before = app.buffers.buffers[chat].messages.len();
+        // `composing` приходит с устройства, а индикатор принадлежит разговору.
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "composing".into(),
+        });
+        assert!(
+            app.is_typing("alice@example.org", Instant::now()),
+            "собеседник печатает — индикатор обязан гореть"
+        );
+        assert!(
+            !app.is_typing("bob@example.org", Instant::now()),
+            "индикатор не общий на всех подряд"
+        );
+        assert_eq!(
+            app.buffers.buffers[0].messages.len(),
+            status_before,
+            "Status не должен обрастать строками «is typing»"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].messages.len(),
+            chat_before,
+            "и сам чат: это индикатор, а не строка истории"
+        );
+    }
+
+    /// Любое состояние кроме `composing` индикатор гасит. Раньше `paused`
+    /// дописывал вторую строку («stopped typing»), а `active`, `inactive` и
+    /// `gone` уходили в `tracing::debug!`: собеседник закрыл чат и ушёл, а
+    /// «печатает…» осталось висеть в скроллбэке навсегда.
+    #[test]
+    fn test_any_other_chat_state_extinguishes_the_indicator() {
+        for state in ["paused", "active", "inactive", "gone"] {
+            let mut app = make_app();
+            app.handle_xmpp_event(XmppEvent::ChatState {
+                from: "alice@example.org".parse().unwrap(),
+                state: "composing".into(),
+            });
+            assert!(
+                app.is_typing("alice@example.org", Instant::now()),
+                "после `composing` индикатор обязан гореть"
+            );
+            app.handle_xmpp_event(XmppEvent::ChatState {
+                from: "alice@example.org".parse().unwrap(),
+                state: state.into(),
+            });
+            assert!(
+                !app.is_typing("alice@example.org", Instant::now()),
+                "`{state}` обязан погасить индикатор"
+            );
+        }
+    }
+
+    /// Собеседник мог закрыть ноутбук вместе с клиентом — `paused` тогда не
+    /// придёт никогда. XEP-0085 обязывает печатающего повторять `composing` не
+    /// реже раза в 30 секунд, так что отметка старше этого срока есть «молчит»,
+    /// а не «печатает».
+    #[test]
+    fn test_typing_indicator_expires() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org".parse().unwrap(),
+            state: "composing".into(),
+        });
+        assert!(app.is_typing("alice@example.org", Instant::now()));
+        let later = Instant::now() + TYPING_TIMEOUT * 2;
+        assert!(
+            !app.is_typing("alice@example.org", later),
+            "молчание дольше таймаута — это не «печатает»"
+        );
+    }
+
+    /// Заголовок чата — то место, куда человек и смотрит. Знак обязан
+    /// появляться только когда печатает собеседник, и не съедать счётчики
+    /// строк, ушедших за окно.
+    #[test]
+    fn test_chat_title_marks_a_typing_contact() {
+        assert!(chat_title(true, 0, 0, true).contains('✎'), "печатает — знак на месте");
+        assert!(!chat_title(true, 0, 0, false).contains('✎'), "без печати знака нет");
+        let t = chat_title(false, 12, 3, true);
+        assert!(
+            t.contains('○') && t.contains("↑12") && t.contains("↓3") && t.contains('✎'),
+            "заголовок потерял что-то из прежних частей: {t}"
+        );
     }
 }

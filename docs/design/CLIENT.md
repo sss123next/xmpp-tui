@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 15 573 строк
-> в 15 модулях, 451 тест. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 15 730 строк
+> в 15 модулях, 455 тест. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -262,7 +262,7 @@ pub trait ServerConnector {
 > `Error::Auth(AuthError::Fail(condition))`, всплывает наружу через
 > `XmppEvent::Error` (`src/xmpp.rs:119–122`) и печатается одной строкой
 > `⚠ XMPP task failed: …` в статус-буфере (текст собирает `src/xmpp.rs:120`,
-> в буфер кладёт `src/tui.rs:439`): причина не
+> в буфер кладёт `App::handle_xmpp_event`): причина не
 > разбирается, `not-authorized` от `mechanisms-mismatch` пользователь
 > различит только чтением текста, повторных попыток с другим механизмом нет.
 
@@ -1617,7 +1617,7 @@ pub struct TerminalCapabilities {
 > | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:818`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
 > | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:938`), многострочный paste не разлетается на команды |
 > | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`App::handle_xmpp_event`, оба места — `DM` и `RoomMessage`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (ветка `Event::FocusGained` в `run_loop`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
-> | Чат-состояния (XEP-0085) | ✅ `composing` — в `on_typed`, `paused` — по таймеру (`check_composing_timer`, 2 с) и на FocusLost. Все три дороги смотрят в `current_target` — в тот же адрес, куда `send_chat` отправит тело станзы. С 2026-12-09: раньше `composing` брал адрес из `active_jid()`, и после `/msg` (или клика по JID, который тоже меняет только `current_target`) «печатает» уезжало собеседнику из открытого буфера, а `paused` — настоящему адресату; у первого индикатор «печатает…» оставался навсегда, у второго не появлялся вовсе. Хелпер `active_jid()` после правки не использовался нигде и удалён. Тест `test_composing_follows_current_target` |
+> | Чат-состояния (XEP-0085) | ✅ `composing` — в `on_typed`, `paused` — по таймеру (`check_composing_timer`, 2 с) и на FocusLost. Все три дороги смотрят в `current_target` — в тот же адрес, куда `send_chat` отправит тело станзы. С 2026-12-09: раньше `composing` брал адрес из `active_jid()`, и после `/msg` (или клика по JID, который тоже меняет только `current_target`) «печатает» уезжало собеседнику из открытого буфера, а `paused` — настоящему адресату; у первого индикатор «печатает…» оставался навсегда, у второго не появлялся вовсе. Хелпер `active_jid()` после правки не использовался нигде и удалён. Тест `test_composing_follows_current_target`. Приём — с 2026-12-09: `composing` из сети больше не строка в буфере. Отметку держит `App::set_typing` по голому JID (она принадлежит разговору, а не устройству, с которого пришла), читает `App::is_typing`, а рисует `✎` заголовок открытого чата (`chat_title`) — то место, куда человек и смотрит. Раньше приём писал `✎ … is typing...` в Status-буфер, где индикатор не ждал никто: собеседник печатает в том чате, который открыт. Гасится любым другим состоянием (`paused`, `active`, `inactive`, `gone`) и само по сроку (`TYPING_TIMEOUT`) — `paused` может не прийти никогда, если у собеседника убили процесс, а раньше `active`/`inactive`/`gone` вообще проходили мимо и «печатает…» оставалось в скроллбэке навсегда. Тесты `test_incoming_composing_lights_the_sender_chat`, `test_any_other_chat_state_extinguishes_the_indicator`, `test_typing_indicator_expires`, `test_chat_title_marks_a_typing_contact` |
 > | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
 > | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`test_env_var_dependent` в `src/terminal.rs`) и ни на что не влияет |
 > | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
@@ -1872,6 +1872,6 @@ SASL-механизмы расширены.
 Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
 0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
 `zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
-на текущем HEAD ветки `feat/tab-bar` (15 573 строк, 451 тест: 439 в lib +
+на текущем HEAD ветки `feat/tab-bar` (15 730 строк, 455 тест: 443 в lib +
 12 в `main.rs`). Номера строк в цитатах расходятся с каждым пакетом правок —
 при расхождении ориентируйтесь на имя функции, а не на номер.
