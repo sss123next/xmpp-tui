@@ -121,12 +121,27 @@ impl BufferManager {
 
     /// Найти или создать буфер для JID.
     pub fn get_or_create_chat(&mut self, jid: &str) -> usize {
+        self.get_or_create(BufferKind::Chat, jid)
+    }
+
+    /// Найти или создать буфер MUC-комнаты. Если буфер уже был создан как чат
+    /// (`/target room@conference` раньше `/join`), он повышается до `Muc`:
+    /// groupchat-трафик из JID — более достоверный признак комнаты.
+    pub fn get_or_create_muc(&mut self, room: &str) -> usize {
+        self.get_or_create(BufferKind::Muc, room)
+    }
+
+    fn get_or_create(&mut self, kind: BufferKind, jid: &str) -> usize {
         if let Some(idx) = self.find_by_jid(jid) {
+            if kind == BufferKind::Muc {
+                // Понижение вида «Muc → Chat» не делается намеренно: чат не
+                // порождает groupchat, а комната порождает.
+                self.buffers[idx].kind = BufferKind::Muc;
+            }
             idx
         } else {
-            // Создаём новый буфер чата
             let title = jid.to_string();
-            self.add(BufferKind::Chat, Some(jid.to_string()), title)
+            self.add(kind, Some(jid.to_string()), title)
         }
     }
 
@@ -243,6 +258,27 @@ mod tests {
         let idx2 = bm.get_or_create_chat("new@example.org");
         assert_eq!(idx1, idx2, "should return same index for same jid");
         assert_eq!(bm.len(), 3);
+    }
+
+    #[test]
+    fn test_get_or_create_muc_upgrades_chat_buffer() {
+        let mut bm = BufferManager::new();
+        let chat = bm.get_or_create_chat("room@conf.test");
+        assert_eq!(bm.buffers[chat].kind, BufferKind::Chat);
+        let muc = bm.get_or_create_muc("room@conf.test");
+        assert_eq!(chat, muc, "буфер комнаты не должен дублироваться");
+        assert_eq!(bm.buffers[muc].kind, BufferKind::Muc);
+        assert_eq!(bm.len(), 3);
+    }
+
+    #[test]
+    fn test_get_or_create_chat_does_not_downgrade_muc() {
+        let mut bm = BufferManager::new();
+        let muc = bm.get_or_create_muc("room@conf.test");
+        let again = bm.get_or_create_chat("room@conf.test");
+        assert_eq!(muc, again);
+        assert_eq!(bm.buffers[again].kind, BufferKind::Muc,
+                   "чат не понижает комнату: tab bar потерял бы `#`");
     }
 
     #[test]

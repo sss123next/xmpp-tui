@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 10 295 строк
-> в 15 модулях, 276 тестов. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 10 711 строк
+> в 15 модулях, 295 тестов. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -245,9 +245,9 @@ pub trait ServerConnector {
 > Пункт «Negotiation flow» 2–4 (выбор наилучшего, fallback, диагноз) — это
 > описание поведения `tokio-xmpp`, а не клиентского кода. Диагноз приходит как
 > `Error::Auth(AuthError::Fail(condition))`, всплывает наружу через
-> `XmppEvent::Error` (`src/xmpp.rs:108–111`) и печатается одной строкой
-> `⚠ XMPP task failed: …` в статус-буфере (текст собирает `src/xmpp.rs:109`,
-> в буфер кладёт `src/tui.rs:424`): причина не
+> `XmppEvent::Error` (`src/xmpp.rs:119–122`) и печатается одной строкой
+> `⚠ XMPP task failed: …` в статус-буфере (текст собирает `src/xmpp.rs:120`,
+> в буфер кладёт `src/tui.rs:439`): причина не
 > разбирается, `not-authorized` от `mechanisms-mismatch` пользователь
 > различит только чтением текста, повторных попыток с другим механизмом нет.
 
@@ -724,8 +724,8 @@ CREATE TABLE stream_state(               -- DDL совпадает с текст
 |---|---|
 | FTS5-поиск по истории | ✅ `messages_fts` (external content) + триггеры, `History::search` |
 | WAL, писатель не блокирует читателей | ✅ WAL + `synchronous=NORMAL` |
-| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`, `src/xmpp.rs:877`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё равно не умеет |
-| **«dedup сливает MAM-backfill и carbons в одну запись»** | ❌ **дедупликации нет.** Ни `UNIQUE`-индекса, ни `ON CONFLICT`, ни проверки по `stanza_id`/`mam_id`. `set_stanza_id`/`set_mam_id` не вызываются нигде, кроме тестов самого модуля истории: `store_incoming`/`store_outgoing` (`src/xmpp.rs:882`, `:896`) вставляют строку на каждое сообщение. Carbons-дубль и MAM-копия того же сообщения лежат двумя отдельными строками и удваивают выдачу `/search` |
+| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`, `src/xmpp.rs:948`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё равно не умеет |
+| **«dedup сливает MAM-backfill и carbons в одну запись»** | ❌ **дедупликации нет.** Ни `UNIQUE`-индекса, ни `ON CONFLICT`, ни проверки по `stanza_id`/`mam_id`. `set_stanza_id`/`set_mam_id` не вызываются нигде, кроме тестов самого модуля истории: `store_incoming`/`store_outgoing` (`src/xmpp.rs:953`, `:967`) вставляют строку на каждое сообщение. Carbons-дубль и MAM-копия того же сообщения лежат двумя отдельными строками и удваивают выдачу `/search` |
 | SM-state в БД | ⚠️ таблица и API (`save_sm_state`/`load_sm_state`/`delete_sm_state`) есть, **вызовов из `xmpp.rs` ноль** → resume после перезапуска клиента не работает (само SM держит tokio-xmpp в рамках сессии) |
 | Путь к БД | `$XDG_CONFIG_HOME/xmpp-tui/history.db` — в **конфиг**-директории (`history::config_dir`), а не в data/state, как следовало бы из XDG |
 
@@ -828,12 +828,15 @@ pub struct Buffer {
 - Полей `account` и `hotlist_level` нет; вместо hotlist — `unread: usize`
   (растёт, только когда пользователь отскролл от низа, сбрасывается при фокусе).
   `input` в буфере нет — поле ввода одно на всё приложение (`App::input`).
-- `BufferKind::Muc` и `BufferKind::Debug` **никто не создаёт**: они фигурируют
-  только в таблице иконок (`#`, `⚙`) и в одном skip-фильтре. `/join` заводит
-  буфер через `get_or_create_chat` → `BufferKind::Chat`, а `/rawxml` нет.
-  Иконки `#`/`⚙` недостижимы.
+- `BufferKind::Debug` **никто не создаёт**: он фигурирует только в таблице
+  иконок (`⚙`) и в одном skip-фильтре — `/rawxml` буфер не заводит, иконка
+  `⚙` недостижима. `BufferKind::Muc` с 2026-12-09 создаётся: `/join`,
+  `RoomMessage` и `RoomPresence` идут через `BufferManager::get_or_create_muc`
+  (`src/buffer.rs:130`), который заодно повышает уже существующий чат-буфер до
+  `Muc` и намеренно не понижает обратно (`get_or_create`, `src/buffer.rs:134`).
+  Иконка `#` в tab bar наконец достижима (`tab_label`, `src/tui.rs:1112–1126`).
 - Тип `Search` используется: `/search` заводит/переиспользует search-буфер через
-  `App::search_buffer_for` (`src/tui.rs:208`). Адрес буфера — псевдо-JID
+  `App::search_buffer_for` (`src/tui.rs:220`). Адрес буфера — псевдо-JID
   `search:<query>`, и он же ключ доставки: `XmppEvent::SearchResult` несёт
   `query` и попадает в буфер своего запроса.
 - `Alt+N`/`Alt+P` вызывают `buffers.next(false)` / `prev(false)`, то есть
@@ -877,10 +880,10 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/say <text>` | ✅ в текущий target; пустой ввод без слэша — то же самое |
 | `/msg <jid> <text>` | ✅ |
 | `/target <jid>` | ✅ |
-| `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — Chat |
-| `/leave <room>` | ✅ |
+| `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — `Muc` (`get_or_create_muc`, `src/tui.rs:1522`) |
+| `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`src/tui.rs:1535`) — раньше список участников переживал выход и всплывал при следующем входе |
 | `/topic <text>` | ✅ |
-| `/occupants`, `/who` | ✅ nick-список комнаты; affiliation/role/JID — нет |
+| `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (`src/tui.rs:1562–1602`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию |
 | `/theme <name>` | ✅ edge/dark/light, переключение на лету |
 | `/mood [name] [text]` | ✅ XEP-0107 (отправка — только при `ui.send_mood = true`) |
@@ -1011,7 +1014,7 @@ url_open_cmd = ["xdg-open", "{url}"]  # чем открывать ссылки
 | Двойной/тройной клик, Ctrl+Click, средний клик, горизонтальное колесо | ❌ **нет**: обрабатываются ровно три `MouseEventKind` — `Down`, `ScrollDown`, `ScrollUp`. `MouseMoved`, `Drag`, `DoubleClick`, `TripleClick` не читаются вовсе |
 | Drag & drop (JID в input, перестановка буферов/групп) | ❌ нет |
 | Клик в input → установка курсора | ❌ нет — в комментарии прямо сказано: «tui-textarea не поддерживает установку позиции по клику» |
-| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1216`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
+| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1246`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
 | Shift+Wheel — горизонтальный скролл | ❌ нет |
 | Опции `enable` / `drag_drop_roster` / `url_open_cmd` (здесь) vs `right_click` / `drag_roster` / `url_cmd` (§4 выше) | Реальные имена: `mouse.enabled`, `mouse.scroll_lines`, `mouse.right_click_menu`, `mouse.url_open_cmd`. `drag_drop_roster`/`drag_roster` — никогда не существовал; два разных набора имён в одном документе — оба неверны |
 | Захват мыши включается только при `mouse.enabled = true` | ✅ `terminal.rs`: `EnableMouseCapture`/`DisableMouseCapture` по флагу, снятие при восстановлении терминала |
@@ -1049,10 +1052,10 @@ check_commands = false       # не проверять /команды
 >
 > | Проект | Код |
 > |---|---|
-> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:577`) вызывается из каждого витка цикла событий (`src/tui.rs:772`), дебаунса нет |
+> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:607`) вызывается из каждого витка цикла событий (`src/tui.rs:804`), дебаунса нет |
 > | Красное подчёркивание | ✅ `check_line` → `Spans` с underline в тексте ввода |
 > | Не проверять `/команды` | ✅ управляется `ui.spelling.check_commands` |
-> | Список исправлений по правому клику на слове | ❌ контекстное меню (`show_context_menu` — `src/tui.rs:1233`, обработка клика — `handle_context_menu_click` `src/tui.rs:1262`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
+> | Список исправлений по правому клику на слове | ❌ контекстное меню (`show_context_menu` — `src/tui.rs:1263`, обработка клика — `handle_context_menu_click` `src/tui.rs:1292`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
 > | `Ctrl-S` | ❌ не привязан; `suggest()` доступен (`zspell` с фичей `unstable-suggestions`), но в UI не выводится |
 > | Системные словари | ✅ `/usr/share/hunspell`, `/usr/share/myspell`, `/usr/share/myspell/dicts` + пути из `HUNSPELL_DICTIONARIES` (Nix) |
 > | `SPELLLANG` | ❌ такой переменной в `src/` нет (0 вхождений). Язык берётся только из `ui.spelling.lang` |
@@ -1304,13 +1307,13 @@ pub struct TerminalCapabilities {
 > | Подраздел | Код |
 > |---|---|
 > | 7.8.1 Kitty keyboard | ✅ `src/terminal.rs:74` пробит через `supports_keyboard_enhancement()`, флаги ровно как в скетче (`DISAMBIGUATE_ESCAPE_CODES \| REPORT_ALL_KEYS_AS_ESCAPE_CODES`), push/pop в `enable_all`/`disable_all` (`src/terminal.rs:111`, `:140`) |
-> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:775`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
-> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:895`), многострочный paste не разлетается на команды |
-> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:366`, `:436`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:903`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
+> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:805`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
+> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:925`), многострочный paste не разлетается на команды |
+> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:378`, `:454`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:933`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
 > | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
 > | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`src/terminal.rs:280–299`) и ни на что не влияет |
 > | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
-> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1301`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
+> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1331`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
 > | 7.8.7 OSC 777 | ✅ `notify_osc777` (`src/terminal.rs:243`) — байт в байт как в документе |
 > | 7.8.8 Мультиплексоры | ✅ `detect_multiplexer` (`src/terminal.rs:157`): `$TMUX`, `$TERM ~ screen`. Поле `caps.multiplexer` **не читается** — никакой особой деградации под tmux нет |
 > | 7.8.9 DA1/DA2/XTDA | ❌ ни одного запроса `CSI c` / `CSI > c` / `CSI = c` в коде. Всё определение возможностей — env-переменные плюс два вызова crossterm |
@@ -1340,16 +1343,16 @@ pub struct TerminalCapabilities {
 >
 > | Практика | Код |
 > |---|---|
-> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:773–775`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:793`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
-> | RAII | ✅ `TerminalGuard` (`restore()` — `src/tui.rs:677`, `Drop` — `src/tui.rs:693`) возвращает raw mode и alternate screen; работает при unwind. С 2026-12-09 guard создаётся **сразу** после `EnterAlternateScreen`, а возможности терминала добираются позже через `arm()` (`src/tui.rs:668`): раньше `enable_raw_mode`/`caps.detect` падали уже после входа в alternate screen и терминал оставался захваченным. `restore()` идемпотентна — явный вызов в конце и `Drop` на панике не конфликтуют |
+> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:803–805`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:823`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
+> | RAII | ✅ `TerminalGuard` (`restore()` — `src/tui.rs:707`, `Drop` — `src/tui.rs:723`) возвращает raw mode и alternate screen; работает при unwind. С 2026-12-09 guard создаётся **сразу** после `EnterAlternateScreen`, а возможности терминала добираются позже через `arm()` (`src/tui.rs:698`): раньше `enable_raw_mode`/`caps.detect` падали уже после входа в alternate screen и терминал оставался захваченным. `restore()` идемпотентна — явный вызов в конце и `Drop` на панике не конфликтуют |
 > | panic hook | наполовину: `color_eyre::install()` (`src/main.rs:102`) даёт внятный репорт, отдельного хука «сначала терминал» нет — спасает именно Drop |
-> | `SIGTERM`/`SIGHUP`/`SIGTSTP` | 🟡 с 2026-12-09: `SIGTERM`, `SIGHUP` и `SIGINT` обработаны — третий arm в `tokio::select!` (`src/tui.rs:785`, обёртка `Signals` на `tokio::signal::unix::SignalKind`, `src/tui.rs:708`) ведёт себя как `q`: шлёт `XmppCommand::Disconnect`, выходит из цикла и роняет терминал через `guard.restore()`. Проверено под настоящим pty: `INFO SIGTERM received, exiting`, код выхода 0. **`SIGTSTP`/`SIGCONT` — по-прежнему ❌**: suspend не сохраняет курсорные состояния, `kill -STOP` оставит терминал в alternate screen. `Ctrl+C` с клавиатуры — и раньше, и теперь обычная клавиша: в raw mode терминал не генерирует `SIGINT`, так что в поле ввода это символ, а не сигнал (внешний `kill -INT` — уже сигнал, он обрабатывается) |
+> | `SIGTERM`/`SIGHUP`/`SIGTSTP` | 🟡 с 2026-12-09: `SIGTERM`, `SIGHUP` и `SIGINT` обработаны — третий arm в `tokio::select!` (`src/tui.rs:815`, обёртка `Signals` на `tokio::signal::unix::SignalKind`, `src/tui.rs:738`) ведёт себя как `q`: шлёт `XmppCommand::Disconnect`, выходит из цикла и роняет терминал через `guard.restore()`. Проверено под настоящим pty: `INFO SIGTERM received, exiting`, код выхода 0. **`SIGTSTP`/`SIGCONT` — по-прежнему ❌**: suspend не сохраняет курсорные состояния, `kill -STOP` оставит терминал в alternate screen. `Ctrl+C` с клавиатуры — и раньше, и теперь обычная клавиша: в raw mode терминал не генерирует `SIGINT`, так что в поле ввода это символ, а не сигнал (внешний `kill -INT` — уже сигнал, он обрабатывается) |
 > | Terminal capabilities | ✅ пробятся один раз, живут в `TerminalCapabilities` |
 > | Лестница цвета | ✅ посчитана, ❌ не применена (см. §7.8.6) |
 > | OSC 8 / 52 / 777 | 52 ✅, 777 ✅, 8 ❌ (см. §7.8.7) |
 > | tracing → файл | ✅ `with_writer(Mutex<File>)` (`src/main.rs:113–125`), в терминал не пишет ничего. С 2026-12-09 файл открывается на **append** (`OpenOptions::append(true)`) и журнал переживает рестарт; раньше был `File::create` — вчерашний лог стерся бы при первом же запуске. Каждую сессию отделяет строка `=== xmpp-tui <версия> pid <pid> ===`. Ротации нет: `tracing-appender` в зависимостях **не используется**, размер растёт только вверх и чистить его надо руками |
 > | Фильтр журнала | С 2026-12-09 приоритет такой: `--log-level` → `RUST_LOG` → `info` (`log_filter` в `src/main.rs:31`). То есть забытый в shell-профиле `export RUST_LOG=trace` больше не глушит `--log-level error`, а без флага `RUST_LOG` наконец работает: `RUST_LOG=error` дал 1 строку в журнале, `RUST_LOG=debug` — 51 (из них 22 `DEBUG`), пустое окружение — 9. Невалидное значение (`RUST_LOG='xmpp=[bad'`) не роняет клиент: в журнал пишется `WARN invalid RUST_LOG="xmpp=[bad": error parsing level filter…` и применяется `info`. Раньше было `EnvFilter::new(&cli.log_level)` с `default_value = "info"` — переменная `RUST_LOG` игнорировалась |
-> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:921`), ratatui resize при draw |
+> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:951`), ratatui resize при draw |
 > | TestBackend + golden frames | TestBackend ✅ (17 использований `TestBackend::new` в тестах `src/tui.rs`); golden frames/snapshots — ❌, ни `insta`, ни `.snap`-файлов |
 > | Property-тесты стейт-машины ввода | ❌ ни `proptest`, ни `quickcheck` в `Cargo.toml`. Плюс сам объект теста нет: vi-mode не реализован (`tui-textarea-2` подключён без `set_vi_mode`) |
 
@@ -1433,7 +1436,7 @@ SASL-механизмы расширены.
 > |---|---|---|
 > | **M0** | ✅ | — (соединение, TLS на `ring`, SASL через tokio-xmpp, 1-на-1, ростер, TUI) |
 > | **M1** | 🟡 ~85 % | дедупликация истории ❌ (§5), resume SM через рестарт ❌ (`stream_state` пуста), «мигрированные 11 лет» ❌ (§6). `mam.log_muc` доехал 2026-12-09 — комнатные сообщения пишутся в историю только по нему (`stores_in_history`) |
-> | **M2** | 🟡 ~75 % | hotlist ❌ (упомянут только в doc-комментарии `src/buffer.rs:1`), affiliations/roles/XEP-0249 invite/OGTags в MUC ❌ (0 вхождений; список участников — только ники), OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), сокет односторонний (§8) |
+> | **M2** | 🟡 ~75 % | hotlist ❌ (упомянут только в doc-комментарии `src/buffer.rs:1`), XEP-0249 invite/OGTags в MUC ❌ (0 вхождений); `affiliation`/`role` с 2026-12-09 доезжают до `Occupant` (`src/tui.rs:63`) и печатаются в `/occupants`, но это атрибуты входящего `<item>`, а не дисковая карта комнаты и не админ-команды, OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), сокет односторонний (§8) |
 > | **M3** | 🔴 ~5 % | OMEMO — 395 строк `src/omemo.rs` без единого вызова, адаптеры миграции ❌, межкомнатные ссылки ❌ (OSC 8 нет) |
 >
 > То есть «точка архитектурного превосходства над mcabber» достигнута
@@ -1457,8 +1460,10 @@ SASL-механизмы расширены.
 
 > **Что из «закрытого» закрыто кодом (2026-12-09).** Решения как решения
 > действительно не открыты — они реализованы либо явно отменены, кроме трёх
-> строк: **MUC «полной мерой»** — сделано на треть (ни affiliations, ни
-> invites, ни OGTags); **34 МБ корпуса** — в тесты не включены, потому что
+> строк: **MUC «полной мерой»** — сделано меньше половины: список участников с
+> `affiliation`/`role`/jid и тип буфера `Muc` есть с 2026-12-09, но ни
+> invites (XEP-0249), ни OGTags, ни админ-действий (`/ban`, `/voice`), ни
+> presence-статуса участника; **34 МБ корпуса** — в тесты не включены, потому что
 > нечего тестировать (§6); **OMEMO как приоритет** — приоритет остался на
 > бумаге, в рантайме OMEMO нет (§1а, M3). Строка про MAM/SM и «`dedup`
 > бесполезен» описывает мотивацию, а не текущее состояние: дедуп не реализован
@@ -1536,14 +1541,14 @@ SASL-механизмы расширены.
 
 | Способ | Что им установлено |
 |---|---|
-| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `SPELLLANG`, OSC 8 (`Hyperlink`/`osc8`) = **0** вхождений; `set_permissions` = **3** (один рабочий вызов в `write_private`, один в тесте, один в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs:719–724`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `hotlist` = 1 и это doc-комментарий `src/buffer.rs:1`, реализации нет; `add_word` существует только как метод `SpellChecker` (`src/spell.rs:166`) — из TUI его не вызывает никто; `store_incoming`/`set_stanza_id` — вызовов `set_stanza_id`/`set_mam_id` нет; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
-| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`handle_mouse`, `src/tui.rs:938–1059`), `TerminalCapabilities` |
+| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `SPELLLANG`, OSC 8 (`Hyperlink`/`osc8`) = **0** вхождений; `set_permissions` = **3** (один рабочий вызов в `write_private`, один в тесте, один в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs:752–754`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `affiliation` = **21** строка в `src/xmpp.rs` + `src/tui.rs` (до 2026-12-09 — 0: роли участников теперь доезжают до `/occupants`); `hotlist` = 1 и это doc-комментарий `src/buffer.rs:1`, реализации нет; `add_word` существует только как метод `SpellChecker` (`src/spell.rs:166`) — из TUI его не вызывает никто; `store_incoming`/`set_stanza_id` — вызовов `set_stanza_id`/`set_mam_id` нет; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
+| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`handle_mouse`, `src/tui.rs:968–1088`), `TerminalCapabilities` |
 | Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES`, публичность `Signal::poll_recv` в `tokio` 1.54.1 (`signal/unix.rs:482`) — на ней держится `Signals::recv` без лезания в приватные `unix_future` |
 | Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи; append-журнал (три запуска → 21 строка и три разделителя сессий), таблица «строк в журнале» для `RUST_LOG=error/debug/пусто`, `WARN invalid RUST_LOG=…` на мусорном фильтре, и **`SIGTERM` под настоящим pty** (`socat pty` → `kill -TERM`): `INFO SIGTERM received, exiting`, код выхода 0, последовательности `ESC[?1049h`/`ESC[?1049l` сбалансированы. Замерялось `target/debug/xmpp-tui` после `cargo build` — `cargo test` бинарь не обновляет, первый замер дал устаревший файл |
 
 Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
 0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
 `zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
-на текущем HEAD ветки `feat/tab-bar` (10 295 строк, 276 тестов: 267 `#[test]` +
+на текущем HEAD ветки `feat/tab-bar` (10 711 строк, 295 тестов: 286 `#[test]` +
 9 `#[tokio::test]`). Номера строк в цитатах расходятся с каждым пакетом правок —
 при расхождении ориентируйтесь на имя функции, а не на номер.

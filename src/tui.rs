@@ -13,7 +13,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseBu
 use tokio::sync::mpsc;
 use tui_textarea::TextArea;
 use xmpp_parsers::jid::Jid;
-use crate::buffer::BufferManager;
+use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
 use crate::config::UiConfig;
 use crate::spell::SpellChecker;
@@ -53,6 +53,18 @@ pub struct RosterEntry {
     pub jid: String,
     pub display: String,
     pub presence: RosterPresence,
+}
+
+/// Участник MUC-комнаты: ник и то, что сообщил `<item/>` в последнем
+/// присутствии (XEP-0045 §8.5). Поля `None`, если сервер их не раскрыл — в
+/// анонимной комнате `jid` не видит никто, кроме модераторов, а `role`
+/// отсутствует у ушедших.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Occupant {
+    pub nick: String,
+    pub jid: Option<String>,
+    pub affiliation: Option<String>,
+    pub role: Option<String>,
 }
 
 /// Элемент контекстного меню.
@@ -113,8 +125,8 @@ pub struct App {
     pub context_menu: ContextMenu,
     /// Терминал в фокусе (для нотификаций).
     pub focused: bool,
-    /// Участники комнат MUC (room_jid → список ников).
-    pub room_occupants: std::collections::HashMap<String, Vec<String>>,
+    /// Участники комнат MUC (room_jid → список участников в порядке появления).
+    pub room_occupants: std::collections::HashMap<String, Vec<Occupant>>,
     /// Для double-click detection.
     pub last_click: Option<(Instant, u16, u16)>,
     /// Текущая цветовая тема.
@@ -403,8 +415,12 @@ impl App {
                     }
                 };
                 let icon = presence_icon(presence);
+                // Ростер ключуется по голому JID: presence приходит с ресурсом
+                // (`contact@example.org/телефон`), и по полному JID на каждый
+                // девайс контакта заводилась бы своя строка ростера. В лог
+                // строка уходит полным JID — там ресурс как раз интересен.
                 let entry = RosterEntry {
-                    jid: from.to_string(),
+                    jid: from.to_bare().to_string(),
                     display: format!("{icon}{nick}"),
                     presence,
                 };
@@ -429,7 +445,9 @@ impl App {
             XmppEvent::RoomMessage { room, nick, body } => {
                 let ts = now();
                 let line = format!("[{ts}] [{room}] <{nick}> {body}");
-                let buf_idx = self.buffers.get_or_create_chat(&room);
+                // groupchat-сообщение бывает только из комнаты: буфер обязан
+                // быть Muc, иначе `/occupants` не узнает её от 1-на-1 чата.
+                let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.buffers.push_message(buf_idx, line);
 
                 // OSC 777 нотификация, если терминал не в фокусе
@@ -437,21 +455,33 @@ impl App {
                     notify_osc777(&format!("[{room}]"), &body);
                 }
             }
-            XmppEvent::RoomPresence { room, nick, available } => {
+            XmppEvent::RoomPresence { room, nick, available, jid, affiliation, role } => {
                 let ts = now();
                 let status = if available { "joined" } else { "left" };
                 let line = format!("[{ts}] [{room}] {nick} {status}");
-                let buf_idx = self.buffers.get_or_create_chat(&room);
+                let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.buffers.push_message(buf_idx, line);
 
-                // Трекинг occupant count и списка ников
+                // Трекинг occupant count и списка участников
                 let occupants = self.room_occupants.entry(room.clone()).or_default();
                 if available {
-                    if !occupants.contains(&nick) {
-                        occupants.push(nick.clone());
+                    match occupants.iter_mut().find(|o| o.nick == nick) {
+                        // Повторное presence'е того же ника (смена show,
+                        // выдача голоса): обновляем карточку, а не заводим дубль.
+                        Some(o) => {
+                            if jid.is_some() { o.jid = jid; }
+                            if affiliation.is_some() { o.affiliation = affiliation; }
+                            if role.is_some() { o.role = role; }
+                        }
+                        None => occupants.push(Occupant {
+                            nick: nick.clone(),
+                            jid,
+                            affiliation,
+                            role,
+                        }),
                     }
                 } else {
-                    occupants.retain(|n| n != &nick);
+                    occupants.retain(|o| o.nick != nick);
                 }
                 // Обновляем заголовок буфера с occupant count
                 let current = occupants.len();
@@ -1498,7 +1528,7 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 nick: nick.to_string(),
             });
             // Создаём/переключаемся на буфер комнаты
-            let idx = app.buffers.get_or_create_chat(room);
+            let idx = app.buffers.get_or_create_muc(room);
             app.activate_buffer(idx);
             active_chat_log_mut(app).push(format!("→ Joining {room} as {nick}"));
         }
@@ -1506,6 +1536,9 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let _ = cmd_tx.send(XmppCommand::LeaveRoom {
                 room: args.to_string(),
             });
+            // Список участников больше не актуален: из комнаты вышли, её
+            // вещание перестали получать.
+            app.room_occupants.remove(args);
             active_chat_log_mut(app).push(format!("→ Leaving {args}"));
         }
         "/search" if !args.is_empty() => {
@@ -1527,19 +1560,44 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             app.buffers.active_mut().scroll = 0;
         }
         "/occupants" | "/who" => {
-            let active = app.buffers.active();
-            if let Some(ref room) = active.jid {
-                let occupants = app.room_occupants.get(room).cloned().unwrap_or_default();
+            // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
+            // `jid` заполнен и у чатов — по нему `/occupants` врал в личном чате.
+            let (is_muc, room) = {
+                let active = app.buffers.active();
+                (active.kind == BufferKind::Muc, active.jid.clone())
+            };
+            if !is_muc {
+                active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
+            } else {
+                let mut occupants = room.as_ref()
+                    .and_then(|r| app.room_occupants.get(r))
+                    .cloned()
+                    .unwrap_or_default();
                 if occupants.is_empty() {
                     active_chat_log_mut(app).push("ℹ No occupant info available for this room.".into());
                 } else {
+                    // Порядок прихода presence'ей произволен — показываем по нику.
+                    occupants.sort_by_key(|o| o.nick.to_lowercase());
                     active_chat_log_mut(app).push(format!("👥 {} occupants:", occupants.len()));
-                    for nick in &occupants {
-                        active_chat_log_mut(app).push(format!("  • {nick}"));
+                    for o in &occupants {
+                        // `@affiliation` — постоянная связь с комнатой, role —
+                        // текущая. `none` не печатаем: это то же самое, что ничего.
+                        let mut tags: Vec<String> = Vec::new();
+                        if let Some(ref a) = o.affiliation {
+                            if a != "none" { tags.push(format!("@{a}")); }
+                        }
+                        if let Some(ref r) = o.role {
+                            if r != "none" { tags.push(r.clone()); }
+                        }
+                        if let Some(ref j) = o.jid { tags.push(j.clone()); }
+                        let suffix = if tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", tags.join(", "))
+                        };
+                        active_chat_log_mut(app).push(format!("  • {}{}", o.nick, suffix));
                     }
                 }
-            } else {
-                active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
             }
         }
         "/theme" if !args.is_empty() => {
@@ -2097,6 +2155,148 @@ mod tests {
         app.handle_xmpp_event(XmppEvent::Presence(pres2, from));
         // Тот же nick — второй раз не добавляем
         assert_eq!(app.roster.len(), 1);
+    }
+
+    #[test]
+    fn test_handle_presence_resource_does_not_split_roster() {
+        // Presence приходит с ресурсом девайса; по полному JID на каждый
+        // телефон и ноутбук контакта заводилась бы отдельная строка ростера.
+        let mut app = make_app();
+        for res in ["phone", "laptop"] {
+            let from = Jid::from_str(&format!("multi@example.org/{res}")).unwrap();
+            let pres = xmpp_parsers::presence::Presence::new(
+                xmpp_parsers::presence::Type::None,
+            );
+            app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+        }
+        assert_eq!(app.roster.len(), 1, "девайсы контакта — одна строка ростера");
+        assert_eq!(app.roster[0].jid, "multi@example.org");
+    }
+
+    // -----------------------------------------------------------------------
+    // MUC: участники, тип буфера, /occupants
+    // -----------------------------------------------------------------------
+
+    fn room_join_event(room: &str, nick: &str, role: Option<&str>) -> XmppEvent {
+        XmppEvent::RoomPresence {
+            room: room.into(),
+            nick: nick.into(),
+            available: true,
+            jid: None,
+            affiliation: None,
+            role: role.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn test_room_presence_updates_occupant_instead_of_duplicating() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("participant")));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("moderator")));
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.len(), 1, "повторное presence'е того же ника — не дубль");
+        assert_eq!(occ[0].role.as_deref(), Some("moderator"), "роль обновляется");
+    }
+
+    #[test]
+    fn test_room_presence_unavailable_removes_occupant() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+        });
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.iter().map(|o| o.nick.as_str()).collect::<Vec<_>>(), vec!["bob"]);
+    }
+
+    #[test]
+    fn test_room_presence_marks_buffer_muc() {
+        // BufferKind::Muc обязан где-то назначаться: на нём держатся и префикс
+        // `#` в tab bar, и честный ответ /occupants.
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        let idx = app.buffers.find_by_jid("room@conf.test").expect("буфер комнаты");
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    }
+
+    #[test]
+    fn test_room_message_upgrades_chat_buffer_to_muc() {
+        let mut app = make_app();
+        // Буфер мог появиться как чат — например, /target раньше /join.
+        let idx = app.buffers.get_or_create_chat("room@conf.test");
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Chat);
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            body: "hi".into(),
+        });
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    }
+
+    #[test]
+    fn test_cmd_occupants_in_private_chat_says_not_a_room() {
+        // Прежний признак комнаты — непустой JID буфера — неверен: JID заполнен
+        // и у личного чата, поэтому там печаталось «No occupant info … room».
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Not a MUC room"), "личный чат — не комната: {log}");
+        assert!(!log.contains("for this room"), "комнатную фразу печатать не надо: {log}");
+    }
+
+    #[test]
+    fn test_cmd_occupants_lists_roles() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: true,
+            jid: Some("alice@example.org".into()),
+            affiliation: Some("member".into()),
+            role: Some("moderator".into()),
+        });
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("2 occupants"), "счётчик участников: {log}");
+        assert!(log.contains("@member"), "аффилиация: {log}");
+        assert!(log.contains("moderator"), "роль: {log}");
+        assert!(log.contains("alice@example.org"), "jid участника: {log}");
+        let a = log.find("• alice").expect("строка alice");
+        let b = log.find("• bob").expect("строка bob");
+        assert!(a < b, "список отсортирован по нику: {log}");
+    }
+
+    #[test]
+    fn test_cmd_occupants_of_room_without_presence_is_honest() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("No occupant info"), "пока нет presence'ей: {log}");
+    }
+
+    #[test]
+    fn test_cmd_leave_clears_occupants() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        handle_command("/leave room@conf.test", &mut app, &cmd_tx);
+        let left = app.room_occupants.get("room@conf.test");
+        assert!(left.is_none() || left.unwrap().is_empty(),
+                "после /leave списка участников быть не должно");
     }
 
     // -----------------------------------------------------------------------

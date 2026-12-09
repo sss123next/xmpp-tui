@@ -8,6 +8,7 @@
 //!   - docs: https://docs.rs/tokio-xmpp/6.0.0/tokio_xmpp/
 
 use futures::stream::StreamExt;
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -40,7 +41,17 @@ pub enum XmppEvent {
     Presence(Presence, Jid),
     Iq(Iq),
     RoomMessage { room: String, nick: String, body: String },
-    RoomPresence { room: String, nick: String, available: bool },
+    /// Присутствие участника комнаты. `jid`/`affiliation`/`role` — из
+    /// `<item/>` нагрузки `muc#user`; `None`, если сервер их не прислал
+    /// (`jid` в анонимной комнате не виден никому, кроме модераторов).
+    RoomPresence {
+        room: String,
+        nick: String,
+        available: bool,
+        jid: Option<String>,
+        affiliation: Option<String>,
+        role: Option<String>,
+    },
     ChatState { from: Jid, state: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
@@ -269,6 +280,9 @@ async fn run(
         let mut current_mood: Option<(MoodVariant, Option<String>)> = None;
         // Флаг: хоть раз успешно подключились в этой итерации reconnect-цикла
         let mut ever_been_online = false;
+        // Комнаты, в которые входили в этой сессии. Запасной опознователь
+        // MUC-присутствия на случай сервера, который не приложил `muc#user`.
+        let mut joined_rooms: HashSet<BareJid> = HashSet::new();
 
         'connection: loop {
             tokio::select! {
@@ -280,7 +294,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, ox_manager.as_ref(), &mut ox_key_cache).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, ox_manager.as_ref(), &mut ox_key_cache, &joined_rooms).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -369,6 +383,7 @@ async fn run(
                             // MUC join: presence + muc#user
                             let full_jid = format!("{room}/{nick}");
                             if let Ok(to) = Jid::from_str(&full_jid) {
+                                joined_rooms.insert(to.to_bare());
                                 let mut pres = Presence::new(PresenceType::None);
                                 pres.to = Some(to);
                                 // Добавляем <x xmlns='http://jabber.org/protocol/muc'/>
@@ -386,6 +401,7 @@ async fn run(
                         Some(XmppCommand::LeaveRoom { room }) => {
                             // MUC leave: unavailable presence
                             if let Ok(to) = Jid::from_str(&room) {
+                                joined_rooms.remove(&to.to_bare());
                                 let mut pres = Presence::new(PresenceType::Unavailable);
                                 pres.to = Some(to);
                                 if let Err(e) = client.send_stanza(pres.into()).await {
@@ -476,6 +492,7 @@ async fn handle_event(
     mam_config: &crate::config::MamConfig,
     ox_manager: Option<&OxManager>,
     ox_key_cache: &mut OxKeyCache,
+    joined_rooms: &HashSet<BareJid>,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
@@ -662,12 +679,19 @@ async fn handle_event(
                     let from = pres.from.clone()
                         .unwrap_or_else(default_jid);
 
-                    // MUC presence? (from is room@conference/nick)
-                    if from.resource().is_some() && pres.type_ != PresenceType::Error {
+                    // MUC-присутствие опознаётся по нагрузке `muc#user` (или по
+                    // тому, что мы состоим в комнате-отправителе), а не по одному
+                    // лишь наличию ресурса.
+                    let muc_item = extract_muc_item(&pres);
+                    if presence_is_muc(&from, muc_item.is_some(), joined_rooms)
+                        && pres.type_ != PresenceType::Error
+                    {
                         let (room, nick) = split_muc_from(&from);
                         let available = pres.type_ == PresenceType::None;
+                        let (jid, affiliation, role) =
+                            muc_item.unwrap_or((None, None, None));
                         let _ = event_tx.send(XmppEvent::RoomPresence {
-                            room, nick, available,
+                            room, nick, available, jid, affiliation, role,
                         });
                     } else {
                         let _ = event_tx.send(XmppEvent::Presence(pres, from));
@@ -816,6 +840,53 @@ fn split_muc_from(from: &Jid) -> (String, String) {
         .map(|r| r.to_string())
         .unwrap_or_else(|| "?".into());
     (room, nick)
+}
+
+/// Нагрузка `muc#user` в presence'е (XEP-0045 §8.5): `jid`/`affiliation`/`role`
+/// из `<item/>`. `None` — нагрузки нет, значит станз к комнате не относится.
+/// `<item/>` может отсутствовать (например, одни `<status code=…/>`) — тогда
+/// поля `None`, а присутствие всё равно MUC.
+///
+/// Атрибуты читаются сырьём, а не через `MucUser::try_from`: типизированный
+/// парсер роняет весь элемент, если `item/@jid` не является валидным полным JID
+/// (сервера шлют и голый JID, и вообще мусор), — то есть теряет и `affiliation`,
+/// который в этом случае как раз и нужен.
+fn extract_muc_item(
+    pres: &Presence,
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    for payload in &pres.payloads {
+        if !payload.is("x", ns::MUC_USER) {
+            continue;
+        }
+        for child in payload.children() {
+            if child.name() == "item" {
+                return Some((
+                    child.attr("jid").map(str::to_string),
+                    child.attr("affiliation").map(str::to_string),
+                    child.attr("role").map(str::to_string),
+                ));
+            }
+        }
+        return Some((None, None, None));
+    }
+    None
+}
+
+/// Относится ли presence к присутствию участника комнаты (XEP-0045)?
+///
+/// Признак — нагрузка `muc#user` либо членство в комнате-отправителе, и
+/// обязательно ресурс (ник оккупанта). Само по себе наличие ресурса признаком
+/// не было и не является: `<presence from='иван@example.org/телефон'/>` — это
+/// девайс обычного контакта, а раньше такой стенз записывался в комнату
+/// `иван@example.org` с участником `телефон`. Presence от голого JID комнаты
+/// (смена темы, анонс) участником тоже не является.
+fn presence_is_muc(
+    from: &Jid,
+    has_muc_payload: bool,
+    joined_rooms: &HashSet<BareJid>,
+) -> bool {
+    from.resource().is_some()
+        && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
 }
 
 /// Запросить MAM-архив (XEP-0313).
@@ -1327,9 +1398,13 @@ mod tests {
             room: "room@c.t".into(),
             nick: "nick".into(),
             available: true,
+            jid: Some("real@example.org".into()),
+            affiliation: Some("member".into()),
+            role: Some("moderator".into()),
         };
         let s = format!("{ev:?}");
         assert!(s.contains("RoomPresence"));
+        assert!(s.contains("member"), "affiliation should survive into Debug");
     }
 
     // -----------------------------------------------------------------------
@@ -1350,6 +1425,111 @@ mod tests {
         let (room, nick) = split_muc_from(&jid);
         assert_eq!(room, "room@conference.test");
         assert_eq!(nick, "?");  // fallback
+    }
+
+    // -----------------------------------------------------------------------
+    // MUC: опознание присутствия и разбор muc#user (XEP-0045)
+    // -----------------------------------------------------------------------
+
+    fn joined(rooms: &[&str]) -> HashSet<BareJid> {
+        rooms.iter().map(|r| BareJid::from_str(r).unwrap()).collect()
+    }
+
+    fn presence_from_xml(xml: &str) -> Presence {
+        let elem: minidom::Element = xml.parse().expect("valid presence XML");
+        match Stanza::try_from(elem).expect("valid presence stanza") {
+            Stanza::Presence(p) => p,
+            _ => panic!("ожидался <presence/>"),
+        }
+    }
+
+    #[test]
+    fn test_presence_is_muc_by_payload() {
+        // Комната, в которую мы не входили этой сессией (в неё зашёл другой
+        // клиент, либо reconnect), зато сервер приложил muc#user.
+        let from = Jid::from_str("room@conference.test/nick").unwrap();
+        assert!(presence_is_muc(&from, true, &joined(&[])));
+    }
+
+    #[test]
+    fn test_presence_is_muc_by_known_room() {
+        // Вещание без нагрузки — всё ещё из комнаты, где мы состоим.
+        let from = Jid::from_str("room@conference.test/nick").unwrap();
+        assert!(presence_is_muc(&from, false, &joined(&["room@conference.test"])));
+    }
+
+    #[test]
+    fn test_device_presence_is_not_muc() {
+        // Regression: раньше признак был «есть ресурс», и presence девайса
+        // обычного контакта записывался в выдуманную комнату
+        // contact@example.org с участником mobile.
+        let from = Jid::from_str("contact@example.org/mobile").unwrap();
+        assert!(!presence_is_muc(&from, false, &joined(&[])));
+        assert!(!presence_is_muc(&from, false, &joined(&["room@conference.test"])));
+    }
+
+    #[test]
+    fn test_bare_room_jid_is_not_occupant_presence() {
+        // Presence от головы комнаты (смена темы) — не присутствие участника.
+        let from = Jid::from_str("room@conference.test").unwrap();
+        assert!(!presence_is_muc(&from, true, &joined(&["room@conference.test"])));
+    }
+
+    #[test]
+    fn test_extract_muc_item_reads_item_attributes() {
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/nick'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item jid='real@example.org' affiliation='member' role='moderator'/>
+                   <status code='110'/>
+                 </x>
+               </presence>"#);
+        assert_eq!(
+            extract_muc_item(&pres),
+            Some((
+                Some("real@example.org".into()),
+                Some("member".into()),
+                Some("moderator".into()),
+            )),
+        );
+    }
+
+    #[test]
+    fn test_extract_muc_item_no_payload_is_none() {
+        let pres = presence_from_xml(
+            "<presence xmlns='jabber:client' from='contact@example.org/mobile'/>");
+        assert_eq!(extract_muc_item(&pres), None);
+    }
+
+    #[test]
+    fn test_extract_muc_item_payload_without_item() {
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/nick'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <status code='201'/>
+                 </x>
+               </presence>"#);
+        assert_eq!(extract_muc_item(&pres), Some((None, None, None)));
+    }
+
+    #[test]
+    fn test_extract_muc_item_survives_unparsable_item_jid() {
+        // Типизированный MucUser::try_from упал бы на всём элементе из-за
+        // битого item/@jid — вместе с affiliation, который тут и нужен.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/nick'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item jid='это не jid' affiliation='owner' role='participant'/>
+                 </x>
+               </presence>"#);
+        assert_eq!(
+            extract_muc_item(&pres),
+            Some((
+                Some("это не jid".into()),
+                Some("owner".into()),
+                Some("participant".into()),
+            )),
+        );
     }
 
     // -----------------------------------------------------------------------
