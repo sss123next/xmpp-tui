@@ -1262,7 +1262,8 @@ async fn run_loop(
                     // Обрабатывается crossterm автоматически; принудительный redraw не нужен
                 }
                 Event::Mouse(m) => {
-                    handle_mouse(m, app, terminal);
+                    let area = terminal.get_frame().area();
+                    handle_mouse(m, app, area);
                 }
             }
         }
@@ -1350,21 +1351,19 @@ fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<usize>
 }
 
 /// Обработка событий мыши.
-fn handle_mouse(
-    m: crossterm::event::MouseEvent,
-    app: &mut App,
-    terminal: &Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
-) {
+///
+/// Размер терминала приходит параметром, а не вынимается из живого `Terminal`:
+/// до 2026-12-09 функция держала `&Terminal<CrosstermBackend<Stdout>>` ради
+/// единственного `terminal.size()`, и из-за этого разбором клика нельзя было
+/// проверить ни одну ветку — тест обязан был либо поднимать настоящий терминал,
+/// либо (что и делали существующие тесты) объявлять «это непроверяемо». Мышь —
+/// тот же ввод, что и клавиатура, и живёт на тех же правилах.
+fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
     // Если мышь отключена в конфиге — игнорируем
     if !app.ui.mouse.enabled {
         return;
     }
 
-    let (term_cols, term_rows) = match terminal.size() {
-        Ok(s) => (s.width, s.height),
-        Err(_) => return,
-    };
-    let area = Rect::new(0, 0, term_cols, term_rows);
     let screen = screen_layout(area, app.tab_visible(), app.roster_width());
     let scroll_lines = app.ui.mouse.scroll_lines.max(1) as usize;
 
@@ -1378,7 +1377,7 @@ fn handle_mouse(
     if screen.tab.height > 0 && m.row < screen.tab.bottom() {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(buf_idx) = tab_buffer_at(app, m.column, term_cols) {
+                if let Some(buf_idx) = tab_buffer_at(app, m.column, area.width) {
                     app.activate_buffer(buf_idx);
                 }
             }
@@ -1400,14 +1399,21 @@ fn handle_mouse(
     let in_chat = contains(screen.chat, m.column, m.row);
     if in_roster || in_chat {
         match m.kind {
-            // Левый клик по ростеру → выбор таргета. Пункты List начинаются за
-            // верхней рамкой, а не с первой строки области.
+            // Левый клик по ростеру → открыть разговор с контактом. Пункты List
+            // начинаются за верхней рамкой, а не с первой строки области.
             MouseEventKind::Down(MouseButton::Left) if in_roster => {
                 let inner = screen.roster_inner;
                 if contains(inner, m.column, m.row) {
                     let idx = app.roster_offset + usize::from(m.row - inner.top());
                     if let Some(jid) = app.roster.get(idx).map(|e| e.jid.clone()) {
-                        app.current_target = Some(jid.clone());
+                        // Одна дорога с `/target`: буфер находится (или
+                        // создаётся) и становится видимым. Отдельно
+                        // перенацеленный `current_target` врал дважды: реплику
+                        // `send_to_target` пишет в буфер адресата, а не в
+                        // открытый экран, — Enter прятал отправленное сообщение
+                        // сразу после отправки.
+                        let buf_idx = app.buffers.get_or_create_chat(&jid);
+                        app.activate_buffer(buf_idx);
                         active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
                     }
                 }
@@ -6190,5 +6196,113 @@ mod tests {
             !is_quit_key(&press(KeyCode::Char('Q'), KeyModifiers::SHIFT), &app.input),
             "Shift+Q — не выход"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Мышь: геометрия и состояние проверяются без живого терминала
+    // -----------------------------------------------------------------------
+
+    /// Колесо над ростером листает список на `scroll_lines` за оборот и не
+    /// уезжает за последний экран.
+    ///
+    /// Ветка жила внутри `handle_mouse(.., &Terminal)` и ни один тест её не
+    /// касался: требовался настоящий терминал ради одного `terminal.size()`.
+    #[test]
+    fn test_mouse_wheel_pans_the_roster_and_stops_at_the_last_page() {
+        let roster: Vec<RosterEntry> = (0..30)
+            .map(|i| RosterEntry {
+                jid: format!("user{i}@host"),
+                display: format!("● user{i}"),
+                presence: RosterPresence::Online,
+            })
+            .collect();
+        let mut app = App { roster, ..make_app() };
+        app.ui.mouse.enabled = true;
+        app.ui.mouse.scroll_lines = 3;
+        let area = Rect::new(0, 0, 60, 20);
+        let inner = screen_layout(area, app.tab_visible(), app.roster_width()).roster_inner;
+        let last_page = app.roster.len() - inner.height as usize;
+        let wheel = |kind| event::MouseEvent {
+            kind,
+            column: 2,
+            row: inner.top() + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        for _ in 0..3 {
+            handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
+        }
+        assert_eq!(app.roster_offset, 9, "один оборот колеса = scroll_lines строк");
+
+        for _ in 0..40 {
+            handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
+        }
+        assert_eq!(app.roster_offset, last_page, "за последний экран список не уезжает");
+
+        for _ in 0..3 {
+            handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        }
+        assert_eq!(app.roster_offset, last_page - 9);
+
+        for _ in 0..40 {
+            handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        }
+        assert_eq!(app.roster_offset, 0, "выше начала списка хода нет");
+    }
+
+    /// Клик по контакту в ростере открывает его разговор, а не только
+    /// перенацеливает адресата.
+    ///
+    /// Ветка печатала «→ Target set to X» — ровно ту же фразу, что и `/target`,
+    /// который буфер переключает. Разница всплывает на первом же Enter:
+    /// `send_to_target` пишет локальное эхо в буфер адресата, а не в открытый
+    /// экран, — сообщение исчезало с экрана ровно в момент отправки.
+    #[test]
+    fn test_clicking_a_roster_contact_opens_its_conversation() {
+        let roster: Vec<RosterEntry> = ["a@example.org", "b@example.org"]
+            .iter()
+            .map(|jid| RosterEntry {
+                jid: (*jid).into(),
+                display: (*jid).into(),
+                presence: RosterPresence::Online,
+            })
+            .collect();
+        let mut app = App { roster, ..make_app() };
+        app.ui.mouse.enabled = true;
+        let a = app.buffers.get_or_create_chat("a@example.org");
+        let b = app.buffers.get_or_create_chat("b@example.org");
+        assert_ne!(a, b, "разные контакты — разные буферы");
+        app.activate_buffer(a);
+
+        let area = Rect::new(0, 0, 60, 20);
+        let inner = screen_layout(area, app.tab_visible(), app.roster_width()).roster_inner;
+        handle_mouse(
+            event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: inner.top() + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app,
+            area,
+        );
+
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("b@example.org"),
+            "клик перенацеливает адресата"
+        );
+        assert_eq!(
+            app.buffers.active().jid.as_deref(),
+            Some("b@example.org"),
+            "тот же клик обязан показать и переписку — `/target` делает ровно это"
+        );
+
+        // Пользовательский сюжет: Enter после клика оставляет сообщение на экране.
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        app.input.insert_str("hello");
+        submit_input(&mut app, &cmd_tx);
+        let shown = app.buffers.active().messages.join("\n");
+        assert!(shown.contains("<me> hello"), "эхо уехавшего сообщения обязано быть видно: {shown}");
     }
 }
