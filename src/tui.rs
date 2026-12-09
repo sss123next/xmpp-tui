@@ -1095,9 +1095,21 @@ fn handle_mouse(
     }
 }
 
+/// Разделитель вкладок. Рендер и хит-тест обязаны брать его отсюда: ширина
+/// разделителя входит в расчёт координат клика.
+const TAB_SEP: &str = " │ ";
+
+/// Индикатор обрезанного края: `…` слева и/или справа значит, что там остались
+/// вкладки, не попавшие в окно ([`tab_window`]).
+const TAB_EDGE: &str = "…";
+
+/// Ниже четырёх колонок заголовок превращается в «пр..», то есть перестает быть
+/// заголовком. Лучше показать меньше вкладок, но читаемо, чем все — и вслепую.
+const TAB_MIN_TITLE: usize = 4;
+
 /// Сколько колонок допустимо на одну вкладку таб-бара при ширине `width` и `count` вкладках.
 fn tab_max_title(width: u16, count: usize) -> usize {
-    (width.saturating_sub(4).max(5) as usize) / count.max(1)
+    ((width.saturating_sub(4).max(5) as usize) / count.max(1)).max(TAB_MIN_TITLE)
 }
 
 /// Обрезать строку по символам, а не по байтам: срез `&s[..n]` внутри многобайтового
@@ -1133,20 +1145,96 @@ fn tab_label(buf: &crate::buffer::Buffer, active: bool, max_title: usize) -> (St
     (label, len)
 }
 
+/// Ширины всех вкладок при данной `max_title` — одна раскладка на рендер и на клик.
+fn tab_widths(app: &App, max_title: usize) -> Vec<usize> {
+    app.buffers
+        .tab_items()
+        .enumerate()
+        .map(|(i, buf)| tab_label(buf, i == app.buffers.active, max_title).1)
+        .collect()
+}
+
+/// Какой непрерывный отрезок вкладок `[first, last)` влезет в `width` колонок так,
+/// чтобы вкладка `active` гарантированно осталась видимой.
+///
+/// Вкладки строятся слева направо с нулевой колонки, поэтому при переполнении всё,
+/// что не влезло, уезжало за правый край — вместе с активным буфером, когда вкладок
+/// много. Здесь переполнение превращается в окно: активная вкладка в нём всегда,
+/// свободные колонки сначала добираются вправо (новые буферы правее), затем влево.
+/// Обрезанные края помечаются [`TAB_EDGE`].
+fn tab_window(widths: &[usize], active: usize, width: usize) -> (usize, usize) {
+    let count = widths.len();
+    if count == 0 {
+        return (0, 0);
+    }
+    let sep = Span::raw(TAB_SEP).width();
+    let edge = Span::raw(TAB_EDGE).width();
+    let total = widths.iter().sum::<usize>() + sep * count.saturating_sub(1);
+    if total <= width {
+        return (0, count);
+    }
+    let active = active.min(count - 1);
+    // Маркер ставится только на обрезанном крае, а заранее известно лишь то, что окно
+    // содержит активную вкладку: резервируем блок « │ …» на каждый край, где скрытая
+    // вкладка вообще возможна. Итоговая строка за `width` не вылезет никогда.
+    let mut possible_edges = usize::from(active > 0) + usize::from(active + 1 < count);
+    let mut avail = width.saturating_sub((sep + edge) * possible_edges);
+    let mut first = active;
+    let mut last = active + 1;
+    let mut used = widths[active];
+    loop {
+        let mut grew = false;
+        if last < count && used + sep + widths[last] <= avail {
+            used += sep + widths[last];
+            last += 1;
+            grew = true;
+        }
+        if first > 0 && used + sep + widths[first - 1] <= avail {
+            used += sep + widths[first - 1];
+            first -= 1;
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+        // Резерв консервативный: если окно упёрлось в один из краёв списка, маркер
+        // с той стороны не нужен и освободившуюся колонку отдаём следующей вкладке.
+        let live_edges = usize::from(first > 0) + usize::from(last < count);
+        if live_edges < possible_edges {
+            possible_edges = live_edges;
+            avail = width.saturating_sub((sep + edge) * possible_edges);
+        }
+    }
+    (first, last)
+}
+
+/// Окно таб-бара для текущего состояния: его рисует [`ui`], по нему же кликает
+/// [`tab_buffer_at`]. Два разных окна означали бы клик не в ту вкладку.
+fn tab_visible_range(app: &App, term_cols: u16) -> (usize, usize) {
+    let max_title = tab_max_title(term_cols, app.buffers.len());
+    tab_window(&tab_widths(app, max_title), app.buffers.active, term_cols as usize)
+}
+
 /// Определить индекс буфера по позиции в tab bar.
 fn tab_buffer_at(app: &App, col: u16, term_cols: u16) -> Option<usize> {
+    let (first, last) = tab_visible_range(app, term_cols);
+    if first >= last {
+        return None;
+    }
     let max_title = tab_max_title(term_cols, app.buffers.len());
-    let mut x: u16 = 0;
-    for (i, buf) in app.buffers.tab_items().enumerate() {
-        if i > 0 {
-            x += Span::raw(" │ ").width() as u16;
+    let sep = Span::raw(TAB_SEP).width();
+    let edge = Span::raw(TAB_EDGE).width();
+    let col = col as usize;
+    let mut x = if first > 0 { sep + edge } else { 0 };
+    for (i, buf) in app.buffers.tab_items().enumerate().skip(first).take(last - first) {
+        if i > first {
+            x += sep;
         }
-        let (_, label_len) = tab_label(buf, i == app.buffers.active, max_title);
-        let label_len = label_len as u16;
-        if col >= x && col < x + label_len {
+        let width = tab_label(buf, i == app.buffers.active, max_title).1;
+        if col >= x && col < x + width {
             return Some(i);
         }
-        x += label_len;
+        x += width;
     }
     None
 }
@@ -1746,10 +1834,23 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         let tab_area = chunks[0];
         let max_title = tab_max_title(tab_area.width, app.buffers.len());
         let sep_style = Style::default().fg(app.theme.tab_inactive);
+        // Вкладки в одну строку влезают не всегда: окно считает tab_window, и оно же
+        // обслуживает клик. Активный буфер обязан остаться на экране.
+        let (first, last) = tab_visible_range(app, tab_area.width);
         let mut spans: Vec<Span> = Vec::new();
-        for (i, buf) in app.buffers.tab_items().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled(" │ ", sep_style));
+        if first > 0 {
+            spans.push(Span::styled(TAB_EDGE, sep_style));
+            spans.push(Span::styled(TAB_SEP, sep_style));
+        }
+        let visible = app
+            .buffers
+            .tab_items()
+            .enumerate()
+            .skip(first)
+            .take(last.saturating_sub(first));
+        for (i, buf) in visible {
+            if i > first {
+                spans.push(Span::styled(TAB_SEP, sep_style));
             }
             // Рендер и хит-тест клика строят подпись одной tab_label: иначе
             // клик попадал бы в соседнюю вкладку.
@@ -1760,6 +1861,10 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
                 app.theme.tab_style()
             };
             spans.push(Span::styled(label, style));
+        }
+        if last < app.buffers.len() {
+            spans.push(Span::styled(TAB_SEP, sep_style));
+            spans.push(Span::styled(TAB_EDGE, sep_style));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), tab_area);
     }
@@ -3182,6 +3287,122 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // Таб-бар: окно вкладок, когда все не влезают
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_tab_window_all_fit_is_untouched() {
+        let widths = vec![10usize; 4]; // 4*10 + 3*3 = 49 колонок
+        assert_eq!(tab_window(&widths, 2, 60), (0, 4), "всё влезает — окно не трогаем");
+        assert_eq!(tab_window(&widths, 3, 49), (0, 4), "ровно по размеру — тоже всё и без маркеров");
+        assert_eq!(
+            tab_window(&widths, 0, 48),
+            (0, 3),
+            "на колонку меньше — влезают трое, правый край помечается"
+        );
+        assert_eq!(tab_window(&[], 0, 80), (0, 0), "ни одной вкладки");
+    }
+
+    /// Главное свойство окна: активная вкладка видна, а нарисованная строка влезает
+    /// в терминал вместе с маркерами обрезанных краёв.
+    #[test]
+    fn test_tab_window_always_contains_active() {
+        let widths = vec![10usize; 12];
+        let sep = Span::raw(TAB_SEP).width();
+        let edge = Span::raw(TAB_EDGE).width();
+        for active in 0..widths.len() {
+            for width in [20usize, 40, 60, 120] {
+                let (first, last) = tab_window(&widths, active, width);
+                assert!(
+                    first <= active && active < last,
+                    "вкладка {active} выпала из окна {first}..{last} при {width} колонках"
+                );
+                let edges = usize::from(first > 0) + usize::from(last < widths.len());
+                let row = widths[first..last].iter().sum::<usize>()
+                    + sep * (last - first).saturating_sub(1)
+                    + edges * (sep + edge);
+                assert!(
+                    row <= width,
+                    "строка из {row} колонок не влезает в {width}: окно {first}..{last}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_tab_window_degenerate_input() {
+        // Вкладка шире терминала: ужать её нечем, но окно обязано её вернуть — иначе
+        // хит-тест не вернёт ни одного индекса и клик промахнётся мимо всего таб-бара.
+        assert_eq!(tab_window(&[100], 0, 10), (0, 1));
+        assert_eq!(tab_window(&[10, 100, 10], 1, 10), (1, 2));
+        // Индекс за концом списка зажимается, а не паникует.
+        assert_eq!(tab_window(&[10, 10], 9, 100), (0, 2));
+    }
+
+    /// Рендер и клик обязаны строить одно окно: иначе клик приехал бы в соседнюю
+    /// вкладку (или в никуда) ровно там, где таб-бар прокручен к активной.
+    #[test]
+    fn test_tab_buffer_at_follows_the_window() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = true;
+        for i in 0..8 {
+            let idx = app.buffers.get_or_create_chat(&format!("user{i}@example.org"));
+            app.buffers.buffers[idx].title = format!("user{i}");
+        }
+        app.activate_buffer(5);
+
+        let cols = 40u16;
+        let count = app.buffers.len();
+        let (first, last) = tab_visible_range(&app, cols);
+        assert!(
+            last - first < count,
+            "тест рассчитан на переполнение: окно {first}..{last} из {count}"
+        );
+        assert!(first > 0 && last < count, "нужны обрезанные края с обеих сторон");
+
+        let mut seen = vec![false; count];
+        for col in 0..cols {
+            if let Some(i) = tab_buffer_at(&app, col, cols) {
+                assert!((first..last).contains(&i), "клик в колонку {col} уехал за окно: {i}");
+                seen[i] = true;
+            }
+        }
+        for (i, hit) in seen.iter().enumerate() {
+            let in_window = (first..last).contains(&i);
+            assert_eq!(
+                *hit, in_window,
+                "вкладка {i}: окно {first}..{last}, достижимость кликом {hit}"
+            );
+        }
+    }
+
+    /// Регресс: таб-бар рисовал все вкладки начиная с нулевой колонки, и на узком
+    /// терминале активный буфер уезжал за правый край — его не было видно и в него
+    /// нельзя было попасть мышью.
+    #[test]
+    fn test_tab_bar_scrolls_to_active_tab() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = true;
+        for i in 0..6 {
+            let idx = app.buffers.get_or_create_chat(&format!("user{i}@example.org"));
+            app.buffers.buffers[idx].title = format!("user{i}");
+        }
+        let last = app.buffers.len() - 1;
+        app.activate_buffer(last);
+
+        // 44 колонки: заголовки из пяти символов ещё не обрезаются, так что проверка
+        // говорит «именно эта вкладка на экране», а не «какие-то точки».
+        let mut terminal = Terminal::new(TestBackend::new(44, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let row: String = (0..44u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(row.contains("▸"), "активная вкладка помечена и видна: {row:?}");
+        assert!(row.contains("user5"), "активная вкладка дошла до экрана: {row:?}");
+        assert!(row.contains('…'), "обрезанный левый край помечен: {row:?}");
+        assert!(!row.contains("user0"), "самая левая вкладка осталась за окном: {row:?}");
+    }
+
+    // -----------------------------------------------------------------------
     // Ширина ростера из [ui] roster_width
     // -----------------------------------------------------------------------
 
@@ -3236,15 +3457,15 @@ mod tests {
         assert!(row.contains("▸"), "активный таб помечается: {row:?}");
         assert!(row.contains("привет мир"), "UTF-8 заголовок виден целиком: {row:?}");
 
-        // Узкий терминал: включается обрезка — именно она и паниковала.
-        // (24 колонок для этого не годятся: третья вкладка не влезает целиком,
-        // таб-бар не скроллит к активной — обрезку видно только с запасом.)
-        let mut narrow = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        // Узкий терминал: включается обрезка — именно она и паниковала. Раньше на 24
+        // колонках третья вкладка не попадала в отрисованные колонки вовсе; теперь окно
+        // притягивает активную вкладку, так что обрезанный заголовок видно.
+        let mut narrow = Terminal::new(TestBackend::new(24, 12)).unwrap();
         narrow.draw(|f| ui(f, &app)).unwrap();
         let buf = narrow.backend().buffer().clone();
-        let row: String = (0..40u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        let row: String = (0..24u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
         assert!(row.contains(".."), "обрезка отмечена точками: {row:?}");
-        assert!(!row.contains("привет мир"), "на 40 колонках заголовок тесно: {row:?}");
+        assert!(!row.contains("привет мир"), "на 24 колонках заголовку тесно: {row:?}");
     }
 
     #[test]
