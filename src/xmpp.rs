@@ -415,32 +415,61 @@ async fn run(
                         Some(XmppCommand::JoinRoom { room, nick }) => {
                             // MUC join: presence + muc#user
                             let full_jid = format!("{room}/{nick}");
-                            if let Ok(to) = Jid::from_str(&full_jid) {
-                                joined_rooms.insert(to.to_bare());
-                                let mut pres = Presence::new(PresenceType::None);
-                                pres.to = Some(to);
-                                // Добавляем <x xmlns='http://jabber.org/protocol/muc'/>
-                                let muc_elem = minidom::Element::builder(
-                                    "x", "http://jabber.org/protocol/muc"
-                                ).build();
-                                pres.payloads.push(muc_elem);
-                                if let Err(e) = client.send_stanza(pres.into()).await {
-                                    tracing::error!("MUC join failed: {e}");
-                                } else {
-                                    tracing::info!("Joined MUC {room} as {nick}");
+                            match Jid::from_str(&full_jid) {
+                                Ok(to) => {
+                                    let bare = to.to_bare();
+                                    let mut pres = Presence::new(PresenceType::None);
+                                    pres.to = Some(to);
+                                    // Добавляем <x xmlns='http://jabber.org/protocol/muc'/>
+                                    let muc_elem = minidom::Element::builder(
+                                        "x", "http://jabber.org/protocol/muc"
+                                    ).build();
+                                    pres.payloads.push(muc_elem);
+                                    if let Err(e) = client.send_stanza(pres.into()).await {
+                                        tracing::error!("MUC join failed: {e}");
+                                        let _ = event_tx.send(XmppEvent::Error(
+                                            format!("Cannot join '{room}': {e}")
+                                        ));
+                                    } else {
+                                        // Участие фиксируется только после
+                                        // отправки: вставленное до неё членство
+                                        // в комнате оставалось бы в
+                                        // `joined_rooms` и после неудачи —
+                                        // фантом, на который маршрутизатор
+                                        // ждёт groupchat-трафик.
+                                        joined_rooms.insert(bare);
+                                        tracing::info!("Joined MUC {room} as {nick}");
+                                    }
+                                }
+                                // Молча выбросить команду нельзя: у `/join` нет
+                                // другого канала ответа, а TUI и управляющий
+                                // сокет уже отчитались перед человеком.
+                                Err(e) => {
+                                    tracing::error!("MUC join rejected '{full_jid}': {e}");
+                                    let _ = event_tx.send(XmppEvent::Error(
+                                        format!("Cannot join '{room}' as '{nick}': {e}")
+                                    ));
                                 }
                             }
                         }
                         Some(XmppCommand::LeaveRoom { room }) => {
                             // MUC leave: unavailable presence
-                            if let Ok(to) = Jid::from_str(&room) {
-                                joined_rooms.remove(&to.to_bare());
-                                let mut pres = Presence::new(PresenceType::Unavailable);
-                                pres.to = Some(to);
-                                if let Err(e) = client.send_stanza(pres.into()).await {
-                                    tracing::error!("MUC leave failed: {e}");
-                                } else {
-                                    tracing::info!("Left MUC {room}");
+                            match Jid::from_str(&room) {
+                                Ok(to) => {
+                                    joined_rooms.remove(&to.to_bare());
+                                    let mut pres = Presence::new(PresenceType::Unavailable);
+                                    pres.to = Some(to);
+                                    if let Err(e) = client.send_stanza(pres.into()).await {
+                                        tracing::error!("MUC leave failed: {e}");
+                                    } else {
+                                        tracing::info!("Left MUC {room}");
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!("MUC leave rejected '{room}': {e}");
+                                    let _ = event_tx.send(XmppEvent::Error(
+                                        format!("Cannot leave '{room}': {e}")
+                                    ));
                                 }
                             }
                         }

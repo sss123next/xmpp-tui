@@ -1443,7 +1443,13 @@ fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
 /// курсором адресатом быть не может — станза на «https://…» отвалилась бы на
 /// парсинге JID, а адресат тем временем сменился бы молча.
 fn is_addressable(target: &str) -> bool {
-    target.parse::<Jid>().is_ok()
+    jid_rejection(target).is_none()
+}
+
+/// Причина, по которой строка не является адресом, либо `None`. Отказ без
+/// причины заставил бы человека гадать, что именно не так в написанном JID.
+fn jid_rejection(target: &str) -> Option<String> {
+    target.parse::<Jid>().err().map(|e| e.to_string())
 }
 
 /// Текст строки лога без метки времени (`[чч:мм] `): «Quote» обязан цитировать
@@ -1837,32 +1843,57 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             }
         }
         "/target" if !args.is_empty() => {
-            // Переключиться на буфер с указанным JID или создать новый
-            let idx = app.buffers.get_or_create_chat(args);
-            app.activate_buffer(idx);
-            active_chat_log_mut(app).push(format!("→ Target set to {args}"));
+            // Адрес проверяется здесь, а не в момент отправки: команда успевала
+            // завести буфер и отрапортовать об успехе, а отказывало следующее
+            // сообщение — уже с мусорным адресатом в `current_target`.
+            match jid_rejection(args) {
+                Some(reason) => active_chat_log_mut(app)
+                    .push(format!("⚠ '{args}' is not a JID ({reason}) — target unchanged")),
+                None => {
+                    // Переключиться на буфер с указанным JID или создать новый
+                    let idx = app.buffers.get_or_create_chat(args);
+                    app.activate_buffer(idx);
+                    active_chat_log_mut(app).push(format!("→ Target set to {args}"));
+                }
+            }
         }
         "/join" if !args.is_empty() => {
             let parts: Vec<&str> = args.splitn(2, ' ').collect();
             let room = parts[0];
             let nick = parts.get(1).copied().unwrap_or("xmpp-tui");
-            let _ = cmd_tx.send(XmppCommand::JoinRoom {
-                room: room.to_string(),
-                nick: nick.to_string(),
-            });
-            // Создаём/переключаемся на буфер комнаты
-            let idx = app.buffers.get_or_create_muc(room);
-            app.activate_buffer(idx);
-            active_chat_log_mut(app).push(format!("→ Joining {room} as {nick}"));
+            // Полный MUC-JID разбирается заранее: `xmpp.rs` при неудачном
+            // разборе молчит, а вкладка комнаты и «→ Joining» были бы уже
+            // нарисованы.
+            let full = format!("{room}/{nick}");
+            match jid_rejection(&full) {
+                Some(reason) => active_chat_log_mut(app)
+                    .push(format!("⚠ Cannot join '{room}' as '{nick}' ({reason})")),
+                None => {
+                    let _ = cmd_tx.send(XmppCommand::JoinRoom {
+                        room: room.to_string(),
+                        nick: nick.to_string(),
+                    });
+                    // Создаём/переключаемся на буфер комнаты
+                    let idx = app.buffers.get_or_create_muc(room);
+                    app.activate_buffer(idx);
+                    active_chat_log_mut(app).push(format!("→ Joining {room} as {nick}"));
+                }
+            }
         }
         "/leave" if !args.is_empty() => {
-            let _ = cmd_tx.send(XmppCommand::LeaveRoom {
-                room: args.to_string(),
-            });
-            // Список участников больше не актуален: из комнаты вышли, её
-            // вещание перестали получать.
-            app.room_occupants.remove(args);
-            active_chat_log_mut(app).push(format!("→ Leaving {args}"));
+            match jid_rejection(args) {
+                Some(reason) => active_chat_log_mut(app)
+                    .push(format!("⚠ Cannot leave '{args}' ({reason}) — not a JID")),
+                None => {
+                    let _ = cmd_tx.send(XmppCommand::LeaveRoom {
+                        room: args.to_string(),
+                    });
+                    // Список участников больше не актуален: из комнаты вышли, её
+                    // вещание перестали получать.
+                    app.room_occupants.remove(args);
+                    active_chat_log_mut(app).push(format!("→ Leaving {args}"));
+                }
+            }
         }
         "/search" if !args.is_empty() => {
             let buf_idx = app.search_buffer_for(args);
@@ -2704,6 +2735,70 @@ mod tests {
         let log = app.buffers.active().messages.join("\n");
         assert!(log.contains("Usage: /topic"), "ожидается usage, а не Unknown: {log}");
         assert!(!log.contains("Unknown"), "команда известная: {log}");
+    }
+
+    /// Адресатом `/target` обязано становиться только то, что разбирается в
+    /// JID. Проверка жила лишь в `send_to_target`, поэтому команда успевала
+    /// завести буфер и отрапортовать «→ Target set to», а отказывало уже
+    /// следующее сообщение — с мусорным адресатом в кармане.
+    #[test]
+    fn test_cmd_target_refuses_a_non_jid() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/target https://example.org/docs", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "отправлено то, чего обещано не было"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(!log.contains("Target set to"), "обещания быть не должно: {log}");
+        assert!(log.contains("not a JID"), "отказ обязан называть причину: {log}");
+        assert!(
+            app.buffers.find_by_jid("https://example.org/docs").is_none(),
+            "буфер-призрак под неразборный адрес не заводится"
+        );
+    }
+
+    /// `/join @conf.example` (потерянный nodepart) или `/join room@conf@other`
+    /// не разбираются в JID. `xmpp.rs` при неудачном разборе `room/nick` не
+    /// делал ровно ничего и молчал, а TUI успевал открыть вкладку комнаты и
+    /// напечатать «→ Joining …» — честный отчёт о действии, которого не было,
+    /// и пустая вкладка навсегда.
+    #[test]
+    fn test_cmd_join_refuses_a_room_that_is_not_a_jid() {
+        assert!(
+            "@conf.example/xmpp-tui".parse::<Jid>().is_err(),
+            "предпосылка теста: пустой nodepart парсер отвергает"
+        );
+
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join @conf.example", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "presence на неразборный MUC-JID уехать не должен"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(!log.contains("Joining"), "нельзя рапортовать о несделанном: {log}");
+        assert!(log.contains("Cannot join"), "отказ обязан быть явным: {log}");
+        assert!(
+            app.buffers.find_by_jid("@conf.example").is_none(),
+            "вкладка комнаты, к которой не подключались, не создаётся"
+        );
+    }
+
+    /// `/leave` — та же пара рук: TUI рапортовал «→ Leaving», а станция
+    /// исчезала в `xmpp.rs` без слова. Выход из несуществующей комнаты
+    /// выглядит как вышедшая комната.
+    #[test]
+    fn test_cmd_leave_refuses_a_non_jid_room() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/leave room@conf@other", &mut app, &cmd_tx);
+        assert!(drain_commands(&mut cmd_rx).is_empty(), "presence-отказ не уезжает");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(!log.contains("Leaving room@conf@other"), "без обещаний: {log}");
+        assert!(log.contains("Cannot leave"), "отказ обязан быть явным: {log}");
     }
 
     /// Экран тестов: геометрию берём из того же `screen_layout`, что и хит-тест.
