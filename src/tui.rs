@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph, Clear},
     Terminal,
 };
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
 use tui_textarea::{CursorMove, TextArea};
 use xmpp_parsers::jid::Jid;
@@ -1077,6 +1077,27 @@ fn xmpp_task_gone(event: Option<&XmppEvent>) -> bool {
     event.is_none()
 }
 
+/// Нажатие, которое завершает клиента: `q` на пустой вводной зоне (README:
+/// «Штатный выход — `q` на пустой строке или `/quit`»).
+///
+/// Вынесено из `run_loop`: ветка внутри цикла событий недоступна тесту — а
+/// именно в ней и прятался дефект.
+///
+/// Пустоту проверять по содержимому строк, а не `lines().is_empty()`: у
+/// `TextArea` (`tui-textarea-2`) минимум одна строка всегда — `TextArea::new`
+/// дописывает её, а после каждого `input()` стоит
+/// `debug_assert!(!self.lines.is_empty())`. Значит `lines().is_empty()` не
+/// бывает истиной, guard ветки выхода не срабатывал никогда, и `q` печатал
+/// букву вместо заявленного в README выхода. Модификаторы обязательны:
+/// `Char('q')` приезжает и с `Alt`, и с `Shift` (`Shift` даёт `Char('Q')`, а
+/// вот `Alt+q` — ровно `Char('q')`), и без проверки `Alt+q` вешал бы клиент
+/// вместо того чтобы что-то напечатать.
+fn is_quit_key(key: &KeyEvent, input: &TextArea<'static>) -> bool {
+    matches!(key.code, KeyCode::Char('q'))
+        && key.modifiers.is_empty()
+        && input.lines().iter().all(|line| line.trim().is_empty())
+}
+
 async fn run_loop(
     caps: &TerminalCapabilities,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
@@ -1149,7 +1170,7 @@ async fn run_loop(
 
                         match key.code {
                             // Quit (только когда поле ввода пусто)
-                            KeyCode::Char('q') if app.input.lines().is_empty() => {
+                            _ if is_quit_key(&key, &app.input) => {
                                 let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
                                 should_quit = true;
                             }
@@ -6110,6 +6131,64 @@ mod tests {
             app.input.lines().join("").is_empty(),
             "ввод обязан очищаться и при отказе: {:?}",
             app.input.lines()
+        );
+    }
+
+    /// Клавиатурный помощник: нажатие с модификаторами (`kind = Press` — ровно
+    /// то, что фильтрует `run_loop`).
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    /// README обещает: «Штатный выход — `q` на пустой строке или `/quit`».
+    /// Инвариант `TextArea` из `tui-textarea-2`: пустой ввод — это **одна пустая
+    /// строка**, а не пустой список (`TextArea::new` дописывает строку, а после
+    /// каждого `input()` стоит `debug_assert!(!self.lines.is_empty())`). Значит
+    /// `lines().is_empty()` не бывает истиной и ветка выхода мертва.
+    #[test]
+    fn test_q_on_an_empty_input_zone_quits_the_client() {
+        let app = make_app();
+        assert_eq!(app.input.lines().len(), 1, "пустой ввод — одна пустая строка");
+        assert!(app.input.is_empty());
+        assert!(
+            is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::NONE), &app.input),
+            "q на пустом вводе обязан завершать клиента"
+        );
+    }
+
+    /// Пробельная вводная зона — тоже пусто: пустой ввод уже признан не-вводом
+    /// (`send_to_target`, `submit_input`), так что `q` над пробелом не обязан
+    /// требовать сначала стереть пробел.
+    #[test]
+    fn test_q_over_a_whitespace_only_input_quits_too() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["   ".to_string()], (0, 3));
+        assert!(is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::NONE), &app.input));
+    }
+
+    /// `q` с текстом — буква, а не выход; текст на второй строке — ввод не пуст;
+    /// `q` с модификатором и `Q` выходом нигде не обещаны.
+    #[test]
+    fn test_q_is_a_quit_only_over_blank_input_and_without_modifiers() {
+        let mut app = make_app();
+        app.input.insert_str("al");
+        assert!(!is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::NONE), &app.input));
+
+        let mut app = make_app();
+        app.input.set_lines(vec![String::new(), "х".to_string()], (1, 1));
+        assert!(
+            !is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::NONE), &app.input),
+            "текст на второй строке — ввод не пуст"
+        );
+
+        let app = make_app();
+        assert!(
+            !is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::ALT), &app.input),
+            "Alt+q — не выход"
+        );
+        assert!(
+            !is_quit_key(&press(KeyCode::Char('Q'), KeyModifiers::SHIFT), &app.input),
+            "Shift+Q — не выход"
         );
     }
 }
