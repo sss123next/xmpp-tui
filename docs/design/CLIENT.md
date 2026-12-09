@@ -295,6 +295,25 @@ struct MamQuery {
 **MUC MAM (XEP-0313 §3.1.3):** В MUC-комнатах архив загружается через `muc#user`
 с `start` при входе. Отдельный флаг `log_muc` в конфиге.
 
+> **Реальность (2026-12-09, `src/xmpp.rs`):** запрос уходит при `Event::Online`
+> и только если resume **не** случился (`!resumed`) — после resume неподтверждённое
+> довыкладывает сам сервер, а повторный `get` удвоил бы выдачу. `start` считает
+> `mam_start` (`src/xmpp.rs:1069`): не голый `MAX(timestamp)` из БД, а с запасом
+> на окно доставки — `MAX(timestamp) − mam.overlap_minutes` (по умолчанию 30
+> минут). Раньше граница была «последние 24 часа»: всё, что пришло за более
+> долгий offline, терялось молча, а станции, сохранённые в последнюю секунду
+> перед обрывом, пропадали прямо на границе. Пустая база → окно
+> `MAM_FIRST_RUN_WINDOW_SECS` (сутки): выгружать весь архив аккаунта при первом
+> запуске не за чем. Граница зажимается в `[2010-01-01, now]` — `start` в
+> будущем сервер читает как «ничего не надо», а выборок раньше 2010-го не
+> бывает. `mam.since` перебивает расчёт (неразобранная дата — warning и
+> расчёт, а не отключённый MAM). ❌ Пагинация: из RSM (`XEP-0059`) отправляется
+> только `<set><max>` из `mam.max_stanzas`, продолжение по `after`/`before` не
+> запрашивается — длинное окно обрывается на первой странице. ❌ MUC MAM через
+> `muc#user` при входе: комната получает архив только общим запросом по
+> bare-JID, и то если `mam.log_muc = true`. `mam.prefs` (`default="always"`) не
+> проверяется.
+
 ### 3.4 Stream Management (XEP-0198)
 
 **Unacknowledged queue:** Буфер неотправленных/неподтверждённых станз (IQ,
@@ -304,6 +323,25 @@ flush очереди; при неудаче — MAM-backfill.
 **Состояние SM (на диск):** Сериализованный `<sm:a/>` с `h` (last handled) и
 `previd` сохраняется в SQLite при закрытии/обрыве. После restart — попытка
 resume, если `previd` валиден.
+
+> **Реальность (2026-12-09):** SM держит `tokio-xmpp` — рукопожатие `<enable/>`
+> и счётчики `h` живут в рамках сессии, для клиента виден только итог:
+> `Event::Online { resumed: bool }`. **Resume через рестарт недостижим**:
+> `SmState` и `resume_info()` объявлены `pub(super)` в
+> `tokio-xmpp-6.0.0/src/stanzastream/stream_management.rs`, `previd` наружу не
+> отдаётся физически. Поэтому пункт «`previd` сохраняется в SQLite» не
+> реализован и в обозримом будущем нереализуем штатными средствами: `stream_state`
+> пуста, `save_sm_state`/`load_sm_state`/`delete_sm_state` не вызываются (API и
+> таблица оставлены как задел, покрыты тестами, отмечены doc-комментарием у
+> `history::SmState`). **Оффлайн-окно закрывается MAM-докачкой** от последнего
+> сохранённого сообщения (§3.3) — это осознанная замена, а не забытый долг.
+> Что может вернуть resume: форк/PR в `tokio-xmpp` (отдать `ResumeInfo` наружу)
+> либо собственный SM-слой поверх `xmpp-sasl` + `xmpp-core`. **Буфера
+> неотправленных станз нет**: исходящие уходят `send_stanza` и забываются,
+> `StanzaToken` из ответа игнорируется, `<failed/>` и `resend` клиент не видит
+> вовсе (это внутренность `tokio-xmpp`), так что всё, что не было подтверждено
+> на момент обрыва, теряется — ровно то, ради чего в этом разделе обещана
+> очередь.
 
 ---
 
@@ -345,8 +383,9 @@ tls    = "required"                # required|opportunistic → new_starttls; di
 
 [account.mam]
 enabled = true                     # по умолчанию true
-max_stanzas = 1000                 # лимит на один backfill; 0 = без RSM-пагинации
-since = "2020-01-01"               # не грузить старше
+max_stanzas = 1000                 # RSM <set><max> на один backfill; 0 = без <set/>
+since = "2020-01-01"               # переопределить расчётную границу (XEP-0082)
+overlap_minutes = 30               # докачать с (последнее сохранённое − 30 мин)
 log_muc = false                    # писать ли комнатные сообщения в историю (показ не трогает)
 
 [account.openpgp]                  # XEP-0373; в v1 этого раздела не было
@@ -693,10 +732,10 @@ CREATE TABLE stream_state(
 `dedup` теперь работает не вхолостую — MAM-backfill и carbons сливаются в
 одну запись. FTS5 — `/search` по всей истории.
 
-**Реальность (`src/history.rs`, 469 строк):**
+**Реальность (`src/history.rs`, 952 строки):**
 
 ```sql
--- реально создаётся в History::open_at
+-- реально создаётся в History::open_at (везде IF NOT EXISTS, схема идемпотентна)
 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
 
 CREATE TABLE messages(
@@ -705,9 +744,16 @@ CREATE TABLE messages(
   body TEXT NOT NULL,
   direction TEXT NOT NULL CHECK(direction IN ('in','out')),
   timestamp INTEGER NOT NULL,
-  stanza_id TEXT, mam_id TEXT            -- обе колонки ВСЕГДА NULL
+  stanza_id TEXT, mam_id TEXT            -- заполняются; дедуп не по ним (см. ниже)
 );
 CREATE INDEX idx_messages_jid_remote ON messages(jid_remote, timestamp);
+
+-- Ключ дедупликации: один message -> несколько идентификаторов.
+CREATE TABLE message_ids(
+  sid TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('origin','stanza','result')),
+  message_id INTEGER NOT NULL);
+CREATE INDEX idx_message_ids_message ON message_ids(message_id);
 
 CREATE VIRTUAL TABLE messages_fts USING fts5(body, content=messages, content_rowid=id);
 -- + триггеры messages_ai / messages_ad / messages_au
@@ -715,8 +761,13 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(body, content=messages, content_row
 CREATE TABLE stream_state(               -- DDL совпадает с текстом выше
   account TEXT PRIMARY KEY, previd TEXT NOT NULL, h INTEGER NOT NULL,
   acked_to INTEGER NOT NULL DEFAULT 0, resumed INTEGER NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL);
+  updated_at INTEGER NOT NULL);          -- и по-прежнему пуста, §3.4
 ```
+
+При открытии базы дополнительно прогоняется `migrate_dedup`: схлопывает уже
+накопившиеся точные дубликаты (`jid_local` + `jid_remote` + `direction` +
+`body` + `timestamp`, остаётся `MIN(id)`) и переносит старые `stanza_id`/
+`mam_id` из колонок в `message_ids`.
 
 Что из абзаца выше — правда, а что нет:
 
@@ -724,9 +775,9 @@ CREATE TABLE stream_state(               -- DDL совпадает с текст
 |---|---|
 | FTS5-поиск по истории | ✅ `messages_fts` (external content) + триггеры, `History::search` |
 | WAL, писатель не блокирует читателей | ✅ WAL + `synchronous=NORMAL` |
-| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`, `src/xmpp.rs:948`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё равно не умеет |
-| **«dedup сливает MAM-backfill и carbons в одну запись»** | ❌ **дедупликации нет.** Ни `UNIQUE`-индекса, ни `ON CONFLICT`, ни проверки по `stanza_id`/`mam_id`. `set_stanza_id`/`set_mam_id` не вызываются нигде, кроме тестов самого модуля истории: `store_incoming`/`store_outgoing` (`src/xmpp.rs:953`, `:967`) вставляют строку на каждое сообщение. Carbons-дубль и MAM-копия того же сообщения лежат двумя отдельными строками и удваивают выдачу `/search` |
-| SM-state в БД | ⚠️ таблица и API (`save_sm_state`/`load_sm_state`/`delete_sm_state`) есть, **вызовов из `xmpp.rs` ноль** → resume после перезапуска клиента не работает (само SM держит tokio-xmpp в рамках сессии) |
+| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы. Добавлено сверх v1 — таблица `message_ids` (см. схему выше). `mam.log_muc` читается и режет комнатные сообщения до вставки (`stores_in_history`, `src/xmpp.rs:1139`), но фильтрует по типу станзы, а не по колонке: «сообщения этой комнаты» история всё ещё не умеет |
+| «dedup сливает MAM-backfill и carbons в одну запись» | ✅ **с 2026-12-09.** Ключ — не колонка, а таблица `message_ids(sid, kind, message_id)`: станза приносит до трёх id (`@id`/`origin-id` = `origin`, `stanza-id` живой доставки = `stanza`, `result-id` обёртки `<result>` = `result`), `insert_with_ids` (`src/history.rs:219`) в одной транзакции ищет любой из них и при попадании не вставляет ничего (`Ok(None)`). `store_message` (`src/xmpp.rs:1236`) — единственная точка записи из `xmpp.rs`, она же решает, показывать ли строку в TUI (`StoreOutcome::Duplicate` → не показывать). Уже накопленные дубликаты убирает `migrate_dedup` при открытии базы. Разговоры ключуются голым JID (`bare_key`), так что `/search` и `recent` больше не размываются по ресурсам |
+| SM-state в БД | ⚠️ таблица и API (`save_sm_state`/`load_sm_state`/`delete_sm_state`/`stream_state`) есть и покрыты тестами, **вызовов из `xmpp.rs` по-прежнему ноль** — и быть не может: `tokio-xmpp 6` держит `SmState` и `resume_info()` как `pub(super)`, наружу отдаётся только `Event::Online { resumed }`, то есть `previd` физически недоступен клиенту. Оффлайн-окно закрывается не resume'ом, а MAM-докачкой от последнего сохранённого сообщения (`mam_start`, §3.3). Альтернативы на будущее — форк/PR в `tokio-xmpp` либо свой SM-слой поверх `xmpp-sasl` — не выбраны; API оставлен как задел и отмечен doc-комментарием у `SmState` |
 | Путь к БД | `$XDG_CONFIG_HOME/xmpp-tui/history.db` — в **конфиг**-директории (`history::config_dir`), а не в data/state, как следовало бы из XDG |
 
 ---
@@ -834,7 +885,7 @@ pub struct Buffer {
   `RoomMessage` и `RoomPresence` идут через `BufferManager::get_or_create_muc`
   (`src/buffer.rs:130`), который заодно повышает уже существующий чат-буфер до
   `Muc` и намеренно не понижает обратно (`get_or_create`, `src/buffer.rs:134`).
-  Иконка `#` в tab bar наконец достижима (`tab_label`, `src/tui.rs:1112–1126`).
+  Иконка `#` в tab bar наконец достижима (`tab_label`, `src/tui.rs:1125–1139`).
 - Тип `Search` используется: `/search` заводит/переиспользует search-буфер через
   `App::search_buffer_for` (`src/tui.rs:220`). Адрес буфера — псевдо-JID
   `search:<query>`, и он же ключ доставки: `XmppEvent::SearchResult` несёт
@@ -883,7 +934,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — `Muc` (`get_or_create_muc`, `src/tui.rs:1522`) |
 | `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`src/tui.rs:1535`) — раньше список участников переживал выход и всплывал при следующем входе |
 | `/topic <text>` | ✅ |
-| `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (`src/tui.rs:1562–1602`) |
+| `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (`src/tui.rs:1592`, `:1599`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию |
 | `/theme <name>` | ✅ edge/dark/light, переключение на лету |
 | `/mood [name] [text]` | ✅ XEP-0107 (отправка — только при `ui.send_mood = true`) |
@@ -1307,9 +1358,9 @@ pub struct TerminalCapabilities {
 > | Подраздел | Код |
 > |---|---|
 > | 7.8.1 Kitty keyboard | ✅ `src/terminal.rs:74` пробит через `supports_keyboard_enhancement()`, флаги ровно как в скетче (`DISAMBIGUATE_ESCAPE_CODES \| REPORT_ALL_KEYS_AS_ESCAPE_CODES`), push/pop в `enable_all`/`disable_all` (`src/terminal.rs:111`, `:140`) |
-> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:805`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
-> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:925`), многострочный paste не разлетается на команды |
-> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:378`, `:454`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:933`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
+> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:818`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
+> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:938`), многострочный paste не разлетается на команды |
+> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:380`, `:467`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:946`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
 > | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
 > | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`src/terminal.rs:280–299`) и ни на что не влияет |
 > | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
@@ -1435,14 +1486,17 @@ SASL-механизмы расширены.
 > | Веха | Статус | Что не доехало |
 > |---|---|---|
 > | **M0** | ✅ | — (соединение, TLS на `ring`, SASL через tokio-xmpp, 1-на-1, ростер, TUI) |
-> | **M1** | 🟡 ~85 % | дедупликация истории ❌ (§5), resume SM через рестарт ❌ (`stream_state` пуста), «мигрированные 11 лет» ❌ (§6). `mam.log_muc` доехал 2026-12-09 — комнатные сообщения пишутся в историю только по нему (`stores_in_history`) |
+> | **M1** | 🟡 ~90 % | дедупликация истории ✅ с 2026-12-09 (`message_ids` + `insert_with_ids`, §5, включая миграцию уже накопленных дублей), resume SM через рестарт ❌ и недостижим штатными средствами (`stream_state` пуста, `previd` наружу не отдаётся, §3.4) — окно офлайна закрыто MAM-докачкой от последнего сохранённого (§3.3), «мигрированные 11 лет» ❌ (§6). `mam.log_muc` доехал 2026-12-09 — комнатные сообщения пишутся в историю только по нему (`stores_in_history`) |
 > | **M2** | 🟡 ~75 % | hotlist ❌ (упомянут только в doc-комментарии `src/buffer.rs:1`), XEP-0249 invite/OGTags в MUC ❌ (0 вхождений); `affiliation`/`role` с 2026-12-09 доезжают до `Occupant` (`src/tui.rs:63`) и печатаются в `/occupants`, но это атрибуты входящего `<item>`, а не дисковая карта комнаты и не админ-команды, OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), сокет односторонний (§8) |
 > | **M3** | 🔴 ~5 % | OMEMO — 395 строк `src/omemo.rs` без единого вызова, адаптеры миграции ❌, межкомнатные ссылки ❌ (OSC 8 нет) |
 >
 > То есть «точка архитектурного превосходства над mcabber» достигнута
-> частично: MAM-backfill, FTS5 и strict-конфиг — да, resume и дедуп — нет, а
-> значит исходная аргументация §10 («без MAM/SM `dedup` бесполезен») в коде
-> всё ещё не замкнута: MAM есть, дедупа нет.
+> почти целиком: MAM-backfill, дедупликация истории, FTS5 и strict-конфиг — да.
+> Не хватает одного из четырёх заявленных в M1 пунктов — resume SM через
+> рестарт, и он упирается не в лень, а в `pub(super)` у `tokio-xmpp` (§3.4).
+> Исходная аргументация §10 («без MAM/SM `dedup` бесполезен») теперь замкнута в
+> той части, которая зависела от клиента: MAM есть, дедуп есть, и именно дедуп
+> делает повторяющуюся MAM-докачку безопасной.
 
 ---
 
@@ -1466,8 +1520,8 @@ SASL-механизмы расширены.
 > presence-статуса участника; **34 МБ корпуса** — в тесты не включены, потому что
 > нечего тестировать (§6); **OMEMO как приоритет** — приоритет остался на
 > бумаге, в рантайме OMEMO нет (§1а, M3). Строка про MAM/SM и «`dedup`
-> бесполезен» описывает мотивацию, а не текущее состояние: дедуп не реализован
-> и по сей день (§5).
+> бесполезен» описывает мотивацию, а не текущее состояние: дедуп сделан
+> 2026-12-09 (§5), а resume SM — нет (§3.4).
 
 ---
 
@@ -1504,7 +1558,7 @@ SASL-механизмы расширены.
 > | Добавлены `search.*`, `history_search` | ❌ таких секций/ключей нет; `/search` есть как команда, настроек поиска — нет |
 > | `[ui.mouse]: enable`, `right_click`, `drag_roster`, `url_cmd` | реальные имена — `enabled`, `right_click_menu`, `url_open_cmd`. `drag_roster` **нет** ни в схеме, ни в коде; `url_open_cmd` игнорируется (§7.6) |
 > | `beep_on_message` → `events.sound` | ❌ секции `[events]` не существует, `[history]` тоже. Звука в клиенте нет вообще: `beep`/BEL — 0 вхождений; уведомления только OSC 777 (§7.8.7) |
-> | `clear_unread_on_carbon` → `history.deduplicate_carbons` | ❌ ключа нет, и дедупа carbons тоже нет (§5) — перенимать нечего |
+> | `clear_unread_on_carbon` → `history.deduplicate_carbons` | 🟡 ключа нет и не предвидится; сам dedup carbons сделан 2026-12-09, но не ключом, а дедупом по `message_ids` (§5): carbon-копия с тем же `origin-id` в базу не попадает. Сбрасывать `unread` при carbon'е (`clear_unread_on_carbon` в чистом виде) по-прежнему нечем — см. `src/buffer.rs` (`push_message` гасит счётчик только на `activate`) |
 >
 > Итого из 112 опций mcabber до живой схемы дожило **32** ключа (полный
 > перечень — OPTIONS.md §4–§7). К 2026-12-09 трое из них вычеркнуты как
@@ -1541,7 +1595,7 @@ SASL-механизмы расширены.
 
 | Способ | Что им установлено |
 |---|---|
-| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `SPELLLANG`, OSC 8 (`Hyperlink`/`osc8`) = **0** вхождений; `set_permissions` = **3** (один рабочий вызов в `write_private`, один в тесте, один в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs:752–754`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `affiliation` = **21** строка в `src/xmpp.rs` + `src/tui.rs` (до 2026-12-09 — 0: роли участников теперь доезжают до `/occupants`); `hotlist` = 1 и это doc-комментарий `src/buffer.rs:1`, реализации нет; `add_word` существует только как метод `SpellChecker` (`src/spell.rs:166`) — из TUI его не вызывает никто; `store_incoming`/`set_stanza_id` — вызовов `set_stanza_id`/`set_mam_id` нет; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
+| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `SPELLLANG`, OSC 8 (`Hyperlink`/`osc8`) = **0** вхождений; `set_permissions` = **3** (один рабочий вызов в `write_private`, один в тесте, один в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs:762–767`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `affiliation` = **21** строка в `src/xmpp.rs` + `src/tui.rs` (до 2026-12-09 — 0: роли участников теперь доезжают до `/occupants`); `hotlist` = 1 и это doc-комментарий `src/buffer.rs:1`, реализации нет; `add_word` существует только как метод `SpellChecker` (`src/spell.rs:166`) — из TUI его не вызывает никто; `store_incoming`/`store_outgoing` = **2** и это имена двух тестов, самих функций с 2026-12-09 нет — вся запись идёт через единственную `store_message` (**19** вхождений в `src/xmpp.rs`); `set_stanza_id`/`set_mam_id` из `xmpp.rs` по-прежнему не зовутся (их роль с 2026-12-09 исполняет `insert_with_ids` → `register_id`), в `src/` от них 3 вхождения: два определения и один тест истории; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
 | Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`handle_mouse`, `src/tui.rs:968–1088`), `TerminalCapabilities` |
 | Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES`, публичность `Signal::poll_recv` в `tokio` 1.54.1 (`signal/unix.rs:482`) — на ней держится `Signals::recv` без лезания в приватные `unix_future` |
 | Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи; append-журнал (три запуска → 21 строка и три разделителя сессий), таблица «строк в журнале» для `RUST_LOG=error/debug/пусто`, `WARN invalid RUST_LOG=…` на мусорном фильтре, и **`SIGTERM` под настоящим pty** (`socat pty` → `kill -TERM`): `INFO SIGTERM received, exiting`, код выхода 0, последовательности `ESC[?1049h`/`ESC[?1049l` сбалансированы. Замерялось `target/debug/xmpp-tui` после `cargo build` — `cargo test` бинарь не обновляет, первый замер дал устаревший файл |

@@ -4,6 +4,13 @@
 //! - `messages` — основная таблица
 //! - `messages_fts` — виртуальная FTS5-таблица для полнотекстового поиска
 //! - Триггеры для автоматической синхронизации FTS
+//! - `message_ids` — идентификаторы станз (XEP-0359) поверх `messages`: один
+//!   message ↔ несколько id, потому что одна и та же станза приходит к клиенту
+//!   несколькими дорогами и каждая копия несёт свой набор id
+//!
+//! Дедупликация — по `message_ids`: MAM выкладывает архив заново на каждое
+//! переподключение, carbon-копия дублирует сообщение с чужого ресурса, а без
+//! ключа всё это умножается в строках (`test_replay_is_idempotent`).
 
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
@@ -17,6 +24,44 @@ use std::path::{Path, PathBuf};
 pub enum Direction {
     Incoming,
     Outgoing,
+}
+
+/// Происхождение идентификатора станзы — все три ключа равноправны для
+/// дедупликации, но пишутся в разные колонки и по-разному переживают пересылку.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdKind {
+    /// `@id` самой станзы. Единственный ключ, который есть у моего исходящего
+    /// сообщения до того, как его промаркировал сервер, — и он же доезжает до
+    /// архива и до carbon-копии, потому что те пересылают станзу как есть.
+    Origin,
+    /// `<stanza-id xmlns='urn:xmpp:sid:0'/>` (XEP-0359).
+    Stanza,
+    /// `<result-id xmlns='urn:xmpp:sid:0'/>` — id записи внутри архива
+    /// (XEP-0313 §8.1); существует только у MAM-копии.
+    Result,
+}
+
+impl IdKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            IdKind::Origin => "origin",
+            IdKind::Stanza => "stanza",
+            IdKind::Result => "result",
+        }
+    }
+}
+
+/// Идентификатор станзы для дедупликации.
+#[derive(Debug, Clone)]
+pub struct MessageId<'a> {
+    pub value: &'a str,
+    pub kind: IdKind,
+}
+
+impl<'a> MessageId<'a> {
+    pub fn new(value: &'a str, kind: IdKind) -> Self {
+        Self { value, kind }
+    }
 }
 
 /// Сообщение из истории.
@@ -33,6 +78,17 @@ pub struct HistoryMessage {
 }
 
 /// Stream Management state (XEP-0198).
+///
+/// **Вызывающих нет, и появиться они не могут на текущей библиотеке.**
+/// `tokio-xmpp 6` держит своё `SmState` и `resume_info()` как `pub(super)`:
+/// наружу отдаётся только `Event::Online { resumed: bool }`, а `<resume/>` —
+/// nonza, которую `Client::send_stanza` не отправляет в принципе. То есть
+/// клиенту нечем ни записать `previd`, ни вернуть его после рестарта.
+///
+/// Хранилище оставлено как заготовка (и описано в DEVELOPMENT.md §2.5): когда
+/// библиотека откроет состояние — или когда вместо resume встанет более
+/// простой XEP-0313 с границей по последней сохранённой строке, что и делает
+/// сейчас `xmpp.rs::mam_start` — вызывающие появятся вместе с тестами ниже.
 #[derive(Debug, Clone)]
 pub struct SmState {
     pub account: String,
@@ -81,6 +137,19 @@ impl History {
             CREATE INDEX IF NOT EXISTS idx_messages_jid_remote
                 ON messages(jid_remote, timestamp);
 
+            -- Идентификаторы станз: один message -> несколько id. Ключ
+            -- дедупликации, а не колонка messages.stanza_id: MAM-копия несёт
+            -- result-id, живая доставка — stanza-id, и сопоставить их можно
+            -- только по перечню, а не по первому попавшемуся.
+            CREATE TABLE IF NOT EXISTS message_ids (
+                sid        TEXT PRIMARY KEY,
+                kind       TEXT NOT NULL CHECK(kind IN ('origin', 'stanza', 'result')),
+                message_id INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_message_ids_message
+                ON message_ids(message_id);
+
             -- FTS5 (external content table)
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 body,
@@ -104,6 +173,11 @@ impl History {
                 INSERT INTO messages_fts(rowid, body) VALUES (new.id, new.body);
             END;
 
+            -- Stream Management (XEP-0198). Таблица есть, строк в ней не было и
+            -- нет: previd наружу не отдаётся — tokio-xmpp 6 держит SmState и
+            -- resume_info() как pub(super), а событие отдаёт только
+            -- Event::Online { resumed }. Оффлайн-окно закрывается через MAM
+            -- (xmpp.rs::mam_start), а не через resume.
             CREATE TABLE IF NOT EXISTS stream_state (
                 account    TEXT PRIMARY KEY,
                 previd     TEXT NOT NULL,
@@ -114,10 +188,13 @@ impl History {
             );"
         )?;
 
+        migrate_dedup(&conn)?;
+
         Ok(Self { conn })
     }
 
-    /// Вставить сообщение в историю.
+    /// Вставить сообщение в историю без идентификаторов — то есть без
+    /// дедупликации: одинаковые строки будут лежать сколько их вставили.
     pub fn insert(
         &self,
         jid_local: &str,
@@ -126,19 +203,101 @@ impl History {
         direction: Direction,
         timestamp: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        self.insert_with_ids(jid_local, jid_remote, body, direction, timestamp, &[])
+            .map(|_| ())
+    }
+
+    /// Вставить сообщение, пропустив уже известную станзу.
+    ///
+    /// Возвращает `None`, если хоть один из `ids` числится за другой строкой:
+    /// та же станза пришла второй дорогой — MAM-выкладка следом за живой
+    /// доставкой, carbon-копия сообщения с чужого ресурса, повторная выкладка
+    /// архива после reconnect. Проверка и вставка сидят в одной транзакции,
+    /// иначе две дороги, пришедшие одновременно, успели бы записать по строке.
+    ///
+    /// Пустой `ids` дедуплицировать нечем — вставка всегда условно «первая».
+    pub fn insert_with_ids(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
         let dir = match direction {
             Direction::Incoming => "in",
             Direction::Outgoing => "out",
         };
-        self.conn.execute(
-            "INSERT INTO messages (jid_local, jid_remote, body, direction, timestamp)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![jid_local, jid_remote, body, dir, timestamp],
+        // В колонки — по одному id каждого сорта: `stanza_id` то, чем станзу
+        // видел отправитель (`@id` или `<stanza-id>`), `mam_id` — id записи
+        // внутри архива. Полный перечень живёт в `message_ids`.
+        let stanza_id = ids
+            .iter()
+            .find(|m| m.kind != IdKind::Result)
+            .map(|m| m.value);
+        let mam_id = ids
+            .iter()
+            .find(|m| m.kind == IdKind::Result)
+            .map(|m| m.value);
+
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            let seen: Option<i64> = tx
+                .query_row(
+                    "SELECT message_id FROM message_ids WHERE sid = ?1",
+                    params![id.value],
+                    |row| row.get(0),
+                )
+                .ok();
+            if seen.is_some() {
+                // Ничего не записали — транзакция закроется откатом сама.
+                drop(tx);
+                return Ok(None);
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO messages (jid_local, jid_remote, body, direction, timestamp,
+                                   stanza_id, mam_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![jid_local, jid_remote, body, dir, timestamp, stanza_id, mam_id],
         )?;
-        Ok(())
+        let row_id = tx.last_insert_rowid();
+        for id in ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+                 VALUES (?1, ?2, ?3)",
+                params![id.value, id.kind.as_str(), row_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Some(row_id))
     }
 
-    /// Сохранить stanza_id для MAM-дедупликации.
+    /// Самый свежий `timestamp` в истории — нижняя граница MAM-докачки
+    /// (`xmpp.rs::mam_start`). `None` на пустой базе: тогда окно берётся по
+    /// умолчанию, а не «весь архив с начала времён».
+    pub fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        let ts = self.conn.query_row(
+            "SELECT MAX(timestamp) FROM messages",
+            params![],
+            |row| row.get::<_, Option<i64>>(0),
+        )?;
+        Ok(ts)
+    }
+
+    /// Всего строк в истории (для тестов и отладки).
+    pub fn count(&self) -> Result<i64, Box<dyn std::error::Error>> {
+        let n = self.conn.query_row("SELECT COUNT(*) FROM messages", params![], |row| {
+            row.get(0)
+        })?;
+        Ok(n)
+    }
+
+    /// Дописать `stanza_id` уже сохранённой строке (идентификатор иногда
+    /// доезжает позже станзы). Держится в согласии с `message_ids`, иначе
+    /// колонка и дедуп-ключ начнут врать друг другу.
     pub fn set_stanza_id(
         &self,
         id: i64,
@@ -148,10 +307,10 @@ impl History {
             "UPDATE messages SET stanza_id = ?1 WHERE id = ?2",
             params![stanza_id, id],
         )?;
-        Ok(())
+        self.register_id(stanza_id, IdKind::Stanza, id)
     }
 
-    /// Сохранить mam_id.
+    /// Дописать `mam_id` (id записи в архиве) уже сохранённой строке.
     pub fn set_mam_id(
         &self,
         id: i64,
@@ -160,6 +319,27 @@ impl History {
         self.conn.execute(
             "UPDATE messages SET mam_id = ?1 WHERE id = ?2",
             params![mam_id, id],
+        )?;
+        self.register_id(mam_id, IdKind::Result, id)
+    }
+
+    /// Знает ли история станзу с таким идентификатором?
+    pub fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT message_id FROM message_ids WHERE sid = ?1",
+                params![sid],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(found.is_some())
+    }
+
+    fn register_id(&self, sid: &str, kind: IdKind, message_id: i64) -> Result<(), Box<dyn std::error::Error>> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO message_ids (sid, kind, message_id) VALUES (?1, ?2, ?3)",
+            params![sid, kind.as_str(), message_id],
         )?;
         Ok(())
     }
@@ -331,6 +511,53 @@ impl History {
 }
 
 // ---------------------------------------------------------------------------
+// Миграция схемы
+// ---------------------------------------------------------------------------
+
+/// Разовая правка схемы поверх баз, написанных до дедупликации.
+///
+/// 1. Сворачивает уже накопившиеся полные дубликаты: те же собеседники, тот же
+///    текст, то же направление и та же секунда — это одна станза, переписанная
+///    повторной выкладкой архива (MAM запрашивается на каждое `Online`, так что
+///    за месяц таких копий набирается столько же, сколько переподключений).
+///    Различить два одинаковых текста в одну секунду в одну сторону нельзя, но
+///    цена ошибки — одна строка, а цена молчания — кратная история.
+/// 2. Переносит `stanza_id`/`mam_id` из колонок в `message_ids`, чтобы строки
+///    прошлых версий тоже переставали дублироваться.
+fn migrate_dedup(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    let dupes: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM (
+            SELECT 1 FROM messages
+            GROUP BY jid_local, jid_remote, direction, body, timestamp
+            HAVING COUNT(*) > 1)",
+        params![],
+        |row| row.get(0),
+    )?;
+    if dupes > 0 {
+        let removed = conn.execute(
+            "DELETE FROM messages
+             WHERE id NOT IN (
+                 SELECT MIN(id) FROM messages
+                 GROUP BY jid_local, jid_remote, direction, body, timestamp)",
+            params![],
+        )?;
+        tracing::info!("history: свёрнуто {removed} дубликатов сообщений");
+    }
+
+    conn.execute(
+        "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+         SELECT stanza_id, 'stanza', id FROM messages WHERE stanza_id IS NOT NULL",
+        params![],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+         SELECT mam_id, 'result', id FROM messages WHERE mam_id IS NOT NULL",
+        params![],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Пути
 // ---------------------------------------------------------------------------
 
@@ -465,5 +692,261 @@ mod tests {
 
         let results = history.search("anything", 10).unwrap();
         assert!(results.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // Дедупликация по идентификаторам станз
+    // -----------------------------------------------------------------------
+
+    /// Живая доставка и MAM-выкладка одной и той же станции дают одну строку.
+    #[test]
+    fn test_replay_is_idempotent() {
+        let (history, _dir) = open_test_db("replay");
+        let now = 1_700_000_000;
+
+        let live = [MessageId::new("S-1", IdKind::Stanza)];
+        assert_eq!(
+            history
+                .insert_with_ids("me@t", "them@t", "hello", Direction::Incoming, now, &live)
+                .unwrap(),
+            Some(1),
+            "первая доставка обязана записать строку"
+        );
+
+        // Архив присылает ту же станзу с тем же <stanza-id> плюс свой result-id.
+        let archived = [
+            MessageId::new("S-1", IdKind::Stanza),
+            MessageId::new("R-9", IdKind::Result),
+        ];
+        assert_eq!(
+            history
+                .insert_with_ids("me@t", "them@t", "hello", Direction::Incoming, now, &archived)
+                .unwrap(),
+            None,
+            "переподключение не должно плодить строки"
+        );
+        assert_eq!(history.count().unwrap(), 1);
+    }
+
+    /// Порядок прихода не важен: архив мог опередить живую доставку.
+    #[test]
+    fn test_dedup_works_in_either_order() {
+        let (history, _dir) = open_test_db("dedup_order");
+        let now = 1_700_000_000;
+
+        let archived = [
+            MessageId::new("S-2", IdKind::Stanza),
+            MessageId::new("R-8", IdKind::Result),
+        ];
+        let first = history
+            .insert_with_ids("me@t", "them@t", "hi", Direction::Incoming, now, &archived)
+            .unwrap();
+        assert!(first.is_some());
+
+        let row = history.get_by_id(first.unwrap()).unwrap().unwrap();
+        assert_eq!(row.stanza_id.as_deref(), Some("S-2"));
+        assert_eq!(row.mam_id.as_deref(), Some("R-8"), "result-id едет в свою колонку");
+
+        let live = [MessageId::new("S-2", IdKind::Stanza)];
+        assert!(
+            history
+                .insert_with_ids("me@t", "them@t", "hi", Direction::Incoming, now, &live)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(history.count().unwrap(), 1);
+    }
+
+    /// Исходящее сообщение опознаётся в архиве по `@id`, который мы поставили
+    /// сами: серверного stanza-id у строки в момент отправки ещё нет.
+    #[test]
+    fn test_origin_id_matches_archived_copy() {
+        let (history, _dir) = open_test_db("origin");
+        let now = 1_700_000_000;
+
+        let sent = [MessageId::new("xtui-42", IdKind::Origin)];
+        assert!(history
+            .insert_with_ids("me@t", "them@t", "written here", Direction::Outgoing, now, &sent)
+            .unwrap()
+            .is_some());
+
+        let archived = [
+            MessageId::new("xtui-42", IdKind::Origin),
+            MessageId::new("R-1", IdKind::Result),
+        ];
+        assert!(
+            history
+                .insert_with_ids(
+                    "me@t",
+                    "them@t",
+                    "written here",
+                    Direction::Outgoing,
+                    now,
+                    &archived
+                )
+                .unwrap()
+                .is_none(),
+            "архивная копия собственного сообщения не должна удваивать его"
+        );
+        assert_eq!(history.count().unwrap(), 1);
+    }
+
+    /// Разные идентификаторы — разные сообщения, даже если текст совпадает.
+    #[test]
+    fn test_different_ids_are_different_messages() {
+        let (history, _dir) = open_test_db("different_ids");
+        let now = 1_700_000_000;
+
+        for sid in ["A", "B"] {
+            let ids = [MessageId::new(sid, IdKind::Stanza)];
+            assert!(history
+                .insert_with_ids("me@t", "them@t", "ok", Direction::Incoming, now, &ids)
+                .unwrap()
+                .is_some());
+        }
+        // Два «ок» подряд — законное сообщение, а не дубликат.
+        assert_eq!(history.count().unwrap(), 2);
+    }
+
+    /// Без идентификаторов дедуплицировать нечем — поведение как раньше.
+    #[test]
+    fn test_insert_without_ids_never_dedups() {
+        let (history, _dir) = open_test_db("no_ids");
+        let now = 1_700_000_000;
+
+        history.insert("me@t", "them@t", "ping", Direction::Incoming, now).unwrap();
+        history.insert("me@t", "them@t", "ping", Direction::Incoming, now).unwrap();
+        assert_eq!(history.count().unwrap(), 2);
+    }
+
+    /// Ключ переживает перезапуск: иначе каждое открытие программы = новый дубль.
+    #[test]
+    fn test_ids_survive_reopen() {
+        let (history, dir) = open_test_db("reopen");
+        let ids = [MessageId::new("S-7", IdKind::Stanza)];
+        history
+            .insert_with_ids("me@t", "them@t", "before restart", Direction::Incoming, 1, &ids)
+            .unwrap();
+        drop(history);
+
+        let reopened = History::open_at(dir.path()).expect("reopen history");
+        assert!(reopened.knows_id("S-7").unwrap());
+        assert!(
+            reopened
+                .insert_with_ids("me@t", "them@t", "before restart", Direction::Incoming, 1, &ids)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reopened.count().unwrap(), 1);
+    }
+
+    /// Базу, написанную до дедупликации, миграция сворачивает сама.
+    #[test]
+    fn test_migration_collapses_exact_duplicates() {
+        let (history, dir) = open_test_db("migration_dupes");
+        // Три одинаковых вставки без id — ровно то, что оставляла повторная
+        // выкладка архива в старых версиях.
+        for _ in 0..3 {
+            history.insert("me@t", "them@t", "old replay", Direction::Incoming, 777).unwrap();
+        }
+        assert_eq!(history.count().unwrap(), 3);
+        drop(history);
+
+        let migrated = History::open_at(dir.path()).expect("reopen migrated");
+        assert_eq!(migrated.count().unwrap(), 1, "дубликаты должны схлопнуться");
+    }
+
+    /// Миграция не трогает разные сообщения, похожие до буквы.
+    #[test]
+    fn test_migration_keeps_distinct_messages() {
+        let (history, dir) = open_test_db("migration_keeps");
+        history.insert("me@t", "them@t", "ok", Direction::Incoming, 100).unwrap();
+        history.insert("me@t", "them@t", "ok", Direction::Incoming, 101).unwrap();
+        history.insert("me@t", "other@t", "ok", Direction::Incoming, 100).unwrap();
+        drop(history);
+
+        let migrated = History::open_at(dir.path()).expect("reopen migrated");
+        assert_eq!(migrated.count().unwrap(), 3);
+    }
+
+    #[test]
+    fn test_last_timestamp() {
+        let (history, _dir) = open_test_db("last_ts");
+        assert_eq!(history.last_timestamp().unwrap(), None, "на пустой базе — None");
+
+        history.insert("me@t", "them@t", "old", Direction::Incoming, 100).unwrap();
+        history.insert("me@t", "them@t", "new", Direction::Incoming, 300).unwrap();
+        assert_eq!(history.last_timestamp().unwrap(), Some(300));
+    }
+
+    // -----------------------------------------------------------------------
+    // Stream Management state (хранилище; вызывающих нет — см. SmState)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_sm_state_roundtrip_and_upsert() {
+        let (history, _dir) = open_test_db("sm_state");
+        let state = SmState {
+            account: "me@example.org".into(),
+            previd: "prev-1".into(),
+            h: 41,
+            acked_to: 40,
+            resumed: false,
+            updated_at: 1_700_000_000,
+        };
+
+        assert!(history.load_sm_state("me@example.org").unwrap().is_none());
+        history.save_sm_state(&state).unwrap();
+
+        let loaded = history.load_sm_state("me@example.org").unwrap().unwrap();
+        assert_eq!(loaded.previd, "prev-1");
+        assert_eq!(loaded.h, 41);
+        assert!(!loaded.resumed);
+
+        // Upsert по account, а не вторая строка на тот же аккаунт.
+        history
+            .save_sm_state(&SmState { previd: "prev-2".into(), h: 42, resumed: true, ..state })
+            .unwrap();
+        let again = history.load_sm_state("me@example.org").unwrap().unwrap();
+        assert_eq!(again.previd, "prev-2");
+        assert_eq!(again.h, 42);
+        assert!(again.resumed);
+    }
+
+    #[test]
+    fn test_sm_state_scoped_per_account() {
+        let (history, _dir) = open_test_db("sm_state_scope");
+        history
+            .save_sm_state(&SmState {
+                account: "one@example.org".into(),
+                previd: "p1".into(),
+                h: 1,
+                acked_to: 0,
+                resumed: false,
+                updated_at: 1,
+            })
+            .unwrap();
+
+        assert!(history.load_sm_state("two@example.org").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_delete_sm_state() {
+        let (history, _dir) = open_test_db("sm_state_delete");
+        history
+            .save_sm_state(&SmState {
+                account: "me@example.org".into(),
+                previd: "p".into(),
+                h: 3,
+                acked_to: 3,
+                resumed: false,
+                updated_at: 1,
+            })
+            .unwrap();
+
+        history.delete_sm_state("me@example.org").unwrap();
+        assert!(history.load_sm_state("me@example.org").unwrap().is_none());
+        // Повторный удаление — не ошибка: чистое отключение может случиться дважды.
+        history.delete_sm_state("me@example.org").unwrap();
     }
 }

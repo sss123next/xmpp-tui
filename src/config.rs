@@ -231,8 +231,18 @@ pub struct MamConfig {
     pub enabled: bool,
     #[serde(default = "default_mam_max")]
     pub max_stanzas: u32,
+    /// Жёстко задать нижнюю границу выборки (дата XEP-0082, напр.
+    /// `2026-12-01T00:00:00Z`). Задаётся вручную для разовой выгрузки; если не
+    /// задан или не разобран, граница считается из `overlap_minutes`.
     #[serde(default)]
     pub since: Option<String>,
+    /// Запас к точке докачки после reconnect/рестарта: архив просим с момента
+    /// последнего сохранённого сообщения минус столько минут. Заполняет окно,
+    /// в которое станзы пришли, но до базы не дошли (SM-resume нам недоступен,
+    /// см. `History::save_sm_state`). Слишком большой запас — лишние строки
+    /// при каждой переподключении (дубликаты отсекаются по id, но трафик растёт).
+    #[serde(default = "default_mam_overlap")]
+    pub overlap_minutes: u32,
     /// Писать ли комнатные сообщения в историю (XEP-0045). По умолчанию нет:
     /// иначе MUC-флуд занимает FTS5-индекс и всплывает в `/search` по личному
     /// разговору. Отключённый флаг не влияет на показ — только на запись в БД.
@@ -246,6 +256,7 @@ impl Default for MamConfig {
             enabled: default_mam_enabled(),
             max_stanzas: default_mam_max(),
             since: None,
+            overlap_minutes: default_mam_overlap(),
             log_muc: default_mam_log_muc(),
         }
     }
@@ -253,6 +264,7 @@ impl Default for MamConfig {
 
 fn default_mam_enabled() -> bool { true }
 fn default_mam_max() -> u32 { 1000 }
+fn default_mam_overlap() -> u32 { 30 }
 fn default_mam_log_muc() -> bool { false }
 
 /// Настройки OpenPGP (XEP-0373).

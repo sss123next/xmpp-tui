@@ -370,8 +370,10 @@ impl App {
                 let prefix = if stamp.is_some() { "🕰️ " } else { "" };
                 let line = format!("[{ts}] {prefix}<{from}> {body}");
 
-                // Найти или создать буфер для отправителя
-                let buf_idx = self.buffers.get_or_create_chat(&from.to_string());
+                // Буфер — на голый JID: история тоже ключуется по нему, иначе
+                // каждый ресурс контакта (`.../телефон`, `.../десктоп`)
+                // заводил бы собственную вкладку и свою ветку истории.
+                let buf_idx = self.buffers.get_or_create_chat(&from.to_bare().to_string());
                 self.buffers.push_message(buf_idx, line);
 
                 // OSС 777 нотификация, если терминал не в фокусе
@@ -382,6 +384,17 @@ impl App {
                         .unwrap_or(&from_str);
                     notify_osc777(nick, body);
                 }
+            }
+            XmppEvent::OwnMessage { peer, body, stamp } => {
+                // Собственное сообщение прилетело второй дорогой (carbon
+                // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
+                // в окно доставки могло не попасть — кладём в тот же буфер.
+                let ts = stamp.map(format_ts_unix).unwrap_or_else(now);
+                let prefix = if stamp.is_some() { "🕰️ " } else { "" };
+                let line = format!("[{ts}] {prefix}<me> {body}");
+                let buf_idx = self.buffers.get_or_create_chat(&peer.to_bare().to_string());
+                self.buffers.push_message(buf_idx, line);
+                // Нотификация не нужна: это собственная реплика.
             }
             XmppEvent::Presence(pres, from) => {
                 // `type="unavailable"` (и отписка по подписке) — контакт ушёл; show в такой
@@ -1463,7 +1476,16 @@ fn send_to_target(
 ) -> bool {
     match target.parse::<xmpp_parsers::jid::Jid>() {
         Ok(to) => {
-            let _ = cmd_tx.send(XmppCommand::SendMessage { to, body });
+            let echo = body.clone();
+            let _ = cmd_tx.send(XmppCommand::SendMessage { to: to.clone(), body });
+            // Локальное эхо. Без него отправленное видно только когда вернётся
+            // carbon `<sent/>` — то есть никогда, если карбоны на сервере
+            // выключены. Дубля не будет: станза отправлена с `@id`, carbon
+            // несёт тот же `origin-id`, а дедуп по им в истории гасит вторую
+            // дорогу (см. `XmppEvent::OwnMessage`).
+            let buf_idx = app.buffers.get_or_create_chat(&to.to_bare().to_string());
+            let ts = now();
+            app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
             true
         }
         Err(e) => {

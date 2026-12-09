@@ -115,8 +115,9 @@
 | `network.port` | `u16?` | `null` | читается: с `server` — порт соединения, без `server` — fallback-порт при неудачном SRV; по умолчанию 5222 |
 | `network.tls` | `"required"`\|`"opportunistic"`\|`"disabled"` | `"required"` | читается: `required`/`opportunistic` → `Client::new_starttls`, `disabled` → `Client::new_plaintext` (ради него в `Cargo.toml` включена фича `insecure-tcp`). См. оговорку про `opportunistic` ниже |
 | `mam.enabled` | `bool` | `true` | читается |
-| `mam.max_stanzas` | `u32` | `1000` | читается; `0` = без RSM-пагинации |
-| `mam.since` | `String?` | `null` | читается (ISO-8601, начало окна backfill) |
+| `mam.max_stanzas` | `u32` | `1000` | читается; уходит в RSM `<set><max>` (`request_mam`), `0` = без `<set/>` вовсе. Продолжения по `after` нет — выгрузка обрывается на первой странице (CLIENT.md §3.3) |
+| `mam.since` | `String?` | `null` | читается: дата XEP-0082, **переопределяет** расчётную границу backfill. Пустая/неразобранная — warning и расчёт, а не выключенный MAM |
+| `mam.overlap_minutes` | `u32` | `30` | читается: насколько минут раньше `MAX(timestamp)` из истории начинать докачку (`mam_start`). Страховка от станз, доставленных серверу ровно на границе окна; SM-resume недоступен, так что это единственный способ их не потерять |
 | `mam.log_muc` | `bool` | `false` | читается: писать ли комнатные сообщения в историю (`stores_in_history`). На показ не влияет — только на запись в БД |
 | `openpgp.enabled` | `bool` | `false` | читается (`XEP-0373`) |
 | `openpgp.auto_publish` | `bool` | `false` | читается — публикация ключа через PEP при коннекте |
@@ -191,6 +192,7 @@ tls = "required"                     # "opportunistic" == "required", "disabled"
 enabled = true
 max_stanzas = 1000
 since = "2020-01-01"
+overlap_minutes = 30                 # запас к границе докачки
 log_muc = false                      # комнатные сообщения в историю
 
 [account.openpgp]
@@ -290,8 +292,10 @@ $ RUST_LOG='xmpp=[bad' xmpp-tui --config full2.toml
 
 ## 10. Чинить или терпеть
 
-Итог переписи 2026-12-09: **29** листов опции в схеме (`AccountConfig`+`UiConfig`+ …
-без 4 секционных полей корня), из них **27 читаются** и **2 игнорируются**:
+Итог переписи 2026-12-09: **30** листов опции в схеме (`AccountConfig`+`UiConfig`+ …
+без 4 секционных полей корня), из них **28 читаются** и **2 игнорируются**.
+Счётчик стал на единицу больше за счёт `account.mam.overlap_minutes` — его
+добавил дедуп истории (CLIENT.md §3.3), и он читается с первого дня:
 
 `ui.mouse.url_open_cmd` · `ui.spelling.custom_dict`
 
@@ -301,7 +305,7 @@ $ RUST_LOG='xmpp=[bad' xmpp-tui --config full2.toml
 |---|---|
 | `account.network.server`, `account.network.port` | ✅ **реализованы** — `dns_config()`: `DnsConfig::NoSrv` при заданном хосте, `UseSrv` с собственным `fallback_port` при одном порте, иначе `srv_default_client()` |
 | `account.network.tls` | ✅ **реализован** — `build_client()`: `Client::new_starttls` / `Client::new_plaintext` (отсюда фича `insecure-tcp` в `Cargo.toml`). `disabled` и `opportunistic` объявляют себя строкой в статус-буфере |
-| `account.mam.log_muc` | ✅ **реализован** — `stores_in_history()` на всех трёх точках записи в историю; путь показа не тронут |
+| `account.mam.log_muc` | ✅ **реализован** — `stores_in_history()` на обеих точках, где вообще проходит комнатный трафик (живой MUC и MAM-выгрузка); остальное пишется всегда, так что флаг решит ровно то, что обещает. На показ не влияет (с 2026-12-09 показ решает дедуп, `StoreOutcome`) |
 | `account.auth.sasl_mechanisms` | ❌ **удалён из схемы** — клиентский фильтр механизмов невозможен без форка `tokio-xmpp` (§7) |
 | `account.sm.enabled`, `account.sm.max_resume_time` | ❌ **удалены из схемы** — SM торгуется внутри `tokio-xmpp`, `max_resume_time` приходит от сервера |
 | `ui.mouse.url_open_cmd` | ⏳ **отложен** — `open_url()` в `tui.rs` существует как свободная функция с собственным разбором `{url}`; чтобы она прочитала конфиг, в неё нужно протащить `App.ui` (или адрес `App`), а это переделка сигнатур + тесты. Отдельная задача, не поправка одной строкой |

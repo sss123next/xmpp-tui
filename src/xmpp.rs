@@ -16,7 +16,7 @@ use tokio_xmpp::{connect::DnsConfig, xmlstream::Timeouts, Client, Event};
 use xmpp_parsers::{
     iq::{Iq, IqHeader, IqPayload},
     jid::{BareJid, Jid},
-    message::{Lang, Message},
+    message::{Id, Lang, Message},
     mood::{MoodEnum as MoodVariant, Text as MoodText},
     ns,
     presence::{Presence, Show as PresenceShow, Type as PresenceType},
@@ -24,7 +24,7 @@ use xmpp_parsers::{
 };
 
 use crate::config::AccountConfig;
-use crate::history::{Direction, History};
+use crate::history::{Direction, History, IdKind, MessageId};
 use crate::openpgp::{build_ox_element, extract_ox_payload, OxManager};
 
 // ---------------------------------------------------------------------------
@@ -36,8 +36,18 @@ use crate::openpgp::{build_ox_element, extract_ox_payload, OxManager};
 pub enum XmppEvent {
     Connected { jid: String },
     Disconnected(String),
-    /// Сообщение, опционально с оригинальным Unix timestamp из MAM delay.
+    /// Входящее сообщение от собеседника. Третье поле — оригинальный Unix
+    /// timestamp из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203), если он есть:
+    /// так различаются живое сообщение и его архивная/carbon-копия. Третий
+    /// аргумент — автор (`from` оригинальной станции, может с ресурсом); буфер
+    /// адресуется по голой части, см. [`bare`].
     Message(Message, Jid, Option<i64>),
+    /// Моё собственное сообщение, о котором клиент узнал от сервера, а не от
+    /// пользователя: carbon-копия `<sent/>` с другого ресурса или архивная
+    /// копия из MAM. `peer` — собеседник, а не я: раньше такие станзы шли в
+    /// `Message` с моим же JID в качестве отправителя, и для них открывался
+    /// отдельный буфер «переписка сама с собой».
+    OwnMessage { peer: Jid, body: String, stamp: Option<i64> },
     Presence(Presence, Jid),
     Iq(Iq),
     RoomMessage { room: String, nick: String, body: String },
@@ -343,8 +353,20 @@ async fn run(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body }) => {
-                            send_message(&mut client, &to, &body, &current_mood, ox_manager.as_ref()).await;
-                            store_outgoing(&history, &account.jid, &to.to_string(), &body);
+                            let id = send_message(&mut client, &to, &body, &current_mood, ox_manager.as_ref()).await;
+                            // В историю — с `@id` ушедшей станции: по нему
+                            // carbon-копия и архивная копия того же сообщения не
+                            // заведут вторую строку.
+                            let ids = id.map(|v| vec![(v, IdKind::Origin)]).unwrap_or_default();
+                            store_message(
+                                &history,
+                                &account.jid,
+                                &to.to_string(),
+                                &body,
+                                Direction::Outgoing,
+                                None,
+                                &ids,
+                            );
                         }
                         Some(XmppCommand::SendStanza(stanza)) => {
                             if let Err(e) = client.send_stanza(stanza).await {
@@ -522,14 +544,25 @@ async fn handle_event(
                 tracing::error!("Failed to send presence: {e}");
             }
 
-            // MAM (XEP-0313): запрос истории
-            if mam_config.enabled {
-                if let Ok(bare) = local_jid.parse::<xmpp_parsers::jid::BareJid>() {
-                    if let Err(e) = request_mam(client, mam_config, &bare).await {
-                        tracing::warn!("MAM request failed (server may not support it): {e}");
+            // MAM (XEP-0313): докачка окна офлайна. После успешного SM-resume
+            // окна нет — сервер уже доставил всё, что накопилось за блэкаут.
+            if mam_config.enabled && !resumed {
+                let last_seen = history
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.last_timestamp().ok())
+                    .flatten();
+                match mam_start(mam_config, last_seen, now_unix()) {
+                    Some(start) => {
+                        if let Ok(bare) = local_jid.parse::<BareJid>() {
+                            if let Err(e) = request_mam(client, mam_config, &bare, &start).await {
+                                tracing::warn!("MAM request failed (server may not support it): {e}");
+                            }
+                        } else {
+                            tracing::warn!("Cannot parse local JID for MAM query");
+                        }
                     }
-                } else {
-                    tracing::warn!("Cannot parse local JID for MAM query");
+                    None => tracing::warn!("MAM: границу выборки не вычислить, пропускаем"),
                 }
             }
 
@@ -548,25 +581,64 @@ async fn handle_event(
             match stanza {
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
-                    if let Some((orig_from, orig_type, body, stamp)) = extract_mam_forwarded(&msg) {
-                        let archived_groupchat =
-                            orig_type == xmpp_parsers::message::MessageType::Groupchat;
-                        if stores_in_history(archived_groupchat, mam_config.log_muc) {
-                            store_incoming(history, local_jid, &orig_from.to_string(), &body);
-                        }
-                        if archived_groupchat {
-                            let (room, nick) = split_muc_from(&orig_from);
+                    if let Some(archived) = extract_mam_forwarded(&msg) {
+                        let Archived { from, type_, to, body, ids, stamp } = archived;
+                        let groupchat =
+                            type_ == xmpp_parsers::message::MessageType::Groupchat;
+                        let mine = !groupchat && is_own(&from, local_jid);
+                        // Собеседник, к которому относится архивная строка: комната
+                        // для groupchat, получатель — для моего сообщения (автор в
+                        // архиве — мой же JID), автор — для чужого.
+                        let peer = if groupchat {
+                            from.to_bare().to_string()
+                        } else if mine {
+                            to.as_ref()
+                                .map(|j| j.to_string())
+                                .unwrap_or_else(|| from.to_string())
+                        } else {
+                            from.to_string()
+                        };
+                        // В TUI — только новое: выкладка архива после рестарта
+                        // иначе прокрутила бы недавний разговор вторично.
+                        let fresh = if stores_in_history(groupchat, mam_config.log_muc) {
+                            store_message(
+                                history,
+                                local_jid,
+                                &peer,
+                                &body,
+                                if mine { Direction::Outgoing } else { Direction::Incoming },
+                                stamp,
+                                &ids,
+                            )
+                            .show()
+                        } else {
+                            // `log_muc = false`: в базу комнатное не пишем,
+                            // дедуплицировать нечем — показываем всё.
+                            true
+                        };
+                        if !fresh {
+                            tracing::debug!("MAM: такая станза уже в истории, показ пропускаем");
+                        } else if groupchat {
+                            // Ник отдельно, как в живом groupchat: TUI сам рисует
+                            // `<ник> текст`, прежняя вставка «ник: » удваивала его.
+                            let (room, nick) = split_muc_from(&from);
                             let _ = event_tx.send(XmppEvent::RoomMessage {
                                 room, nick, body,
                             });
+                        } else if mine {
+                            let _ = event_tx.send(XmppEvent::OwnMessage {
+                                peer: to.unwrap_or(from),
+                                body,
+                                stamp,
+                            });
                         } else {
-                            let mut forwarded_msg = Message::new(Some(orig_from.clone()));
-                            forwarded_msg.type_ = orig_type;
+                            let mut forwarded_msg = Message::new(to);
+                            forwarded_msg.type_ = type_;
                             forwarded_msg.bodies.insert(
                                 xmpp_parsers::message::Lang::default(),
                                 body,
                             );
-                            let _ = event_tx.send(XmppEvent::Message(forwarded_msg, orig_from, stamp));
+                            let _ = event_tx.send(XmppEvent::Message(forwarded_msg, from, stamp));
                         }
                     // MAM fin (завершение архива)?
                     } else if msg.payloads.iter().any(|el| el.is("fin", "urn:xmpp:mam:2")) {
@@ -576,14 +648,44 @@ async fn handle_event(
                             results: vec!["MAM: archive replay complete".into()],
                         });
                     // Carbons (XEP-0280) forwarded message?
-                    } else if let Some((_direction, inner_msg, inner_from)) = extract_carbons(&msg) {
-                        let body = inner_msg.bodies.get(
+                    } else if let Some(carbon) = extract_carbons(&msg) {
+                        let Carbon { sent, inner, from, ids, stamp } = carbon;
+                        let body = inner.bodies.get(
                             &xmpp_parsers::message::Lang::default()
                         ).cloned().unwrap_or_default();
-                        store_incoming(history, local_jid, &inner_from.to_string(), &body);
-                        // Carbons могут содержать delay, но пока не извлекаем
-                        let _ = event_tx.send(XmppEvent::Message(inner_msg, inner_from, None));
+                        // Для `<sent/>` собеседник — получатель моей же станции,
+                        // для `<received/>` — автор. Направление раньше всегда было
+                        // Incoming, и моя реплика с другого устройства уезжала в
+                        // историю как чужая.
+                        let peer = if sent {
+                            inner.to.clone().unwrap_or_else(|| from.clone())
+                        } else {
+                            from.clone()
+                        };
+                        let fresh = store_message(
+                            history,
+                            local_jid,
+                            &peer.to_string(),
+                            &body,
+                            if sent { Direction::Outgoing } else { Direction::Incoming },
+                            stamp,
+                            &ids,
+                        )
+                        .show();
+                        // Эхо уже нарисовано локально в момент отправки, а
+                        // `<received/>` с другого девайса мог прийти и раньше
+                        // MAM-выгрузки — второй показ удвоил бы строку.
+                        if fresh {
+                            let _ = event_tx.send(if sent {
+                                XmppEvent::OwnMessage { peer, body, stamp }
+                            } else {
+                                XmppEvent::Message(inner, from, stamp)
+                            });
+                        } else {
+                            tracing::debug!("Carbons: станза уже в истории, показ пропускаем");
+                        }
                     } else {
+                        let from_known = msg.from.is_some();
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
 
@@ -618,7 +720,17 @@ async fn handle_event(
                             ).cloned().unwrap_or_default();
                             // Комнатное сообщение: в историю — только по log_muc
                             if stores_in_history(true, mam_config.log_muc) {
-                                store_incoming(history, local_jid, &room, &body);
+                                let stamp = extract_delay(&msg);
+                                let ids = message_ids(&msg);
+                                store_message(
+                                    history,
+                                    local_jid,
+                                    &room,
+                                    &body,
+                                    Direction::Incoming,
+                                    stamp,
+                                    &ids,
+                                );
                             }
                             let _ = event_tx.send(XmppEvent::RoomMessage {
                                 room, nick, body,
@@ -627,7 +739,28 @@ async fn handle_event(
                             let body = msg.bodies.get(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
-                            store_incoming(history, local_jid, &from.to_string(), &body);
+                            let stamp = extract_delay(&msg);
+                            let ids = message_ids(&msg);
+                            let mine = from_known && is_own(&from, local_jid);
+                            // Ключ разговора — собеседник. Для станзы без `from`
+                            // служебный `unknown@invalid` в историю не пишем: он
+                            // засорял бы `/search` фантомным контактом.
+                            let peer = if mine {
+                                msg.to.clone().unwrap_or_else(|| from.clone())
+                            } else {
+                                from.clone()
+                            };
+                            if from_known {
+                                store_message(
+                                    history,
+                                    local_jid,
+                                    &peer.to_string(),
+                                    &body,
+                                    if mine { Direction::Outgoing } else { Direction::Incoming },
+                                    stamp,
+                                    &ids,
+                                );
+                            }
 
                             // OX (XEP-0373): проверка подписи входящего сообщения
                             if let Some(ox_payload) = extract_ox_payload(&msg) {
@@ -664,7 +797,15 @@ async fn handle_event(
                             // Извлекаем настроение (XEP-0107) до перемещения msg/from
                             let mood = extract_mood(&msg);
                             let mood_from = from.clone();
-                            let _ = event_tx.send(XmppEvent::Message(msg, from, None));
+                            // Серверный эхо-показ моего же сообщения (некоторые
+                            // шлюзы присылают его обычным `<message/>`, без
+                            // carbons) — тоже OwnMessage, иначе открылся бы буфер
+                            // «сам с собой».
+                            let _ = event_tx.send(if mine {
+                                XmppEvent::OwnMessage { peer, body, stamp }
+                            } else {
+                                XmppEvent::Message(msg, from, stamp)
+                            });
                             if let Some((mood_variant, mood_text)) = mood {
                                 let _ = event_tx.send(XmppEvent::MoodReceived {
                                     from: mood_from,
@@ -790,8 +931,17 @@ fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Ele
 /// Отправить 1-на-1 сообщение с запросом подтверждения (XEP-0184).
 /// Если `current_mood` установлен — добавляет `<mood>`-элемент (XEP-0107).
 /// Если `ox_manager` установлен — подписывает тело сообщения (XEP-0373).
-async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>) {
+///
+/// Станза получает собственный `@id`: это единственный ключ, который есть у
+/// моего сообщения ещё до того, как сервер его заклеймит, и именно он
+/// переезжает в carbon-копию и в архив (`<origin-id>`) — без него моя же
+/// реплика, вернувшаяся из MAM, была бы для истории новым сообщением.
+/// Возвращаем id (или `None` при сбое отправки), чтобы записать его в базу.
+async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>) -> Option<String> {
     let mut msg = Message::new(Some(to.clone()));
+    // PING_COUNTER — общий счётчик id станз (ping/mam/carbons/сообщения).
+    let id = format!("xtui-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    msg.id = Some(Id(id.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
     // Запрашиваем подтверждение доставки
     let receipt_req = minidom::Element::builder("request", "urn:xmpp:receipts")
@@ -809,8 +959,12 @@ async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &
     if let Some((mood, text)) = current_mood {
         msg.payloads.push(build_mood_element(mood, text));
     }
-    if let Err(e) = client.send_stanza(msg.into()).await {
-        tracing::error!("send_stanza failed: {e}");
+    match client.send_stanza(msg.into()).await {
+        Ok(_) => Some(id),
+        Err(e) => {
+            tracing::error!("send_stanza failed: {e}");
+            None
+        }
     }
 }
 
@@ -889,25 +1043,62 @@ fn presence_is_muc(
         && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
 }
 
-/// Запросить MAM-архив (XEP-0313).
+/// Unix-время сейчас (секунды).
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// Сколько часов архива просить при пустой истории (первый запуск).
+const MAM_FIRST_RUN_WINDOW_SECS: i64 = 24 * 3600;
+
+/// С какой даты просить MAM-архив (поле `start`, XEP-0082).
 ///
-/// Учитывает настройки из `MamConfig`: enabled, since, max_stanzas, log_muc.
-/// Формирует RSM-пагинацию (XEP-0059) если `max_stanzas > 0`.
-async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_bare: &BareJid) -> Result<(), Box<dyn std::error::Error>> {
-    use std::time::{SystemTime, UNIX_EPOCH};
+/// SM-resume нам недоступен (см. [`crate::history::History::save_sm_state`]),
+/// поэтому единственное средство закрыть окно офлайна — докачка из архива.
+/// Отсчитываем от последнего сохранённого сообщения с запасом
+/// `mam.overlap_minutes`: раньше граница была «последние 24 часа» и всё, что
+/// пришло за более долгий offline, молча терялось, а станции, сохранённые в
+/// последнюю секунду перед обрывом, пропадали на самой границе.
+///
+/// Пустая история — частный случай: весь архив аккаунта на первом запуске
+/// выгружать нечего, берём окно [`MAM_FIRST_RUN_WINDOW_SECS`].
+/// `mam.since`, если задан и разобран, перебивает расчёт.
+fn mam_start(cfg: &crate::config::MamConfig, last_seen: Option<i64>, now: i64) -> Option<String> {
     use time::OffsetDateTime;
 
-    let start_str = if let Some(ref since_str) = cfg.since {
-        since_str.clone()
-    } else {
-        // По умолчанию — последние 24 часа
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?;
-        let since = now - std::time::Duration::from_secs(24 * 3600);
-        let since_dt = OffsetDateTime::from_unix_timestamp(since.as_secs() as i64)?;
-        since_dt.format(&time::format_description::well_known::Rfc3339)?
-    };
+    if let Some(since) = cfg.since.as_deref().map(str::trim) {
+        if !since.is_empty() {
+            match parse_xep0082_stamp(since) {
+                Some(_) => return Some(since.to_string()),
+                None => tracing::warn!(
+                    "mam.since = {since:?} не разобрано как дата XEP-0082, считаю границу сам"
+                ),
+            }
+        }
+    }
 
+    let overlap = i64::from(cfg.overlap_minutes) * 60;
+    let start = match last_seen {
+        Some(ts) => ts.saturating_sub(overlap),
+        None => now.saturating_sub(MAM_FIRST_RUN_WINDOW_SECS),
+    };
+    // Часы могли смотреть вперёд: старт в будущем сервер прочитал бы как
+    // «ничего не надо». Нижняя граница — 2010-01-01, раньше серверы дату
+    // выборки обычно не принимают.
+    let start = start.clamp(1_262_304_000, now);
+    OffsetDateTime::from_unix_timestamp(start)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
+/// Запросить MAM-архив (XEP-0313) с датой `start_str`.
+///
+/// Формирует RSM-пагинацию (XEP-0059) если `max_stanzas > 0`.
+async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_bare: &BareJid, start_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut query_xml = format!(
         r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
@@ -949,44 +1140,171 @@ fn stores_in_history(groupchat: bool, log_muc: bool) -> bool {
     !groupchat || log_muc
 }
 
-/// Сохранить входящее сообщение в историю.
-fn store_incoming(history: &Arc<Mutex<History>>, local: &str, remote: &str, body: &str) {
-    if body.is_empty() {
+/// Ключ разговора — голый JID без ресурса.
+///
+/// Живые станзы приходят с ресурсом (`alice@example.org/телефон`), архивная и
+/// carbon-копии — без него или с другим. Ключу по полному JID одна переписка
+/// расползается на несколько строк истории, и `/recent` показывает её кусками.
+fn bare_key(jid: &str) -> String {
+    Jid::from_str(jid)
+        .map(|j| j.to_bare().to_string())
+        .unwrap_or_else(|_| jid.to_string())
+}
+
+/// Наш ли это JID? Сравниваем голые части: у carbon/MAM-копии ресурс всегда
+/// свой, а не тот, что лежит в конфиге.
+fn is_own(from: &Jid, local_jid: &str) -> bool {
+    from.to_bare().to_string() == bare_key(local_jid)
+}
+
+/// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).
+///
+/// Три дороги несут сообщение позже, чем оно было отправлено: MAM-выкладка,
+/// carbon-копия и отложенная доставка. Без `stamp` все они записывались с
+/// «сейчас», и история показывала вчерашний разговор сегодняшним числом.
+fn extract_delay(msg: &Message) -> Option<i64> {
+    msg.payloads
+        .iter()
+        .find(|el| el.is("delay", "urn:xmpp:delay"))
+        .and_then(|el| el.attr("stamp"))
+        .and_then(parse_xep0082_stamp)
+}
+
+/// Идентификаторы станции для дедупликации (XEP-0359).
+///
+/// Собираем всё, чем станза называет себя: собственный `@id`, `<origin-id>`
+/// (именно он переезжает в архив вместе со станзой) и `<stanza-id>`, которым
+/// её заклеймил сервер. Повторная выкладка архива и carbon-копия живого
+/// сообщения дают совпадение по одному из них.
+fn message_ids(msg: &Message) -> Vec<(String, IdKind)> {
+    let mut ids: Vec<(String, IdKind)> = Vec::new();
+    if let Some(id) = msg.id.as_ref().map(|id| id.0.as_str()) {
+        push_id(&mut ids, id, IdKind::Origin);
+    }
+    for el in &msg.payloads {
+        let kind = if el.is("origin-id", ns::SID) {
+            IdKind::Origin
+        } else if el.is("stanza-id", ns::SID) {
+            IdKind::Stanza
+        } else {
+            continue;
+        };
+        if let Some(value) = el.attr("id") {
+            push_id(&mut ids, value, kind);
+        }
+    }
+    ids
+}
+
+/// Занести идентификатор станции, не плодя дублей: `@id` и `<origin-id>`
+/// почти всегда одно и то же значение, а сорта у них разные.
+fn push_id(ids: &mut Vec<(String, IdKind)>, value: &str, kind: IdKind) {
+    let value = value.trim();
+    if value.is_empty() || ids.iter().any(|(v, _)| v == value) {
         return;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    if let Ok(h) = history.lock() {
-        let _ = h.insert(local, remote, body, Direction::Incoming, now);
+    ids.push((value.to_string(), kind));
+}
+
+/// Чем закончилась попытка записать станзу в историю.
+///
+/// Нужно это не для отчётности, а для показа: TUI выводит строку только когда
+/// станза действительно новая, иначе MAM-выкладка после рестарта вторично
+/// прокрутила бы весь недавний разговор.
+#[derive(Debug, PartialEq, Eq)]
+enum StoreOutcome {
+    /// Строки в базе не было.
+    New,
+    /// Такую станзу мы уже сохраняли — показывать нечего.
+    Duplicate,
+    /// Дедупликация не сработала и не могла: пустое тело, недоступная база,
+    /// ошибка записи. Решает вызывающий (по умолчанию — показать).
+    Unknown,
+}
+
+impl StoreOutcome {
+    /// Показывать ли сообщение в TUI.
+    fn show(&self) -> bool {
+        !matches!(self, StoreOutcome::Duplicate)
     }
 }
 
-/// Сохранить исходящее сообщение в историю.
-fn store_outgoing(history: &Arc<Mutex<History>>, local: &str, remote: &str, body: &str) {
+/// Единая точка записи сообщения в историю.
+///
+/// `timestamp = None` означает «сообщение происходит сейчас». Ключ разговора
+/// нормализуется до голого JID (см. [`bare_key`]).
+fn store_message(
+    history: &Arc<Mutex<History>>,
+    local: &str,
+    remote: &str,
+    body: &str,
+    direction: Direction,
+    timestamp: Option<i64>,
+    ids: &[(String, IdKind)],
+) -> StoreOutcome {
     if body.is_empty() {
-        return;
+        return StoreOutcome::Unknown;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    if let Ok(h) = history.lock() {
-        let _ = h.insert(local, remote, body, Direction::Outgoing, now);
+    let now = now_unix();
+    let local = bare_key(local);
+    let remote = bare_key(remote);
+    let keys: Vec<MessageId<'_>> = ids
+        .iter()
+        .map(|(value, kind)| MessageId::new(value, *kind))
+        .collect();
+    let stored = history
+        .lock()
+        .ok()
+        .and_then(|h| {
+            h.insert_with_ids(
+                &local,
+                &remote,
+                body,
+                direction,
+                timestamp.unwrap_or(now),
+                &keys,
+            )
+            .map_err(|e| {
+                tracing::warn!("history insert failed: {e}");
+                e
+            })
+            .ok()
+        });
+    match stored {
+        Some(Some(_)) => StoreOutcome::New,
+        Some(None) => {
+            tracing::debug!("history: дубликат станзы пропущен ({remote})");
+            StoreOutcome::Duplicate
+        }
+        None => StoreOutcome::Unknown,
     }
+}
+
+/// Архивная копия станции из MAM-выкладки (XEP-0313).
+struct Archived {
+    /// Автор оригинальной станции.
+    from: Jid,
+    /// `type` оригинальной станции: `groupchat` в архиве выглядит как живьём.
+    type_: xmpp_parsers::message::MessageType,
+    /// Получатель. Для копии моего собственного сообщения это собеседник
+    /// (`from`-то в архиве мой же JID).
+    to: Option<Jid>,
+    body: String,
+    /// Чем станза называет себя: её `@id`/`<origin-id>` плюс `<stanza-id>`
+    /// обёртки `<forwarded>` — это id записи внутри архива (XEP-0313 §5.1).
+    ids: Vec<(String, IdKind)>,
+    /// Дата из `<delay>` (XEP-0203), а не «сейчас».
+    stamp: Option<i64>,
 }
 
 /// Извлечь forwarded-сообщение из MAM-обёртки.
 ///
 /// MAM-архивные сообщения приходят как `<message>` с
 /// `<result xmlns='urn:xmpp:mam:2'>` → `<forwarded xmlns='urn:xmpp:forward:0'>`
-/// → `<message xmlns='jabber:client'>`. Извлекаем from, type, body и
-/// оригинальный timestamp из `<delay xmlns='urn:xmpp:delay' stamp='...'/>`.
-///
-/// Если внутри `<forwarded>` найден `<stanza-id xmlns='urn:xmpp:sid:0'>`,
-/// он логируется (для будущей дедупликации).
-fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_parsers::message::MessageType, String, Option<i64>)> {
+/// → `<message xmlns='jabber:client'>`. Извлекаем from, type, to, body,
+/// оригинальный timestamp из `<delay xmlns='urn:xmpp:delay' stamp='...'/>`
+/// и идентификаторы станции (XEP-0359) для дедупликации.
+fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
     for el in &msg.payloads {
         if el.is("result", "urn:xmpp:mam:2") {
             for child in el.children() {
@@ -997,27 +1315,50 @@ fn extract_mam_forwarded(msg: &Message) -> Option<(xmpp_parsers::jid::Jid, xmpp_
                         .and_then(|e| e.attr("stamp"))
                         .and_then(parse_xep0082_stamp);
 
-                    // Stanza-id (XEP-0359) для дедупликации — пока только лог
+                    // Stanza-id (XEP-0359) рядом с <forwarded> — id записи в
+                    // архиве: он одинаков при каждой выкладке, поэтому повторную
+                    // выкладку того же архива удаётся распознать.
+                    let mut ids: Vec<(String, IdKind)> = Vec::new();
                     if let Some(sid) = child.children()
-                        .find(|e| e.is("stanza-id", "urn:xmpp:sid:0"))
+                        .find(|e| e.is("stanza-id", ns::SID))
                         .and_then(|e| e.attr("id"))
                     {
-                        tracing::debug!("MAM stanza-id: {sid}");
+                        push_id(&mut ids, sid, IdKind::Result);
                     }
 
                     for msg_el in child.children() {
-                        if msg_el.is("message", "jabber:client") {
-                            let from_str = msg_el.attr("from")?;
-                            let from = xmpp_parsers::jid::Jid::from_str(from_str).ok()?;
-                            let msg_type = msg_el.attr("type")
-                                .and_then(|s| s.parse::<xmpp_parsers::message::MessageType>().ok())
-                                .unwrap_or(xmpp_parsers::message::MessageType::Normal);
-                            let body = msg_el.children()
-                                .find(|e| e.is("body", "jabber:client"))
-                                .map(|e| e.text())
-                                .unwrap_or_default();
-                            return Some((from, msg_type, body, stamp));
+                        if !msg_el.is("message", "jabber:client") {
+                            continue;
                         }
+                        // Строка архива без `from` битая: пропускаем её, а не всю
+                        // выкладку (`?` прежде выходил из всей функции).
+                        let Some(from) = msg_el
+                            .attr("from")
+                            .and_then(|s| Jid::from_str(s).ok())
+                        else {
+                            continue;
+                        };
+                        let to = msg_el.attr("to").and_then(|s| Jid::from_str(s).ok());
+                        let msg_type = msg_el.attr("type")
+                            .and_then(|s| s.parse::<xmpp_parsers::message::MessageType>().ok())
+                            .unwrap_or(xmpp_parsers::message::MessageType::Normal);
+                        let body = msg_el.children()
+                            .find(|e| e.is("body", "jabber:client"))
+                            .map(|e| e.text())
+                            .unwrap_or_default();
+                        // `@id` и `<origin-id>` пережили архивирование: по ним
+                        // копия опознаётся как уже сохранённая при живой доставке.
+                        if let Some(id) = msg_el.attr("id") {
+                            push_id(&mut ids, id, IdKind::Origin);
+                        }
+                        for e in msg_el.children() {
+                            if e.is("origin-id", ns::SID) {
+                                if let Some(id) = e.attr("id") {
+                                    push_id(&mut ids, id, IdKind::Origin);
+                                }
+                            }
+                        }
+                        return Some(Archived { from, type_: msg_type, to, body, ids, stamp });
                     }
                 }
             }
@@ -1122,35 +1463,50 @@ async fn enable_carbons(client: &mut Client) -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+/// Carbon-копия станции (XEP-0280).
+struct Carbon {
+    /// `true` — `<sent/>` (я отправил это с другого ресурса), `false` — `<received/>`.
+    sent: bool,
+    /// Пересланная станза дословно.
+    inner: Message,
+    /// Собеседник: автор для `<received/>`, получатель для `<sent/>` (у моих
+    /// станзий `from` сервер часто не пересылает).
+    from: Jid,
+    ids: Vec<(String, IdKind)>,
+    stamp: Option<i64>,
+}
+
 /// Извлечь carbons-пересланное сообщение.
 ///
 /// Carbons (XEP-0280) оборачивает сообщения с других ресурсов:
 /// `<message>` → `<received xmlns='urn:xmpp:carbons:2'>` | `<sent xmlns='urn:xmpp:carbons:2'>`
 /// → `<forwarded xmlns='urn:xmpp:forward:0'>` → `<message xmlns='jabber:client'>`.
-///
-/// Возвращает `(sent_or_received, оригинальное_Message, оригинальный_JID)`.
-fn extract_carbons(msg: &Message) -> Option<(&str, Message, xmpp_parsers::jid::Jid)> {
+fn extract_carbons(msg: &Message) -> Option<Carbon> {
     let carbons_ns = "urn:xmpp:carbons:2";
     for el in &msg.payloads {
-        let direction = if el.is("received", carbons_ns) {
-            "received"
-        } else if el.is("sent", carbons_ns) {
-            "sent"
-        } else {
+        let sent = el.is("sent", carbons_ns);
+        if !sent && !el.is("received", carbons_ns) {
             continue;
-        };
+        }
         for child in el.children() {
-            if child.is("forwarded", "urn:xmpp:forward:0") {
-                for msg_el in child.children() {
-                    if msg_el.is("message", "jabber:client") {
-                        let from_str = msg_el.attr("from")
-                            .or_else(|| msg_el.attr("to"))?;
-                        let from = xmpp_parsers::jid::Jid::from_str(from_str).ok()?;
-                        if let Ok(inner_msg) = Message::try_from(msg_el.clone()) {
-                            return Some((direction, inner_msg, from));
-                        }
-                    }
+            if !child.is("forwarded", "urn:xmpp:forward:0") {
+                continue;
+            }
+            for msg_el in child.children() {
+                if !msg_el.is("message", "jabber:client") {
+                    continue;
                 }
+                let Ok(inner) = Message::try_from(msg_el.clone()) else {
+                    continue;
+                };
+                // `from`/`to` берём из разобранной станции, а не из атрибутов
+                // обёртки: их значения означают разное в `<sent/>` и `<received/>`.
+                let Some(from) = inner.from.clone().or_else(|| inner.to.clone()) else {
+                    continue;
+                };
+                let stamp = extract_delay(&inner);
+                let ids = message_ids(&inner);
+                return Some(Carbon { sent, inner, from, ids, stamp });
             }
         }
     }
@@ -1536,6 +1892,15 @@ mod tests {
     // extract_mam_forwarded
     // -----------------------------------------------------------------------
 
+    /// Разобрать `<message/>` из XML: тесты проверяют разбор разметки, а не
+    /// удобство конструктора `Message::new`.
+    fn message_from_xml(xml: &str) -> Message {
+        let elem: minidom::Element = xml.parse().expect("valid message XML");
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem)
+            .expect("valid Stanza from message XML");
+        Message::try_from(stanza).expect("valid Message from message XML")
+    }
+
     /// Построить MAM-сообщение-обёртку для тестов.
     fn make_mam_message(
         from: &str,
@@ -1543,8 +1908,6 @@ mod tests {
         inner_type: &str,
         body: &str,
     ) -> Message {
-        use xmpp_parsers::message::MessageType;
-
         // Собираем XML через строки, чтобы обойти ограничения minidom builder
         let xml = format!(
             r#"<message xmlns='jabber:client' from='{from}' type='normal'>
@@ -1573,9 +1936,9 @@ mod tests {
             "Hello from MAM!",
         );
         let result = extract_mam_forwarded(&msg).expect("should extract forwarded");
-        let (orig_from, orig_type, body, stamp) = result;
-        assert_eq!(orig_from.to_string(), "alice@example.org/resource");
-        assert_eq!(orig_type, xmpp_parsers::message::MessageType::Chat);
+        let Archived { from, type_, body, stamp, .. } = result;
+        assert_eq!(from.to_string(), "alice@example.org/resource");
+        assert_eq!(type_, xmpp_parsers::message::MessageType::Chat);
         assert_eq!(body, "Hello from MAM!");
         assert_eq!(stamp, Some(1577836800), "delay stamp should be 2020-01-01T00:00:00Z unix");
     }
@@ -1589,9 +1952,9 @@ mod tests {
             "MUC MAM message",
         );
         let result = extract_mam_forwarded(&msg).expect("should extract MUC MAM");
-        let (orig_from, orig_type, body, stamp) = result;
-        assert_eq!(orig_from.to_string(), "room@conference.test/nick123");
-        assert_eq!(orig_type, xmpp_parsers::message::MessageType::Groupchat);
+        let Archived { from, type_, body, stamp, .. } = result;
+        assert_eq!(from.to_string(), "room@conference.test/nick123");
+        assert_eq!(type_, xmpp_parsers::message::MessageType::Groupchat);
         assert_eq!(body, "MUC MAM message");
         assert_eq!(stamp, Some(1577836800), "delay stamp should be extracted");
     }
@@ -1625,8 +1988,58 @@ mod tests {
         let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
         let msg = Message::try_from(stanza).unwrap();
         let result = extract_mam_forwarded(&msg).expect("should extract without delay");
-        let (_, _, _, stamp) = result;
+        let Archived { stamp, .. } = result;
         assert!(stamp.is_none(), "no delay element means no stamp");
+    }
+
+    /// `<stanza-id>` обёртки `<forwarded>` — id записи внутри архива, `@id` и
+    /// `<origin-id>` внутренней станции — её собственный id. Первые не дают
+    /// повторной выкладке удвоить строку, вторые — живой доставке встретиться
+    /// со своей архивной копией.
+    #[test]
+    fn test_extract_mam_forwarded_collects_ids() {
+        let xml = r#"<message xmlns='jabber:client' from='server@example.org' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='q1'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/>
+      <stanza-id xmlns='urn:xmpp:sid:0' id='archive-9' by='archiver@example.org'/>
+      <message xmlns='jabber:client' from='me@example.org/laptop' to='alice@example.org'
+               type='chat' id='xtui-7'>
+        <origin-id xmlns='urn:xmpp:sid:0' id='xtui-7'/>
+        <body>привет</body>
+      </message>
+    </forwarded>
+  </result>
+</message>"#;
+        let msg = message_from_xml(xml);
+        let Archived { from, to, body, ids, stamp, .. } =
+            extract_mam_forwarded(&msg).expect("should extract ids");
+        assert_eq!(from.to_string(), "me@example.org/laptop");
+        assert_eq!(to.map(|j| j.to_string()).as_deref(), Some("alice@example.org"));
+        assert_eq!(body, "привет");
+        assert_eq!(stamp, Some(1577836800));
+        assert_eq!(
+            ids,
+            vec![
+                ("archive-9".to_string(), IdKind::Result),
+                ("xtui-7".to_string(), IdKind::Origin),
+            ],
+            "`@id` и `<origin-id>` — одно значение, сворачивается в один ключ"
+        );
+    }
+
+    /// Станза архива без `from` — битая строка: пропускаем её, но не всю
+    /// выкладку (`?` прежде выходил из всей функции).
+    #[test]
+    fn test_extract_mam_forwarded_without_from_is_skipped() {
+        let xml = r#"<message xmlns='jabber:client' from='server@example.org' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='q2'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <message xmlns='jabber:client' type='chat'><body>без автора</body></message>
+    </forwarded>
+  </result>
+</message>"#;
+        assert!(extract_mam_forwarded(&message_from_xml(xml)).is_none());
     }
 
     // -----------------------------------------------------------------------
@@ -1661,21 +2074,31 @@ mod tests {
         inner_from: &str,
         inner_body: &str,
     ) -> Message {
+        make_carbons_message_full(direction, &format!("from='{inner_from}'"), inner_body, "")
+    }
+
+    /// То же, но с произвольными атрибутами и детьми внутреннего `<message/>`:
+    /// `id`, `to`, `<delay/>` и `<stanza-id/>` значат для нас ровно столько же,
+    /// сколько сам текст.
+    fn make_carbons_message_full(
+        direction: &str,
+        inner_attrs: &str,
+        inner_body: &str,
+        inner_extra: &str,
+    ) -> Message {
         let xml = format!(
             r#"<message xmlns='jabber:client' from='user@example.org/res' type='chat'>
   <{direction} xmlns='urn:xmpp:carbons:2'>
     <forwarded xmlns='urn:xmpp:forward:0'>
-      <message xmlns='jabber:client' from='{inner_from}' type='chat'>
+      <message xmlns='jabber:client' {inner_attrs} type='chat'>
         <body>{inner_body}</body>
+        {inner_extra}
       </message>
     </forwarded>
   </{direction}>
 </message>"#
         );
-        let elem: minidom::Element = xml.parse().expect("valid carbons XML");
-        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem)
-            .expect("valid Stanza from carbons XML");
-        Message::try_from(stanza).expect("valid Message from carbons XML")
+        message_from_xml(&xml)
     }
 
     #[test]
@@ -1685,11 +2108,10 @@ mod tests {
             "alice@example.org/phone",
             "Hello from phone!",
         );
-        let result = extract_carbons(&msg).expect("should extract carbons");
-        let (direction, inner_msg, inner_from) = result;
-        assert_eq!(direction, "received");
-        assert_eq!(inner_from.to_string(), "alice@example.org/phone");
-        let body = inner_msg.bodies.get(
+        let carbon = extract_carbons(&msg).expect("should extract carbons");
+        assert!(!carbon.sent, "`<received/>` — чужое сообщение");
+        assert_eq!(carbon.from.to_string(), "alice@example.org/phone");
+        let body = carbon.inner.bodies.get(
             &xmpp_parsers::message::Lang::default()
         ).map(|s| s.as_str()).unwrap_or("");
         assert_eq!(body, "Hello from phone!");
@@ -1702,14 +2124,53 @@ mod tests {
             "bob@example.org/laptop",
             "Sent from laptop",
         );
-        let result = extract_carbons(&msg).expect("should extract carbons");
-        let (direction, inner_msg, inner_from) = result;
-        assert_eq!(direction, "sent");
-        assert_eq!(inner_from.to_string(), "bob@example.org/laptop");
-        let body = inner_msg.bodies.get(
+        let carbon = extract_carbons(&msg).expect("should extract carbons");
+        assert!(carbon.sent, "`<sent/>` — моё сообщение с другого ресурса");
+        assert_eq!(carbon.from.to_string(), "bob@example.org/laptop");
+        let body = carbon.inner.bodies.get(
             &xmpp_parsers::message::Lang::default()
         ).map(|s| s.as_str()).unwrap_or("");
         assert_eq!(body, "Sent from laptop");
+    }
+
+    /// `<sent/>` без `from` (так делают некоторые серверы): собеседник —
+    /// получатель. Иначе моя же реплика уезжала бы в буфер «сам с собой».
+    #[test]
+    fn test_extract_carbons_sent_without_from_uses_to() {
+        let msg = make_carbons_message_full(
+            "sent",
+            "to='alice@example.org'",
+            "written on laptop",
+            "",
+        );
+        let carbon = extract_carbons(&msg).expect("should extract carbons");
+        assert!(carbon.sent);
+        assert_eq!(carbon.from.to_string(), "alice@example.org");
+    }
+
+    /// Carbon-копия вчерашнего сообщения обязана нести вчерашнюю дату: `<delay>`
+    /// лежит внутри пересланной станции, а раньше его не читали вовсе.
+    #[test]
+    fn test_extract_carbons_carries_delay_and_ids() {
+        let msg = make_carbons_message_full(
+            "received",
+            "from='alice@example.org' id='m-42'",
+            "yesterday",
+            r#"<delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/>
+               <stanza-id xmlns='urn:xmpp:sid:0' id='S-7' by='example.org'/>"#,
+        );
+        let carbon = extract_carbons(&msg).expect("carbons with delay");
+        assert_eq!(carbon.stamp, Some(1577836800), "дата берётся из <delay> станции");
+        assert!(
+            carbon.ids.contains(&("m-42".to_string(), IdKind::Origin)),
+            "{:?}",
+            carbon.ids
+        );
+        assert!(
+            carbon.ids.contains(&("S-7".to_string(), IdKind::Stanza)),
+            "{:?}",
+            carbon.ids
+        );
     }
 
     #[test]
@@ -1802,7 +2263,7 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-incoming-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_incoming(&history, "me@test", "them@test", "hello!");
+        store_message(&history, "me@test", "them@test", "hello!", Direction::Incoming, None, &[]);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -1818,7 +2279,7 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-outgoing-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_outgoing(&history, "me@test", "them@test", "hey there");
+        store_message(&history, "me@test", "them@test", "hey there", Direction::Outgoing, None, &[]);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -1832,8 +2293,8 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-empty-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_incoming(&history, "me@test", "them@test", "");
-        store_outgoing(&history, "me@test", "them@test", "");
+        store_message(&history, "me@test", "them@test", "", Direction::Incoming, None, &[]);
+        store_message(&history, "me@test", "them@test", "", Direction::Outgoing, None, &[]);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -1845,9 +2306,9 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-multi-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_incoming(&history, "me@test", "them@test", "first");
-        store_outgoing(&history, "me@test", "them@test", "second");
-        store_incoming(&history, "me@test", "them@test", "third");
+        store_message(&history, "me@test", "them@test", "first", Direction::Incoming, None, &[]);
+        store_message(&history, "me@test", "them@test", "second", Direction::Outgoing, None, &[]);
+        store_message(&history, "me@test", "them@test", "third", Direction::Incoming, None, &[]);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -2018,6 +2479,209 @@ mod tests {
         assert!(stores_in_history(false, false), "личное пишется всегда");
         assert!(stores_in_history(true, true), "комнатное — по флагу");
         assert!(!stores_in_history(true, false), "log_muc=false отсекает MUC");
+    }
+
+    // -----------------------------------------------------------------------
+    // Ключ разговора и «это я?»
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_bare_key_strips_resource() {
+        assert_eq!(bare_key("alice@example.org/phone"), "alice@example.org");
+        assert_eq!(bare_key("alice@example.org"), "alice@example.org");
+        // Комната сама по себе — голый JID, `room@conf/nick` — уже участник.
+        assert_eq!(bare_key("room@conference.test/nick"), "room@conference.test");
+        // Непарсящееся значение остаётся как есть: ключ не должен терять данные.
+        assert_eq!(bare_key("not a jid"), "not a jid");
+    }
+
+    #[test]
+    fn test_is_own_compares_bare_jids() {
+        let me = Jid::from_str("me@example.org/laptop").unwrap();
+        assert!(is_own(&me, "me@example.org"));
+        assert!(
+            is_own(&me, "me@example.org/phone"),
+            "ресурс у копии всегда свой, не тот что в конфиге"
+        );
+        assert!(!is_own(&me, "alice@example.org"));
+    }
+
+    #[test]
+    fn test_extract_delay_reads_xep0203() {
+        let delayed = message_from_xml(
+            r#"<message xmlns='jabber:client' from='a@b' type='chat'>
+                 <body>hi</body>
+                 <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/>
+               </message>"#,
+        );
+        assert_eq!(extract_delay(&delayed), Some(1577836800));
+        let live = message_from_xml(
+            r#"<message xmlns='jabber:client' from='a@b' type='chat'><body>hi</body></message>"#,
+        );
+        assert_eq!(extract_delay(&live), None, "живое сообщение не имеет даты");
+    }
+
+    #[test]
+    fn test_message_ids_collects_origin_and_stanza() {
+        let msg = message_from_xml(
+            r#"<message xmlns='jabber:client' from='alice@example.org' id='m-1' type='chat'>
+                 <body>hi</body>
+                 <origin-id xmlns='urn:xmpp:sid:0' id='m-1'/>
+                 <stanza-id xmlns='urn:xmpp:sid:0' id='S-1' by='example.org'/>
+               </message>"#,
+        );
+        assert_eq!(
+            message_ids(&msg),
+            vec![
+                ("m-1".to_string(), IdKind::Origin),
+                ("S-1".to_string(), IdKind::Stanza),
+            ],
+            "`@id` и `<origin-id>` — одно значение, один ключ"
+        );
+    }
+
+    #[test]
+    fn test_message_ids_empty_without_identifiers() {
+        let msg = message_from_xml(
+            r#"<message xmlns='jabber:client' from='alice@example.org' type='chat'><body>hi</body></message>"#,
+        );
+        assert!(message_ids(&msg).is_empty(), "пустой список дедуплицировать нечем");
+    }
+
+    // -----------------------------------------------------------------------
+    // Граница MAM-выкладки (mam_start)
+    // -----------------------------------------------------------------------
+
+    /// 2020-01-01T00:00:00Z и сутки в секундах — удобства для тестов границы.
+    const T2020: i64 = 1_577_836_800;
+    const DAY: i64 = 86_400;
+
+    fn mam_cfg(overlap: u32, since: Option<&str>) -> MamConfig {
+        MamConfig {
+            overlap_minutes: overlap,
+            since: since.map(str::to_string),
+            ..MamConfig::default()
+        }
+    }
+
+    #[test]
+    fn test_mam_start_from_last_stored_with_overlap() {
+        let cfg = mam_cfg(30, None);
+        let start = mam_start(&cfg, Some(T2020), T2020 + DAY).expect("граница есть");
+        assert_eq!(start, "2019-12-31T23:30:00Z", "форма даты — XEP-0082 с `Z`");
+        assert_eq!(
+            parse_xep0082_stamp(&start),
+            Some(T2020 - 30 * 60),
+            "запас целиком покрывает окно доставки"
+        );
+    }
+
+    #[test]
+    fn test_mam_start_first_run_window_is_a_day() {
+        let cfg = MamConfig::default();
+        let start = mam_start(&cfg, None, T2020).expect("граница есть");
+        assert_eq!(
+            parse_xep0082_stamp(&start),
+            Some(T2020 - MAM_FIRST_RUN_WINDOW_SECS),
+            "пустая база: весь архив на первом запуске не выгружаем"
+        );
+    }
+
+    #[test]
+    fn test_mam_start_never_in_the_future() {
+        // Часы отстали от последнего сохранённого: старт «завтра» сервер прочитал
+        // бы как «ничего не надо».
+        let cfg = mam_cfg(30, None);
+        let start = mam_start(&cfg, Some(T2020 + DAY), T2020).expect("граница есть");
+        assert_eq!(parse_xep0082_stamp(&start), Some(T2020));
+    }
+
+    #[test]
+    fn test_mam_start_clamped_to_floor() {
+        let cfg = mam_cfg(30, None);
+        let start = mam_start(&cfg, Some(0), T2020).expect("граница есть");
+        assert_eq!(parse_xep0082_stamp(&start), Some(1_262_304_000), "2010-01-01");
+    }
+
+    #[test]
+    fn test_mam_since_overrides_but_garbage_does_not_disable() {
+        let cfg = mam_cfg(30, Some("2024-05-01T12:00:00Z"));
+        assert_eq!(
+            mam_start(&cfg, Some(T2020), T2020 + DAY).as_deref(),
+            Some("2024-05-01T12:00:00Z"),
+            "явная граница перебивает расчёт"
+        );
+        // Мусор в `since` не обязан выключать докачку: считаем сами.
+        let bad = mam_cfg(30, Some("вчера"));
+        assert_eq!(
+            parse_xep0082_stamp(&mam_start(&bad, Some(T2020), T2020 + DAY).expect("граница есть")),
+            Some(T2020 - 30 * 60)
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Дедупликация истории
+    // -----------------------------------------------------------------------
+
+    /// Одна станза двумя дорогами (живьём, затем из архива) — одна строка в БД.
+    #[test]
+    fn test_store_message_dedups_by_id() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-dedup-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+        let ids = [("xtui-1".to_string(), IdKind::Origin)];
+
+        assert_eq!(
+            store_message(
+                &history, "me@test", "them@test", "привет", Direction::Outgoing, None, &ids
+            ),
+            StoreOutcome::New
+        );
+        assert_eq!(
+            store_message(
+                &history, "me@test", "them@test", "привет", Direction::Outgoing, Some(42), &ids
+            ),
+            StoreOutcome::Duplicate,
+            "архивная копия той же станции не должна удваивать строку"
+        );
+
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert_eq!(msgs.len(), 1);
+        // Осталась первая запись — с живой датой, а не архивной.
+        assert!(msgs[0].timestamp > 42, "{:?}", msgs[0]);
+    }
+
+    /// Ресурс отправителя не размножает переписку: `them@test/mobile` и
+    /// `them@test/desktop` — один разговор.
+    #[test]
+    fn test_store_message_keys_conversation_by_bare_jid() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-bare-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+
+        assert_eq!(
+            store_message(
+                &history, "me@test/desktop", "them@test/mobile", "раз",
+                Direction::Incoming, None, &[]
+            ),
+            StoreOutcome::New
+        );
+        assert_eq!(
+            store_message(
+                &history, "me@test/phone", "them@test/desktop", "два",
+                Direction::Incoming, None, &[]
+            ),
+            StoreOutcome::New
+        );
+
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert_eq!(msgs.len(), 2, "оба сообщения в одном разговоре");
+        assert!(
+            msgs.iter()
+                .all(|m| m.jid_remote == "them@test" && m.jid_local == "me@test"),
+            "{:?}",
+            msgs
+        );
     }
 
     #[test]
