@@ -3,6 +3,14 @@
 //! Вдохновлено weechat: каждый буфер — это чат/канал/специальное окно.
 //! Tab bar отображает их в верхней строке с unread-счётчиками.
 
+/// Сколько строк держит один буфер в памяти.
+///
+/// История на диске (SQLite) растёт по своим правилам, а `Vec` рантайма обязан
+/// быть конечным: без потолка оживлённая MUC-комната или MAM-докачка за неделю
+/// отсутствия утаскивают процесс в своп и в конец в OOM. Старые строки не
+/// теряются безвозвратно — они лежат в истории и возвращаются через `/history`.
+pub const MAX_BUFFER_LINES: usize = 2000;
+
 /// Тип буфера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferKind {
@@ -54,9 +62,20 @@ impl Buffer {
     }
 
     /// Добавить сообщение в буфер.
+    ///
+    /// Непрочитанные считаются те строки, что не попали в окно: когда буфер
+    /// отскроллирован от нового конца (`scroll > 0`), приходящее снизу не
+    /// видно, и оно должно попасть в счётчик — иначе «новых сообщений» не
+    /// видно ровно в тот момент, когда человек листает историю.
     pub fn push(&mut self, line: String) {
         self.messages.push(line);
-        // Если скролл не в самом низу — увеличиваем unread
+        if self.messages.len() > MAX_BUFFER_LINES {
+            let excess = self.messages.len() - MAX_BUFFER_LINES;
+            self.messages.drain(..excess);
+            // `scroll` — расстояние от нового конца, поэтому порезка головы его
+            // не меняет; но выпустить окно за оставшийся начало нельзя.
+            self.scroll = self.scroll.min(self.messages.len());
+        }
         if self.scroll > 0 {
             self.unread += 1;
         }
@@ -64,13 +83,18 @@ impl Buffer {
 
     /// Вычислить видимые строки для заданной высоты.
     pub fn visible_lines(&self, height: usize) -> &[String] {
-        let len = self.messages.len();
-        if len == 0 {
-            return &[];
-        }
-        let end = len.saturating_sub(self.scroll);
-        let start = end.saturating_sub(height);
+        let (start, end) = self.visible_window(height);
         &self.messages[start..end]
+    }
+
+    /// Окно видимых сообщений `[start, end)` при текущем `scroll`.
+    ///
+    /// Единственный источник правды для рендера чата и хит-теста мыши: две
+    /// копии этой арифметики означают клик не в то сообщение и «пустой чат»
+    /// там, где сообщения ещё есть.
+    pub fn visible_window(&self, height: usize) -> (usize, usize) {
+        let end = self.messages.len().saturating_sub(self.scroll);
+        (end.saturating_sub(height), end)
     }
 
     /// Сбросить unread при фокусе.
@@ -207,17 +231,26 @@ impl BufferManager {
         }
     }
 
-    /// Получить общее количество unread во всех буферах (кроме активного).
+    /// Получить общее количество unread во всех буферах, кроме активного.
+    ///
+    /// Активный не считается: его строки перед глазами, а те, что ушли за
+    /// верх окна, видны счётчиком на самой вкладке.
     pub fn total_unread(&self) -> usize {
-        self.buffers.iter().map(|b| b.unread).sum()
+        self.buffers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != self.active)
+            .map(|(_, b)| b.unread)
+            .sum()
     }
 
     /// Добавить сообщение в буфер по индексу. Если буфер не активен — увеличивает unread.
     pub fn push_message(&mut self, idx: usize, line: String) {
         if let Some(buf) = self.buffers.get_mut(idx) {
-            let is_active = idx == self.active;
-            buf.messages.push(line);
-            if !is_active {
+            // Через `Buffer::push`: только там и потолок длины, и счётчик для
+            // отскроллированного окна. Запись прямо в `messages` миновала оба.
+            buf.push(line);
+            if idx != self.active {
                 buf.unread += 1;
             }
         }
@@ -399,5 +432,69 @@ mod tests {
         assert_eq!(bm.buffers[chat].unread, 1);
         bm.activate(chat);
         assert_eq!(bm.buffers[chat].unread, 0);
+    }
+
+    /// Буфер открыт, но окно отскроллировано от нового конца — пришедшие
+    /// строки в окне не видны, значит они непрочитанные. `push_message` писал
+    /// в `messages` напрямую, минуя `Buffer::push`, и это правило в приложении
+    /// не работало никогда: счётчик «новых, пока листаешь» не появлялся.
+    #[test]
+    fn test_push_message_marks_unread_while_scrolled_back() {
+        let mut bm = BufferManager::new();
+        let chat = bm.get_or_create_chat("a@t.org");
+        bm.activate(chat);
+        for i in 0..10 {
+            bm.push_message(chat, format!("l{i}"));
+        }
+        assert_eq!(bm.buffers[chat].unread, 0, "на новом конце всё прочитано");
+        bm.buffers[chat].scroll = 4;
+        bm.push_message(chat, "пришло, пока смотрели историю".into());
+        assert_eq!(bm.buffers[chat].unread, 1, "строки ниже окна не видны");
+    }
+
+    /// Общий счётчик в строке состояния не должен считать то, что и так
+    /// открыто перед глазами (doc-комментарий обещал это всегда, код — нет).
+    #[test]
+    fn test_total_unread_excludes_the_active_buffer() {
+        let mut bm = BufferManager::new();
+        let chat = bm.get_or_create_chat("a@t.org");
+        bm.activate(chat);
+        bm.push_message(chat, "l0".into());
+        bm.buffers[chat].scroll = 1;
+        bm.push_message(chat, "l1".into());
+        assert_eq!(bm.buffers[chat].unread, 1, "на вкладке видно");
+        bm.push_message(1, "в ростер".into());
+        assert_eq!(bm.total_unread(), 1, "открытый буфер в общий счётчик не идёт");
+    }
+
+    /// Потолок строк на буфер: без него MUC с оживлённым трафиком или
+    /// MAM-докачка за неделю отсутствия растут до конца жизни процесса.
+    #[test]
+    fn test_buffer_history_is_capped_and_scroll_stays_valid() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..MAX_BUFFER_LINES + 250 {
+            buf.push(format!("line {i}"));
+        }
+        assert_eq!(buf.messages.len(), MAX_BUFFER_LINES, "память буфера конечна");
+        assert_eq!(buf.messages.first().unwrap(), "line 250", "режется голова, не хвост");
+        assert_eq!(buf.messages.last().unwrap(), &format!("line {}", MAX_BUFFER_LINES + 249));
+
+        buf.scroll = MAX_BUFFER_LINES * 3;
+        buf.push("ещё".into());
+        assert!(buf.scroll <= buf.messages.len(), "scroll за начало рисует пустой чат");
+    }
+
+    /// Окно — одна функция для рендера и хит-теста мыши; две копии арифметики
+    /// означали бы клик не в то сообщение.
+    #[test]
+    fn test_visible_window_agrees_with_lines_and_clamps() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..10 {
+            buf.push(format!("l{i}"));
+        }
+        assert_eq!(buf.visible_window(4), (6, 10));
+        assert_eq!(buf.visible_lines(4), &buf.messages[6..10]);
+        buf.scroll = 99;
+        assert_eq!(buf.visible_window(4), (0, 0), "за начало — пусто, без паники");
     }
 }

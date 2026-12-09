@@ -932,12 +932,14 @@ async fn run_loop(
                             }
                             // Скролл
                             KeyCode::PageUp => {
-                                let scroll = active_scroll_mut(app);
-                                *scroll = scroll.saturating_add(10);
+                                if let Some(screen) = app_screen(terminal, app) {
+                                    scroll_chat(app, &screen, 10);
+                                }
                             }
                             KeyCode::PageDown => {
-                                let scroll = active_scroll_mut(app);
-                                *scroll = scroll.saturating_sub(10);
+                                if let Some(screen) = app_screen(terminal, app) {
+                                    scroll_chat(app, &screen, -10);
+                                }
                             }
                             // Переключение буферов (Alt+N / Alt+P)
                             KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
@@ -1078,8 +1080,10 @@ fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<usize>
         return None;
     }
     let buf = app.buffers.active();
-    let end = buf.messages.len().saturating_sub(buf.scroll);
-    let start = end.saturating_sub(inner.height as usize);
+    // Окно берётся из `Buffer::visible_window` — из того же места, откуда
+    // рендер берёт строки: другая арифметика означала бы клик не в то
+    // сообщение.
+    let (start, end) = buf.visible_window(inner.height as usize);
     // Paragraph рисует окно сверху вниз: недобор строк — это пустота внизу, а
     // не сдвиг содержимого.
     let idx = start + usize::from(y - inner.top());
@@ -1161,17 +1165,10 @@ fn handle_mouse(
                 show_context_menu(m.column, m.row, app, area);
             }
             // Скролл в области чата
-            MouseEventKind::ScrollDown if in_chat => {
-                let msg_len = active_chat_log(app).len();
-                let max_offset = msg_len.saturating_sub(screen.chat_inner.height as usize);
-                let scroll = active_scroll(app);
-                if scroll < max_offset {
-                    *active_scroll_mut(app) += usize::min(scroll_lines, max_offset - scroll);
+            k @ (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) if in_chat => {
+                if let Some(delta) = chat_scroll_delta(k, scroll_lines) {
+                    scroll_chat(app, &screen, delta);
                 }
-            }
-            MouseEventKind::ScrollUp if in_chat => {
-                let scroll = active_scroll_mut(app);
-                *scroll = scroll.saturating_sub(scroll_lines);
             }
             // Скролл в ростере
             MouseEventKind::ScrollDown if in_roster => {
@@ -1613,6 +1610,43 @@ fn active_scroll_mut(app: &mut App) -> &mut usize {
     &mut app.buffers.active_mut().scroll
 }
 
+/// Раскладка текущего терминала — нужна клавиатурной прокрутке, чтобы резать
+/// ход по той же высоте окна, что видит рендер.
+fn app_screen(
+    terminal: &Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    app: &App,
+) -> Option<Screen> {
+    let size = terminal.size().ok()?;
+    Some(screen_layout(Rect::new(0, 0, size.width, size.height), app.tab_visible(), app.roster_width()))
+}
+
+/// Знак прокрутки чата от события колеса мыши.
+///
+/// `scroll` чата — смещение **от нового конца**, а `roster_offset` ростера —
+/// смещение от начала, поэтому знак для того же жеста обратный. Раньше чат
+/// его не инвертировал: колесо вниз опускало чат в историю, поднимая при этом
+/// ростер, — один жест в двух панелях одного экрана двигал содержимое в
+/// разные стороны.
+fn chat_scroll_delta(kind: MouseEventKind, lines: usize) -> Option<isize> {
+    match kind {
+        MouseEventKind::ScrollUp => Some(lines as isize),
+        MouseEventKind::ScrollDown => Some(-(lines as isize)),
+        _ => None,
+    }
+}
+
+/// Сдвиг окна чата на `lines` строк: плюс — в историю, минус — к новым.
+///
+/// Ограничители с обеих сторон: ниже нового конца и выше первого сообщения
+/// хода нет. Без верхнего `PageUp` уводил `scroll` за начало, окно
+/// съезжало в пустоту и чат рисовался чистым экраном.
+fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
+    let height = screen.chat_inner.height as usize;
+    let max_offset = active_chat_log(app).len().saturating_sub(height);
+    let next = (active_scroll(app) as isize + lines).clamp(0, max_offset as isize);
+    *active_scroll_mut(app) = next as usize;
+}
+
 /// Разобрать строку сообщения на Spans с выделением URL.
 fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
     let url_style = theme.url_style();
@@ -1987,9 +2021,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // --- Чат (используем активный буфер) ---
     let messages = &app.buffers.active().messages;
     let scroll = app.buffers.active().scroll;
-    let total = messages.len();
-    let chat_end = total.saturating_sub(scroll);
-    let chat_start = chat_end.saturating_sub(chat_height);
+    let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
 
     let connected_icon = if app.connected { "●" } else { "○" };
     let chat_above = chat_start; // older lines above the visible window
@@ -3785,6 +3817,56 @@ mod tests {
             None,
             "ниже последнего сообщения строк нет, клика в несуществующее сообщение"
         );
+    }
+
+    /// Колесо вниз = смотреть новее, колесо вверх = в историю. В ростере
+    /// `roster_offset` растёт «вниз», а чатный `scroll` — это смещение от
+    /// нового конца, поэтому в чате знак обратный. Раньше чат его не
+    /// инвертировал: один и тот же жест в двух панелях одного экрана двигал
+    /// содержимое в противоположные стороны.
+    #[test]
+    fn test_chat_wheel_direction_matches_the_roster() {
+        assert_eq!(
+            chat_scroll_delta(MouseEventKind::ScrollUp, 3),
+            Some(3),
+            "колесо вверх — в историю, то есть увеличивать `scroll`"
+        );
+        assert_eq!(
+            chat_scroll_delta(MouseEventKind::ScrollDown, 3),
+            Some(-3),
+            "колесо вниз — к новым сообщениям"
+        );
+        assert_eq!(chat_scroll_delta(MouseEventKind::Down(MouseButton::Left), 3), None);
+    }
+
+    /// Прокрутка упирается в границы лога с обеих сторон. Клавиатурная ветка
+    /// (`PageUp`) раньше делала `scroll += 10` без ограничения: несколько
+    /// нажатий уводили окно за первое сообщение, `chat_end` обнулялся, и чат
+    /// рисовался пустым — клиент выглядел зависшим.
+    #[test]
+    fn test_scroll_chat_is_clamped_at_both_ends() {
+        let mut app = make_app();
+        for i in 0..40 {
+            app.buffers.push_message(0, format!("l{i}"));
+        }
+        let screen = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        let h = screen.chat_inner.height as usize;
+        let n = app.buffers.active().messages.len();
+        assert!(n > h, "тест имеет смысл, когда что прокручивать");
+
+        scroll_chat(&mut app, &screen, -5);
+        assert_eq!(app.buffers.active().scroll, 0, "ниже нового конца хода нет");
+
+        scroll_chat(&mut app, &screen, 1000);
+        assert_eq!(app.buffers.active().scroll, n - h, "выше первого сообщения хода нет");
+        assert_eq!(
+            app.buffers.active().visible_window(h),
+            (0, h),
+            "окно не съезжает в пустоту — чат остаётся заполненным"
+        );
+
+        scroll_chat(&mut app, &screen, -10);
+        assert_eq!(app.buffers.active().scroll, n - h - 10);
     }
 
     /// Клик по пункту меню: `(col, row)` — смещения от левого верхнего угла
