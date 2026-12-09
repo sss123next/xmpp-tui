@@ -260,6 +260,34 @@ where
         .map_err(|e| color_eyre::eyre::eyre!("Render error: {e}"))
 }
 
+/// Аргумент OSC-последовательности: без управляющих символов, не длиннее
+/// `limit` символов.
+///
+/// Управляющий символ заменяется пробелом, а не вырезается: текст остаётся
+/// читаемым и видно, что на его месте что-то было. Отсечка идёт по символам,
+/// а не байтам, иначе обрезка многобайтового текста упала бы в середину
+/// символа.
+fn osc_arg(text: &str, limit: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(limit)
+        .collect()
+}
+
+/// Собрать OSC 777-последовательность.
+///
+/// `title` — ник или JID, `body` — текст сообщения: оба приходят из сети. OSC
+/// заканчивается BEL или ST, поэтому без [`osc_arg`] одно вложенное управление
+/// из чужого сообщения закрывало бы последовательность раньше времени, а
+/// терминал читал бы остаток как свою команду.
+pub fn osc777_sequence(title: &str, body: &str) -> String {
+    format!(
+        "\x1b]777;notify;{};{}\x1b\\",
+        osc_arg(title, 80),
+        osc_arg(body, 400)
+    )
+}
+
 /// Отправить OSC 777 desktop-уведомление.
 ///
 /// Используется, когда терминал не в фокусе — показывает native toast
@@ -267,12 +295,7 @@ where
 pub fn notify_osc777(title: &str, body: &str) {
     use std::io::Write;
     // OSC 777: ESC ] 777 ; notify ; <title> ; <text> ST
-    let _ = write!(
-        std::io::stdout(),
-        "\x1b]777;notify;{};{}\x1b\\",
-        title,
-        body
-    );
+    let _ = write!(std::io::stdout(), "{}", osc777_sequence(title, body));
     let _ = std::io::stdout().flush();
 }
 
@@ -415,5 +438,44 @@ mod tests {
         assert!(caps.pixel_dimensions.is_none());
         assert!(caps.multiplexer.is_none());
         assert_eq!(caps.color_depth, ColorDepth::Color256);
+    }
+
+    /// OSC заканчивается BEL (`\x07`) или ST (`ESC \`). Заголовок и тело
+    /// уведомления приходят из сети — из ника собеседника или тела сообщения, —
+    /// и пока они вставлялись как есть, один `\x07` закрывал `]777` раньше
+    /// времени, а остаток терминал читал как собственную команду: сменить
+    /// заголовок окна, положить мусор в буфер обмена по OSC 52, стереть экран.
+    #[test]
+    fn test_osc777_cannot_be_hijacked_by_remote_text() {
+        let seq = osc777_sequence(
+            "alice@example.org",
+            "привет\x07\x1b]0;pwned\x07\x1b[2J",
+        );
+        let head = "\x1b]777;notify;alice@example.org;";
+        assert!(seq.starts_with(head), "формат OSC 777: {seq:?}");
+        assert!(seq.ends_with("\x1b\\"), "последовательность должна быть закрыта ST: {seq:?}");
+
+        let inner = &seq[head.len()..seq.len() - "\x1b\\".len()];
+        assert!(
+            !inner.contains('\x07') && !inner.contains('\x1b'),
+            "из тела утек разделитель OSC: {inner:?}"
+        );
+        assert!(inner.contains("привет"), "текст не должен исчезать: {inner:?}");
+        assert!(inner.contains("pwned"), "управляющий символ — пробел, а не цензура: {inner:?}");
+    }
+
+    /// Разумный предел: уведомление пишется в тот же stdout, что и кадр, и
+    /// длинное сообщение не должно затапливать терминал.
+    #[test]
+    fn test_osc777_bounds_the_write() {
+        let long = "а".repeat(4000);
+        let seq = osc777_sequence("peer@example.org", &long);
+        assert!(
+            seq.chars().count() < 600,
+            "уведомление не ограничено: {} символов",
+            seq.chars().count()
+        );
+        // Обрезка не должна резать многобайтовый символ посередине.
+        assert!(std::str::from_utf8(seq.as_bytes()).is_ok());
     }
 }
