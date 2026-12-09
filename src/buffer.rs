@@ -249,8 +249,15 @@ impl BufferManager {
         if let Some(buf) = self.buffers.get_mut(idx) {
             // Через `Buffer::push`: только там и потолок длины, и счётчик для
             // отскроллированного окна. Запись прямо в `messages` миновала оба.
+            //
+            // Единица принадлежит строке, а не владельцу: `push` уже посчитал
+            // её, если она пришла ниже окна. Фоновый буфер, в котором остались
+            // `scroll`, весь лежит ниже окна, поэтому менеджер добавляет
+            // единицу только когда `push` не добавил — иначе такая комната
+            // получала «2 новых» на одну реплику.
+            let counted_by_push = buf.scroll > 0;
             buf.push(line);
-            if idx != self.active {
+            if idx != self.active && !counted_by_push {
                 buf.unread += 1;
             }
         }
@@ -465,6 +472,32 @@ mod tests {
         assert_eq!(bm.buffers[chat].unread, 1, "на вкладке видно");
         bm.push_message(1, "в ростер".into());
         assert_eq!(bm.total_unread(), 1, "открытый буфер в общий счётчик не идёт");
+    }
+
+    /// Одна приходящая строка — одна единица unread. Счётчик имеют два
+    /// владельца (`Buffer::push` для строк ниже окна и `push_message` для
+    /// фонового буфера), и для комнаты, которую отскроллили и не вернули,
+    /// срабатывают оба: вкладка показывала «2 новых» на одну реплику.
+    #[test]
+    fn test_a_background_line_bumps_unread_exactly_once() {
+        let mut bm = BufferManager::new();
+        let chat = bm.get_or_create_chat("a@t.org");
+        // Активен Status (индекс 0), чат работает в фоне.
+        bm.push_message(chat, "первая".into());
+        assert_eq!(bm.buffers[chat].unread, 1, "фоновый буфер: одна строка — одна единица");
+        for i in 0..5 {
+            bm.push_message(chat, format!("l{i}"));
+        }
+        assert_eq!(bm.buffers[chat].unread, 6, "и дальше по одной за строку");
+
+        // Листаем историю комнаты и уходим на другой буфер: scroll остаётся.
+        bm.buffers[chat].scroll = 3;
+        bm.push_message(chat, "пришло в фоне".into());
+        assert_eq!(
+            bm.buffers[chat].unread, 7,
+            "строка ниже окна уже посчитана — вторая единица неоткуда взяться"
+        );
+        assert_eq!(bm.total_unread(), 7, "общий счётчик в строке состояния тоже не удваивается");
     }
 
     /// Потолок строк на буфер: без него MUC с оживлённым трафиком или
