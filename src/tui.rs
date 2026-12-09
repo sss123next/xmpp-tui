@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, Paragraph, Clear},
@@ -127,8 +127,6 @@ pub struct App {
     pub focused: bool,
     /// Участники комнат MUC (room_jid → список участников в порядке появления).
     pub room_occupants: std::collections::HashMap<String, Vec<Occupant>>,
-    /// Для double-click detection.
-    pub last_click: Option<(Instant, u16, u16)>,
     /// Текущая цветовая тема.
     pub theme: Theme,
     /// История отправленных сообщений (ring buffer).
@@ -182,7 +180,6 @@ impl App {
             context_menu: ContextMenu::new(),
             focused: true,
             room_occupants: std::collections::HashMap::new(),
-            last_click: None,
             theme,
             input_history: Vec::new(),
             history_pos: None,
@@ -200,6 +197,13 @@ impl App {
     /// чату, поэтому граница зажимается.
     fn roster_width(&self) -> u16 {
         self.ui.roster_width.clamp(10, 60)
+    }
+
+    /// Видим ли таб-бар: одна строка, когда вкладок больше одной и он включён.
+    /// Решение принимает [`screen_layout`], чтобы рендер и хит-тест мыши не
+    /// разматывали условие заново каждое.
+    fn tab_visible(&self) -> bool {
+        self.ui.tab_bar.enabled && self.buffers.len() > 1
     }
 
     /// JID активного буфера.
@@ -1001,6 +1005,79 @@ async fn run_loop(
     Ok(())
 }
 
+/// Прямоугольники экранной раскладки. Считает их одна функция — [`screen_layout`]
+/// — которой пользуются и рендер, и хит-тест мыши. Раньше `handle_mouse` выводил
+/// геометрию сам (`main_height - 2`, окно «из 200 строк», ростер без учёта
+/// рамки) и промахивался: клик открывал не то сообщение либо не открывал ничего.
+#[derive(Debug, Clone, Copy)]
+struct Screen {
+    /// Строка таб-бара; нулевой высоты, когда таб-бара нет.
+    tab: Rect,
+    /// Ростер вместе с рамкой.
+    roster: Rect,
+    /// Ростер за рамкой — строки контактов.
+    roster_inner: Rect,
+    /// Чат вместе с рамкой.
+    chat: Rect,
+    /// Чат за рамкой — строки сообщений.
+    chat_inner: Rect,
+    input: Rect,
+    status: Rect,
+}
+
+/// Единственный источник геометрии: вертикаль таб-бар / основная область / ввод
+/// / статус, внутри основной — горизонталь ростер / чат. Внутренность блока —
+/// на строку и колонку внутрь от `Borders::ALL`.
+fn screen_layout(area: Rect, tab_visible: bool, roster_width: u16) -> Screen {
+    let tab_height: u16 = if tab_visible { 1 } else { 0 };
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(tab_height),
+            Constraint::Min(1),
+            Constraint::Length(INPUT_HEIGHT),
+            Constraint::Length(STATUS_HEIGHT),
+        ])
+        .split(area);
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(roster_width), Constraint::Min(1)])
+        .split(rows[1]);
+    Screen {
+        tab: rows[0],
+        roster: cols[0],
+        roster_inner: cols[0].inner(Margin::new(1, 1)),
+        chat: cols[1],
+        chat_inner: cols[1].inner(Margin::new(1, 1)),
+        input: rows[2],
+        status: rows[3],
+    }
+}
+
+/// Принадлежит ли точка (колонка, строка) прямоугольнику. Обёртка потому, что у
+/// `Rect::contains` в ratatui 0.30 аргумент `Position`, а координаты мыши приходят
+/// двумя числами.
+fn contains(rect: Rect, x: u16, y: u16) -> bool {
+    rect.contains(Position { x, y })
+}
+
+/// Индекс сообщения под курсором мыши (координаты терминала). `None` — клик
+/// мимо строк сообщений: по рамке, ростеру, таб-бару, полю ввода либо ниже
+/// последнего сообщения, когда их меньше, чем строк в окне.
+fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<usize> {
+    let inner = screen.chat_inner;
+    if !contains(inner, x, y) {
+        return None;
+    }
+    let buf = app.buffers.active();
+    let end = buf.messages.len().saturating_sub(buf.scroll);
+    let start = end.saturating_sub(inner.height as usize);
+    // Paragraph рисует окно сверху вниз: недобор строк — это пустота внизу, а
+    // не сдвиг содержимого.
+    let idx = start + usize::from(y - inner.top());
+    (idx < end).then_some(idx)
+}
+
 /// Обработка событий мыши.
 fn handle_mouse(
     m: crossterm::event::MouseEvent,
@@ -1012,28 +1089,22 @@ fn handle_mouse(
         return;
     }
 
-    // Если контекстное меню открыто — обрабатываем клики по нему
-    if app.context_menu.visible {
-        handle_context_menu_click(m, app);
-        return;
-    }
-
     let (term_cols, term_rows) = match terminal.size() {
         Ok(s) => (s.width, s.height),
         Err(_) => return,
     };
+    let area = Rect::new(0, 0, term_cols, term_rows);
+    let screen = screen_layout(area, app.tab_visible(), app.roster_width());
     let scroll_lines = app.ui.mouse.scroll_lines.max(1) as usize;
 
-    // Вычисляем высоту tab bar
-    let tab_height = if app.ui.tab_bar.enabled && app.buffers.len() > 1 { 1 } else { 0 };
-    let tab_area_height = tab_height;
+    // Если контекстное меню открыто — обрабатываем клики по нему
+    if app.context_menu.visible {
+        handle_context_menu_click(m, app, area);
+        return;
+    }
 
-    // Основная область начинается после tab bar
-    let main_start_row = tab_area_height;
-    let main_height = term_rows.saturating_sub(main_start_row + INPUT_HEIGHT + STATUS_HEIGHT);
-
-    // Таб-бар: row == 0 и tab bar видим
-    if tab_area_height > 0 && m.row == 0 {
+    // Таб-бар: одна строка наверху, если он видим
+    if screen.tab.height > 0 && m.row < screen.tab.bottom() {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(buf_idx) = tab_buffer_at(app, m.column, term_cols) {
@@ -1054,50 +1125,55 @@ fn handle_mouse(
     }
 
     // События в основной области (ростер + чат)
-    if m.row >= main_start_row && m.row < main_start_row + main_height {
-        let roster_area = m.column < app.roster_width();
-        let chat_area = !roster_area;
-
+    let in_roster = contains(screen.roster, m.column, m.row);
+    let in_chat = contains(screen.chat, m.column, m.row);
+    if in_roster || in_chat {
         match m.kind {
-            // Левый клик по ростеру → выбор таргета
-            MouseEventKind::Down(MouseButton::Left) if roster_area => {
-                let idx = (m.row - main_start_row) as usize;
-                let jid = app.roster.get(idx.wrapping_add(app.roster_offset)).map(|e| e.jid.clone());
-                if let Some(jid) = jid {
-                    app.current_target = Some(jid.clone());
-                    active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+            // Левый клик по ростеру → выбор таргета. Пункты List начинаются за
+            // верхней рамкой, а не с первой строки области.
+            MouseEventKind::Down(MouseButton::Left) if in_roster => {
+                let inner = screen.roster_inner;
+                if contains(inner, m.column, m.row) {
+                    let idx = app.roster_offset + usize::from(m.row - inner.top());
+                    if let Some(jid) = app.roster.get(idx).map(|e| e.jid.clone()) {
+                        app.current_target = Some(jid.clone());
+                        active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                    }
                 }
             }
-            // Левый клик по чату → проверка URL/JID
-            MouseEventKind::Down(MouseButton::Left) if chat_area => {
-                let click_row = (m.row - main_start_row) as usize;
-                handle_chat_click(m.column as usize, click_row, app);
+            // Левый клик по чату → открыть URL или сделать JID таргетом
+            MouseEventKind::Down(MouseButton::Left) if in_chat => {
+                if let Some(idx) = message_at_point(app, &screen, m.column, m.row) {
+                    let col = usize::from(m.column - screen.chat_inner.x);
+                    handle_chat_click(idx, col, app);
+                }
             }
             // Правый клик → контекстное меню
             MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
-                show_context_menu(m.column, m.row, app);
+                show_context_menu(m.column, m.row, app, area);
             }
             // Скролл в области чата
-            MouseEventKind::ScrollDown if chat_area => {
+            MouseEventKind::ScrollDown if in_chat => {
                 let msg_len = active_chat_log(app).len();
-                let max_offset = msg_len.saturating_sub(main_height.saturating_sub(2) as usize);
+                let max_offset = msg_len.saturating_sub(screen.chat_inner.height as usize);
                 let scroll = active_scroll(app);
                 if scroll < max_offset {
-                    *active_scroll_mut(app) += usize::min(scroll_lines, max_offset.saturating_sub(scroll));
+                    *active_scroll_mut(app) += usize::min(scroll_lines, max_offset - scroll);
                 }
             }
-            MouseEventKind::ScrollUp if chat_area => {
+            MouseEventKind::ScrollUp if in_chat => {
                 let scroll = active_scroll_mut(app);
                 *scroll = scroll.saturating_sub(scroll_lines);
             }
             // Скролл в ростере
-            MouseEventKind::ScrollDown if roster_area => {
-                let max_offset = app.roster.len().saturating_sub(main_height.saturating_sub(2) as usize);
+            MouseEventKind::ScrollDown if in_roster => {
+                let max_offset =
+                    app.roster.len().saturating_sub(screen.roster_inner.height as usize);
                 if app.roster_offset < max_offset {
                     app.roster_offset = usize::min(app.roster_offset + scroll_lines, max_offset);
                 }
             }
-            MouseEventKind::ScrollUp if roster_area => {
+            MouseEventKind::ScrollUp if in_roster => {
                 app.roster_offset = app.roster_offset.saturating_sub(scroll_lines);
             }
             _ => {}
@@ -1106,14 +1182,14 @@ fn handle_mouse(
     }
 
     // Клик по строке ввода (input area)
-    if m.row >= main_start_row + main_height && m.row < main_start_row + main_height + INPUT_HEIGHT {
+    if contains(screen.input, m.column, m.row) {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 // В мультилайн-режиме можно было бы установить курсор,
                 // но tui-textarea не поддерживает установку позиции по клику
             }
             MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
-                show_context_menu(m.column, m.row, app);
+                show_context_menu(m.column, m.row, app, area);
             }
             _ => {}
         }
@@ -1264,105 +1340,73 @@ fn tab_buffer_at(app: &App, col: u16, term_cols: u16) -> Option<usize> {
     None
 }
 
-/// Обработать клик по сообщению в чате: поиск URL/JID.
-fn handle_chat_click(col: usize, row: usize, app: &mut App) {
-    let msg_len = active_chat_log(app).len();
-    if msg_len == 0 {
+/// Обработать клик по строке чата: открыть URL или сделать JID таргетом.
+/// `msg_idx` — сообщение из [`message_at_point`], `col` — колонка **внутри**
+/// области чата (0 = первая колонка текста, рамка не считается).
+fn handle_chat_click(msg_idx: usize, col: usize, app: &mut App) {
+    let Some(line) = active_chat_log(app).get(msg_idx).cloned() else {
         return;
-    }
-    // Вычисляем, какое сообщение под курсором
-    let scroll = active_scroll(app);
-    let visible_end = msg_len.saturating_sub(scroll);
-    let visible_start = visible_end.saturating_sub(200); // макс видимых строк
-    let msg_idx = visible_start.saturating_add(row);
-    if msg_idx >= msg_len {
-        return;
-    }
-    let line = &active_chat_log(app)[msg_idx];
+    };
 
     // Ищем URL в строке
-    if let Some(url) = find_url_in_line(line, col) {
+    if let Some(url) = find_url_in_line(&line, col) {
         if let Err(e) = open_url(&url, &app.ui.mouse.url_open_cmd) {
             active_chat_log_mut(app).push(format!("⚠ {e}"));
         }
         return;
     }
     // Ищем JID в строке
-    if let Some(jid) = find_jid_in_line(line, col) {
+    if let Some(jid) = find_jid_in_line(&line, col) {
         app.current_target = Some(jid.clone());
         active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
     }
 }
 
-/// Найти URL в строке по позиции колонки.
-fn find_url_in_line(line: &str, col: usize) -> Option<String> {
-    // Ищем все URL вида http://, https://, xmpp:
-    for (start, url) in line.match_indices(|c: char| c.is_whitespace())
-        .filter_map(|(end, _)| {
-            // Ищем начало URL от конца предыдущего слова
-            let url_start = line[..end].rfind(|c: char| c.is_whitespace())
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            let word = &line[url_start..end];
-            if word.starts_with("http://") || word.starts_with("https://") || word.starts_with("xmpp:") {
-                Some((url_start, word.to_string()))
-            } else {
-                None
-            }
-        })
-        .chain(
-            // Также ищем URL в конце строки (последнее слово)
-            {
-                let last_start = line.rfind(|c: char| c.is_whitespace())
-                    .map(|i| i + 1)
-                    .unwrap_or(0);
-                let last_word = &line[last_start..];
-                if last_word.starts_with("http://") || last_word.starts_with("https://") || last_word.starts_with("xmpp:") {
-                    Some((last_start, last_word.to_string()))
-                } else {
-                    None
-                }
-            }
-        )
-    {
-        if col >= start && col < start + url.len() {
-            return Some(url);
+/// Слова строки вместе с положением **в колоноках терминала**:
+/// `(стартовая колонка, ширина в колонках, слово)`. Здесь сходятся три системы
+/// координат: мышь приходит колонками, `str` режется по байтам, а
+/// `TextArea::cursor()` считает символы. Сравнивать колонку мыши с байтовым
+/// смещением слова — значит промахиваться мимо любой кириллицы перед ссылкой.
+///
+/// Разделитель считаем одноколоночным: строки журнала собраны `format!` из
+/// одиночных пробелов, табуляции в них нет.
+fn words_in_cells(line: &str) -> Vec<(usize, usize, &str)> {
+    let mut words = Vec::new();
+    let mut col = 0usize;
+    for chunk in line.split_inclusive(char::is_whitespace) {
+        let word = chunk.trim_end();
+        let width = Span::raw(word).width();
+        if !word.is_empty() && width > 0 {
+            words.push((col, width, word));
         }
+        col += width + (chunk.chars().count() - word.chars().count());
     }
-    None
+    words
 }
 
-/// Найти JID в строке по позиции колонки.
+/// Найти URL в строке по колонке курсора мыши (колонки терминала, отсчёт от
+/// начала строки сообщения).
+fn find_url_in_line(line: &str, col: usize) -> Option<String> {
+    words_in_cells(line)
+        .into_iter()
+        .find(|(start, width, word)| {
+            (word.starts_with("http://")
+                || word.starts_with("https://")
+                || word.starts_with("xmpp:"))
+                && col >= *start
+                && col < *start + *width
+        })
+        .map(|(_, _, word)| word.to_string())
+}
+
+/// Найти JID в строке по колонке курсора мыши (колонки терминала).
 fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
-    for (start, jid) in line.match_indices(|c: char| c.is_whitespace())
-        .filter_map(|(end, _)| {
-            let word_start = line[..end].rfind(|c: char| c.is_whitespace())
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            let word = &line[word_start..end];
-            if word.contains('@') && !word.starts_with("http") {
-                Some((word_start, word.to_string()))
-            } else {
-                None
-            }
+    words_in_cells(line)
+        .into_iter()
+        .find(|(start, width, word)| {
+            word.contains('@') && !word.starts_with("http") && col >= *start && col < *start + *width
         })
-        .chain({
-            let last_start = line.rfind(|c: char| c.is_whitespace())
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            let last_word = &line[last_start..];
-            if last_word.contains('@') && !last_word.starts_with("http") {
-                Some((last_start, last_word.to_string()))
-            } else {
-                None
-            }
-        })
-    {
-        if col >= start && col < start + jid.len() {
-            return Some(jid);
-        }
-    }
-    None
+        .map(|(_, _, word)| word.to_string())
 }
 
 /// Аргументы командной строки для открытия URL: `{url}` в `cmd` заменяется
@@ -1396,10 +1440,29 @@ fn open_url(url: &str, cmd: &[String]) -> Result<(), String> {
         .map_err(|e| format!("Cannot open {url} with `{program}`: {e}"))
 }
 
-/// Показать контекстное меню в позиции (x, y).
-fn show_context_menu(x: u16, y: u16, app: &mut App) {
+/// Ширина контекстного меню. Одна константа на рендер и хит-тест: рендер рисовал
+/// 22 колонки, хит-тест принимал 20, и клик по правому краю закрывал меню вместо
+/// выбора пункта.
+const MENU_WIDTH: u16 = 22;
+
+/// Прямоугольник меню в экранных координатах: его рисует `render_context_menu`
+/// и по нему же попадает хит-тест. Прижат к краю экрана, а не улетает за него.
+fn menu_rect(menu: &ContextMenu, screen: Rect) -> Rect {
+    let height = menu.items.len() as u16 + 2; // рамка сверху и снизу
+    Rect {
+        x: menu.x.min(screen.width.saturating_sub(MENU_WIDTH)),
+        y: menu.y.min(screen.height.saturating_sub(height)),
+        width: MENU_WIDTH,
+        height,
+    }
+}
+
+/// Показать контекстное меню в позиции (x, y) — координаты терминала. Границу
+/// экрана накладывается [`menu_rect`], а не здесь: иначе рендер и хит-тест
+/// разошлись бы по x (здесь сидела константа 58 вместо реальной ширины).
+fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     app.context_menu.visible = true;
-    app.context_menu.x = x.min(58); // не вылезать за край
+    app.context_menu.x = x;
     app.context_menu.y = y;
     app.context_menu.selected = 0;
     app.context_menu.items = vec![
@@ -1408,40 +1471,40 @@ fn show_context_menu(x: u16, y: u16, app: &mut App) {
         MenuItem { label: "Quote", action: MenuAction::Quote },
         MenuItem { label: "Open in Browser", action: MenuAction::OpenUrl },
     ];
-    // Определяем, есть ли URL под курсором, для опции "Open"
-    let msg_len = active_chat_log(app).len();
-    if msg_len > 0 {
-        let scroll = active_scroll(app);
-        let visible_end = msg_len.saturating_sub(scroll);
-        let visible_start = visible_end.saturating_sub(200);
-        let msg_idx = visible_start.saturating_add(y.saturating_sub(1) as usize); // -1 for tab bar
-        if let Some(line) = active_chat_log(app).get(msg_idx) {
-            if let Some(url) = find_url_in_line(line, x as usize) {
-                app.context_menu.target = Some(url);
-            } else if let Some(jid) = find_jid_in_line(line, x as usize) {
-                app.context_menu.target = Some(jid);
-            }
-        }
+    // Таргет («Copy»/«Reply»/«Open in Browser») — только то, что под курсором
+    // сейчас: иначе адрес кочевал из открытого меню в открытое.
+    app.context_menu.target = None;
+    let layout = screen_layout(screen, app.tab_visible(), app.roster_width());
+    let Some(idx) = message_at_point(app, &layout, x, y) else {
+        return;
+    };
+    let col = usize::from(x.saturating_sub(layout.chat_inner.x));
+    let Some(line) = active_chat_log(app).get(idx).cloned() else {
+        return;
+    };
+    if let Some(url) = find_url_in_line(&line, col) {
+        app.context_menu.target = Some(url);
+    } else if let Some(jid) = find_jid_in_line(&line, col) {
+        app.context_menu.target = Some(jid);
     }
 }
 
-/// Обработать клик при открытом контекстном меню.
-fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App) {
+/// Обработать клик при открытом контекстном меню. `screen` — размер экрана:
+/// меню прижимается к его краю, и хит-тест обязан брать тот же прямоугольник,
+/// что и рендер.
+fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App, screen: Rect) {
     match m.kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            let menu = &app.context_menu;
-            // Примерные границы меню
-            let menu_x = menu.x;
-            let menu_y = menu.y;
-            let menu_w = 20;
-            let menu_h = menu.items.len() as u16 + 2; // рамка
-            if m.column >= menu_x && m.column < menu_x + menu_w
-                && m.row >= menu_y && m.row < menu_y + menu_h
-            {
-                let item_idx = (m.row - menu_y - 1) as usize;
-                if item_idx < menu.items.len() {
-                    let action = menu.items[item_idx].action;
-                    app.context_menu.visible = false;
+            let rect = menu_rect(&app.context_menu, screen);
+            // Пункты лежат за рамкой. Раньше индекс считался как `row - y - 1`
+            // без проверки: клик по верхней рамке уходил в переполнение u16
+            // (panic в debug-сборке, мусорный индекс в release).
+            let inner = rect.inner(Margin::new(1, 1));
+            if contains(inner, m.column, m.row) {
+                let item_idx = usize::from(m.row - inner.top());
+                let action = app.context_menu.items.get(item_idx).map(|it| it.action);
+                app.context_menu.visible = false;
+                if let Some(action) = action {
                     execute_menu_action(action, app);
                 }
             } else {
@@ -1497,16 +1560,8 @@ fn execute_menu_action(action: MenuAction, app: &mut App) {
 /// Отрисовать контекстное меню как popup-виджет.
 fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     let menu = &app.context_menu;
-    let item_count = menu.items.len() as u16;
-    let menu_w = 22;
-    let menu_h = item_count + 2; // рамка сверху/снизу
-
-    let area = Rect {
-        x: menu.x.min(frame.area().width.saturating_sub(menu_w)),
-        y: menu.y.min(frame.area().height.saturating_sub(menu_h)),
-        width: menu_w,
-        height: menu_h,
-    };
+    // Геометрия — из menu_rect: тот же прямоугольник меряет хит-тест клика.
+    let area = menu_rect(menu, frame.area());
 
     // Затемнение фона (Clear + полупрозрачный виджет)
     frame.render_widget(Clear, area);
@@ -1834,29 +1889,14 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
 fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
 
-    // Определяем layout с опциональным tab bar. Смещения input/status здесь
-    // не нужны: ниже они выводятся из main_offset как chunks[main_offset + 1]
-    // и [+2], третьим и четвёртым элементом кортежа когда-то лежали вручную —
-    // эти константы не читал никто.
-    let (tab_height, main_offset) = if app.ui.tab_bar.enabled && app.buffers.len() > 1 {
-        (1u16, 1u16)
-    } else {
-        (0u16, 1u16)
-    };
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(tab_height),
-            Constraint::Min(1),
-            Constraint::Length(INPUT_HEIGHT),
-            Constraint::Length(STATUS_HEIGHT),
-        ])
-        .split(area);
+    // Вся геометрия — из screen_layout: мышиный хит-тест считает в точности эти
+    // же прямоугольники, иначе клик промахивается мимо нарисованного.
+    let tab_visible = app.tab_visible();
+    let screen = screen_layout(area, tab_visible, app.roster_width());
 
     // --- Tab bar ---
-    if tab_height > 0 {
-        let tab_area = chunks[0];
+    if tab_visible {
+        let tab_area = screen.tab;
         let max_title = tab_max_title(tab_area.width, app.buffers.len());
         let sep_style = Style::default().fg(app.theme.tab_inactive);
         // Вкладки в одну строку влезают не всегда: окно считает tab_window, и оно же
@@ -1894,19 +1934,10 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         frame.render_widget(Paragraph::new(Line::from(spans)), tab_area);
     }
 
-    let main_area = chunks[main_offset as usize];
-
-    let main_chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(app.roster_width()),
-            Constraint::Min(1),
-        ])
-        .split(main_area);
-
-    // Visible line counts внутри блока (минус 2 на границы)
-    let roster_height = main_chunks[0].height.saturating_sub(2) as usize;
-    let chat_height = main_chunks[1].height.saturating_sub(2) as usize;
+    // Видимые строки внутри блоков — это внутренности из screen_layout, те же,
+    // по которым кликает мышь.
+    let roster_height = screen.roster_inner.height as usize;
+    let chat_height = screen.chat_inner.height as usize;
 
     // --- Ростер (offset = сдвиг от начала) ---
     let roster_total = app.roster.len();
@@ -1943,7 +1974,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .border_style(Style::default().fg(app.theme.roster_border))
         .title_style(Style::default().fg(app.theme.roster_title));
     let roster = List::new(roster_items).block(roster_block);
-    frame.render_widget(roster, main_chunks[0]);
+    frame.render_widget(roster, screen.roster);
 
     // --- Чат (используем активный буфер) ---
     let messages = &app.buffers.active().messages;
@@ -1972,7 +2003,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .border_style(Style::default().fg(app.theme.chat_border))
         .title_style(Style::default().fg(app.theme.chat_title));
     let log = Paragraph::new(chat_lines).block(chat_block);
-    frame.render_widget(log, main_chunks[1]);
+    frame.render_widget(log, screen.chat);
 
     // --- Строка ввода ---
     let input_block_title = match &app.current_target {
@@ -1984,8 +2015,8 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title(input_block_title)
         .border_style(Style::default().fg(app.theme.input_border))
         .title_style(Style::default().fg(app.theme.input_title));
-    let input_area = input_block.inner(chunks[main_offset as usize + 1]);
-    frame.render_widget(input_block, chunks[main_offset as usize + 1]);
+    let input_area = input_block.inner(screen.input);
+    frame.render_widget(input_block, screen.input);
     frame.render_widget(&app.input, input_area);
 
     // --- Строка статуса ---
@@ -2029,7 +2060,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         Span::styled(status_conn, status_conn_style),
         Span::styled(status_rest, Style::default().fg(app.theme.status_fg)),
     ]);
-    frame.render_widget(Paragraph::new(status_line), chunks[main_offset as usize + 2]);
+    frame.render_widget(Paragraph::new(status_line), screen.status);
 
     // --- Контекстное меню (правый клик) ---
     if app.context_menu.visible {
@@ -3332,6 +3363,43 @@ mod tests {
         assert_eq!(jid.unwrap(), "user@host.com");
     }
 
+    /// Мышь приходит колонками терминала, а хит-тест сравнивал их с **байтовыми**
+    /// смещениями слова: любая кириллица перед ссылкой сдвигала цель на число
+    /// лишних байтов, и клик промахивался.
+    #[test]
+    fn test_find_url_in_line_multibyte_prefix() {
+        let line = "привет https://example.org/x";
+        // «привет» — 6 колонок (12 байт), значит ссылка начинается с колонки 7.
+        assert_eq!(find_url_in_line(line, 6).as_deref(), None, "колонка пробела");
+        assert_eq!(find_url_in_line(line, 7).as_deref(), Some("https://example.org/x"));
+        assert_eq!(find_url_in_line(line, 20).as_deref(), Some("https://example.org/x"));
+        assert_eq!(find_url_in_line(line, 28).as_deref(), None, "за концом ссылки");
+    }
+
+    /// Ширина символа ≠ 1 тоже должна учитываться: CJK занимает две колонки.
+    #[test]
+    fn test_find_url_in_line_wide_chars() {
+        let line = "你好 https://example.org";
+        // 你好 = 4 колонки + пробел → ссылка с колонки 5.
+        assert_eq!(find_url_in_line(line, 4).as_deref(), None, "колонка пробела");
+        assert_eq!(find_url_in_line(line, 5).as_deref(), Some("https://example.org"));
+    }
+
+    #[test]
+    fn test_find_jid_in_line_multibyte_prefix() {
+        let line = "отправь user@example.org привет";
+        // «отправь» = 7 колонок, пробел на 8-й, JID с 9-й (индекс 8).
+        assert_eq!(find_jid_in_line(line, 7).as_deref(), None, "колонка пробела");
+        assert_eq!(find_jid_in_line(line, 8).as_deref(), Some("user@example.org"));
+        assert_eq!(
+            find_jid_in_line(line, 23).as_deref(),
+            Some("user@example.org"),
+            "последняя колонка JID"
+        );
+        assert_eq!(find_jid_in_line(line, 24).as_deref(), None, "пробел после JID");
+        assert_eq!(find_jid_in_line(line, 25).as_deref(), None, "уже «привет»");
+    }
+
     #[test]
     fn test_tab_buffer_at() {
         let app = make_app();
@@ -3563,7 +3631,7 @@ mod tests {
         assert!(!app.context_menu.visible);
         // Right click at position should show menu (if enabled)
         app.ui.mouse.right_click_menu = true;
-        show_context_menu(10, 5, &mut app);
+        show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
         assert!(app.context_menu.visible);
         assert_eq!(app.context_menu.items.len(), 4); // Copy, Reply, Quote, Open in Browser
         assert_eq!(app.context_menu.x, 10);
@@ -3573,12 +3641,146 @@ mod tests {
     #[test]
     fn test_context_menu_close() {
         let mut app = make_app();
-        show_context_menu(10, 5, &mut app);
+        show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
         assert!(app.context_menu.visible);
 
         // Simulate click outside menu → close
         app.context_menu.visible = false;
         assert!(!app.context_menu.visible);
+    }
+
+    // -------------------------------------------------------------------
+    // Геометрия мыши: рендер и хит-тест обязаны мерить одними прямоугольниками
+    // -------------------------------------------------------------------
+
+    /// 100×30: таб-бар 1 + основная 25 (или 26 без него) + ввод 3 + статус 1.
+    #[test]
+    fn test_screen_layout_geometry() {
+        let app = make_app();
+        let rw = app.roster_width();
+        let s = screen_layout(Rect::new(0, 0, 100, 30), true, rw);
+        assert_eq!(s.tab, Rect::new(0, 0, 100, 1));
+        assert_eq!((s.chat.y, s.chat.height), (1, 25), "между таб-баром и вводом");
+        assert_eq!(s.chat.x, rw, "чат начинается за ростером");
+        assert_eq!((s.chat_inner.x, s.chat_inner.y), (rw + 1, 2), "внутренность за рамкой");
+        assert_eq!(s.chat_inner.height, 23, "минус две строки рамки");
+        assert_eq!((s.input.y, s.status.y), (26, 29));
+
+        let s0 = screen_layout(Rect::new(0, 0, 100, 30), false, rw);
+        assert_eq!(s0.tab.height, 0, "без таб-бара его строки нет");
+        assert_eq!((s0.chat.y, s0.chat.height, s0.chat_inner.height), (0, 26, 24));
+    }
+
+    /// Хит-тест раньше брал окно «из 200 строк», отсчитывая их от таб-бара, а не
+    /// от внутренней границы блока: клик открывал не то сообщение.
+    #[test]
+    fn test_message_at_point_uses_rendered_window() {
+        let mut app = make_app();
+        for i in 0..60 {
+            app.buffers.active_mut().messages.push(format!("m{i}"));
+        }
+        // make_app выключает таб-бар → внутренность чата 24 строки, окно = [n-24..n]
+        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        assert_eq!(s.chat_inner.height, 24);
+        let x = s.chat_inner.x;
+        let n = app.buffers.active().messages.len();
+        let top = n - s.chat_inner.height as usize;
+        assert_eq!(message_at_point(&app, &s, x, s.chat_inner.y), Some(top), "верх окна");
+        assert_eq!(message_at_point(&app, &s, x, s.chat_inner.bottom() - 1), Some(n - 1), "низ");
+
+        app.buffers.active_mut().scroll = 10;
+        assert_eq!(message_at_point(&app, &s, x, s.chat_inner.y), Some(top - 10), "окно сдвинуто");
+        app.buffers.active_mut().scroll = 0;
+
+        assert_eq!(message_at_point(&app, &s, x, s.chat.y), None, "верхняя рамка");
+        assert_eq!(message_at_point(&app, &s, x, s.status.y), None, "строка статуса");
+        assert_eq!(message_at_point(&app, &s, s.roster.x + 1, s.chat_inner.y), None, "ростер");
+        assert_eq!(message_at_point(&app, &s, x, s.input.y), None, "поле ввода");
+    }
+
+    #[test]
+    fn test_message_at_point_below_last_message() {
+        let app = make_app();
+        let n = app.buffers.active().messages.len();
+        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        assert!(n > 0 && n < s.chat_inner.height as usize, "сообщений меньше, чем строк");
+        assert_eq!(message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y), Some(0));
+        assert_eq!(
+            message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y + n as u16),
+            None,
+            "ниже последнего сообщения строк нет, клика в несуществующее сообщение"
+        );
+    }
+
+    /// Клик по пункту меню: `(col, row)` — смещения от левого верхнего угла
+    /// прямоугольника [`menu_rect`].
+    fn click_menu_at(app: &mut App, screen: Rect, col: u16, row: u16) {
+        let rect = menu_rect(&app.context_menu, screen);
+        handle_context_menu_click(
+            crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x + col,
+                row: rect.y + row,
+                modifiers: KeyModifiers::NONE,
+            },
+            app,
+            screen,
+        );
+    }
+
+    /// Рендер рисовал меню в 22 колонки, а хит-тест принимал 20: клик по
+    /// последнему символу пункта закрывал меню, ничего не выбрав.
+    #[test]
+    fn test_context_menu_click_covers_rendered_width() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, screen);
+        app.context_menu.target = Some("https://example.org".into());
+        assert_eq!(menu_rect(&app.context_menu, screen).width, MENU_WIDTH);
+        // «Quote» — третий пункт (0 = Copy), правая внутренняя колонка меню.
+        click_menu_at(&mut app, screen, MENU_WIDTH - 2, 3);
+        assert!(!app.context_menu.visible, "меню закрыто после выбора");
+        assert_eq!(app.input.lines()[0], "> https://example.org", "пункт выполнен");
+    }
+
+    /// Верхняя рамка раньше давала `row - y - 1` на u16: арифметическое
+    /// переполнение (panic в debug-сборке, мусорный индекс в release).
+    #[test]
+    fn test_context_menu_border_click_is_not_an_item() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, screen);
+        app.context_menu.target = Some("https://example.org".into());
+        click_menu_at(&mut app, screen, 1, 0);
+        assert!(!app.context_menu.visible, "меню закрыто");
+        assert!(app.input.lines()[0].is_empty(), "пункт не выполнен");
+    }
+
+    /// У края экрана меню прижимается к нему — и рендер, и хит-тест видят
+    /// прижатый прямоугольник (раньше x ограничивался константой 58).
+    #[test]
+    fn test_menu_rect_clamped_to_screen() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(97, 29, &mut app, screen);
+        let rect = menu_rect(&app.context_menu, screen);
+        assert_eq!(app.context_menu.x, 97, "сырая позиция курсора сохраняется");
+        assert_eq!(rect.right(), screen.width, "прижато к правому краю");
+        assert_eq!(rect.bottom(), screen.height, "и к нижнему");
+    }
+
+    /// Таргет не должен кочевать из открытого меню в открытое: клик по пустой
+    /// строке обязывает сбросить старый URL.
+    #[test]
+    fn test_context_menu_target_is_recomputed() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, screen);
+        app.context_menu.target = Some("https://stale.example".into());
+        // Правый клик мимо чата (по полю ввода) — нового таргета нет.
+        let s = screen_layout(screen, app.tab_visible(), app.roster_width());
+        show_context_menu(s.input.x, s.input.y, &mut app, screen);
+        assert_eq!(app.context_menu.target, None, "старый адрес не пережил перезапуск меню");
     }
 
     #[test]
