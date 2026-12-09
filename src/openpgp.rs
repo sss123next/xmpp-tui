@@ -188,8 +188,7 @@ impl OxManager {
             .public_key
             .as_ref()
             .ok_or("OX keys not generated yet")?;
-        // V4 fingerprint: SHA1 hash of the public key packet (20 bytes -> 40 hex chars)
-        Ok(hex::encode(pub_key.fingerprint().as_bytes()))
+        Ok(fingerprint_hex(pub_key))
     }
 
     /// Подписать данные detached-подписью.
@@ -251,6 +250,20 @@ impl OxManager {
     }
 }
 
+/// OpenPGP v4 fingerprint уже разобранного ключа: 20 байт → 40 hex-символов.
+fn fingerprint_hex(pub_key: &SignedPublicKey) -> String {
+    hex::encode(pub_key.fingerprint().as_bytes())
+}
+
+/// Отпечаток ключа из ASCII-armor — любого, не только собственного.
+///
+/// `OxManager::fingerprint` знает ровно один ключ: наш. А показать человеку
+/// надо отпечаток подписанта — сличать-то он будет чужой ключ.
+pub fn fingerprint_of_armored(armored_key: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let (pub_key, _) = SignedPublicKey::from_string(armored_key)?;
+    Ok(fingerprint_hex(&pub_key))
+}
+
 // ---------------------------------------------------------------------------
 // OX Payload (XEP-0373)
 // ---------------------------------------------------------------------------
@@ -289,6 +302,77 @@ pub fn extract_ox_payload(
                     .decode(b64.trim())
                     .ok()?;
                 return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+/// Из уведомления PEP о публичном ключе вынуть (отпечаток, ASCII-armor).
+///
+/// Станция выглядит так (XEP-0373 §3, узел `urn:xmpp:openpgp:0:public-keys:<fpr>`):
+///
+/// ```xml
+/// <message from='alice@example.org'>
+///   <event xmlns='http://jabber.org/protocol/pubsub#event'>
+///     <items node='urn:xmpp:openpgp:0:public-keys:<fpr>'>
+///       <item id='<fpr>'><openpgp xmlns='urn:xmpp:openpgp:0'>
+///         <public-key>-----BEGIN PGP PUBLIC KEY BLOCK-----…</public-key>
+///       </openpgp></item>
+///     </items>
+///   </event>
+/// </message>
+/// ```
+///
+/// Это единственный путь, которым ключ собеседника доходит до клиента без
+/// запроса с нашей стороны: без него `OxManager::verify` нечего проверять.
+///
+/// Имя узла отправитель выбирает сам, поэтому возвращаем пару только когда
+/// названный в узле отпечаток совпадает с отпечатком самого ключа — иначе в
+/// кэш легла бы связка «jid → чужой ключ».
+pub fn extract_pep_public_key(
+    msg: &xmpp_parsers::message::Message,
+) -> Option<(String, String)> {
+    use xmpp_parsers::ns;
+
+    let prefix = format!("{}:", ns::OX_PUBKEYS);
+    for event in &msg.payloads {
+        if !event.is("event", ns::PUBSUB_EVENT) {
+            continue;
+        }
+        for items in event.children() {
+            if !items.is("items", ns::PUBSUB_EVENT) {
+                continue;
+            }
+            let Some(node) = items.attr("node") else { continue };
+            let Some(claimed) = node.strip_prefix(&prefix) else { continue };
+            for item in items.children() {
+                if !item.is("item", ns::PUBSUB_EVENT) {
+                    continue;
+                }
+                for key in item.children() {
+                    if !key.is("openpgp", ns::OX) {
+                        continue;
+                    }
+                    for pk in key.children() {
+                        if !pk.is("public-key", ns::OX) {
+                            continue;
+                        }
+                        let armored = pk.text().trim().to_string();
+                        if armored.is_empty() {
+                            continue;
+                        }
+                        match fingerprint_of_armored(&armored) {
+                            Ok(actual) if actual.eq_ignore_ascii_case(claimed) => {
+                                return Some((actual, armored));
+                            }
+                            Ok(actual) => tracing::warn!(
+                                "OX: узел PEP называет {claimed}, ключ внутри — {actual}; уведомление отброшено"
+                            ),
+                            Err(e) => tracing::warn!("OX: ключ из уведомления PEP не разобран: {e}"),
+                        }
+                    }
+                }
             }
         }
     }
@@ -335,6 +419,27 @@ fn whoami() -> Result<String, Box<dyn std::error::Error>> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// Свежая пара «отпечаток + ASCII-armor» для тестов соседних модулей: станция
+/// уведомления PEP обязана нести настоящий ключ — подставной не разберёт
+/// `extract_pep_public_key`, а городить временный каталог и генерировать ключ
+/// заново в каждом модуле незачем. Каталог живёт столько же, сколько кэш.
+#[cfg(test)]
+pub(crate) fn test_public_key() -> (String, String) {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<(String, String, tempfile::TempDir)> = OnceLock::new();
+    let (fpr, armor, _dir) = CACHE.get_or_init(|| {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-testpub-").expect("tempdir");
+        let mut mgr = OxManager::open_at(dir.path()).expect("OX-менеджер");
+        mgr.ensure_key().expect("ключ");
+        (
+            mgr.fingerprint().expect("отпечаток"),
+            mgr.public_key_armored().expect("armor"),
+            dir,
+        )
+    });
+    (fpr.clone(), armor.clone())
+}
 
 #[cfg(test)]
 mod tests {
@@ -490,5 +595,79 @@ mod tests {
 
         if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
         if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+    }
+
+    /// Станция уведомления PEP о публичном ключе (XEP-0373 §3): именно так к
+    /// нам приезжает ключ собеседника.
+    fn pep_key_notification(fpr: &str, armored: &str) -> xmpp_parsers::message::Message {
+        use std::str::FromStr;
+        use xmpp_parsers::jid::Jid;
+        use xmpp_parsers::message::Message;
+        let xml = format!(
+            "<event xmlns='{ev}'><items node='{node}:{fpr}'><item id='{fpr}'>\
+             <openpgp xmlns='{ox}'><public-key>{armored}</public-key></openpgp>\
+             </item></items></event>",
+            ev = xmpp_parsers::ns::PUBSUB_EVENT,
+            node = xmpp_parsers::ns::OX_PUBKEYS,
+            ox = xmpp_parsers::ns::OX,
+        );
+        let mut msg = Message::new(Some(Jid::from_str("alice@example.org").unwrap()));
+        msg.payloads.push(xml.parse::<minidom::Element>().expect("станция PEP"));
+        msg
+    }
+
+    /// Ключа собеседника больше неоткуда взять, кроме этого уведомления. Его не
+    /// разбирал никто: `ox_key_cache` пустел навсегда, `OxManager::verify` не
+    /// звался ни разу, а строка «🔑 … signed» в статус-буфере была недостижима.
+    #[test]
+    fn test_pep_key_notification_is_parsed() {
+        let (mut mgr, _dir) = open_test_manager("pep");
+        mgr.ensure_key().expect("ключ");
+        let armored = mgr.public_key_armored().expect("armored");
+        let fpr = mgr.fingerprint().expect("fingerprint");
+
+        let msg = pep_key_notification(&fpr, &armored);
+        let (node_fpr, key) = extract_pep_public_key(&msg)
+            .expect("уведомление PEP о ключе обязано разбираться");
+        assert_eq!(node_fpr, fpr, "отпечаток узла и есть ключ разговора");
+        // Armor из `public_key_armored` заканчивается переводом строки, а
+        // содержимое XML-узла тримается: сервер вправе обернуть его как хочет.
+        assert_eq!(key, armored.trim(), "armor обязан дойти без изменений");
+    }
+
+    /// Имя узла PEP отправитель называет сам. Если обещанный отпечаток не
+    /// совпадает с ключом внутри, связке «jid → ключ» доверять нельзя.
+    #[test]
+    fn test_pep_notification_naming_another_fingerprint_is_refused() {
+        let (mut mgr, _dir) = open_test_manager("peplie");
+        mgr.ensure_key().expect("ключ");
+        let armored = mgr.public_key_armored().expect("armored");
+        let msg = pep_key_notification("0000000000000000000000000000000000000000", &armored);
+        assert!(
+            extract_pep_public_key(&msg).is_none(),
+            "узел обещает один отпечаток, а ключ несёт другой"
+        );
+    }
+
+    /// Показать человеку надо отпечаток подписанта, а не свой собственный:
+    /// сличать-то он будет чужой ключ. `OxManager::fingerprint` знает только
+    /// свой, поэтому для чужого нужен отдельный вход.
+    #[test]
+    fn test_a_fingerprint_can_be_taken_from_any_key() {
+        let (mut mine, _d1) = open_test_manager("ownfpr");
+        let (mut theirs, _d2) = open_test_manager("theirs");
+        mine.ensure_key().expect("мой");
+        theirs.ensure_key().expect("чужой");
+        let their_armor = theirs.public_key_armored().expect("armored");
+        assert_eq!(
+            fingerprint_of_armored(&their_armor).expect("их отпечаток"),
+            theirs.fingerprint().expect("эталон"),
+            "отпечаток обязан принадлежать ключу, а не наблюдателю"
+        );
+        assert_ne!(
+            fingerprint_of_armored(&their_armor).unwrap(),
+            mine.fingerprint().unwrap(),
+            "свой отпечаток, приписанный чужой подписи — это подмена"
+        );
     }
 }

@@ -25,7 +25,9 @@ use xmpp_parsers::{
 
 use crate::config::AccountConfig;
 use crate::history::{Direction, History, IdKind, MessageId};
-use crate::openpgp::{build_ox_element, extract_ox_payload, OxManager};
+use crate::openpgp::{
+    build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
+};
 
 // ---------------------------------------------------------------------------
 // События для TUI
@@ -136,6 +138,10 @@ fn resolve_muc_nick<'a>(cmd: Option<&'a str>, account_nick: Option<&'a str>) -> 
 }
 
 /// Кэш публичных ключей контактов (BareJid → ASCII-armored public key).
+///
+/// Писатель в нём один: уведомление PEP, которое разбирает `handle_event`
+/// (`extract_pep_public_key`). Пока станция была неразобрана, кэш пустел
+/// навсегда — и проверка подписи входящих не запускалась ни разу.
 type OxKeyCache = std::collections::HashMap<xmpp_parsers::jid::BareJid, String>;
 
 // ---------------------------------------------------------------------------
@@ -569,6 +575,31 @@ async fn run(
     }
 }
 
+/// XEP-0373 §3: уведомление PEP о публичном ключе кладёт ключ в кэш проверки
+/// подписей и гасит станцию; true — станция была уведомлением.
+///
+/// Гасить обязанность: `<public-key/>` приезжает без `<body/>`, и без раннего
+/// выхода станция доезжала до ветки сообщений, где ей рисовалась пустая строка
+/// «<alice@example.org> ». Ключ кэшируется только при включённом OpenPGP: без
+/// менеджера проверять нечем, а держать чужие ключи в памяти про запас незачем.
+fn cache_pep_key(
+    msg: &Message,
+    from: &Jid,
+    ox_enabled: bool,
+    cache: &mut OxKeyCache,
+) -> bool {
+    let (fpr, armored) = match extract_pep_public_key(msg) {
+        Some(found) => found,
+        None => return false,
+    };
+    if ox_enabled {
+        let bare = from.to_bare();
+        tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше");
+        cache.insert(bare, armored);
+    }
+    true
+}
+
 /// Обработать событие от tokio-xmpp. Возвращает true, если поток жив.
 async fn handle_event(
     event: Event,
@@ -754,6 +785,14 @@ async fn handle_event(
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
 
+                        // XEP-0373: контакт опубликовал публичный ключ. Это
+                        // единственный источник, из которого клиент узнаёт чужой
+                        // ключ: пока станция не разбиралась, `ox_key_cache` был
+                        // пуст вечно, и подписи входящих не проверялись ни разу.
+                        if cache_pep_key(&msg, &from, ox_manager.is_some(), ox_key_cache) {
+                            return true;
+                        }
+
                         // XEP-0184: входящее подтверждение доставки?
                         if let Some(receipt_id) = extract_receipt(&msg) {
                             let _ = event_tx.send(XmppEvent::MessageReceipt {
@@ -838,16 +877,21 @@ async fn handle_event(
 
                             // OX (XEP-0373): проверка подписи входящего сообщения
                             if let Some(ox_payload) = extract_ox_payload(&msg) {
-                                if let Some(mgr) = ox_manager {
+                                if ox_manager.is_some() {
                                     let bare_from = from.to_bare();
                                     if let Some(armored_key) = ox_key_cache.get(&bare_from) {
+                                        // Отпечаток в событии обязан принадлежать
+                                        // подписанту: TUI печатает его рядом с
+                                        // «signed», и наш собственный отпечаток в
+                                        // чужой подписи — это подмена.
+                                        let signer_fpr = fingerprint_of_armored(armored_key).ok();
                                         match OxManager::verify(armored_key, body.as_bytes(), &ox_payload) {
                                             Ok(true) => {
                                                 tracing::debug!("OX signature valid from {bare_from}");
                                                 let _ = event_tx.send(XmppEvent::OxSignature {
                                                     from: from.clone(),
                                                     valid: true,
-                                                    fingerprint: mgr.fingerprint().ok(),
+                                                    fingerprint: signer_fpr.clone(),
                                                 });
                                             }
                                             Ok(false) => {
@@ -855,7 +899,7 @@ async fn handle_event(
                                                 let _ = event_tx.send(XmppEvent::OxSignature {
                                                     from: from.clone(),
                                                     valid: false,
-                                                    fingerprint: mgr.fingerprint().ok(),
+                                                    fingerprint: signer_fpr,
                                                 });
                                             }
                                             Err(e) => {
@@ -2960,5 +3004,85 @@ mod tests {
             XmppEvent::Error(msg) => assert!(msg.contains("plaintext fallback"), "{msg}"),
             other => panic!("ожидался Error, получен {other:?}"),
         }
+    }
+
+    // ------------------------------------------------------------------
+    // XEP-0373: уведомление PEP о ключе — единственная дорога чужого ключа
+    // в кэш проверки подписей
+    // ------------------------------------------------------------------
+
+    /// Станция `<message/>` с уведомлением PEP о публичном ключе, как её шлёт
+    /// сервер после того, как контакт вывесил ключ (XEP-0373 §3).
+    fn pep_key_message(fpr: &str, armored: &str) -> Message {
+        let xml = format!(
+            "<event xmlns='{ev}'><items node='{node}:{fpr}'><item id='{fpr}'>\
+             <openpgp xmlns='{ox}'><public-key>{armored}</public-key></openpgp>\
+             </item></items></event>",
+            ev = ns::PUBSUB_EVENT,
+            node = ns::OX_PUBKEYS,
+            ox = ns::OX,
+        );
+        let mut msg = Message::new(Some(Jid::from_str("alice@example.org").unwrap()));
+        msg.payloads
+            .push(xml.parse::<minidom::Element>().expect("станция PEP"));
+        msg
+    }
+
+    /// `ox_key_cache` не писал в себя никто, поэтому `OxManager::verify` не
+    /// звался ни разу, а «🔑 … signed» в статус-буфере был недостижим.
+    #[test]
+    fn test_pep_key_notification_fills_the_verification_cache() {
+        let (fpr, armor) = crate::openpgp::test_public_key();
+        let mut cache = OxKeyCache::new();
+        let from = Jid::from_str("alice@example.org/tel").unwrap();
+
+        assert!(
+            cache_pep_key(&pep_key_message(&fpr, &armor), &from, true, &mut cache),
+            "уведомление о ключе обязано быть погашено: тела у него нет"
+        );
+        let stored = cache
+            .get(&from.to_bare())
+            .expect("ключ обязан попасть в кэш проверки подписей");
+        // Armor из `test_public_key` кончается переводом строки, а содержимое
+        // XML-узла тримается — в кэше лежит то, что приехало в станции.
+        assert_eq!(stored.as_str(), armor.trim(), "в кэше лежит ключ, а не обещание ключа");
+        assert_eq!(fingerprint_of_armored(stored).expect("отпечаток"), fpr);
+    }
+
+    /// Молоток не должен быть слишком широким: съев обычное сообщение, клиент
+    /// потерял бы всю переписку, приняв её за уведомление о ключе.
+    #[test]
+    fn test_an_ordinary_message_is_not_a_key_notification() {
+        let mut msg = Message::new(Some(Jid::from_str("alice@example.org").unwrap()));
+        // minidom не терпит документ без неймспейса у корня; в реальном
+        // потоке `xmlns='jabber:client'` наследуется от `<stream:stream/>`.
+        msg.payloads.push(
+            "<body xmlns='jabber:client'>привет</body>"
+                .parse::<minidom::Element>()
+                .expect("станза тела"),
+        );
+        let mut cache = OxKeyCache::new();
+        let from = Jid::from_str("alice@example.org").unwrap();
+
+        assert!(
+            !cache_pep_key(&msg, &from, true, &mut cache),
+            "обычное сообщение обязано дойти до ветки сообщений"
+        );
+        assert!(cache.is_empty());
+    }
+
+    /// Без включённого OpenPGP проверять подписи нечем, но и рисовать в чате
+    /// нечего: станция всё равно гасится, только кэш остаётся пустым.
+    #[test]
+    fn test_a_key_notification_is_swallowed_even_without_openpgp() {
+        let (fpr, armor) = crate::openpgp::test_public_key();
+        let mut cache = OxKeyCache::new();
+        let from = Jid::from_str("alice@example.org").unwrap();
+
+        assert!(
+            cache_pep_key(&pep_key_message(&fpr, &armor), &from, false, &mut cache),
+            "пустая строка «<alice@example.org> » — плохая замена ключу"
+        );
+        assert!(cache.is_empty(), "без менеджера ключи в памяти не нужны");
     }
 }
