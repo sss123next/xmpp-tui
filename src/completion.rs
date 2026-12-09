@@ -113,28 +113,30 @@ pub fn cursor_after(head: &str) -> (usize, usize) {
 
 /// Циклический перебор кандидатов от текущего состояния.
 /// Возвращает `None`, если `state` пуст.
+///
+/// Индекс нормализуется **до** обращения к списку: `handle_tab` заводит состояние
+/// с `current = 1` («первого уже применили»), и когда кандидат ровно один это
+/// читается как `candidates[1]` при `len == 1` — то есть `index out of bounds` и
+/// падение клиента ровно на втором Tab после уникального дополнения.
 pub fn cycle_tab(state: &mut TabState) -> Option<&str> {
-    if state.candidates.is_empty() {
+    let len = state.candidates.len();
+    if len == 0 {
         return None;
     }
-    let candidate = &state.candidates[state.current];
-    state.current = (state.current + 1) % state.candidates.len();
-    Some(candidate.as_str())
+    let idx = state.current % len;
+    state.current = (idx + 1) % len;
+    Some(state.candidates[idx].as_str())
 }
 
-/// Цикл в обратную сторону.
+/// Цикл в обратную сторону (индекс нормализуется так же — до обращения).
 pub fn cycle_shift_tab(state: &mut TabState) -> Option<&str> {
-    if state.candidates.is_empty() {
+    let len = state.candidates.len();
+    if len == 0 {
         return None;
     }
-    // Вычитаем с учётом wrapping
-    state.current = if state.current == 0 {
-        state.candidates.len() - 1
-    } else {
-        state.current - 1
-    };
-    let candidate = &state.candidates[state.current];
-    Some(candidate.as_str())
+    let cur = state.current % len;
+    state.current = if cur == 0 { len - 1 } else { cur - 1 };
+    Some(state.candidates[state.current].as_str())
 }
 
 // ---------------------------------------------------------------------------
@@ -343,5 +345,31 @@ mod tests {
         };
         assert!(cycle_tab(&mut state).is_none());
         assert!(cycle_shift_tab(&mut state).is_none());
+    }
+
+    /// `handle_tab` заводит цикл с `current = 1` («первого уже применили»).
+    /// Когда кандидат один, это индекс за границей списка — до нормализации
+    /// второй Tab после уникального дополнения читал `candidates[1]` при
+    /// `len == 1` и вешал клиент (`index out of bounds`).
+    #[test]
+    fn test_cycle_with_out_of_range_index_wraps_instead_of_panicking() {
+        let mut state = TabState {
+            candidates: vec!["/theme".into()],
+            current: 1,
+            prefix: "".into(),
+            suffix: "".into(),
+        };
+        assert_eq!(cycle_tab(&mut state), Some("/theme"));
+        assert_eq!(state.current, 0, "индекс нормализован");
+        assert_eq!(cycle_shift_tab(&mut state), Some("/theme"));
+
+        let mut state = TabState {
+            candidates: vec!["a".into(), "b".into(), "c".into()],
+            current: 7,
+            prefix: "".into(),
+            suffix: "".into(),
+        };
+        assert_eq!(cycle_tab(&mut state), Some("b"), "7 % 3 = 1");
+        assert_eq!(state.current, 2);
     }
 }

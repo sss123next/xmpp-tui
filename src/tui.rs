@@ -206,11 +206,6 @@ impl App {
         self.ui.tab_bar.enabled && self.buffers.len() > 1
     }
 
-    /// JID активного буфера.
-    fn active_jid(&self) -> Option<&str> {
-        self.buffers.active().jid.as_deref()
-    }
-
     /// Активировать буфер и обновить current_target.
     fn activate_buffer(&mut self, idx: usize) {
         self.buffers.activate(idx);
@@ -241,6 +236,8 @@ impl App {
         };
         self.history_pos = Some(pos);
         let text = self.input_history[pos].clone();
+        // Строка меняется целиком — цикл Tab-дополнения относится к прежней.
+        self.tab_state = None;
         self.input.clear();
         self.input.insert_str(&text);
     }
@@ -252,12 +249,14 @@ impl App {
                 let pos = p + 1;
                 self.history_pos = Some(pos);
                 let text = self.input_history[pos].clone();
+                self.tab_state = None;
                 self.input.clear();
                 self.input.insert_str(&text);
             }
             Some(_) => {
                 // В конце истории — показываем пустой ввод
                 self.history_pos = None;
+                self.tab_state = None;
                 self.input.clear();
             }
             None => {}
@@ -349,9 +348,13 @@ impl App {
             let prefix = line[..bounds.0].to_string();
             let suffix = line[bounds.1..].to_string();
             let candidate = cands[0].clone();
+            let n = cands.len();
             self.tab_state = Some(TabState {
                 candidates: cands,
-                current: 1, // первый уже применили
+                // «Первый уже применили»: индекс должен ссылаться на
+                // существующий элемент, поэтому при единственном кандидате это
+                // 0, а не 1 (иначе второй Tab читал candidates[1] при len == 1).
+                current: 1 % n,
                 prefix: prefix.clone(),
                 suffix: suffix.clone(),
             });
@@ -618,7 +621,12 @@ impl App {
         self.last_typed = Instant::now();
         if !self.composing_sent {
             self.composing_sent = true;
-            if let Some(target) = self.active_jid() {
+            // Тот же адрес, что у `send_chat`, `check_composing_timer` и ветки
+            // FocusLost — `current_target`, а не `active_jid()`. Иначе после
+            // `/msg` или клика по JID «composing» уходит в старый буфер, а
+            // «paused» по настоящему адресу, и у первого собеседника индикатор
+            // «печатает…» остаётся навсегда.
+            if let Some(target) = self.current_target.clone() {
                 if let Ok(to) = target.parse::<Jid>() {
                     let _ = cmd_tx.send(XmppCommand::SendChatState {
                         to,
@@ -2511,6 +2519,73 @@ mod tests {
             app.input.cursor(),
             (1, "отправь альфа@example.org".chars().count()),
             "каретка остаётся на своей строке"
+        );
+    }
+
+    /// XEP-0085: «composing» обязан уезжать туда же, куда пойдёт само
+    /// сообщение. `send_chat` говорит только в `current_target`, а `on_typed`
+    /// смотрел в `active_jid()` — после `/msg` или клика по JID «печатает»
+    /// доставлялось в буфер, где лежит старый адрес, а `paused` (таймер и
+    /// FocusLost берут `current_target`) по настоящему. Итог: у старого
+    /// собеседника индикатор «печатает…» висит навсегда, у реального — не
+    /// появляется вовсе.
+    #[test]
+    fn test_composing_follows_current_target() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("stale@example.org");
+        app.activate_buffer(idx);
+        // `/msg right@…` меняет адрес отправки, не переключая буфер.
+        app.current_target = Some("right@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+        match cmd_rx.try_recv().expect("composing must be queued") {
+            XmppCommand::SendChatState { to, state } => {
+                assert_eq!(state, "composing");
+                assert_eq!(
+                    to.to_string(),
+                    "right@example.org",
+                    "адрес — тот, куда уйдёт сообщение, а не тот, чей буфер открыт"
+                );
+            }
+            other => panic!("expected SendChatState, got {other:?}"),
+        }
+    }
+
+    /// Кандидат ровно один — `current` ставился в 1 («первый уже применили»), а
+    /// читался до взятия по модулю: второй Tab после уникального дополнения
+    /// обращался к `candidates[1]` при `len == 1` и ронял клиент с
+    /// `index out of bounds`.
+    #[test]
+    fn test_second_tab_on_unique_candidate_does_not_panic() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/the".to_string()], (0, 4));
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["/theme"]);
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["/theme"], "цикл из одного кандидата — он же");
+        app.handle_tab(true);
+        assert_eq!(app.input.lines(), ["/theme"], "обратный цикл — тоже");
+    }
+
+    /// Up/Down заменяют строку целиком, а состояние цикла Tab относится к
+    /// предыдущей: следующий Tab собирал `prefix + кандидат + suffix` из
+    /// старого ввода и затирал только что вызванную из истории строку.
+    #[test]
+    fn test_history_navigation_drops_tab_cycle() {
+        let mut app = make_app();
+        app.push_history("/theme dark");
+        app.input.set_lines(vec!["/the".to_string()], (0, 4));
+        app.handle_tab(false);
+        assert!(app.tab_state.is_some(), "цикл дополнения активирован");
+        assert_eq!(app.input.lines(), ["/theme"]);
+
+        app.history_previous();
+        assert_eq!(app.input.lines(), ["/theme dark"], "вызвана строка из истории");
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["/theme dark"],
+            "Tab не имеет отношения к вызванной строке и не должен её портить"
         );
     }
 
