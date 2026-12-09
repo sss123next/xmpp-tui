@@ -329,12 +329,13 @@ pub(crate) fn config_path_inner(override_xdg: Option<&std::path::Path>) -> color
     if let Some(base) = override_xdg {
         return Ok(base.join("xmpp-tui").join("config.toml"));
     }
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(dir).join("xmpp-tui").join("config.toml"));
-    }
-    let home = std::env::var("HOME")
-        .map_err(|_| color_eyre::eyre::eyre!("$HOME not set"))?;
-    Ok(PathBuf::from(home).join(".config").join("xmpp-tui").join("config.toml"))
+    // `xdg_dir`, а не `env::var(..).is_ok()`: пустой `XDG_CONFIG_HOME` — это
+    // «не задан» (XDG Base Directory). С пустой переменной путь превращался в
+    // `xmpp-tui/config.toml`, конфиг искался в директории запуска, а настоящий
+    // в `~/.config` объявлялся отсутствующим.
+    let base = crate::xdg_dir("XDG_CONFIG_HOME", ".config")
+        .ok_or_else(|| color_eyre::eyre::eyre!("Neither $XDG_CONFIG_HOME nor $HOME is set"))?;
+    Ok(base.join("xmpp-tui").join("config.toml"))
 }
 
 // ---------------------------------------------------------------------------
@@ -671,5 +672,28 @@ tls = "super-duper"
 
         assert!(result.is_ok(), "Config::load should return Ok(None) when no config exists");
         assert!(result.unwrap().is_none(), "should be None when no config file");
+    }
+
+    /// Пустая `XDG_CONFIG_HOME` для XDG Base Directory — то же самое, что
+    /// отсутствующая («if not set or empty»). `PathBuf::from("")` давал
+    /// `xmpp-tui/config.toml`: конфиг искался в текущей директории запуска, а
+    /// настоящий в `~/.config` объявлялся отсутствующим.
+    #[test]
+    fn test_config_path_ignores_an_empty_xdg_config_home() {
+        let _env = crate::EnvGuard::lock();
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", "");
+        std::env::set_var("HOME", "/home/tester");
+
+        let path = config_path_inner(None).expect("путь обязан строиться из HOME");
+        assert_eq!(
+            path,
+            PathBuf::from("/home/tester/.config/xmpp-tui/config.toml"),
+            "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
+        );
+
+        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
     }
 }

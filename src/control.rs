@@ -197,14 +197,15 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Вычислить путь к сокету по умолчанию (на основе XDG_DATA_HOME).
-pub fn default_socket_path() -> PathBuf {
-    let base = std::env::var("XDG_DATA_HOME")
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            format!("{home}/.local/share")
-        });
-    PathBuf::from(base).join("xmpp-tui").join("socket")
+/// Вычислить путь к сокету по умолчанию (`XDG_DATA_HOME`, иначе `$HOME`).
+///
+/// `None` — когда не задано ни переменной (пустая = не задана, XDG Base
+/// Directory), ни `HOME`. Строить `xmpp-tui/socket` относительно текущей
+/// директории нельзя: сокет, которого «нет», лучше сокета, который возник там,
+/// где его не ждали.
+pub fn default_socket_path() -> Option<PathBuf> {
+    crate::xdg_dir("XDG_DATA_HOME", ".local/share")
+        .map(|base| base.join("xmpp-tui").join("socket"))
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +372,7 @@ mod tests {
         let saved = std::env::var("XDG_DATA_HOME").ok();
         std::env::set_var("XDG_DATA_HOME", "/tmp/xdg-data");
 
-        let p = default_socket_path();
+        let p = default_socket_path().expect("база есть — путь обязан построиться");
         assert_eq!(p, std::path::PathBuf::from("/tmp/xdg-data/xmpp-tui/socket"));
 
         if let Some(v) = saved { std::env::set_var("XDG_DATA_HOME", v); }
@@ -386,7 +387,7 @@ mod tests {
         std::env::remove_var("XDG_DATA_HOME");
         std::env::set_var("HOME", "/home/testuser");
 
-        let p = default_socket_path();
+        let p = default_socket_path().expect("база есть — путь обязан построиться");
         assert_eq!(p, std::path::PathBuf::from("/home/testuser/.local/share/xmpp-tui/socket"));
 
         if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); }
@@ -395,6 +396,11 @@ mod tests {
         else { std::env::remove_var("HOME"); }
     }
 
+    /// Ни переменной, ни HOME — строить не из чего. Раньше возвращалось
+    /// `xmpp-tui/socket`, то есть относительный путь, и тест это даже
+    /// узаконивал («вернётся с пустым home, но не упадёт»). Сокет в текущей
+    /// директории — не дефолт, а сюрприз: право на него у того, кто запустит
+    /// клиент из world-writable каталога.
     #[test]
     fn test_default_socket_path_no_home() {
         let _env = crate::EnvGuard::lock();
@@ -403,8 +409,7 @@ mod tests {
         std::env::remove_var("XDG_DATA_HOME");
         std::env::remove_var("HOME");
 
-        let p = default_socket_path();
-        assert!(!p.as_os_str().is_empty()); // вернётся с пустым home, но не упадёт
+        assert_eq!(default_socket_path(), None, "без базы путь обязан не строиться");
 
         if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); }
         else { std::env::remove_var("XDG_DATA_HOME"); }
@@ -490,5 +495,27 @@ mod tests {
 
         // Чистим: сервер висит в loop, убиваем задачу
         srv.abort();
+    }
+
+    /// Пустой `XDG_DATA_HOME` обязан означать «не задан»: иначе путь
+    /// становился `xmpp-tui/socket` и управляющий сокет создавался в той
+    /// директории, откуда клиент запустили.
+    #[test]
+    fn test_default_socket_path_ignores_an_empty_xdg_data_home() {
+        let _env = crate::EnvGuard::lock();
+        let saved_data = std::env::var("XDG_DATA_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+        std::env::set_var("XDG_DATA_HOME", "");
+        std::env::set_var("HOME", "/home/tester");
+
+        let p = default_socket_path().expect("база есть — путь обязан построиться");
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/home/tester/.local/share/xmpp-tui/socket"),
+            "пустой XDG_DATA_HOME обязан означать «используй HOME»"
+        );
+
+        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
     }
 }

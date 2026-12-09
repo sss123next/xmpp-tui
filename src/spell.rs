@@ -63,7 +63,9 @@ impl SpellChecker {
         let custom_dict_path = match custom_dict {
             CustomDict::Off => None,
             CustomDict::Path(path) => Some(path),
-            CustomDict::Default => Some(Self::default_custom_dict_path()),
+            // Путь может не построиться (нет ни `$XDG_DATA_HOME`, ни `$HOME`) —
+            // тогда словарь живёт только в памяти, как при `custom_dict = false`.
+            CustomDict::Default => Self::default_custom_dict_path(),
         };
 
         let custom_words = Self::load_custom_dict(custom_dict_path.as_ref());
@@ -79,12 +81,13 @@ impl SpellChecker {
 
     /// Путь пользовательского словаря по умолчанию (`XDG_DATA_HOME`, с
     /// фолбэком на `~/.local/share`).
-    fn default_custom_dict_path() -> PathBuf {
-        let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            format!("{home}/.local/share")
-        });
-        PathBuf::from(base).join("xmpp-tui").join("dictionary.aff")
+    ///
+    /// `None` — когда не задано ни переменной (пустая = не задана, XDG Base
+    /// Directory), ни `HOME`: словарь в текущей директории означал бы, что
+    /// добавленные слова исчезают при следующем запуске из другого каталога.
+    fn default_custom_dict_path() -> Option<PathBuf> {
+        crate::xdg_dir("XDG_DATA_HOME", ".local/share")
+            .map(|base| base.join("xmpp-tui").join("dictionary.aff"))
     }
 
     /// Персистентен ли пользовательский словарь (`false` при `CustomDict::Off`).
@@ -620,5 +623,26 @@ mod tests {
         assert_eq!(results.len(), 3);
         assert_eq!(results[0].0, "/say");
         assert_eq!(results[0].3, SpellCheckResult::Skipped);
+    }
+
+    /// Пустой `XDG_DATA_HOME` = отсутствующий. Иначе пользовательский словарь
+    /// читался и писался в `xmpp-tui/dictionary.aff` рядом с текущей
+    /// директорией, а добавленные слова «пропадали» при следующем запуске.
+    #[test]
+    fn test_custom_dict_path_ignores_an_empty_xdg_data_home() {
+        let _env = crate::EnvGuard::lock();
+        let saved_data = std::env::var("XDG_DATA_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+        std::env::set_var("XDG_DATA_HOME", "");
+        std::env::set_var("HOME", "/home/tester");
+
+        assert_eq!(
+            SpellChecker::default_custom_dict_path().unwrap(),
+            std::path::PathBuf::from("/home/tester/.local/share/xmpp-tui/dictionary.aff"),
+            "пустой XDG_DATA_HOME не обязан делать путь относительным"
+        );
+
+        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
     }
 }

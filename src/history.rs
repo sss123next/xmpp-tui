@@ -122,7 +122,8 @@ pub struct History {
 impl History {
     /// Открыть или создать БД истории в стандартной директории.
     pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = config_dir();
+        let dir = config_dir()
+            .ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — истории негде жить")?;
         std::fs::create_dir_all(&dir)?;
         Self::open_at(&dir)
     }
@@ -583,14 +584,12 @@ fn migrate_dedup(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
 // ---------------------------------------------------------------------------
 
 /// Директория конфига xmpp-tui (~/.config/xmpp-tui).
-fn config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        PathBuf::from(dir).join("xmpp-tui")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config/xmpp-tui")
-    } else {
-        PathBuf::from(".config/xmpp-tui")
-    }
+///
+/// `None` — когда не задано ни `XDG_CONFIG_HOME` (пустое значение считается
+/// отсутствующим, XDG Base Directory), ни `HOME`: история тогда обязана
+/// отказаться открываться, а не завести базу в директории запуска.
+fn config_dir() -> Option<PathBuf> {
+    crate::xdg_dir("XDG_CONFIG_HOME", ".config").map(|base| base.join("xmpp-tui"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1017,5 +1016,26 @@ mod tests {
         assert!(history.load_sm_state("me@example.org").unwrap().is_none());
         // Повторный удаление — не ошибка: чистое отключение может случиться дважды.
         history.delete_sm_state("me@example.org").unwrap();
+    }
+
+    /// Пустой `XDG_CONFIG_HOME` = отсутствующий (XDG Base Directory). Иначе
+    /// `History::open` делал `create_dir_all("xmpp-tui")`: база истории
+    /// молча заводилась в директории запуска, а прежняя история «исчезала».
+    #[test]
+    fn test_history_config_dir_ignores_an_empty_xdg_config_home() {
+        let _env = crate::EnvGuard::lock();
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", "");
+        std::env::set_var("HOME", "/home/tester");
+
+        assert_eq!(
+            config_dir().unwrap(),
+            std::path::PathBuf::from("/home/tester/.config/xmpp-tui"),
+            "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
+        );
+
+        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
     }
 }

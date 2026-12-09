@@ -24,6 +24,36 @@
 
 Если конфиг не найден — клиент печатает подсказку и выходит с кодом 1, не паникует.
 
+### 1.1. Правило XDG для всех путей (2026-12-09)
+
+Все шесть путей выше строятся одним хелпером — `xdg_dir` (`src/lib.rs`), и он
+следует спецификации: переменная задаёт путь, только если она **непустая**
+(«if it is either not set or empty, a default equal to `$HOME/…` should be
+used»).
+
+До этого каждый путь делал `env::var(..).is_ok()`, то есть пустую переменную
+считал заданной, а `PathBuf::from("")` склеивался с относительным путём.
+На практике `XDG_CONFIG_HOME=` (профиль shell, `Environment=` в systemd
+user-юните, `ENV XDG_DATA_HOME=` в образе) означало, что клиент заводит
+`xmpp-tui/history.db`, `xmpp-tui/secrets.enc`, `xmpp-tui/openpgp/`,
+`xmpp-tui/socket`, `xmpp-tui/dictionary.aff` и `xmpp-tui/xmpp-tui.log` **в
+директории запуска**: история и секреты «исчезали» при следующем запуске из
+другого каталога, а ключи OpenPGP генерировались заново — идентичность
+начиналась с нуля.
+
+Если не задано ни `$XDG_*`, ни `$HOME`, путь не строится вообще:
+`config_path` и `History::open` / `OxManager::open` / `BuiltinStore::open`
+отказывают внятной ошибкой, управляющий сокет не поднимается (`WARN` в
+журнал), пользовательский словарь живёт только в памяти. Относительного пути
+хелпер не возвращает ни при каких условиях. Проверено `test_xdg_dir_from_rules`
+и `test_xdg_dir_treats_an_empty_variable_as_unset` (`src/lib.rs`) плюс по
+одному тесту на каждый путь (`config`, `history`, `secret`, `openpgp`, `spell`,
+`control`, `log_dir` в `main.rs`).
+
+Исключение — `omemo_dir` (`src/omemo.rs`): читает переменную по-старому. Модуль
+не вызывается из клиента ниоткуда (XEP-0384 не работает) и в правку не брался;
+долг отмечен в `DEVELOPMENT.md`.
+
 ---
 
 ## 2. Strict-валидация
@@ -98,7 +128,7 @@
 | Ключ | Тип | По умолчанию | Статус |
 |---|---|---|---|
 | `enabled` | `bool` | `false` | читается |
-| `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается: `control::ControlServer::listen`; сокет создаётся с правами 0600, при выходе не убирается |
+| `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается: `control::ControlServer::listen`; сокет создаётся с правами 0600, при выходе не убирается. При `null` путь считает `control::default_socket_path`, и если он не построился (ни `XDG_DATA_HOME`, ни `HOME`) — сокет не поднимается, `WARN` в журнал |
 
 Протокол сокета — текстовые slash-команды: `/say`, `/msg`, `/join`, `/leave`,
 `/search`, `/quit` (`/q`, `/exit`). См. `src/control.rs`.

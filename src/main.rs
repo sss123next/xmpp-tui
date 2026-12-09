@@ -103,10 +103,7 @@ async fn main() -> color_eyre::Result<()> {
     let cli = Cli::parse();
 
     // Tracing → файл, не в stderr (на альтернативном экране не виден)
-    let log_dir = std::path::Path::new(
-        &std::env::var("XDG_STATE_HOME")
-            .unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))
-    ).join("xmpp-tui");
+    let log_dir = log_dir()?;
     std::fs::create_dir_all(&log_dir)?;
     // append, не truncate: обрыв соединения смотрят именно после рестарта, а
     // при `File::create` предыстория затиралась следующим запуском.
@@ -188,17 +185,30 @@ async fn main() -> color_eyre::Result<()> {
 
     // Управляющий сокет (если включён в конфиге)
     if cfg.control.enabled {
-        let socket_path = match &cfg.control.socket_path {
-            Some(p) => std::path::PathBuf::from(p),
-            None => xmpp_tui::control::default_socket_path(),
-        };
-        tracing::info!("Control socket enabled at {}", socket_path.display());
-        let cmd_tx = xmpp_client.cmd_tx.clone();
-        tokio::spawn(async move {
-            if let Err(e) = xmpp_tui::control::ControlServer::listen(&socket_path, cmd_tx).await {
-                tracing::error!("Control socket error: {e}");
+        // `or_else`: явный путь из конфига, иначе XDG-путь. Последний может не
+        // построиться (нет ни `$XDG_DATA_HOME`, ни `$HOME`) — сокет в текущей
+        // директории создавать нельзя, поэтому в этом случае он просто не
+        // поднимается.
+        let socket_path = cfg
+            .control
+            .socket_path
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .or_else(xmpp_tui::control::default_socket_path);
+        match socket_path {
+            Some(socket_path) => {
+                tracing::info!("Control socket enabled at {}", socket_path.display());
+                let cmd_tx = xmpp_client.cmd_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = xmpp_tui::control::ControlServer::listen(&socket_path, cmd_tx).await {
+                        tracing::error!("Control socket error: {e}");
+                    }
+                });
             }
-        });
+            None => tracing::warn!(
+                "Control socket: ни $XDG_DATA_HOME, ни $HOME не заданы — сокет не поднимаю"
+            ),
+        }
     }
 
     // Спелл-чекер
@@ -234,6 +244,27 @@ async fn main() -> color_eyre::Result<()> {
     // Даём XMPP-задаче время корректно закрыться
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     res
+}
+
+/// Каталог журнала: `$XDG_STATE_HOME/xmpp-tui`, иначе `~/.local/state/xmpp-tui`.
+///
+/// Значения передаются аргументами (как `log_filter(explicit, rust_log)`),
+/// чтобы правило XDG проверялся тестом без `set_var` и без гонок с
+/// параллельными тестами. `XDG_STATE_HOME=` в окружении раньше превращало путь
+/// в `xmpp-tui/xmpp-tui.log`: журнал заводился в директории запуска.
+fn log_dir_in(
+    state_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> color_eyre::Result<std::path::PathBuf> {
+    xmpp_tui::xdg_dir_from(state_home, home, ".local/state")
+        .map(|base| base.join("xmpp-tui"))
+        .ok_or_else(|| color_eyre::eyre::eyre!("Neither $XDG_STATE_HOME nor $HOME is set"))
+}
+
+fn log_dir() -> color_eyre::Result<std::path::PathBuf> {
+    let state_home = std::env::var_os("XDG_STATE_HOME");
+    let home = std::env::var_os("HOME");
+    log_dir_in(state_home.as_deref(), home.as_deref())
 }
 
 /// Первый аккаунт и признак OpenPGP. Отдельно от `main`: конфиг с пустым
@@ -368,5 +399,30 @@ mod tests {
         assert_eq!(filter.to_string(), "info", "невалидное значение не должно остаться в фильтре");
         let notice = notice.expect("о невалидном значении надо сообщить");
         assert!(notice.contains("--log-level"), "notice: {notice}");
+    }
+
+    /// Правило XDG для журнала: пустой `XDG_STATE_HOME` — то же, что
+    /// отсутствующий. Прежний код склеивал `""` с `xmpp-tui`, и журнал
+    /// создавался в директории запуска вместо `~/.local/state`.
+    #[test]
+    fn test_log_dir_ignores_an_empty_state_home() {
+        use std::ffi::OsStr;
+        let home = OsStr::new("/home/tester");
+
+        let dir = log_dir_in(Some(OsStr::new("")), Some(home)).expect("HOME задан");
+        assert_eq!(
+            dir,
+            std::path::PathBuf::from("/home/tester/.local/state/xmpp-tui"),
+            "пустой XDG_STATE_HOME обязан означать «используй HOME»"
+        );
+
+        let dir = log_dir_in(Some(OsStr::new("/srv/state")), Some(home)).expect("переменная задана");
+        assert_eq!(dir, std::path::PathBuf::from("/srv/state/xmpp-tui"));
+
+        let err = log_dir_in(None, None).unwrap_err().to_string();
+        assert!(
+            err.contains("XDG_STATE_HOME"),
+            "обязан отказывать внятно, а не писать журнал в CWD: {err}"
+        );
     }
 }

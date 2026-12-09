@@ -27,14 +27,13 @@ use std::path::{Path, PathBuf};
 // Дирректория хранения
 // ---------------------------------------------------------------------------
 
-fn openpgp_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        PathBuf::from(dir).join("xmpp-tui/openpgp")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config/xmpp-tui/openpgp")
-    } else {
-        PathBuf::from(".config/xmpp-tui/openpgp")
-    }
+/// Директория ключей OpenPGP (`XDG_CONFIG_HOME/xmpp-tui/openpgp`).
+///
+/// `None` — нет ни переменной (пустая = не задана), ни `HOME`. Иначе ключи OX
+/// генерировались в `xmpp-tui/openpgp` рядом с директорией запуска, и
+/// идентичность начиналась заново при каждом запуске из нового каталога.
+fn openpgp_dir() -> Option<PathBuf> {
+    crate::xdg_dir("XDG_CONFIG_HOME", ".config").map(|base| base.join("xmpp-tui/openpgp"))
 }
 
 // ---------------------------------------------------------------------------
@@ -52,7 +51,9 @@ pub struct OxManager {
 impl OxManager {
     /// Открыть (или создать) OX key store в стандартной директории.
     pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        Self::open_at(&openpgp_dir())
+        let dir = openpgp_dir()
+            .ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — ключам OpenPGP негде жить")?;
+        Self::open_at(&dir)
     }
 
     /// Открыть (или создать) OX key store в указанной директории.
@@ -468,5 +469,26 @@ mod tests {
         assert_eq!(fpr.len(), 40, "fingerprint should be 40 hex chars");
         assert!(fpr.chars().all(|c| c.is_ascii_hexdigit()), "should be hex");
     }
-}
 
+    /// Пустой `XDG_CONFIG_HOME` = отсутствующий. Иначе ключи OpenPGP
+    /// генерировались в `xmpp-tui/openpgp` внутри текущей директории:
+    /// идентичность молча начиналась заново при каждом запуске из нового
+    /// каталога.
+    #[test]
+    fn test_openpgp_dir_ignores_an_empty_xdg_config_home() {
+        let _env = crate::EnvGuard::lock();
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", "");
+        std::env::set_var("HOME", "/home/tester");
+
+        assert_eq!(
+            openpgp_dir().unwrap(),
+            std::path::PathBuf::from("/home/tester/.config/xmpp-tui/openpgp"),
+            "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
+        );
+
+        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+    }
+}

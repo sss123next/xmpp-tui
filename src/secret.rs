@@ -339,7 +339,9 @@ pub enum BuiltinOpen {
 impl BuiltinStore {
     /// Открыть (или создать) builtin store в стандартной директории.
     pub fn open(master_cmd: &[String]) -> Result<BuiltinOpen, Box<dyn std::error::Error>> {
-        Self::open_at(&data_dir(), master_cmd)
+        let dir = data_dir()
+            .ok_or("ни $XDG_DATA_HOME, ни $HOME не заданы — хранилищу секретов негде жить")?;
+        Self::open_at(&dir, master_cmd)
     }
 
     /// Открыть builtin store в указанной директории.
@@ -513,14 +515,12 @@ fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box
 // ---------------------------------------------------------------------------
 
 /// Директория данных xmpp-tui (~/.local/share/xmpp-tui).
-fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_DATA_HOME") {
-        PathBuf::from(dir).join("xmpp-tui")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".local/share/xmpp-tui")
-    } else {
-        PathBuf::from(".local/share/xmpp-tui")
-    }
+///
+/// `None` — нет ни `XDG_DATA_HOME` (пустая переменная = не задана), ни `HOME`.
+/// Относительный путь сюда не годится: `secrets.enc` уехал бы в директорию
+/// запуска, а настоящее хранилище выглядело бы пустым.
+fn data_dir() -> Option<PathBuf> {
+    crate::xdg_dir("XDG_DATA_HOME", ".local/share").map(|base| base.join("xmpp-tui"))
 }
 
 // ---------------------------------------------------------------------------
@@ -782,5 +782,26 @@ mod tests {
 
         let k3 = derive_key(b"password", &[1u8; 32]).unwrap();
         assert_ne!(k1, k3, "different salt should give different key");
+    }
+
+    /// Пустой `XDG_DATA_HOME` = отсутствующий. Иначе `data_dir` возвращал
+    /// `xmpp-tui`, и зашифрованное хранилище паролей уезжало в текущую
+    /// директорию запуска — а настоящее выглядело пустым.
+    #[test]
+    fn test_data_dir_ignores_an_empty_xdg_data_home() {
+        let _env = crate::EnvGuard::lock();
+        let saved_data = std::env::var("XDG_DATA_HOME").ok();
+        let saved_home = std::env::var("HOME").ok();
+        std::env::set_var("XDG_DATA_HOME", "");
+        std::env::set_var("HOME", "/home/tester");
+
+        assert_eq!(
+            data_dir().unwrap(),
+            std::path::PathBuf::from("/home/tester/.local/share/xmpp-tui"),
+            "пустой XDG_DATA_HOME не обязан делать путь относительным"
+        );
+
+        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
+        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
     }
 }
