@@ -4,7 +4,8 @@
 //! - Всё остальное → подсказка JID из ростера / недавних контактов
 //! - Многократный Tab циклит по кандидатам
 
-/// Список известных команд (без слэша).
+/// Список известных команд (без слэша). Синхронизирован с `handle_command` в
+/// `tui.rs`: чего нет здесь, Tab не дополняет, даже если команда работает.
 const COMMANDS: &[&str] = &[
     "help", "h",
     "msg",
@@ -14,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "join",
     "leave",
     "topic",
+    "occupants", "who",
     "clear",
     "theme",
     "mood",
@@ -35,11 +37,18 @@ pub struct TabState {
 
 /// Определить начало и конец слова под курсором.
 ///
-/// `col` — позиция курсора (0-based). Возвращает (start, end) в байтах.
+/// `col` — позиция курсора **в символах** (0-based), ровно то, что отдаёт
+/// `TextArea::cursor()`. Возвращает `(start, end)` в **байтах**, и границы
+/// всегда лежат на границе символа: режет строку по байтам под символьным
+/// индексом — и первый Tab на кириллице валил клиент с `byte index is not a
+/// char boundary`.
 pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
-    if line.is_empty() || col > line.len() {
+    let chars = line.chars().count();
+    if line.is_empty() || col > chars {
         return (0, 0);
     }
+    // Символы → байты: дальше строка режется только по границам символов.
+    let col = line.char_indices().nth(col).map(|(i, _)| i).unwrap_or(line.len());
     // Идём назад от col до разделителя
     let start = line[..col]
         .rfind([' ', '\t'])
@@ -87,6 +96,19 @@ pub fn apply_completion(line: &str, (start, end): (usize, usize), candidate: &st
     let prefix = &line[..start];
     let suffix = &line[end..];
     format!("{prefix}{candidate}{suffix}")
+}
+
+/// Позиция курсора `(row, col)` **в символах** сразу после `head` — ровно то,
+/// что нужно `TextArea`, чтобы после `clear()` + `insert_str()` каретка
+/// осталась на конце подставленного кандидата, а не уехала в конец строки.
+pub fn cursor_after(head: &str) -> (usize, usize) {
+    let row = head.matches('\n').count();
+    let tail = match head.rfind('\n') {
+        // `'\n'` — один байт, так что `nl + 1` гарантированно граница символа.
+        Some(nl) => &head[nl + 1..],
+        None => head,
+    };
+    (row, tail.chars().count())
 }
 
 /// Циклический перебор кандидатов от текущего состояния.
@@ -147,6 +169,57 @@ mod tests {
     fn test_word_bounds_start_end() {
         assert_eq!(word_bounds("/help me", 0), (0, 5));
         assert_eq!(word_bounds("/help me", 6), (6, 8));
+    }
+
+    /// `TextArea::cursor()` считает позицию в символах, а строка режется по
+    /// байтам: на кириллице срез попадал в середину символа, и первый же Tab
+    /// ронял клиента с `byte index is not a char boundary`.
+    #[test]
+    fn test_word_bounds_char_column_on_multibyte() {
+        let line = "/сообщение аль";
+        let col = line.chars().count();
+        assert!(col < line.len(), "тест должен бить по байт/символьному расхождению");
+        let (s, e) = word_bounds(line, col);
+        assert_eq!(&line[s..e], "аль");
+
+        let line = "привет 你好世界";
+        let (s, e) = word_bounds(line, line.chars().count());
+        assert_eq!(&line[s..e], "你好世界");
+    }
+
+    #[test]
+    fn test_word_bounds_char_column_mid_phrase() {
+        // Tab в середине фразы: до курсора — не-ASCII, после — ещё слова
+        let line = "отправь аль васе";
+        let col = "отправь аль".chars().count();
+        let (s, e) = word_bounds(line, col);
+        assert_eq!(&line[s..e], "аль");
+    }
+
+    #[test]
+    fn test_word_bounds_char_column_beyond_chars() {
+        let line = "привет";
+        let (s, e) = word_bounds(line, 6);
+        assert_eq!(&line[s..e], "привет", "курсор в конце — слово целиком");
+        assert_eq!(word_bounds(line, 7), (0, 0), "за конец строки — пусто, без паники");
+    }
+
+    #[test]
+    fn test_find_candidates_completes_room_commands() {
+        // `/occupants` и `/who` диспетчер понимает, а в `COMMANDS` их не было —
+        // Tab их не дополнял.
+        let jids: Vec<String> = vec![];
+        assert_eq!(find_candidates("/occupants", &jids).unwrap(), vec!["/occupants"]);
+        assert_eq!(find_candidates("/who", &jids).unwrap(), vec!["/who"]);
+        assert_eq!(find_candidates("/occ", &jids).unwrap(), vec!["/occupants"]);
+    }
+
+    #[test]
+    fn test_cursor_after_is_char_position() {
+        assert_eq!(cursor_after(""), (0, 0));
+        assert_eq!(cursor_after("привет "), (0, 7), "символы, не байты");
+        assert_eq!(cursor_after("первая\nвторая"), (1, 6));
+        assert_eq!(cursor_after("а\nб\n"), (2, 0));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use ratatui::{
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
-use tui_textarea::TextArea;
+use tui_textarea::{CursorMove, TextArea};
 use xmpp_parsers::jid::Jid;
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
@@ -304,8 +304,15 @@ impl App {
             return;
         }
 
-        let cursor = self.input.cursor();
-        let col = cursor.1; // column within the line
+        let (row, col) = self.input.cursor();
+        // `cursor()` считает символы внутри своей строки, а `line` — весь буфер,
+        // склеенный переводом строк: каждая предыдущая строка стоит своих
+        // символов плюс сам перевод. Без этого смещения Tab на второй строке
+        // дополнял слово из первой.
+        let col = self.input.lines().iter().take(row)
+            .map(|l| l.chars().count() + 1)
+            .sum::<usize>()
+            + col;
 
         // Если уже циклируем — берём prefix/suffix до мутации
         if let Some(state) = &mut self.tab_state {
@@ -318,8 +325,10 @@ impl App {
             };
             if let Some(candidate) = next {
                 let final_line = format!("{prefix}{candidate}{suffix}");
+                let head = format!("{prefix}{candidate}");
                 self.input.clear();
                 self.input.insert_str(&final_line);
+                self.place_cursor_after(&head);
             }
             return;
         }
@@ -343,9 +352,25 @@ impl App {
                 suffix: suffix.clone(),
             });
             let final_line = format!("{prefix}{candidate}{suffix}");
+            let head = format!("{prefix}{candidate}");
             self.input.clear();
             self.input.insert_str(&final_line);
+            self.place_cursor_after(&head);
         }
+    }
+
+    /// Поставить курсор на конец подставленного кандидата.
+    ///
+    /// `clear()` + `insert_str()` иначе всегда оставляют каретку в конце
+    /// строки: Tab в середине фразы перекидывал её через хвост, и следующие
+    /// символы вписывались в конец. `Jump` считает в символах — как и всё
+    /// вокруг, включая [`completion::cursor_after`].
+    fn place_cursor_after(&mut self, head: &str) {
+        let (row, col) = completion::cursor_after(head);
+        self.input.move_cursor(CursorMove::Jump(
+            u16::try_from(row).unwrap_or(u16::MAX),
+            u16::try_from(col).unwrap_or(u16::MAX),
+        ));
     }
 
     pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
@@ -2392,6 +2417,70 @@ mod tests {
         let log = app.buffers.active().messages.join("\n");
         assert!(log.contains("Not a MUC room"), "личный чат — не комната: {log}");
         assert!(!log.contains("for this room"), "комнатную фразу печатать не надо: {log}");
+    }
+
+    #[test]
+    fn test_cmd_who_is_alias_of_occupants() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/who", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Not a MUC room"), "/who — алиас /occupants: {log}");
+        assert!(!log.contains("Unknown"), "алиас не должен сваливаться в неизвестные: {log}");
+    }
+
+    /// `TextArea::cursor()` отдаёт позицию в символах, а слово под курсором
+    /// резалось по байтам: Tab на строке с кириллицей до курсора валил клиент
+    /// (`byte index is not a char boundary`).
+    #[test]
+    fn test_tab_completion_on_multibyte_line() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("альфа@example.org");
+        let word_end = "отправь аль".chars().count();
+        app.input.set_lines(vec!["отправь аль".to_string()], (0, word_end));
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["отправь альфа@example.org"]);
+    }
+
+    /// Tab в середине фразы: заменяется слово под курсором, хвост остаётся на
+    /// месте, а каретка встаёт на конец кандидата — а не в конец строки.
+    #[test]
+    fn test_tab_completion_mid_phrase_keeps_tail_and_cursor() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("альфа@example.org");
+        let word_end = "отправь аль".chars().count();
+        app.input.set_lines(vec!["отправь аль васе".to_string()], (0, word_end));
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["отправь альфа@example.org васе"]);
+        assert_eq!(
+            app.input.cursor(),
+            (0, "отправь альфа@example.org".chars().count()),
+            "каретка на конце кандидата, а не в конце строки"
+        );
+    }
+
+    /// `cursor()` считает символы внутри своей строки: без поправки на
+    /// предыдущие строки Tab на второй строке дополнял слово из первой.
+    #[test]
+    fn test_tab_completion_uses_cursor_line() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("альфа@example.org");
+        let word_end = "отправь аль".chars().count();
+        app.input.set_lines(
+            vec!["первая строка".to_string(), "отправь аль".to_string()],
+            (1, word_end),
+        );
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["первая строка", "отправь альфа@example.org"],
+            "дополнение не трогает соседнюю строку"
+        );
+        assert_eq!(
+            app.input.cursor(),
+            (1, "отправь альфа@example.org".chars().count()),
+            "каретка остаётся на своей строке"
+        );
     }
 
     #[test]

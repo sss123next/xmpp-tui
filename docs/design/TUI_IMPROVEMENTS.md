@@ -82,15 +82,16 @@
 >
 > | Пункт плана | Факт |
 > |---|---|
-> | `src/completion.rs` | ✅ есть, но это **набор свободных функций**, а не движок: `word_bounds`, `find_candidates`, `apply_completion`, `cycle_tab`, `cycle_shift_tab` (`src/completion.rs:39, 61, 87, 95, 105`) |
+> | `src/completion.rs` | ✅ есть, но это **набор свободных функций**, а не движок: `word_bounds`, `find_candidates`, `apply_completion`, `cursor_after`, `cycle_tab`, `cycle_shift_tab` |
 > | `CompletionEngine` | ❌ такого типа нет и не было — кандидаты приходят аргументом в `find_candidates` |
-> | `App::update_completions()` | ✅ под другим именем: `update_jid_candidates` (`src/tui.rs:278`) — ростер + JID из буферов, кроме `Search`/`Status`/`Debug` |
-> | `handle_tab()` | ✅ `handle_tab(&mut self, shift: bool)` (`src/tui.rs:301`); биндинг Tab / Shift+Tab — `:910–914` |
-> | `TabState` | ✅ `candidates / current / prefix / suffix` (`src/completion.rs:25`) — поля называются `current`, а не `current_index` |
-> | Список команд | Константа `COMMANDS` (`src/completion.rs:8–21`): `help, h, msg, say, target, search, join, leave, topic, clear, theme, mood, quit, q`. **`/occupants` и `/who` в списке нет**, хотя команды реализованы — по Tab они не дополняются |
-> | «слово с `@` → JID, иначе тоже JID» | ✅ упрощено до одной ветки: без leading `/` — подстроковый поиск по списку JID без учёта регистра (`contains`, `src/completion.rs:76–80`). Команды — по префиксу (`starts_with`, `:70`) |
-> | «курсор перемещается в конец дополненного слова» | ❌ `input.clear()` + `insert_str(вся строка)` (`src/tui.rs:347–348`, `:322–323`) — курсор всегда уезжает в **конец строки**. Если Tab нажат в середине фразы, следующие символы впишутся в конец |
-> | Тесты | ✅ 17 тестов в `src/completion.rs`: `test_word_bounds_*`, `test_find_candidates_*`, `test_apply_completion*`, `test_cycle_tab`, `test_cycle_shift_tab`, `test_cycle_empty` — plan-имён нет, покрытие то же |
+> | `App::update_completions()` | ✅ под другим именем: `update_jid_candidates` — ростер + JID из буферов, кроме `Search`/`Status`/`Debug` |
+> | `handle_tab()` | ✅ `handle_tab(&mut self, shift: bool)` + `place_cursor_after`; биндинг Tab / Shift+Tab — в обработчике `Event::Key` (`KeyCode::Tab`) |
+> | `TabState` | ✅ `candidates / current / prefix / suffix` — поля называются `current`, а не `current_index` |
+> | Список команд | Константа `COMMANDS`: `help, h, msg, say, target, search, join, leave, topic, occupants, who, clear, theme, mood, quit, q`. `occupants`/`who` доехали 2026-12-09: обе команды работали, но Tab их не дополнял |
+> | «слово с `@` → JID, иначе тоже JID» | ✅ упрощено до одной ветки: без leading `/` — подстроковый поиск по списку JID без учёта регистра (`contains`). Команды — по префиксу (`starts_with`) |
+> | «курсор перемещается в конец дополненного слова» | ✅ с 2026-12-09: после `clear()` + `insert_str()` каретка ставится явно — `completion::cursor_after` + `CursorMove::Jump` (`place_cursor_after`). До этого она всегда уезжала в конец строки, и Tab в середине фразы перекидывал её через хвост |
+> | Позиция курсора ↔ байты | Было: **падение клиента**. `TextArea::cursor()` отдаёт позицию в **символах** внутри своей строки, а `word_bounds` резал строку **по байтам** под этим индексом — Tab на строке с кириллицей до курсора валил с `byte index 14 is not a char boundary`, а Tab на второй строке многострочного ввода дополнял слово из первой. Стало: `word_bounds` принимает символы и возвращает границы строго на границе символа, `handle_tab` пересчитывает индекс в склеенный буфер |
+> | Тесты | ✅ 22 теста в `src/completion.rs` (`test_word_bounds_*`, `test_find_candidates_*`, `test_apply_completion*`, `test_cycle_tab`, `test_cycle_shift_tab`, `test_cycle_empty`, `test_cursor_after_is_char_position`) + три таб-теста в `src/tui.rs`: `test_tab_completion_on_multibyte_line`, `test_tab_completion_mid_phrase_keeps_tail_and_cursor`, `test_tab_completion_uses_cursor_line` — plan-имён нет, покрытие то же |
 
 ---
 
