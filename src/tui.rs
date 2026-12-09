@@ -36,13 +36,19 @@ const STATUS_HEIGHT: u16 = 1;
 const TYPING_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Статус присутствия в ростере.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Порядок вариантов — не «слабше → сильнее», а «мало тревоги → много
+/// тревоги»: ростер показывает самое настойчивое из состояний живых
+/// ресурсов контакта, и `Dnd` обязан перекрывать `Online` (человек на
+/// встрече, даже если второй девайс бодр). `Offline` — младший: он
+/// означает «живых ресурсов не осталось», то есть пустой список.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RosterPresence {
+    Offline,
     Online,
+    Xa,
     Away,
     Dnd,
-    Xa,
-    Offline,
 }
 
 /// Иконка присутствия перед ником.
@@ -165,6 +171,12 @@ pub struct App {
     /// Настроения контактов (XEP-0107). Ключ — голый JID, как у
     /// `RosterEntry::jid`: `mood` приходит с ресурсом, а настроение у
     /// человека одно, и ростер ищет именно по голому адресу.
+    /// Живые ресурсы контактов: голый JID → список `(ресурс, состояние)` в
+    /// порядке прихода. Ростер ключуется голым JID, а presence приходит с
+    /// ресурсом — без этой таблицы уход одного девайса гасил контакт целиком,
+    /// а `show` умершего ресурса вечно висел на строке. См. [`App::presence_of`].
+    pub contact_resources:
+        std::collections::HashMap<String, Vec<(String, RosterPresence)>>,
     pub contact_moods: std::collections::HashMap<String, String>,
     /// Текущее собственное настроение (XEP-0107).
     pub own_mood: Option<String>,
@@ -222,6 +234,7 @@ impl App {
             history_pos: None,
             tab_state: None,
             jid_candidates: Vec::new(),
+            contact_resources: std::collections::HashMap::new(),
             contact_moods: std::collections::HashMap::new(),
             own_mood: None,
             sm_active: false,
@@ -422,6 +435,35 @@ impl App {
         ));
     }
 
+    /// Состояние контакта по совокупности его живых ресурсов.
+    ///
+    /// Строку ростера рисует самое настойчивое из состояний живых ресурсов
+    /// (см. порядок [`RosterPresence`]): ушёл телефон — на строке остаётся
+    /// то, что сказал десктоп, а не `Offline`, как было раньше (уход любого
+    /// девайса ронял контакт в офлайн до следующего стэнза). Голый
+    /// `unavailable` — «недоступен весь контакт» (RFC 6121 §4.4), снимает
+    /// ресурсы разом. `Dnd` одного девайса перекрывает `Online` другого, а
+    /// когда этот девайс уходит — строка возвращается к оставшимся, а не
+    /// гаснет.
+    fn presence_of(
+        &mut self,
+        bare: &str,
+        resource: &str,
+        station: RosterPresence,
+        offline: bool,
+    ) -> RosterPresence {
+        let live = self.contact_resources.entry(bare.to_string()).or_default();
+        if resource.is_empty() {
+            live.clear();
+        } else {
+            live.retain(|(r, _)| r != resource);
+        }
+        if !offline {
+            live.push((resource.to_string(), station));
+        }
+        live.iter().map(|(_, p)| *p).max().unwrap_or(RosterPresence::Offline)
+    }
+
     pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
         let status_idx = 0; // Status buffer is always first
         match event {
@@ -500,14 +542,16 @@ impl App {
                         _ => RosterPresence::Online,
                     }
                 };
-                let icon = presence_icon(presence);
                 // Ростер ключуется по голому JID: presence приходит с ресурсом
                 // (`contact@example.org/телефон`), и по полному JID на каждый
                 // девайс контакта заводилась бы своя строка ростера. В лог
                 // строка уходит полным JID — там ресурс как раз интересен.
+                let bare = from.to_bare().to_string();
+                let resource = from.resource().map_or("", |r| r.as_str());
+                let presence = self.presence_of(&bare, resource, presence, offline);
                 let entry = RosterEntry {
-                    jid: from.to_bare().to_string(),
-                    display: format!("{icon}{nick}"),
+                    display: format!("{}{nick}", presence_icon(presence)),
+                    jid: bare,
                     presence,
                 };
 
@@ -5488,6 +5532,87 @@ mod tests {
             app.buffers.buffers.iter().any(|b| b.jid.as_deref() == Some("alice@example.org")
                 && b.messages.iter().any(|l| l.contains("hello"))),
             "эхо обязано остаться в буфере контакта"
+        );
+    }
+
+    /// Presence-станция от имени `from` с указанным `type`.
+    fn presence_event(from: &str, kind: xmpp_parsers::presence::Type) -> XmppEvent {
+        XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(kind),
+            from.parse::<Jid>().expect("valid test JID"),
+        )
+    }
+
+    /// Presence-станция с `show` (тип — обычный `available`).
+    fn presence_with_show(from: &str, show: xmpp_parsers::presence::Show) -> XmppEvent {
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(show);
+        XmppEvent::Presence(pres, from.parse::<Jid>().expect("valid test JID"))
+    }
+
+    /// `unavailable` с одного девайса не имеет права гасить «онлайн» с
+    /// другого: ростер ключуется голым JID, а ресурсов у контакта несколько.
+    #[test]
+    fn test_a_resource_going_offline_keeps_the_contact_online() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event("alice@example.org/десктоп", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_event("alice@example.org/телефон", xmpp_parsers::presence::Type::None));
+        assert_eq!(app.roster.len(), 1, "один контакт — одна строка ростера");
+        app.handle_xmpp_event(presence_event("alice@example.org/телефон", xmpp_parsers::presence::Type::Unavailable));
+        let alice = &app.roster[0];
+        assert_eq!(alice.jid, "alice@example.org");
+        assert_eq!(
+            alice.presence,
+            RosterPresence::Online,
+            "ушёл один девайс, второй — в сети"
+        );
+        assert!(
+            alice.display.starts_with("● "),
+            "иконка обязана соответствовать агрегату: {alice:?}"
+        );
+
+        app.handle_xmpp_event(presence_event("alice@example.org/десктоп", xmpp_parsers::presence::Type::Unavailable));
+        assert_eq!(
+            app.roster[0].presence,
+            RosterPresence::Offline,
+            "не осталось ни одного живого ресурса"
+        );
+    }
+
+    /// Строку ростера определяет самое настойчивое из состояний живых
+    /// ресурсов: `Dnd` дома перетягивает `Online` работы, а уходя — освобождает
+    /// строку тому, что осталось. `show` мёртвого ресурса не имел права висеть
+    /// на контакте, который сел за ноут.
+    #[test]
+    fn test_the_busy_resource_owns_the_line_until_it_leaves() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event("carol@example.org/работа", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_with_show(
+            "carol@example.org/дом",
+            xmpp_parsers::presence::Show::Dnd,
+        ));
+        assert_eq!(app.roster[0].presence, RosterPresence::Dnd, "живой Dnd перекрывает Online");
+        app.handle_xmpp_event(presence_event("carol@example.org/дом", xmpp_parsers::presence::Type::Unavailable));
+        assert_eq!(
+            app.roster[0].presence,
+            RosterPresence::Online,
+            "дом ушёл, работа осталась — снимаем Dnd, а не контакт"
+        );
+    }
+
+    /// Голой станцией `unavailable` сервер говорит «контакт недоступен
+    /// целиком» (RFC 6121 §4.4): ресурсы снимаются, а не остаются висеть
+    /// живыми.
+    #[test]
+    fn test_bare_unavailable_clears_every_resource() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event("bob@example.org/ноут", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_event("bob@example.org/телефон", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_event("bob@example.org", xmpp_parsers::presence::Type::Unavailable));
+        assert_eq!(
+            app.roster[0].presence,
+            RosterPresence::Offline,
+            "голый unavailable — контакт ушёл целиком, ресурсы не держат его «онлайн»"
         );
     }
 }
