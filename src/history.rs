@@ -99,6 +99,20 @@ pub struct SmState {
     pub updated_at: i64,
 }
 
+/// Текст пользователя → выражение `MATCH`: каждое слово — отдельная фраза,
+/// фразы объединяются И. Кавычка внутри удваивается, остальные символы
+/// остаются текстом — их токенизирует сам FTS5, а не парсер его запросов.
+fn fts5_expression(query: &str) -> Option<String> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    Some(words.join(" "))
+}
+
 /// Хранилище истории.
 #[derive(Debug)]
 pub struct History {
@@ -351,6 +365,13 @@ impl History {
         limit: usize,
     ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
         let limit = limit as i64;
+        // MATCH ждёт выражение FTS5, а не текст пользователя: URL, кавычка,
+        // «NOT» или висячее «AND» иначе разбираются как синтаксис запроса.
+        let expression = match fts5_expression(query) {
+            Some(expression) => expression,
+            // Ни одного слова — нет и выборки (пустое MATCH для FTS5 — ошибка).
+            None => return Ok(Vec::new()),
+        };
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.jid_local, m.jid_remote, m.body, m.direction,
                     m.timestamp, m.stanza_id, m.mam_id
@@ -361,7 +382,7 @@ impl History {
              LIMIT ?2"
         )?;
 
-        let rows = stmt.query_map(params![query, limit], |row| {
+        let rows = stmt.query_map(params![expression, limit], |row| {
             Ok(HistoryMessage {
                 id: row.get(0)?,
                 jid_local: row.get(1)?,
@@ -651,6 +672,54 @@ mod tests {
 
         let results = history.search("zzzzz_nonexistent", 10).unwrap();
         assert!(results.is_empty());
+    }
+
+    /// `/search` получает текст от пользователя, а `MATCH` — это отдельный
+    /// синтаксис: `"`, `NOT`, висячее `AND`, дефис. Раньше туда подставляли
+    /// сырую строку, и половина живых запросов (`NOT`, `a AND`, `"привет"`,
+    /// URL с кавычками) превращалась в ошибку SQLite: в чате появлялось
+    /// `⚠ Search error`, вместо результатов или честного «ничего не найдено».
+    #[test]
+    fn test_search_survives_fts5_syntax_characters() {
+        let (history, _dir) = open_test_db("search_syntax");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history
+            .insert("me@t", "x@t", "смотри https://example.org/a?b=1&c=2", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "x@t", "сказал \"привет\" и ушёл", Direction::Incoming, now + 1)
+            .unwrap();
+
+        for query in [
+            "https://example.org/a?b=1&c=2",
+            "\"привет\"",
+            "NOT",
+            "привет AND",
+            "example OR",
+            "-привет",
+        ] {
+            let found = history
+                .search(query, 10)
+                .unwrap_or_else(|e| panic!("запрос {query:?} обязан работать, а вернул: {e}"));
+            assert!(found.len() <= 2, "запрос {query:?} не должен возвращать всю базу");
+        }
+
+        // И при этом поиск остаётся по содержимому, а не «всё подряд».
+        let found = history.search("example org", 10).expect("AND по двум словам");
+        assert_eq!(found.len(), 1, "оба слова только в первой строке");
+        assert!(found[0].body.contains("https://example.org"));
+        let found = history.search("привет ушёл", 10).expect("AND по кириллице");
+        assert_eq!(found.len(), 1, "оба слова только во второй строке");
+    }
+
+    /// Пустой запрос — не «выбрать всю базу».
+    #[test]
+    fn test_search_empty_query_returns_nothing() {
+        let (history, _dir) = open_test_db("search_empty");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history.insert("me@t", "x@t", "что-то", Direction::Incoming, now).unwrap();
+        assert!(history.search("", 10).unwrap().is_empty());
+        assert!(history.search("   ", 10).unwrap().is_empty());
     }
 
     #[test]

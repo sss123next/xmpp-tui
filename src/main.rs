@@ -164,11 +164,7 @@ async fn main() -> color_eyre::Result<()> {
 
     tracing::info!("Loaded {} account(s)", cfg.account.len());
 
-    // OX должен быть проверен до перемещения cfg.account
-    let ox_enabled = cfg.account[0].openpgp.enabled;
-
-    let account = cfg.account.into_iter().next()
-        .ok_or_else(|| color_eyre::eyre::eyre!("No accounts in config"))?;
+    let (account, ox_enabled) = select_account(cfg.account)?;
 
     let jid = account.jid.clone();
 
@@ -240,6 +236,21 @@ async fn main() -> color_eyre::Result<()> {
     res
 }
 
+/// Первый аккаунт и признак OpenPGP. Отдельно от `main`: конфиг с пустым
+/// списком аккаунтов обязан давать внятную ошибку, а не `cfg.account[0]`
+/// вне границ — `Config` молча допускает `account = []`. OX читается уже из
+/// выбранного аккаунта, поэтому не зависит от порядка полей конфига.
+fn select_account(
+    accounts: Vec<config::AccountConfig>,
+) -> color_eyre::Result<(config::AccountConfig, bool)> {
+    let account = accounts
+        .into_iter()
+        .next()
+        .ok_or_else(|| color_eyre::eyre::eyre!("No accounts in config"))?;
+    let ox_enabled = account.openpgp.enabled;
+    Ok((account, ox_enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +263,31 @@ mod tests {
             .await
             .expect("test secrets");
         (secrets, dir)
+    }
+
+    /// Конфиг без аккаунтов обязан заканчиваться внятной ошибкой, а не
+    /// выходом за границы: `[[account]]` в файле может и не быть (`account`
+    /// по умолчанию пуст), а `ox_enabled` читался из `cfg.account[0]` раньше
+    /// проверки на пустоту.
+    #[test]
+    fn test_select_account_without_accounts_is_an_error() {
+        let cfg: config::Config = toml::from_str("[ui]\n").expect("пустой конфиг парсится");
+        assert!(cfg.account.is_empty(), "аккаунтов по умолчанию нет");
+        let err = select_account(cfg.account).expect_err("без аккаунта работать нечем");
+        assert!(err.to_string().contains("No accounts"), "текст ошибки: {err}");
+    }
+
+    /// Флаг OX относится к тому аккаунту, который реально пойдёт в клиент,
+    /// а не к первому попавшемуся индексу.
+    #[test]
+    fn test_select_account_reports_the_chosen_account() {
+        let cfg: config::Config = toml::from_str(
+            "[[account]]\njid = \"first@example.org\"\npassword_command = [\"true\"]\n\n[[account]]\njid = \"second@example.org\"\npassword_command = [\"true\"]\n[account.openpgp]\nenabled = true\n",
+        )
+        .expect("два аккаунта парсятся");
+        let (account, ox_enabled) = select_account(cfg.account).expect("аккаунт есть");
+        assert_eq!(account.jid.as_str(), "first@example.org");
+        assert!(!ox_enabled, "OX первого аккаунта выключен, второй — не при чём");
     }
 
     #[tokio::test]
