@@ -152,6 +152,11 @@ pub struct App {
     pub sm_resumed: bool,
     /// OX (XEP-0373) — подпись сообщений активна.
     pub ox_active: bool,
+    /// Команда `/quit` попросила завершиться. Цикл `run_loop` смотрит на этот
+    /// флаг и выходит штатно, через `TerminalGuard::restore`: `process::exit`
+    /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
+    /// screen.
+    pub quit_requested: bool,
 }
 
 impl App {
@@ -195,6 +200,7 @@ impl App {
             sm_active: false,
             sm_resumed: false,
             ox_active: ox_enabled,
+            quit_requested: false,
         }
     }
 
@@ -1047,7 +1053,7 @@ async fn run_loop(
             }
         }
 
-        if should_quit {
+        if should_quit || app.quit_requested {
             break;
         }
     }
@@ -1893,7 +1899,10 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
     match cmd.as_str() {
         "/quit" | "/q" => {
             let _ = cmd_tx.send(XmppCommand::Disconnect);
-            std::process::exit(0);
+            // Только просьба выйти: `process::exit` минует `TerminalGuard`
+            // (ни `restore`, ни `Drop` не идут) — терминал остаётся в raw mode и
+            // alternate screen, а шелл после клиента inherits подавленное эхо.
+            app.quit_requested = true;
         }
         // /say — ровно то же, что Enter с непустым current_target: одна дорога,
         // чтобы ветки не разъезжались в обработке ошибок отправки.
@@ -4623,5 +4632,35 @@ mod tests {
             "обрыв потока — не выход"
         );
         assert!(!xmpp_task_gone(Some(&XmppEvent::Error("boom".into()))));
+    }
+
+    /// `/quit` обязан отключиться и попросить цикл завершиться. Раньше он
+    /// зовёт `std::process::exit(0)`, что минует `TerminalGuard::restore` и
+    /// `Drop`: терминал остаётся в raw mode и alternate screen, а шелл
+    /// встречает пользователя без эха. Тест на прежнем коде не доходил даже до
+    /// проверки — бинарь тестов умирал посередине прогона с кодом 0, и cargo
+    /// молча считал это успехом.
+    #[test]
+    fn test_slash_quit_disconnects_and_asks_to_exit() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/quit", &mut app, &cmd_tx);
+        assert!(app.quit_requested, "/quit обязан попросить цикл выйти штатно");
+        let got = drain_commands(&mut cmd_rx);
+        assert!(
+            got.iter().any(|cmd| matches!(cmd, XmppCommand::Disconnect)),
+            "/quit обязан отключиться, а ушло: {got:?}"
+        );
+    }
+
+    /// Просить выход обязана и короткая форма: `/q` — публичный алиас из
+    /// `/help` и таблица завершения цикла та же.
+    #[test]
+    fn test_short_quit_alias_also_asks_to_exit() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        assert!(!app.quit_requested, "свежий клиент выходить не собирается");
+        handle_command("/q", &mut app, &cmd_tx);
+        assert!(app.quit_requested);
     }
 }
