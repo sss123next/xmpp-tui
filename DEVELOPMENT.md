@@ -23,7 +23,9 @@
 
 - **Юнит-тесты** — в том же файле, что и код, в `#[cfg(test)] mod tests`.
 - **Интеграционные тесты** — в `tests/` на уровне крейта (для сквозных сценариев,
-  требующих нескольких модулей).
+  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 244
+  теста — модульные (`240` в lib + `4` в `main.rs`). Правило остаётся
+  разрешённым, но не задействованным.*
 - **Одна проверка на тест** — название отражает что проверяется:
   `test_handle_message_empty_body`, `test_resolve_password_failed_status`.
 - **Никаких `#[ignore]`** — упавший тест фиксится сразу, или задача
@@ -44,26 +46,38 @@
 
 ```bash
 # Весь крейт
-nix develop --command cargo test
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test
 
 # Фильтр по имени теста (регистрочувствителен)
-nix develop --command cargo test test_resolve_password_echo
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test test_resolve_password_echo
 
 # Все тесты модуля
-nix develop --command cargo test -- config
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test -- config
 
 # Сборка без запуска тестов (быстрая проверка)
-nix develop --command cargo check
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo check
 ```
 
-> **Окружение:** система использует Nix, `/home` примонтирован `noexec`.
-> `CARGO_TARGET_DIR=/tmp/xmpp-tui-target` настроен в `.cargo/config.toml`.
+> **Окружение:** система использует Nix, `/home` примонтирован `noexec`
+> (поэтому скрипты запускаются через `bash script.sh`, не напрямую).
 > Все команды подразумевают запуск внутри `nix develop`.
+>
+> **Поправка (2026-12-09):** каталога `.cargo/` в репозитории **нет** —
+> `CARGO_TARGET_DIR=/tmp/xmpp-tui-target` нигде не «настроен», его надо
+> передавать явно, иначе сборка полезет в `/home/.../target` на `noexec`-раздел
+> и упрётся в права:
+>
+> ```bash
+> CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test
+> ```
+>
+> Тот же путь уже прогрет (debug-артефакты лежат в
+> `/tmp/xmpp-tui-target/debug`), так что обходить его незачем.
 
 ### 2.4. Линтер
 
 ```bash
-cargo clippy --all-targets   # все цели (lib + test)
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-targets   # все цели (lib + test)
 ```
 
 Код предпочтительно коммитить без новых предупреждений clippy.
@@ -71,19 +85,44 @@ cargo clippy --all-targets   # все цели (lib + test)
 конфига (`unused: #[allow(dead_code)]`), которые станут нужны в следующих
 итерациях — каждое с комментарием `// TODO: used in M1+`.
 
+> **Фактическое состояние на HEAD `46e22a4` (2026-12-09).**
+>
+> - `cargo clippy --all-targets`: **23** предупреждения в lib, **31** с учётом
+>   тестовой сборки. Типичные — `too_many_arguments` (`tui.rs:571` — 9
+>   аргументов, `xmpp.rs:389` — 8), `manual_char_comparison`, `len_without_is_empty`,
+>   идентичные блоки `if`.
+> - `cargo check --all-targets`: **11** предупреждений rustc (3 в lib, ещё 8
+>   только в тестах) — в основном неиспользуемые `use` в тестовых модулях
+>   (`control.rs:411–414`, `xmpp.rs:1270`) и `unused_mut`/unused-переменные в
+>   `buffer.rs`. Пункт 2 «Определения DONE» («нет новых предупреждений
+>   компилятора») формально не выполнен прямо сейчас.
+> - Оговорка про «поля конфига с `// TODO: used in M1+`» **не про текущий
+>   код**: таких маркеров в `src/` ноль, а `#[allow(dead_code)]` стоят не на
+>   конфигах, а на `fn resolve_password` (`xmpp.rs:121`, дубль основной
+>   реализации из `main.rs`) и на тестовом хэлпере `assert_send`
+>   (`xmpp.rs:1182`).
+>
+> **Форматирование.** `cargo fmt` в этом дереве запускать **нельзя**:
+> `rustfmt.toml` нет, код форматирован руками, и `cargo fmt --check` даёт
+> **272** различающихся участка по всему `src/`. Один прогон `cargo fmt` уже
+> приводил к диффу +1528/−803 в 14 файлах, который откатывали целиком. Если
+> решение всё же менять — это отдельный коммит-«неформатирование», в котором
+> больше ничего нет.
+
 ### 2.5. Специфика проекта
 
 | Аспект | Правило |
 |--------|---------|
 | **TLS backend** | `ring`, не `aws_lc_rs`. `aws-lc-sys` несовместим с GCC 16.2 + `_FORTIFY_SOURCE` + `-O0`. Фича `ring` в Cargo.toml для tokio-xmpp |
-| **Runtime** | `tokio` current-thread (`#[tokio::main(flavor = "current_thread")]`). Никакого multi-thread: состояние TUI не разделяется, XMPP-соединение одно |
+| **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `main.rs:64`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
+> (`src/secret.rs:638`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
 | **Каналы** | `mpsc::unbounded_channel()` для XmppCommand/XmppEvent. В тестах с `try_recv()` или `timeout` |
 | **Stanza** | `xmpp_parsers::stanza::Stanza` — не из корня, а из модуля `stanza` с маленькой буквы |
 | **Jid** | `Jid::from(BareJid)` вместо deprecated `Jid::Bare`. `bound_jid` — поле в `Event::Online` |
 | **Message::bodies** | Ключ — пустая строка `""`, не `Lang::default()` (избегаем E0283) |
 | **Cell** | ratatui 0.30: метод `.symbol()`, не поле `.char` |
 | **TOML десериализация** | Единичные enum-значения тестировать через `#[derive(Deserialize)] struct Wrapper { field: TlsPolicy }`, не напрямую `toml::from_str::<T>` |
-| **Env-var тесты** | Сохранять/восстанавливать переменные окружения вручную, т.к. тесты могут выполняться параллельно |
+| **Env-var тесты** | `cargo test` гоняет `#[test]` в параллельных тредах одного процесса, а `set_var`/`remove_var` меняют окружение глобально. С 2026-12-09 (коммит `04b7019`, починка flakes) правила два: **1)** сериализация — `let _env = crate::EnvGuard::lock();` первой строкой теста (`EnvGuard` — `#[cfg(test)]`-структура в `src/lib.rs`, держит глобальный `Mutex<()>` до конца области видимости и не боится poisoning); **2)** сохранение/восстановление значений вручную (`let saved = std::env::var(..).ok()` → `set_var`/`remove_var` в конце).Guard сейчас стоит в 7 тестах (`config.rs`, `control.rs`, `terminal.rs`); новый env-тест без него — воспроизводится раз на N прогонов, а не падает всегда |
 
 ---
 
@@ -96,6 +135,13 @@ cargo clippy --all-targets   # все цели (lib + test)
 3. **Нет** новых предупреждений clippy: `cargo clippy --all-targets`
 4. Код закоммичен с осмысленным сообщением
 5. Тесты новой функциональности написаны до или вместе с кодом
+
+> Срез на HEAD `46e22a4` (2026-12-09): пункт 1 выполнен — `cargo test` даёт
+> **240 + 4 passed, 0 failed**. Пункты 2 и 3 — нет: 11 предупреждений rustc и
+> 23 clippy (детали и разбор — §2.4). Ни один из этих пунктов не блокировал
+> коммиты последних вех, то есть определение DONE работает как ориентир, а не
+> как приёмочный барьер. Либо чинить фон, либо признать порог «не добавлять
+> новых», и честно писать его в сообщении коммита.
 
 ---
 
@@ -164,6 +210,27 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 Превышение лимита — сигнал к рефакторингу: вынести модуль в отдельный файл
 или разбить большой файл. Наша кодовая база пока далека от лимитов.
 
+> **Фактические метрики на HEAD `46e22a4` (2026-12-09).** Колонка «Текущий
+> (M0)» выше — снимок начала проекта, она давно не соответствует дереву.
+>
+> | Метрика | Лимит | Факт | Статус |
+> |---|---|---|---|
+> | Строк в одном `.rs` | ≤1500 | **2491** (`src/tui.rs`), дальше **1674** (`src/xmpp.rs`) | 🔴 превышен в 1.66×, второй файл — в 1.12× |
+> | Строк в крейте | ≤5000 | **9437** (`src/*.rs`, 14 модулей) | 🔴 превышен в 1.89× |
+> | Публичных типов в модуле | ≤20 | **14** (`config.rs`), далее 6 (`tui.rs`, `omemo.rs`) | 🟢 в пределах |
+> | Глубина вложенности | ≤6 | **13** уровней (`src/xmpp.rs:535`, 52 пробела при шаге 4) | 🔴 превышена вдвое |
+>
+> Формулировка «пока далека от лимитов» больше не верна: три метрики из четырёх
+> уже за порогом. Лимиты **не отменяются** под фактом нарушения — они висят как
+> технический долг, и следующий рефакторинг обязан их закрыть, а не документ
+> подогнать под код. Конкретные разрезы, назревшие по этим же метрикам:
+> `tui.rs` → ввод/рендер/мышь+меню; `xmpp.rs` → соединение/получение/отправка
+> (у него же `too_many_arguments` на 9 параметрах, §2.4).
+>
+> Отдельная строка того же долга: `src/omemo.rs` — 395 строк, не вызываемых
+> ниоткуда (XEP-0384 не подключён). Формально это −395 строк из крейта одним
+> `#[allow(dead_code)]`-меньше или `git rm`, но решение по OMEMO отдельное.
+
 ---
 
 ## 7. Порядок работ по вехам
@@ -178,3 +245,22 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 
 Внутри каждой вехи — TDD-цикл (Red — Green — Refactor). Крупные изменения
 (новый модуль, новые зависимости) — через todo_write с пошаговым планом.
+
+> **Две правки (2026-12-09).**
+>
+> **1. Нумерация не совпадает с дизайн-документом.** Здесь вехи
+> M0–M4 (`M2` = секреты, `M3` = история), в
+> [`docs/design/CLIENT.md`](docs/design/CLIENT.md) §9 — M0–M3, где история и
+> секреты сидят внутри M1/M2. Когда в сообщении коммита или тикете пишут
+> «M3», приходится гадать, про что речь. Навести к одному номеру (или
+> переименовать здесь в «этап 1..5») — отдельная маленькая задача.
+>
+> **2. «M0 (текущая)» устарело на четыре вехи.** По состоянию кода пройдено:
+>
+> | Пункт списка | Статус |
+> |---|---|
+> | 1. M0 — скелет: соединение, TUI, конфиг, тесты | ✅ |
+> | 2. M1 — MAM, Stream Management, IQ-обработка | ✅ MAM + RSM, ✅ ping/receipts/chatstates/carbons, IQ-обработка есть; resume через рестарт — нет (`stream_state` пуста) |
+> | 3. M2 — Secret Storage + D-Bus | ✅ `zbus` 6 + builtin AES-GCM/Argon2id; два дефекта описаны в CLIENT.md §4а (0644 на `secrets.enc`, теряющийся мастер-пароль первого запуска) |
+> | 4. M3 — SQLite история + FTS5 | ✅ `rusqlite` bundled, FTS5, WAL; дедуп не сделан |
+> | 5. M4 — OMEMO, MUC, финальный TUI | 🟡 MUC есть (join/leave/occupants-по-никам/topic), остального нет: OMEMO не подключён, hotlist нет, «финальный TUI» = 2491 строка в одном файле |

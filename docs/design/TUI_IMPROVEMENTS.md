@@ -1,5 +1,24 @@
 # TUI Improvements — план реализации
 
+> **Сверка с кодом — 2026-12-09.** Документ — план, написанный до
+> реализации; он описывает намерение, а не текущее дерево. Из шести пунктов
+> закрыто три с половиной. У каждого раздела ниже стоит блок «Реальность» с
+> фактическими именами сущностей, поведением и тестами.
+>
+> Имена из плана **`CompletionEngine`, `App::update_completions()`,
+> `test_input_history_*`, `test_complete_*`, `test_search_buffer_*`,
+> `test_occupants_*` в коде отсутствуют** — искать по ним бесполезно, реальные
+> имена приведены в разделах.
+>
+> | № | Пункт | Статус |
+> |---|---|---|
+> | 1 | Input history (Up/Down) | ✅ |
+> | 2 | Tab-completion | ✅ |
+> | 3 | Search UI в отдельном буфере | 🟡 |
+> | 4 | Ростер с presence-иконками | 🟡 (иконки есть, офлайна и темы — нет) |
+> | 5 | MUC occupant list | 🟡 (ники есть, аффилиаций — нет) |
+> | 6 | Поиск внутри буфера (Ctrl+F) | ❌ |
+
 ## 1. Input History (Up/Down)
 
 **Файлы:** `src/tui.rs`
@@ -17,6 +36,18 @@
 - `test_input_history_cycle` — Up/Down циклит
 - `test_input_history_no_duplicates` — повторная отправка того же не дублирует
 - `test_input_history_max_capacity` — >50 сообщений, old отбрасываются
+
+> **Реальность (2026-12-09): сделано, имена другие.**
+>
+> | Пункт плана | Факт |
+> |---|---|
+> | `input_history` / `history_pos` в `App` | ✅ `src/tui.rs:113`, `:115` |
+> | пушить в `send_chat` | ✅, но выше по стеку: `push_history(&text)` вызывается в ветке Enter **до** развилки «команда / сообщение» (`src/tui.rs:689`) — значит **slash-команды тоже попадают в историю** (`/theme dark` будет предложен по Up) |
+> | Up / Down | ✅ `history_previous` (`:186`) / `history_next` (`:201`), биндинг `KeyCode::Up`/`Down` — `:728–733` |
+> | «кольцевой буфер» | ❌ форма другая: `Vec` + `remove(0)` при длине > 50 (`:228–230`) — сдвиг головы, не кольцо. На 50 элементах безразлично |
+> | дедуп | ✅, но только относительно **последней** записи (`:224`): `a, b, a` дадут три строки |
+> | Escape сбрасывает `history_pos` | ❌ `Esc` в `tui.rs:668` закрывает только контекстное меню; к истории не прикасается. После Up по стрелке вниз надо идти до конца истории либо отправить сообщение |
+> | Тесты | ✅, имена: `test_history_empty`, `test_push_history`, `test_push_history_dedup`, `test_history_previous_empty`, `test_history_previous_recall`, `test_history_cycle`, `test_history_max_capacity` (`src/tui.rs:1650–1725`) |
 
 ---
 
@@ -47,6 +78,20 @@
 - `test_jid_from_roster` — `friend` из `friend@example.org`
 - `test_complete_shift_tab` — обратный цикл
 
+> **Реальность (2026-12-09): сделано, API переписан по ходу.**
+>
+> | Пункт плана | Факт |
+> |---|---|
+> | `src/completion.rs` | ✅ есть, но это **набор свободных функций**, а не движок: `word_bounds`, `find_candidates`, `apply_completion`, `cycle_tab`, `cycle_shift_tab` (`src/completion.rs:39, 61, 87, 95, 105`) |
+> | `CompletionEngine` | ❌ такого типа нет и не было — кандидаты приходят аргументом в `find_candidates` |
+> | `App::update_completions()` | ✅ под другим именем: `update_jid_candidates` (`src/tui.rs:235`) — ростер + JID из буферов, кроме `Search`/`Status`/`Debug` |
+> | `handle_tab()` | ✅ `handle_tab(&mut self, shift: bool)` (`src/tui.rs:258`); биндинг Tab / Shift+Tab — `:735–739` |
+> | `TabState` | ✅ `candidates / current / prefix / suffix` (`src/completion.rs:25`) — поля называются `current`, а не `current_index` |
+> | Список команд | Константа `COMMANDS` (`src/completion.rs:8–21`): `help, h, msg, say, target, search, join, leave, topic, clear, theme, mood, quit, q`. **`/occupants` и `/who` в списке нет**, хотя команды реализованы — по Tab они не дополняются |
+> | «слово с `@` → JID, иначе тоже JID» | ✅ упрощено до одной ветки: без leading `/` — подстроковый поиск по списку JID без учёта регистра (`contains`, `src/completion.rs:76–80`). Команды — по префиксу (`starts_with`, `:70`) |
+> | «курсор перемещается в конец дополненного слова» | ❌ `input.clear()` + `insert_str(вся строка)` (`src/tui.rs:303–304`, `:276–279`) — курсор всегда уезжает в **конец строки**. Если Tab нажат в середине фразы, следующие символы впишутся в конец |
+> | Тесты | ✅ 17 тестов в `src/completion.rs`: `test_word_bounds_*`, `test_find_candidates_*`, `test_apply_completion*`, `test_cycle_tab`, `test_cycle_shift_tab`, `test_cycle_empty` — plan-имён нет, покрытие то же |
+
 ---
 
 ## 3. Search UI (/search в отдельном буфере)
@@ -63,6 +108,19 @@
 - `test_search_buffer_creation` — `/search foo` → создан Search-буфер
 - `test_search_results_populated` — результаты отображаются
 - `test_search_switch_back` — Enter возвращает в исходный буфер
+
+> **Реальность (2026-12-09): сделано наполовину, и не теми средствами.**
+>
+> | Пункт плана | Факт |
+> |---|---|
+> | `/search <query>` | ✅ `src/tui.rs:1319–1335`; посылает `XmppCommand::Search`, пишет в буфер `🔍 Searching for '…'...` |
+> | «открывает новый Search-буфер» | 🟡 не новый тип: берётся обычный чат-буфер с псевдо-JID `search:<query>` через `get_or_create_chat`, после чему ему **меняют `kind` на `Search`** (`:1326`). Отдельного типа буфера нет — это перекрашенный чат-буфер |
+> | `XmppEvent::SearchResult` | ✅ `src/xmpp.rs:48`, но payload — `Vec<String>`: готовые текстовые строки, без id сообщения, без JID, без указателя на исходный буфер |
+> | «Enter на результате → jump к оригинальному буферу» | ❌ не реализовано и на текущей модели нереализуемо: в `Vec<String>` нечего джамить. `jump`/`scroll_to`/`origin` по `src/` — 0 совпадений. Enter в search-буфере — это обычная отправка сообщения |
+> | ⚠ следствие | У search-буфера `jid = "search:<query>"`, а `activate_buffer` пишет его в `current_target` (`:180–183`). Набранное и отправленное в этом буфере уйдёт в `send_chat`, `parse::<Jid>()` упадёт на `search:…`, и останется только `tracing::error!` (`:1254`) — в интерфейсе тишина, сообщение потеряно |
+> | ⚠ доставка результатов | `rposition` по **последнему** search-буферу (`:481–487`), а не по тому, что задал вопрос. Два `/search` в сессии → результаты второго поиска доедут до того буфера, который создан позже, а не до того, который запросил. Если search-буфера нет — фолбэк в статус-буфер 0 |
+> | «не сохраняется между сессиями» | ✅ формально так, но тривиально: в БД не сохраняется **ни один** буфер — `History::insert` зовёт только `xmpp.rs`, `Buffer::push_message` (`src/buffer.rs:189`) пишет в `Vec<String>`. После рестарта теряются все открытые разговоры, не только поиск |
+> | Тесты | ❌ ни одного `test_search_*`. Поведение `/search` не проверяется нигде |
 
 ---
 
@@ -81,6 +139,20 @@
 - `test_roster_presence_away` — обновляется
 - `test_roster_presence_offline` — при offline/unavailable
 
+> **Реальность (2026-12-09): иконки есть, остальной пункт — нет.**
+>
+> | Пункт плана | Факт |
+> |---|---|
+> | `presence: Option<String>` | 🟡 тип другой и он строже: `RosterPresence { Online, Away, Dnd, Xa, Offline }` (`src/tui.rs:31–39`), поле `presence: RosterPresence` в `RosterEntry` (`:43–47`) |
+> | иконки `● / 🟡 / 🔴 / ○` | 🟡 другие: `● ` online, `○ ` away, `⛔ ` dnd, `◐ ` xa (`src/tui.rs:351–355`). Отдельной иконки офлайна в таблице нет |
+> | иконка в `display` | ✅ иконка **вклеивается в строку** `display` (`:357–361`), а рендер ростера печатает именно `display` (`:1508–1514`) |
+> | «цвет иконки из темы» | ❌ дважды: полей `presence_*` в `Theme` не существует (см. [`THEMES.md`](THEMES.md)), и ростер не красится вообще — `List::new(items).block(...)` без `.style()` (`src/tui.rs:1524–1526`), то есть `roster_item`/`roster_border`/`roster_highlight` не применяются ни к чему. Иконка идёт цветом терминала по умолчанию |
+> | `handle_xmpp_event(Presence)` обновляет ростер | ✅ `src/tui.rs:343–370`: апдейт по `jid`, иначе `push`; дубликат не плодится |
+> | офлайн | ❌ `RosterPresence::Offline` **не конструируется нигде**: `show = None` (available) и `type="unavailable"` попадают в `_ => ("● ", RosterPresence::Online)` (`:351–355`). Ушедший контакт остаётся «онлайн» навсегда |
+> | откуда вообще ростер | Только из входящих presence-станз. Roster get (XEP-0323) не запрашивается: `roster_get`/`RequestRoster` по `src/` — 0 совпадений. На старте ростер пуст и заполняется по мере входящего presence |
+> | occupant count в tab bar | 🟡 сделано через **заголовок буфера**: `title = "{title} [{n}]"` при каждом RoomPresence (`src/tui.rs:406–410`). Условие «если >0» отсутствует — `[0]` тоже печатается. Обрезка заголовка режет по байтам: `max_title = (width−4)/число_буферов`, а далее `&buf.title[..max_title−2]` (`:1475–1477`) — индекс не выравнивается по границе символа. Условие достижимо: `ui.tab_bar.enabled` + >1 буфер (`:816`), `/search привет` (заголовок `Search: привет`, байт 12–13 — «и») при трёх буферах в 49-колоночном терминале даёт `max_title = 15` и срез по байту 13 → panic «byte index 13 is not a char boundary» |
+> | Тесты | ✅ `test_handle_presence_available`, `test_handle_presence_away`, `test_handle_presence_duplicate_not_added`. `test_roster_presence_offline` **не написан** — он и не мог пройти: ветки «offline» в коде нет |
+
 ---
 
 ## 5. MUC occupant list
@@ -97,6 +169,19 @@
 - `test_occupants_list` — `/occupants` для MUC-буфера показывает список
 - `test_occupants_non_muc` — для 1-на-1 буфера пишет ошибку
 
+> **Реальность (2026-12-09): список ников есть, «списка участников» нет.**
+>
+> | Пункт плана | Факт |
+> |---|---|
+> | `/occupants` / `/who` | ✅ обе ветки в одном матче (`src/tui.rs:1340–1354`) |
+> | «отдельный буфер или popup» | ❌ вывод едет в **текущий** чат-лог (`active_chat_log_mut`): `👥 N occupants:` + `  • nick` |
+> | JID + affiliation + role + presence | ❌ хранится только ник: `room_occupants: HashMap<String, Vec<String>>` (`src/tui.rs:107`). `XmppEvent::RoomPresence { room, nick, available }` (`src/xmpp.rs:43`) — в самом событии нет ни `jid`, ни `affiliation`, ни `role`. Плановая фраза «RoomPresence уже содержит jid, affiliation, role» **неверна**: `affiliation` по `src/` не встречается вовсе, а разбор в `xmpp.rs:577–583` из stanza берёт только `from.resource()` и `type_` |
+> | обновление при входе/выходе | ✅ `src/tui.rs:391–405`: `available` → push (с дедупом), иначе `retain` |
+> | `RosterEntry.rooms: Vec<String>` | ❌ поля нет — в структуре три (`jid`, `display`, `presence`) |
+> | «для 1-на-1 пишет ошибку» | 🟡 не так: проверка — `active.jid.is_some()`, а у приватного буфера jid есть → печатается «ℹ No occupant info available for this room.» (`:1345`). «Not a MUC room — no occupants.» (`:1353`) достижимо только в буфере без JID (Status/Roster) |
+> | ⚠ как определяется «это MUC» | Эвристикой `from.resource().is_some() && type != error` (`src/xmpp.rs:577–583`) — по наличию ресурса, а не по домену `conference`/payload `muc#user`. Любой presence с ресурсом (`contact@example.org/mobile`) заводится как «комната contact@example.org, ник mobile», а `type="unavailable"` с ресурсом — как «занимает/покидает» её. Счётчик в заголовке буфера (`tui.rs:406–410`) растёт от чужих девайсов |
+> | Тесты | ❌ `test_occupants_list` / `test_occupants_non_muc` не написаны; `/occupants` не покрыт |
+
 ---
 
 ## 6. Поиск внутри буфера (Ctrl+F) — stretch goal
@@ -111,6 +196,16 @@
 
 **Тесты:** опционально, сложно в TestBackend
 
+> **Реальность (2026-12-09): ❌ не начиналось.**
+>
+> `Ctrl` как модификатор в обработке клавиш не биндится ни под одну клавишу
+> (`src/tui.rs` — 0 совпадений), состояния вида `search_query`/`search_bar` в
+> `App` нет, `Modifier::REVERSED` в `tui.rs` не встречается (модификаторы
+> существуют только внутри `theme.rs`). Единственный поиск — `/search` из
+> пункта 3, то есть MAM/FTS5, а не по открытому буферу. Заодно и `Ctrl+C`
+> ничем не занят — он проходит сквозь `crossterm` как обычная клавиша, поэтому
+> из клиента выходят через `q` на пустой строке или `/quit` (см. README).
+
 ---
 
 ## Порядок реализации
@@ -121,3 +216,19 @@
 3. Search UI — доводит /search до ума
 4. Ростер presence — визуальный фидбек
 5. MUC occupant list — завершённость MUX UX
+
+> **Итог по состоянию на 2026-12-09.** Пункты 1 и 2 закрыты полностью (с
+> оговорками про курсор после Tab и про попадание slash-команд в историю
+> ввода). Пункт 3 — каркас без самой интересной части (jump к оригиналу), плюс
+> потерянные сообщения в search-буфере и доставка результатов «в последний
+> buffer». Пункт 4 — иконки есть, но офлайн не детектируется, а цвета ростера
+> из темы не применяются ни к чему. Пункт 5 — список ников, без аффилиаций,
+> ролей и JID, плюс эвристика «MUC = есть ресурс». Пункт 6 — не начат.
+>
+> Что отсюда следует по порядку работ: сначала две дешёвые правки, которые
+> делают пункты 4 и 5 полезными (ветка `Offline` в `tui.rs:351–355` и
+> `.style()` на ростере), затем `affiliation`/`role` в `RoomPresence`, и лишь
+> потом Ctrl+F.
+>
+> Опечатка в исходном тексте: «MUX UX» в пункте 5 — имелась в виду MUC.
+

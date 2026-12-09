@@ -2,7 +2,21 @@
 
 **Терминальный XMPP-клиент на Rust.** Замена mcabber, который не менялся архитектурно 15 лет.
 
-Статус: **проектирование** (декабрь 2026). Код не написан — см. [`docs/design/CLIENT.md`](docs/design/CLIENT.md).
+Статус: **работающий клиент** (декабрь 2026). 9 437 строк Rust в `src/`,
+244 теста, собирается `nix develop --command cargo build`. Клиент подключается,
+держит 1-на-1 и MUC, пишет историю в SQLite с FTS5, тянет архив через MAM,
+переживает обрыв через Stream Management, умеет OpenPGP (XEP-0373), переключение
+тем (`/theme`; перекрашивается, правда, немного — см.
+[`docs/design/THEMES.md`](docs/design/THEMES.md)), мышь
+и управляющий сокет. OMEMO (XEP-0384) — **не** подключён: 395 строк ключевой
+инфраструктуры лежат в `src/omemo.rs` без единого вызова.
+
+Быстрый старт, реальные клавиши и команды — в разделе
+[«Запуск»](#запуск-и-конфигурация) ниже; полный список опций конфига с пометкой
+«читается / парсится-но-игнорируется» — в
+[`docs/design/OPTIONS.md`](docs/design/OPTIONS.md). Дизайн-документ
+[`docs/design/CLIENT.md`](docs/design/CLIENT.md) описывает намерения и местами
+отстаёт от кода; в нём каждое расхождение помечено блоком «Реальность».
 
 ---
 
@@ -51,8 +65,15 @@ Profanity на C с libstrophe: есть MAM, есть SM. Но: C-стек бе
 ### 1. Архитектура: Render — единственный потребитель состояния
 
 В mcabber `hooks.c` зовёт `scr_WriteInWindow` из любого места. У нас — I/O-колбэк
-кладет событие в mpsc-канал, `tick` 30–60 Гц отрисовывает только dirty-области.
-Никаких «быстро напечатать строчку» из обработчика XMPP.
+кладет событие в mpsc-канал, а рисует только цикл отрисовки: XMPP-задача шлёт
+`XmppEvent` в `mpsc::unbounded_channel`, `tui.rs` единственный, кто трогает
+терминал. Никаких «быстро напечатать строчку» из обработчика XMPP.
+
+*Оговорка:* «dirty-области» и «30–60 Гц» — из плана. Сейчас `run_loop` делает
+полный `terminal.draw` на каждом витке цикла (`src/tui.rs:633`), коалесинга
+событий нет; на тихом канале это ~20 Гц от таймера, в шумном MAM-backfill —
+redraw на каждый пакет. Принцип «рендер отделён от I/O» при этом соблюдён
+буквально.
 
 ### 2. Протокол: полный стек из коробки
 
@@ -60,59 +81,156 @@ Profanity на C с libstrophe: есть MAM, есть SM. Но: C-стек бе
 MAM, SM, Carbons, OMEMO, PubSub, HTTP Upload, Push, Reactions. Не надо собирать
 протокол из костылей.
 
+*Оговорка:* это про библиотеку, а не про клиент. Клиентом используются
+`chatstates`, `muc`, `rsm`, `carbons:2`, `delay`, `forward`, `mam:2`,
+`openpgp:0:public-keys`, `ping`, `receipts`, `sid:0` (+ SM внутри `tokio-xmpp`
+и `mood` из парсеров). PubSub, HTTP Upload, Push, Reactions и OMEMO не
+подключены.
+
 ### 3. Хранилище: SQLite + FTS5
 
 Одна база на всё, не 2265 файлов как у mcabber. Поиск по 200k сообщений за
-миллисекунды. Dedup для Carbons и MAM. WAL — не блокирует UI на insert.
+миллисекунды. WAL — не блокирует UI на insert.
+
+*Оговорка:* **dedup для Carbons и MAM не реализован** — в схеме нет ни UNIQUE-
+индекса, ни `ON CONFLICT`, ни вызовов `set_stanza_id`/`set_mam_id`, так что
+carbon-копия и MAM--backfill одного и того же сообщения дают дубликаты в
+поиске. Подробности и доказательства — [`CLIENT.md`](docs/design/CLIENT.md) §5.
 
 ### 4. Конфиг: TOML со strict-валидацией
 
-Неизвестный ключ — ошибка с Levenshtein-подсказкой. Пароль — только через
-D-Bus Secret Service (`org.freedesktop.secrets`) или встроенный encrypted store
-с мастер-паролем. Никакого `set password =`.
+Неизвестный ключ — **ошибка старта** (все 10 структур под
+`#[serde(deny_unknown_fields)]`), клиент не стартует с опечаткой в ключе.
+Пароль — только через D-Bus Secret Service (`org.freedesktop.secrets`) или
+встроенный encrypted store. Никакого `set password =`.
+
+*Оговорка:* Levenshtein-подсказки из раннего дизайна нет — serde перечисляет
+допустимые поля как есть. И 10 из 32 ключей парсятся, ни на что не влияя;
+самый противный из них — `network.tls` (см. [`OPTIONS.md`](docs/design/OPTIONS.md) §10).
 
 ### 5. Секреты: D-Bus + builtin store
 
 D-Bus Keyring (GNOME/KDE/KeePassXC) — приоритет. Builtin AES-256-GCM + Argon2id —
 fallback для headless/WSL/tmux. Мастер-пароль только в памяти, zeroize при выходе.
 
-### 6. TUI: полная мышь
+*Оговорка:* есть два известных дефекта, оба описаны в
+[`CLIENT.md`](docs/design/CLIENT.md) §4а: файл `secrets.enc` создаётся с правами
+0644 (ни одного `set_permissions` в коде), а при первом запуске без D-Bus
+генерируется случайный мастер-пароль, который тут же забывается — то есть всё,
+что успело лечь в `@builtin:` до настройки `builtin_master_command`, не
+восстанавливается.
 
-Не только скролл, как у mcabber. Левый клик по JID → открыть, правый → context menu
-(Copy/Reply/Quote/Edit/Retract), drag JID из ростера в input, double/triple click,
-колесо на tab-bar, Ctrl+Click в новом буфере.
+### 6. TUI: мышь и клавиатура
+
+Колесо скроллит, левый клик по строке, правый клик — контекстное меню
+(Copy через OSC 52 / Reply / Quote / Open in Browser), middle-click вставкой
+буфера не занимается.
+
+*Оговорка:* «drag JID из ростера в input», double/triple click, Ctrl+Click,
+«Edit/Retract» в меню — из плана, в коде их нет; обрабатываются только
+`Down`, `ScrollDown`, `ScrollUp` (`src/tui.rs:826–835`). Таблица реальных
+клавиш — ниже в этом файле.
 
 ### 7. Rust, не C
 
-Без UAF, без double-free, без GC-джиттера. 25k LOC Rust против 27k LOC C — при
-большей функциональности. Memory safety без sacrifice производительности.
+Без UAF, без double-free, без GC-джиттера. **9 437** строк Rust против ~27k LOC C
+у mcabber — и это честная цифра на HEAD `46e22a4`, а не плановые «25k». Memory
+safety без sacrifice производительности.
 
 ---
 
 ## Быстрый план
 
-| Веха | PM | Что даёт |
-|---|---|---|
-| **M0** | 2.5 | Соединение, SASL, 1-на-1, ростер, примитивный TUI |
-| **M1** | 5 | SQLite-история + MAM-backfill + Stream Management + TOML-конфиг |
-| **M2** | 10 | MUC, Carbons, OpenPGP, управляющий сокет, темы, `/search` |
-| **M3** | 19.5–25.5 | OMEMO, миграция из mcabber/profanity/gajim, обкатка |
+PM — оценка из проектирования, оставлена для истории; «статус» — что реально в
+коде на HEAD `46e22a4` (детали: [`CLIENT.md`](docs/design/CLIENT.md) §9).
 
-**M1 — точка превосходства над mcabber.** После неё проект лучше оригинала.
+| Веха | PM | Что даёт | Статус |
+|---|---|---|---|
+| **M0** | 2.5 | Соединение, SASL, 1-на-1, ростер, примитивный TUI | ✅ |
+| **M1** | 5 | SQLite-история + MAM-backfill + Stream Management + TOML-конфиг | 🟡 ~80 %: дедупа нет, SM-resume через рестарт не работает |
+| **M2** | 10 | MUC, Carbons, OpenPGP, управляющий сокет, темы, `/search` | 🟡 ~75 %: hotlist нет, MUC без affiliations/invite, сокет односторонний |
+| **M3** | 19.5–25.5 | OMEMO, миграция из mcabber/profanity/gajim, обкатка | 🔴 ~5 %: OMEMO не подключён, миграции нет ни в каком виде |
+
+**M1 — точка превосходства над mcabber.** Она достигнута частично: MAM, FTS5 и
+strict-конфиг работают, resume и дедуп — нет.
 
 ---
 
 ## Стек
 
+Версии — из `Cargo.lock`.
+
 | Слой | Выбор |
 |---|---|
-| Язык | **Rust** |
-| TUI | **ratatui** + **crossterm** |
-| Async | **tokio** (current-thread) |
-| XMPP | **tokio-xmpp** v6 + **xmpp-parsers** v0.23 |
-| TLS | **rustls** (aws_lc_rs) |
-| Хранилище | **rusqlite** + FTS5 |
-| Secret Service | **zbus** (D-Bus) / **aes-gcm** + **argon2** (builtin) |
+| Язык | **Rust** (edition 2021) |
+| TUI | **ratatui 0.30** + **crossterm 0.29** (`osc52`, `bracketed-paste`) + **tui-textarea-2 0.14** (поле ввода) |
+| Async | **tokio 1.54**, `#[tokio::main(flavor = "multi_thread")]` — single-thread не выдерживает блокирующий `event::poll` в цикле TUI |
+| XMPP | **tokio-xmpp 6.0** + **xmpp-parsers 0.23** |
+| TLS | **rustls** через **ring** (не `aws_lc_rs`: `aws-lc-sys` не собирается в этом окружении), провайдер ставится в `main.rs` |
+| Хранилище | **rusqlite 0.34** (`bundled`) + FTS5, WAL |
+| Secret Service | **zbus 6.6** (D-Bus, async) / **aes-gcm 0.10** + **argon2 0.5** (builtin), **zeroize** |
+| OpenPGP | **pgp 0.21** (XEP-0373) + `xmpp_parsers::openpgp` |
+| Спелл-чек | **zspell 0.5** (`unstable-suggestions`) |
+| CLI / лог | **clap 4** · **tracing** + `tracing-subscriber` (в файл, не в терминал) |
+| Ошибки | **color-eyre** |
+
+---
+
+## Запуск и конфигурация
+
+```sh
+# Сборка (в этом окружении нет системного cc — всё через nix)
+nix develop --command cargo build --release
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test
+```
+
+```toml
+# $XDG_CONFIG_HOME/xmpp-tui/config.toml  (или --config /path)
+[[account]]
+jid              = "user@example.org"
+password_command = ["secret-tool", "lookup", "xmpp", "user@example.org"]
+resource         = "laptop"
+nick             = "sss"
+```
+
+Этого достаточно для запуска. Флагов два: `--config/-c <PATH>` и
+`--log-level <LEVEL>` (по умолчанию `info`; принимает полный синтаксис
+env-filter, `RUST_LOG` не читается). Журнал —
+`$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, **пересоздаётся при каждом старте**.
+История — `history.db` в **конфиг-директории** (`$XDG_CONFIG_HOME/xmpp-tui/`).
+Полный валидный пример со всеми 32 ключами и пометками «читается /
+не читается» — [`OPTIONS.md`](docs/design/OPTIONS.md).
+
+### Клавиши
+
+Реальные bindings — больше в коде ничего:
+
+| Клавиша | Действие |
+|---|---|
+| `q` | выход (**только если поле ввода пусто**) |
+| `Enter` | отправить сообщение / выполнить slash-команду |
+| `PageUp` / `PageDown` | скролл лога на 10 строк |
+| `Alt+n` / `Alt+p` | следующий / предыдущий буфер (непрочитанные не учитываются) |
+| `Up` / `Down` | история ввода |
+| `Tab` / `Shift+Tab` | автодополнение по слэшу, нику, JID |
+| `Esc` | закрыть контекстное меню |
+| правый клик | контекстное меню (Copy / Reply / Quote / Open in Browser), навигация `Up`/`Down`/`Enter` |
+| колесо | скролл (`ui.mouse.scroll_lines`, по умолчанию 3) |
+
+Отдельно и важно: **`Ctrl+C` не завершает клиент**. Terminal работает в raw
+mode, `SIGINT` от клавиатуры не генерируется, а обработчиков сигналов в коде
+нет — `Ctrl+C` уходит в поле ввода как обычный символ. Выход — `q` на пустой
+строке или `/quit`. Под `SIGTERM`/`SIGHUP` терминал остаётся в alternate screen
+(`reset` в помощь).
+
+### Slash-команды
+
+`/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/search`,
+`/clear`, `/occupants` (`/who`), `/theme`, `/mood`, `/topic`, `/help` (`/h`).
+Из запланированного не реализовано ничего лишнего: `/connect`, `/disconnect`,
+`/room`, `/nick`, `/status`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
+`/rawxml`, `/binds`, `/secrets`, `/config`, `/alias`, `/history`, `/save`,
+`/last` — нет.
 
 ---
 

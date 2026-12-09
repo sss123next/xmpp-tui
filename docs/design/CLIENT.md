@@ -3,6 +3,19 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 9 437 строк
+> в 15 модулях, 244 теста. Документ ниже остаётся проектным — он описывает
+> *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
+> **«Реальность»**; исчерпывающий конфиг-API — в
+> [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
+> верьте блоку и коду, не тексту выше.
+>
+> Честно о том, чего нет: OMEMO (XEP-0384) — ключевая инфраструктура в
+> `src/omemo.rs` есть, вызовов из клиента нет; TUI-prompt мастер-пароля,
+> `/secrets change-master-pass`, `/config`, `/rawxml`, vi-режим, `Ctrl+F`,
+> `[history]`/`[keys]`/`[events]` — не реализованы. Часть опций конфига
+> парсится, но игнорируется (полный список — в `OPTIONS.md`).
+
 Версия 2 — переработана после загрузки:
 - БЗ mcabber (18 сущностей: архитектура, сборка, команды, крипто, ростер, XEP…)
 - Исследование IM-архитектур (IRC/XMPP/Matrix/Tox/Bitmessage)
@@ -59,17 +72,21 @@
 | Слой | Выбор | Почему |
 |---|---|---|
 | **UI** | `ratatui` v0.30 + `crossterm` v0.29 | Буферный дифф-рендер, `TestBackend` для золотых тестов. 16k★, 2100+ dependents (Netflix bpftop, OpenAI, Vercel). На 30–40% меньше памяти и на 15% меньше CPU, чем BubbleTea (Go). **Cursive** (4.7k★, retained-mode) отвергнут — его Elm-подход сложнее совместить с асинхронным XMPP-циклом. crossterm 0.29: NO_COLOR, pixel window_size, bracketed paste, synchronized updates, kitty keyboard protocol |
-| **Runtime** | `tokio` current-thread | Асинхронщина без GC-джиттера в рендере. В Go GC-паузы дают jitter в момент отрисовки |
+| **Runtime** | `tokio` multi-thread | Асинхронщина без GC-джиттера в рендере. В Go GC-паузы дают jitter в момент отрисовки. **Реальность — multi-thread, не current-thread:** цикл TUI крутит блокирующие `crossterm::event::poll/read` внутри async-цикла, и на одном потоке это останавливает весь XMPP I/O вместе с таймерами SM/ping (`src/main.rs`, flavor multi_thread) |
 | **XMPP** | `tokio-xmpp` v6.0.0 + `xmpp-parsers` v0.23.0 | **Самая полная XMPP-библиотека в любом языке.** 60+ XEP-парсеров из коробки (MAM, SM, Carbons, OMEMO, PubSub, RSM…). Активный мейнтейнинг: 6.0.0 — июнь 2026, последний коммит 1 нед. назад (jid 0.12.4). Реальный клиент: **crabber** (v0.9.7, tokio-xmpp 6.0.0) — референсная имплементация. **libxmpp** (v0.3.1) рассмотрен и отвергнут: нет MAM, нет DIGEST-MD5/EXTERNAL/ANONYMOUS, одиночный мейнтейнер |
-| **SASL** | `sasl` (из состава xmpp-rs) v0.5.3 | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS. Выбор механизма — автоматический по intersection (возможности сервера ∩ возможности клиента) |
+| **SASL** | `sasl` (транзитивно от tokio-xmpp) v0.5.2 | SCRAM-SHA-1, SCRAM-SHA-256, PLAIN, DIGEST-MD5, EXTERNAL, ANONYMOUS. Выбор механизма — автоматический по intersection (возможности сервера ∩ возможности клиента). **Реальность:** механизм выбирает tokio-xmpp; `auth.sasl_mechanisms` из конфига не читается ни в одном модуле |
 | **XML** | `minidom` v0.19.0 (из xmpp-rs) | DOM-модель, используемая xmpp-parsers. Замена на `xso` (derive-макросы FromXml/IntoXml) — в перспективе |
-| **TLS** | `rustls` (aws_lc_rs) | Без FFI на OpenSSL, предсказуемая сборка, ktls опционально |
-| **Хранилище** | `rusqlite` (bundled) + FTS5 | См. §5 |
-| **Крипто** | `xmpp-parsers::openpgp` (XEP-0373) + `legacy_omemo` | Парсеры готовы; реализация шифрования — gpgme FFI / xax / shakechat |
-| **Ввод** | `tui-textarea` + crossterm | vi-режим не самописный |
-| **Спелл-чекер** | `zspell` (pure Rust, Hunspell-словари) | Альтернативы: `spellbook` (тоже pure Rust), `spellkit` (платформенный). Выбран `zspell` — активно мейнтейнится, без C-зависимостей, совместим с hunspell-en-us |
-| **Журнал** | `tracing` → файл | В терминал писать запрещено (§7) |
-| **Secret Service** | `zbus` (D-Bus) + `aes-gcm` + `argon2` | См. §4а |
+| **TLS** | `rustls` (**ring**) | Без FFI на OpenSSL, предсказуемая сборка. **Реальность — `ring`, не `aws_lc_rs`:** `aws-lc-sys` не собирается в нашем окружении (GCC 16.2 + `_FORTIFY_SOURCE` при `-O0`), фича `ring` включена в `Cargo.toml`, провайдер ставится в `main.rs`. ktls не используется |
+| **Хранилище** | `rusqlite` (bundled) v0.34 + FTS5 | См. §5 |
+| **Крипто** | `pgp` v0.21 + `xmpp-parsers::openpgp` (XEP-0373) | **Реальность:** OpenPGP делает крейт `pgp` (генерация/подпись/расшифровка, `src/openpgp.rs`), `xmpp-parsers::openpgp` — только для публикации ключа через PEP. `legacy_omemo` не задействован: в `Cargo.toml` лежат `ed25519-dalek`/`curve25519-dalek`, в `src/omemo.rs` — 395 строк ключевой инфраструктуры **без единого вызова из клиента** (XEP-0384 фактически не работает) |
+| **Ввод** | `tui-textarea-2` v0.14 + crossterm | **Реальность:** импорт `tui_textarea::TextArea` (lib-name форка), vi-режим **не включён** — ни одного вызова `set_vi_mode` |
+| **Спелл-чекер** | `zspell` v0.5 (pure Rust, Hunspell-словари) | Альтернативы: `spellbook` (тоже pure Rust), `spellkit` (платформенный). Выбран `zspell` — активно мейнтейнится, без C-зависимостей, совместим с hunspell-en-us |
+| **Журнал** | `tracing` → файл | В терминал писать запрещено (§7). **Реальность:** `tracing_subscriber::fmt` + `Mutex<File>`; заявленный в зависимостях `tracing-appender` не используется ни в одном модуле — мёртвая зависимость |
+| **Secret Service** | `zbus` v6 (D-Bus) + `aes-gcm` v0.10 + `argon2` v0.5 | См. §4а |
+
+Фактические версии зафиксированы в `Cargo.lock`: ratatui 0.30.2, crossterm 0.29.0,
+tokio 1.54.1, tokio-xmpp 6.0.0, xmpp-parsers 0.23.0, tui-textarea-2 0.14.0,
+zbus 6.6.0, rusqlite 0.34.0, zspell 0.5.5, pgp 0.21.1, clap 4.6.10.
 
 **Почему не Go + BubbleTea:**
 - XMPP-библиотека Go (`mellium.im/xmpp`) уступает xmpp-rs по покрытию XEP (50+ против 60+). CVE-2024-46957 в mellium.
@@ -89,9 +106,9 @@
 | Проблема | Причина (по коду) | Решение |
 |---|---|---|
 | **Нет поиска по истории** | `histo/` — каталог файлов, SQLite отсутствует | FTS5 в `store.sqlite` — §5 |
-| **Segfault на повреждённом логе** | `histolog.c` не校验 и не восстанавливается | WAL + `busy_timeout` + единственный писатель |
-| **Сложный текстовый конфиг** | `commands.c` исполняет rc как команды; silent-ошибки | TOML + strict-схема + `config check` — §4 |
-| **Unicode-баги** | `utf8.c` (98 строк), курсор в эмодзи/CJK | `unicode-segmentation` + `unicode-width` |
+| **Segfault на повреждённом логе** | `histolog.c` не проверяет формат и не восстанавливается | WAL + `busy_timeout` + единственный писатель |
+| **Сложный текстовый конфиг** | `commands.c` исполняет rc как команды; silent-ошибки | TOML + strict-схема — §4. `config check` как подкоманды **нет**: `Cli` знает только `--config` и `--log-level`, роль проверки выполняет сам отказ старта |
+| **Unicode-баги** | `utf8.c` (98 строк), курсор в эмодзи/CJK | `unicode-segmentation` + `unicode-width` — в `Cargo.lock` есть, но **как транзитивные** (ratatui/tui-textarea); напрямую в `src/` не используются, за корректность курсора отвечает `tui-textarea-2` |
 | **Нет MAM / Stream Management** | Не реализованы | Обязательны — §3.1 |
 | **Нет файлового трансфера / push / PEP** | Отсутствуют | Частично в roadmap, PEP для OMEMO — обязательно |
 | **Одиночный мейнтейнер** | Нет тестов, нет CI | Тесты с золотыми кадрами + property-тесты |
@@ -205,6 +222,30 @@ pub trait ServerConnector {
 
 ### 3.2 SASL — все распространённые механизмы
 
+> **Реальность (2026-12-09).** Ни «реализуются через `tokio-sasl`», ни
+> самописного слоя нет: аутентификацию целиком делает `tokio_xmpp::client::login::auth`
+> поверх транзитивного `sasl` 0.5.2. Клиент список механизмов **не выбирает и
+> не передаёт** — `auth.sasl_mechanisms` парсится и игнорируется (§4,
+> OPTIONS.md §7). Порядок зашит в `tokio-xmpp` 6.0.0 (`login.rs:35–41`) и
+> выглядит так: `SCRAM-SHA-256` → `SCRAM-SHA-1` → `PLAIN` → `ANONYMOUS`,
+> берётся первый, имя которого объявлено сервером. Отсюда:
+>
+> | Механизм из таблицы | Факт |
+> |---|---|
+> | `PLAIN`, `SCRAM-SHA-1`, `SCRAM-SHA-256` | ✅ доступны, приоритет выше |
+> | `ANONYMOUS` | ✅ доступен — и это не «низкий приоритет для анонимных серверов», а **встроенный последний фолбэк**: сервер, который объявил только `ANONYMOUS`, будет успешно пройден анонимно вместо явной ошибки отказа. Отключить конфигом нельзя |
+> | `DIGEST-MD5` | ❌ нет ни в `sasl` 0.5.2 (в крейте живут только PLAIN/ANONYMOUS/SCRAM), ни в `tokio-xmpp` |
+> | `EXTERNAL` (client-cert SASL EXTERNAL) | ❌ нет: `ChannelBinding` в `tokio-xmpp` поминается, механизма такого не регистрируется. TLS client certs не поддерживаются |
+> | Channel binding (`SCRAM-*-PLUS`) | ❌ не используется |
+>
+> Пункт «Negotiation flow» 2–4 (выбор наилучшего, fallback, диагноз) — это
+> описание поведения `tokio-xmpp`, а не клиентского кода. Диагноз приходит как
+> `Error::Auth(AuthError::Fail(condition))`, всплывает наружу через
+> `XmppEvent::Error` (`src/xmpp.rs:105–108`) и печатается одной строкой
+> `⚠ XMPP task failed: …` в статус-буфере (`src/tui.rs:374`): причина не
+> разбирается, `not-authorized` от `mechanisms-mismatch` пользователь
+> различит только чтением текста, повторных попыток с другим механизмом нет.
+
 Реализуются через `tokio-sasl` или самописный слой поверх `quick-xml`:
 
 | Механизм | Приоритет | Статус |
@@ -263,60 +304,96 @@ resume, если `previd` валиден.
 
 ## 4. Конфиг
 
-(Без изменений против v1 — принципы валидны. Добавлена поддержка `[account.auth]`
-для выбора SASL-механизма:)
+Принципы v1 валидны и реализованы: декларативный TOML, `deny_unknown_fields`
+на всех секциях, пароль только ссылкой. Отпечаток схемы оказался другим — ниже
+реальный, проверенный запуском бинаря. Полная карта ключей, значений по
+умолчанию и признак «читается/игнорируется» — [`OPTIONS.md`](OPTIONS.md).
+
+**Реальность против этого раздела:** полей `id`, `priority`, `priority_away`,
+`password`, `pgp_passphrase` в схеме нет; вложенные секции аккаунта не
+префиксуются именем аккаунта (`[account.auth]`, не `[account.priv.auth]`);
+секций `[history]`, `[keys]`, `[events]` не существует — они роняют старт как
+unknown field; `network.ping_interval` отсутствует (ping — XEP-0199, интервал
+захардкожен); `ping_interval`/`roster_on_right`/`timestamps`/`status_in_buffer`/
+`smart_scrolling`/`vi_mode`/`history_search`/`drag_roster`/`url_cmd`/`right_click`
+— не опции конфига. Подсказок по Левенштейну нет: serde перечисляет допустимые
+поля как есть.
+
+```toml
+# Рабочий минимум (проверен бинарём):
+[[account]]
+jid              = "user@example.org"
+password_command = ["secret-tool", "lookup", "xmpp", "user@example.org"]
+```
 
 ```toml
 [[account]]
-id               = "priv"
 jid              = "user@example.org"
 password_command = ["secret-tool", "lookup", "xmpp", "user@example.org"]
 nick             = "sss"
 resource         = "laptop"
-priority         = 10
-priority_away    = 0
 
-[account.priv.auth]
-sasl_mechanisms = ["scram-sha-256", "scram-sha-1", "plain"]  # порядок попытки
+[account.auth]
+sasl_mechanisms = ["scram-sha-256", "scram-sha-1", "plain"]  # парсится, НЕ применяется
 
-[account.priv.network]
-server = null
-port   = null
-tls    = "required"                  # required|opportunistic|disabled
-ping_interval = 60
+[account.network]
+server = null                      # парсится, НЕ применяется: адрес по SRV из домена JID
+port   = null                      # парсится, НЕ применяется
+tls    = "required"                # парсится, НЕ применяется: режим задают фичи tokio-xmpp; "disabled" не отключит TLS
 
-[account.priv.mam]
-enabled = true                       # по умолчанию true
-max_stanzas = 1000                   # лимит на один backfill
-since = "2020-01-01"                # не грузить старше
-log_muc = true
+[account.mam]
+enabled = true                     # по умолчанию true
+max_stanzas = 1000                 # лимит на один backfill; 0 = без RSM-пагинации
+since = "2020-01-01"               # не грузить старше
+log_muc = false                    # парсится, НЕ применяется
 
-[account.priv.sm]
-enabled = true
-max_resume_time = 600                # секунд, 0 = бессрочно
+[account.sm]
+enabled = true                     # парсится, НЕ применяется: SM включает tokio-xmpp
+max_resume_time = 600              # парсится, НЕ применяется
+
+[account.openpgp]                  # XEP-0373; в v1 этого раздела не было
+enabled = false
+auto_publish = false               # публиковать ключ через PEP при коннекте
+
+[secrets]
+store = "auto"                     # auto|dbus|builtin — см. §4а
+builtin_master_command = ["secret-tool", "lookup", "xmpp-tui", "master"]
+
+[control]
+enabled = false                    # управляющий сокет, §8
+socket_path = null                 # null → $XDG_DATA_HOME/xmpp-tui/socket
 ```
-
-(Остальные секции — без изменений против v1: `[history]`, `[keys]`,
-`[events]`, `[control]`. Новое — `[secrets]` в §4а, `[ui.mouse]` ниже.)
 
 ```toml
 [ui]
-theme                = "edge"
-roster_width         = 26
-roster_on_right      = false
-timestamps           = "%H:%M"
-status_in_buffer     = true
-smart_scrolling      = true
-vi_mode              = true
-mouse                = true               # master switch
-history_search       = true
+theme        = "edge"              # edge|dark|light
+roster_width = 26                  # парсится, НЕ применяется: ROSTER_WIDTH = 16 в tui.rs
+send_mood    = false               # XEP-0107 в исходящих
+
+[ui.tab_bar]
+enabled = true                     # показывается только при >1 буфера
 
 [ui.mouse]
-scroll_lines  = 3                         # строк за одно событие колеса
-right_click   = true                      # контекстное меню
-drag_roster   = true                      # drag JID/group в ростере
-url_cmd       = ["xdg-open", "{url}"]     # чем открывать ссылки
+enabled          = true            # master switch
+scroll_lines     = 3               # строк за одно событие колеса
+right_click_menu = true            # контекстное меню
+url_open_cmd     = ["xdg-open", "{url}"]   # парсится, НЕ применяется
+
+[ui.spelling]
+enabled        = false
+lang           = "en_US"
+custom_dict    = true              # парсится, НЕ применяется (см. §4а/§7.7)
+check_commands = false
 ```
+
+Из mcabber-совместимого здесь сознательно нет `priority`/`priority_away`:
+приоритеты presence клиент не выставляет (реализован дефолтный tokio-xmpp).
+
+Полная карта со статусом каждого ключа — [`OPTIONS.md`](OPTIONS.md). Цифры
+переписи: **32** листа опции, **22** читаются по назначению, **10**
+десериализуются и выбрасываются молча (перечислены в OPTIONS.md §10);
+единственный из них с декларированным эффектом на безопасность —
+`account.network.tls`.
 
 ---
 
@@ -336,6 +413,8 @@ mcabber хранит пароль в plaintext (`set password = ...`) или ч�
 Принудительно — `store = "dbus"` или `store = "builtin"`.
 
 ### API
+
+Замысел v1:
 
 ```rust
 #[derive(Deserialize)]
@@ -365,121 +444,209 @@ impl Secrets {
 }
 ```
 
-`Zeroizing<T>` из одноимённого крейта — гарантирует затирание пароля в памяти
-при Drop.
+**Реальность (`src/secret.rs`, 665 строк).** `SecretRef` — не `Deserialize`, а
+ручной `SecretRef::parse(&str)` (`@dbus:label[:account]`, `@builtin:key`, иначе
+argv). Неизвестный `@`-префикс — ошибка; «похоже на `@dbus`» не подсказывается.
+Фасад называется так же, но типы другие:
+
+```rust
+pub struct Secrets { dbus: Option<DbusStore>, builtin: Option<BuiltinStore> }
+
+impl Secrets {
+    pub async fn open(store_kind: &str, master_cmd: &[String]) -> Result<Self, Box<dyn Error>>;
+    pub async fn open_at(store_kind: &str, master_cmd: &[String],
+                         base_dir: Option<&Path>) -> Result<Self, Box<dyn Error>>;  // для тестов
+    pub async fn resolve(&self, r: &SecretRef) -> Result<Option<SecretString>, Box<dyn Error>>;
+    pub fn builtin_set(&mut self, key: &str, value: &str) -> Result<(), Box<dyn Error>>;
+    pub fn is_any_available(&self) -> bool;
+}
+```
+
+Отличия от замысла, каждая — факт, а не стиль:
+
+| Замысел | Код |
+|---|---|
+| `Zeroizing<String>` | `SecretString` — собственный `struct SecretString(String)` с `Drop` → `zeroize()` и `Display = "***"` (`zeroize`-крейт используется как механизм, не как тип) |
+| `resolve() -> Result<Zeroizing<String>>` | `Result<Option<SecretString>, _>`: `None` = секрет не найден, а не ошибка |
+| `async fn builtin_set` | синхронный `builtin_set` (файловое хранилище, блокирующих вызовов нет) |
+| `async fn change_master_pass` | **не реализовано**: ни метода, ни команды `/secrets change-master-pass`, ни TUI-prompt |
+| `DbusSession` (пул) | `DbusStore { connection: zbus::Connection }` — одно сессионное соединение, `OpenSession` на каждый `retrieve` |
+
+`open`/`resolve` стали `async` осознанно: раньше мост sync→async держался на
+`tokio::task::block_in_place`, который паникует на current-thread runtime
+(реальный краш на старте, `Location: src/secret.rs:208`). `block_in_place` из
+кода удалён целиком; инвариант закреплён регрессионным
+`#[tokio::test(flavor = "current_thread")] test_dbus_store_works_on_current_thread_runtime`.
 
 ### Конфигурация в TOML
 
+Замысел v1 предполагал две секретные опции аккаунта (`password`,
+`pgp_passphrase`) и `id` аккаунта. **Реализована одна обязательная —
+`password_command`.** Плейсхолдер `@`-ссылкой работает, но поле называется иначе
+и `pgp_passphrase` нет:
+
 ```toml
 [secrets]
-# auto | dbus | builtin
-store = "auto"
+store = "auto"                     # auto | dbus | builtin
 # Для builtin: команда, возвращающая мастер-пароль (argv, не shell).
-# Если не задана — мастер-пароль запрашивается через TUI при старте.
+# В ЗАМЫСЛЕ: если не задана — мастер-пароль запрашивается через TUI при старте.
+# В КОДЕ: TUI-prompt не реализован, см. таблицу «Мастер-пароль» ниже.
 builtin_master_command = ["secret-tool", "lookup", "xmpp-tui", "master"]
 
 [[account]]
-id               = "priv"
-jid              = "user@example.org"
-nick             = "sss"
+jid = "user@example.org"
+nick = "sss"
 
-# Секреты — никогда plaintext. Синтаксис:
-#   @dbus:<label>          — D-Bus Secret Service
-#   @builtin:<key>         — встроенное хранилище
-#   <путь к команде> ...   — внешняя команда (argv)
-password = "@dbus:xmpp/priv@example.org"
-pgp_passphrase = "@builtin:priv/pgp"
-
-[account.priv.auth]
-sasl_mechanisms = ["scram-sha-256", "scram-sha-1", "plain"]
+# Секреты — никогда plaintext. Синтаксис (одно поле, argv ИЛИ одна @-ссылка):
+#   "@dbus:<label>[:<account>]" — D-Bus Secret Service
+#   "@builtin:<key>"            — встроенное хранилище
+#   ["secret-tool", ...]        — внешняя команда (argv)
+password_command = ["@dbus:xmpp/priv@example.org"]
+# pgp_passphrase = "@builtin:priv/pgp"   # ТАКОЙ ОПЦИИ НЕТ: OX-ключ в коде берётся
+                                         # без пароля (src/openpgp.rs), passphrase
+                                         # негде взять
 ```
 
-**Валидация на старте:**
-- `password` обязан быть задан и начинаться с `@` или быть `password_command`
-- Если `password` — plaintext (не `@` и не command) — **ошибка**, а не предупреждение
-- Неизвестный префикс `@` (опечатка `@dbus` как `@dubs`) — ошибка с Levenshtein-подсказкой
+**Валидация на старте (фактически):**
+- `password_command` обязателен на уровне serde (`Vec<String>`, без default) —
+  без него конфиг не парсится
+- Один элемент, начинающийся с `@` → `SecretRef::parse`; неизвестный `@`-префикс
+  → `Unknown secret reference prefix: @dubs`. **Подсказки по Левенштейну нет**
+- Всё остальное → внешняя команда; пустой массив → `Password resolved to empty value`
+  уже при разборе, не при валидации конфига
+- Plaintext-пароль в конфиге невозможен структурно: поля `password` в схеме нет
 
 ### D-Bus Secret Service
 
-Используется крейт `zbus` (pure Rust, async, без libdbus). API
-org.freedesktop.secrets:
+Используется крейт `zbus` v6 (pure Rust, async, без libdbus). API
+org.freedesktop.secrets — **фактическая последовательность** (`DbusStore::retrieve`):
 
-1. **OpenSession** — `algorithm = "dh-ietf"` (или `"plain"`, если не поддерживается)
-2. **SearchItems** — по атрибутам `{"app": "xmpp-tui", "account": "<id>"}`
-3. **GetSecret** — раскрыть значение
-4. **CreateItem** — сохранить (при первом запуске, если секрет не найден)
+1. **SearchItems** — по атрибутам `{"application": "xmpp-tui", "label": "<label>"}`,
+   плюс `"account": "<account>"`, если он задан в ссылке. Возвращает
+   `(unlocked[], locked[])` — берутся оба списка, пустой результат → `Ok(None)`
+2. **OpenSession** — **только `algorithm = "plain"`**, входной аргумент `Variant("")`.
+   `dh-ietf` не запрашивается и не резервируется: секреты идут по сессии открытым
+   текстом, что для локального D-Bus допустимо, но от «шифрованного канала» из
+   замысла это отличается
+3. **GetSecret** (именно множественного числа — `GetSecrets`, на объект сессии) —
+   раскрыть значение; байты декодируются в `String::from_utf8`
+4. **CreateItem** — **не вызывается никогда** (в `src/secret.rs` ноль упоминаний).
+   Клиент только читает: секрет нужно заранее положить через `secret-tool` или
+   GUI keychain. Обещания «сохранить при первом запуске» в коде нет
+
+Порядок «поиск до сессии» — не косметика: SearchItems не требует сессии, поэтому
+отсутствие поддержки `plain` (теоретически) не мешает отличить «секрета нет» от
+«секрет есть, но не открыть».
 
 **Плюсы:**
 - Секреты доступны через `secret-tool` и GUI keychain
 - Пользователь управляет ими штатно (GNOME Control Center, KDE Wallet Manager)
 - Резервное копирование — вместе с keychain'ом пользователя
 
-**Обработка отсутствия D-Bus:**
-- `$DBUS_SESSION_BUS_ADDRESS` не задан / сокет не отвечает → `ECONNREFUSED`
-- При `store = "auto"` — тихий fallback на builtin + предупреждение в лог (`tracing`)
-- При `store = "dbus"` — ошибка с диагностикой: «D-Bus недоступен. Установите
-  `secrets.store = "builtin"` или настройте D-Bus-сессию»
+**Обработка отсутствия D-Bus (фактически):**
+- `$DBUS_SESSION_BUS_ADDRESS` не задан / сокет не отвечает → ошибка
+  `zbus::Connection::session()`
+- При `store = "auto"` — `tracing::warn!("D-Bus unavailable, fallback to builtin: {e}")`
+  и переход на builtin
+- При `store = "dbus"` — `Error: D-Bus store required but unavailable: {e}`.
+  Диагностики в тексте ошибки нет — пользовательского «установите secrets.store =
+  "builtin"» код не печатает, текст ниже был замыслом:
+  ~~«D-Bus недоступен. Установите `secrets.store = "builtin"` или настройте
+  D-Bus-сессию»~~
 
 ### Встроенный encrypted store (builtin)
 
-**Файл:** `~/.local/share/<app>/secrets.enc`
+**Файл:** `$XDG_DATA_HOME/xmpp-tui/secrets.enc`, иначе
+`$HOME/.local/share/xmpp-tui/secrets.enc` (`secret::data_dir`). Файл появляется
+**только при первой записи** (`builtin_set` → `flush`); один `open` файла не
+создаёт.
 
-```rust
-#[repr(C)]
-struct BuiltinStore {
-    magic: [u8; 8] = *b"XMPPTUI1",   // версия формата
-    salt: [u8; 32],                    // для Argon2id
-    nonce: [u8; 12],                   // для AES-256-GCM
-    ciphertext: Vec<u8>,              // (key=value\n)*, зашифровано
-}
+Формат — не `#[repr(C)]`, а последовательность байтов (`secret::open_at`/`flush`):
+
+```
+[8 bytes]  magic  b"XMPPTUI1"
+[32 bytes] salt   (Argon2id)
+[12 bytes] nonce  (AES-256-GCM)
+[N bytes]  ciphertext = AES-256-GCM(serde_json(HashMap<String, String>))
 ```
 
-**Ключ шифрования:**
+**Ключ шифрования — фактические параметры** (`derive_key`, вызов
+`Argon2::default()` без явных `Params`):
+
 ```
 Argon2id(
     password = master_password,
     salt = store.salt,
-    mem = 64 MiB,
-    time = 3,
-    parallelism = 4,
+    mem = 19 MiB,        # Params::DEFAULT_M_COST = 19 * 1024 KiB
+    time = 2,            # Params::DEFAULT_T_COST
+    parallelism = 1,     # Params::DEFAULT_P_COST
 ) → 32 bytes AES-256
 ```
 
-**Поток:** TOML-сериализация flat mapping → encrypt AES-256-GCM → запись на диск.
+Замысел v1 требовал `mem = 64 MiB, time = 3, parallelism = 4` (RFC 9106 /
+OWASP). **В коде они не заданы** — подставлены дефолты крейта `argon2` 0.5.3:
+это в ~3.4 раза дешевле по памяти и в 1.5 раза по итерациям. Алгоритм при этом
+именно Argon2id (`Algorithm` в argon2 0.5.3 помечен `#[default]` на варианте
+`Argon2id`), версия 0x13. Поднять параметры — правка на три строки, от неё
+отказывается только то, что уже зашифрованные файлы останутся на старых
+параметрах (salt/nonce при `flush` перегенерируются, а `Params` не хранятся).
 
-**Мастер-пароль:**
-| Сценарий | Что происходит |
-|---|---|
-| Первый запуск (файла нет) | TUI-prompt: *«Set master password for secret store»* + подтверждение |
-| Повторный запуск (файл есть) | TUI-prompt на ввод мастер-пароля |
-| `builtin_master_command` задан | Команда выполняется (argv), stdout читается как пароль |
-| Ошибка верификации | *«Wrong master password. [Retry] [Reset store (WILL LOSE SECRETS)]»* |
+**Поток (фактически):** `serde_json`-сериализация `HashMap<String, String>` →
+encrypt AES-256-GCM → запись. **Не TOML**, как утверждал этот раздел: внутри
+шифротекста JSON, и `key=value\n` тоже нет.
 
-**Кэш:** Мастер-пароль хранится в `Zeroizing<String>` на время сессии.
-`zeroize` при Drop и явно при `/disconnect` всех аккаунтов.
+**Мастер-пароль — реальное поведение** (`BuiltinStore::open_at`):
 
-**Содержимое (plaintext внутри ciphertext):**
-```toml
-# ~/.local/share/<app>/secrets.enc (расшифрованный вид)
-"priv/password" = "hunter2"
-"priv/pgp" = "correct horse battery staple"
-"work/password" = ""
+| Сценарий | Замысел v1 | Что делает код |
+|---|---|---|
+| `builtin_master_command` задан | argv, stdout = пароль | ✅ так и есть: команда запускается, stdout тримится |
+| Первый запуск, файла нет, команды нет | TUI-prompt + подтверждение | **TUI-prompt не реализован.** Генерируется случайный мастер-пароль (32 байты → base64), им шифруется пустое хранилище, и **он нигде не сохраняется** |
+| Повторный запуск, файл есть, команды нет | TUI-prompt | `Error: Master password required but no master_command set. Configure [secrets].builtin_master_command or enter password via TUI` |
+| Неверный мастер-пароль | диалог Retry / Reset | нет диалога: `Decryption failed (wrong master password?)` из AEAD-tag |
+
+**Из первой строки «первого запуска» следует реальная потеря данных:** файл
+создан на одноразовом случайном пароле → после выхода (`SecretString::drop`
+затирает его) расшифровать его невозможно, а на следующем старте клиент уже
+требует `builtin_master_command`. То есть всё, что успели положить в
+`@builtin:` до настройки `builtin_master_command`, безвозвратно. Это не
+косметика и не «TUI-обвес»: либо генерацию случайного пароля убирают (тогда
+первый запуск честно требует команду), либо реализуют промпт из замысла.
+
+**Кэш:** мастер-пароль живёт в `SecretString` внутри `BuiltinStore` и затирается
+в `Drop`. **Явного zeroize при `/disconnect` нет — команды `/disconnect` в
+клиенте тоже нет** (`/quit` завершает процесс, и `Drop` делает своё дело).
+
+**Содержимое (plaintext внутри ciphertext)** — JSON, ключи произвольные:
+
+```json
+{"xmpp/password": "hunter2", "priv/pgp": "correct horse battery staple"}
 ```
 
-**Ротация мастер-пароля:**
-```
-/secrets change-master-pass
-```
-1. Запрашивает старый пароль (верифицирует)
-2. Запрашивает новый + подтверждение
-3. Расшифровывает → перешифровывает → записывает
+Тестовый пример из кода — `xmpp/password` (`src/main.rs`
+`test_resolve_password_builtin_ref`), схемы `<account>/...` из замысла ничем не
+закреплены: `@builtin:<key>` — произвольная строка.
 
-**Безопасность:**
-- `zeroize` на все копии паролей в памяти (крейт `zeroize`)
-- munmap / mlock не обязательны — мастер-пароль не чувствительнее ключа OMEMO
-- Паника не раскрывает: `Drop` отрабатывает, zeroize гарантирован
-- Файл `secrets.enc` — права `600`, владелец — пользователь
-- **Нет** RAM-forensic resistance (это не HSM; для сценария xmpp-клиента достаточно)
+**Ротация мастер-пароля:** `/secrets change-master-pass` — **не реализовано**
+(ни команды, ни `Secrets::change_master_pass`). Пункт остаётся планом.
+
+**Безопасность (фактическое состояние):**
+- `zeroize` на все копии паролей в памяти — да, механизмом `zeroize` внутри
+  `SecretString` (`master_password`, значения `SecretString`)
+- `Drop` гарантирует затирание и при панике — да
+- **Файл `secrets.enc` НЕ защищён правами:** в `src/` нет ни одного
+  `set_permissions`/`Permissions` (проверено grep'ом по всему дереву), запись
+  идёт `std::fs::write` → режим `0666 & ~umask`, при типичной `umask 0022` это
+  **`0644`, world-readable**. Утверждение «права `600`» из этого раздела —
+  замысел, не факт. Шанс об этом: файл зашифрован, но голый мастер-пароль из
+  `builtin_master_command` часто хранится рядом в keychain — не считайте 0644
+  безобидным
+- **Нет** RAM-forensic resistance (это не HSM; для xmpp-клиента достаточно)
+
+**Соседний факт (OX-ключ, §4а рядом по смыслу):** секретный ключ OpenPGP лежит
+в `$XDG_CONFIG_HOME/xmpp-tui/openpgp/secret.key` **без пароля** — подпись идёт
+`Password::empty()` (`src/openpgp.rs:209`), генерация тоже без passphrase.
+`pgp_passphrase` из замысла прикладывает руку некуда, а «ключ под паролем» в
+документации было бы враньём.
 
 ### Миграция секретов из mcabber
 
@@ -494,8 +661,14 @@ Argon2id(
 
 ## 5. Хранилище истории
 
-Схема из v1 **остаётся без изменений** — она已验证а на корпусе mcabber (34 МБ,
-398k строк) и учитывает carbons/MAM. Единственное уточнение:
+Схема из v1 **остаётся без изменений** — она проверялась на корпусе mcabber
+(34 МБ, 398k строк) и учитывает carbons/MAM. Единственное уточнение:
+
+> Уточнение к этому абзацу (2026-12-09): «проверялась на корпусе» — снова про
+> план, а не про факт. Корпус в `research/docs/` лежит, но ни один байт его
+> через схему истории не проходил: миграции нет (§6), тестов на реальном
+> `histo/` тоже нет. Ниже — проектная схема; что из неё живёт в `history.rs`,
+> описано в блоке «Реальность» в конце раздела.
 
 ```sql
 -- Поле для SM state
@@ -512,6 +685,42 @@ CREATE TABLE stream_state(
 `dedup` теперь работает не вхолостую — MAM-backfill и carbons сливаются в
 одну запись. FTS5 — `/search` по всей истории.
 
+**Реальность (`src/history.rs`, 469 строк):**
+
+```sql
+-- реально создаётся в History::open_at
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+
+CREATE TABLE messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  jid_local TEXT NOT NULL, jid_remote TEXT NOT NULL,
+  body TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK(direction IN ('in','out')),
+  timestamp INTEGER NOT NULL,
+  stanza_id TEXT, mam_id TEXT            -- обе колонки ВСЕГДА NULL
+);
+CREATE INDEX idx_messages_jid_remote ON messages(jid_remote, timestamp);
+
+CREATE VIRTUAL TABLE messages_fts USING fts5(body, content=messages, content_rowid=id);
+-- + триггеры messages_ai / messages_ad / messages_au
+
+CREATE TABLE stream_state(               -- DDL совпадает с текстом выше
+  account TEXT PRIMARY KEY, previd TEXT NOT NULL, h INTEGER NOT NULL,
+  acked_to INTEGER NOT NULL DEFAULT 0, resumed INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL);
+```
+
+Что из абзаца выше — правда, а что нет:
+
+| Утверждение | Факт |
+|---|---|
+| FTS5-поиск по истории | ✅ `messages_fts` (external content) + триггеры, `History::search` |
+| WAL, писатель не блокирует читателей | ✅ WAL + `synchronous=NORMAL` |
+| Схема «без изменений против v1» | ⚠️ колонок `account`/`room`/`nick` нет: MUC и несколько аккаунтов в одной таблице неразличимы (`mam.log_muc` поэтому и не читается) |
+| **«dedup сливает MAM-backfill и carbons в одну запись»** | ❌ **дедупликации нет.** Ни `UNIQUE`-индекса, ни `ON CONFLICT`, ни проверки по `stanza_id`/`mam_id`. `set_stanza_id`/`set_mam_id` не вызываются нигде, кроме тестов самого модуля истории: `store_incoming`/`store_outgoing` (`src/xmpp.rs:785`, `:801`) вставляют строку на каждое сообщение. Carbons-дубль и MAM-копия того же сообщения лежат двумя отдельными строками и удваивают выдачу `/search` |
+| SM-state в БД | ⚠️ таблица и API (`save_sm_state`/`load_sm_state`/`delete_sm_state`) есть, **вызовов из `xmpp.rs` ноль** → resume после перезапуска клиента не работает (само SM держит tokio-xmpp в рамках сессии) |
+| Путь к БД | `$XDG_CONFIG_HOME/xmpp-tui/history.db` — в **конфиг**-директории (`history::config_dir`), а не в data/state, как следовало бы из XDG |
+
 ---
 
 ## 6. Миграция — вынесенная подсистема
@@ -519,6 +728,15 @@ CREATE TABLE stream_state(
 Без изменений против v1. Адаптер mcabber проверен на 34 МБ корпуса. Добавлена
 оговорка: при импорте `password` из mcabberrc — предупреждение и удаление
 из результата (копия не сохраняется).
+
+> **Реальность (2026-12-09):** подсистемы миграции **нет ни в каком виде**.
+> В `src/` 14 модулей и ни одного из них про миграции: `migrate`/`migration`/
+> `mcabber`/`profanity` — 0 вхождений. Ни CLI-сабкоманды (`xmpp-tui migrate`
+> отсутствует, `Cli` знает только `--config` и `--log-level`), ни библиотечного
+> API. Формулировка «адаптер проверен на 34 МБ корпуса» описывает план
+> прогона, а не факт: проверять было нечем. Корпус 34 МБ при этом существует
+> как исследование (`research/docs/`), но в тесты не включён — пункт «Судьба
+> 34 МБ корпуса» из §10 тоже не закрыт.
 
 ---
 
@@ -585,6 +803,32 @@ struct Buffer {
 **Навигация:** `Alt+N / Alt+P` — следующий/предыдущий с unread (как mcabber
 `ctrl-n/ctrl-p`, но по всем буферам, не только текущему).
 
+**Реальность (`src/buffer.rs`, 350 строк):**
+
+```rust
+pub struct Buffer {
+    pub id: usize,                 // не BufferId
+    pub kind: BufferKind,          // Chat | Muc | Roster | Status | Debug | Search
+    pub jid: Option<String>,       // не Jid; account'а нет
+    pub title: String,
+    pub messages: Vec<String>,     // не RingBuffer<Message>: предотформатированные строки, без LRU/лимита 500
+    pub unread: usize,
+    pub scroll: usize,             // не ScrollPos; 0 = низ
+}
+```
+
+- Полей `account` и `hotlist_level` нет; вместо hotlist — `unread: usize`
+  (растёт, только когда пользователь отскролл от низа, сбрасывается при фокусе).
+  `input` в буфере нет — поле ввода одно на всё приложение (`App::input`).
+- `BufferKind::Muc` и `BufferKind::Debug` **никто не создаёт**: они фигурируют
+  только в таблице иконок (`#`, `⚙`) и в одном skip-фильтре. `/join` заводит
+  буфер через `get_or_create_chat` → `BufferKind::Chat`, а `/rawxml` нет.
+  Иконки `#`/`⚙` недостижимы.
+- Тип `Search` используется: `/search` заводит/переиспользует search-буфер.
+- `Alt+N`/`Alt+P` вызывают `buffers.next(false)` / `prev(false)`, то есть
+  цикл по **всем** буферам. Режим «только с unread» в API есть
+  (`skip_read: bool`), клавишами не используется.
+
 ### 7.3 Render pipeline
 
 ```
@@ -613,6 +857,30 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 
 **Что добавлено:** `/search` (FTS5), `/history` (MAM-backfill), `/theme` (переключение),
 `/toggle` (быстрое: `/toggle muc_log`).
+
+**Реальность: 14 команд, не 38** (`src/tui.rs`, dispatch в `handle_command`;
+текст `/help` их же и перечисляет):
+
+| Команда | Статус |
+|---|---|
+| `/say <text>` | ✅ в текущий target; пустой ввод без слэша — то же самое |
+| `/msg <jid> <text>` | ✅ |
+| `/target <jid>` | ✅ |
+| `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — Chat |
+| `/leave <room>` | ✅ |
+| `/topic <text>` | ✅ |
+| `/occupants`, `/who` | ✅ nick-список комнаты; affiliation/role/JID — нет |
+| `/search <query>` | ✅ FTS5 → search-буфер |
+| `/theme <name>` | ✅ edge/dark/light, переключение на лету |
+| `/mood [name] [text]` | ✅ XEP-0107 (отправка — только при `ui.send_mood = true`) |
+| `/clear`, `/help` (`/h`), `/quit` (`/q`) | ✅ |
+
+Из таблицы замысла **не реализовано ничего** из остального: `/msay`, `/say_to`,
+`/add`, `/del`, `/move`, `/rename`, `/group`, `/room`, `/part`, `/invite`,
+`/config set|get|explain|check`, `/rawxml`, `/version`, `/info`, `/disconnect`,
+`/connect`, `/source`, `/history` (backfill запускается сам при коннекте, не
+командой), `/toggle`. Конфиг правится только редактированием TOML + перезапуск.
+`/gibberish` в исходнике встречается — это строка из тестов, не команда.
 
 ### 7.6 Полная поддержка мыши
 
@@ -721,6 +989,22 @@ url_open_cmd = ["xdg-open", "{url}"]  # чем открывать ссылки
 через `crossterm::event::MouseEvent` напрямую. Goldentests на состояния контекстного
 меню.
 
+**Реальность (обработка в `handle_mouse_event`, `src/tui.rs`):**
+
+| Обещано | Факт |
+|---|---|
+| Скролл лога и ростера | ✅ `ScrollDown`/`ScrollUp` в чате и ростере, `max(1)` из `mouse.scroll_lines` |
+| Правый клик → контекстное меню | ✅ `ContextMenu` (рамка, позиция клика с клампом `x.min(58)`), стрелки/Enter/Esc |
+| Пункты Copy/Reply/Quote/Edit/Delete/Retract | ⚠️ **четыре**: `Copy` (OSC 52 через `crossterm::clipboard::CopyToClipboard`, tmux/ssh-совместимо), `Reply`, `Quote`, `Open in Browser`. Edit/Delete/Retract нет — XEP-0424 retract в клиенте отсутствует |
+| Клик по JID в ростере → фокус буфера | ✅ `Down(Left)` в зоне ростера |
+| Двойной/тройной клик, Ctrl+Click, средний клик, горизонтальное колесо | ❌ **нет**: обрабатываются ровно три `MouseEventKind` — `Down`, `ScrollDown`, `ScrollUp`. `MouseMoved`, `Drag`, `DoubleClick`, `TripleClick` не читаются вовсе |
+| Drag & drop (JID в input, перестановка буферов/групп) | ❌ нет |
+| Клик в input → установка курсора | ❌ нет — в комментарии прямо сказано: «tui-textarea не поддерживает установку позиции по клику» |
+| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1047`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
+| Shift+Wheel — горизонтальный скролл | ❌ нет |
+| Опции `enable` / `drag_drop_roster` / `url_open_cmd` (здесь) vs `right_click` / `drag_roster` / `url_cmd` (§4 выше) | Реальные имена: `mouse.enabled`, `mouse.scroll_lines`, `mouse.right_click_menu`, `mouse.url_open_cmd`. `drag_drop_roster`/`drag_roster` — никогда не существовал; два разных набора имён в одном документе — оба неверны |
+| Захват мыши включается только при `mouse.enabled = true` | ✅ `terminal.rs`: `EnableMouseCapture`/`DisableMouseCapture` по флагу, снятие при восстановлении терминала |
+
 ### 7.7 Спелл-чекер
 
 **Библиотека:** `zspell` (pure Rust, Hunspell-совместимые словари .aff/.dic).
@@ -748,6 +1032,26 @@ lang = "en_US"               # или "ru_RU", "de_DE"…
 custom_dict = true           # вести пользовательский словарь
 check_commands = false       # не проверять /команды
 ```
+
+> **Реальность (2026-12-09).** Подсветка работает, остальное — часть проек-
+> та, часть пожелания.
+>
+> | Проект | Код |
+> |---|---|
+> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:528`) вызывается из каждого витка цикла событий (`src/tui.rs:634`), дебаунса нет |
+> | Красное подчёркивание | ✅ `check_line` → `Spans` с underline в тексте ввода |
+> | Не проверять `/команды` | ✅ управляется `ui.spelling.check_commands` |
+> | Список исправлений по правому клику на слове | ❌ контекстное меню (`src/tui.rs:826–835`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
+> | `Ctrl-S` | ❌ не привязан; `suggest()` доступен (`zspell` с фичей `unstable-suggestions`), но в UI не выводится |
+> | Системные словари | ✅ `/usr/share/hunspell`, `/usr/share/myspell`, `/usr/share/myspell/dicts` + пути из `HUNSPELL_DICTIONARIES` (Nix) |
+> | `SPELLLANG` | ❌ такой переменной в `src/` нет (0 вхождений). Язык берётся только из `ui.spelling.lang` |
+> | Пользовательский словарь | не пара `.aff`/`.dic`, а один файл `$XDG_DATA_HOME/xmpp-tui/dictionary.aff` в формате «одно слово в строке», `#` — комментарий; путь **захардкожен**, `ui.spelling.custom_dict` парсится и игнорируется (`main.rs` передаёт `custom_dict_path: None`) |
+> | «Личные добавления» | ❌ `SpellChecker::add_word` есть, вызовов — 0: добавить слово из интерфейса нельзя, только отредактировать файл руками |
+> | Нет словаря | `tracing::warn!` и проверка молча выключается (`SpellChecker::disabled()`), старт не падает |
+>
+> Отдельно: `ui.spelling.lang` не проверяется на существование словаря до
+> запуска — опечатка в коде языка (`"en-Us"`, `"ru"`) даёт ровно то же
+> «молча выключено», что и отсутствующий пакет словарей.
 
 ### 7.8 Terminal Integration
 
@@ -983,6 +1287,30 @@ pub struct TerminalCapabilities {
 | **tmux 3.5+** | ✅ (cfg) | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
 | **screen** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
+> **Реальность (2026-12-09).** Из всех подразделов §7.8 не реализовано ровно
+> три вещи: DA-пробы, OSC 8 и «продвинутое» использование возможностей.
+>
+> | Подраздел | Код |
+> |---|---|
+> | 7.8.1 Kitty keyboard | ✅ `src/terminal.rs:74` пробит через `supports_keyboard_enhancement()`, флаги ровно как в скетче (`DISAMBIGUATE_ESCAPE_CODES \| REPORT_ALL_KEYS_AS_ESCAPE_CODES`), push/pop в `enable_all`/`disable_all` (`src/terminal.rs:111`, `:140`) |
+> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (`src/tui.rs:635`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
+> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:750`), многострочный paste не разлетается на команды |
+> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:335`, `:387`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:757`). Ротации логов в клиенте нет вообще |
+> | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
+> | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`src/terminal.rs:280–299`) и ни на что не влияет |
+> | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
+> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1132`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
+> | 7.8.7 OSC 777 | ✅ `notify_osc777` (`src/terminal.rs:243`) — байт в байт как в документе |
+> | 7.8.8 Мультиплексоры | ✅ `detect_multiplexer` (`src/terminal.rs:157`): `$TMUX`, `$TERM ~ screen`. Поле `caps.multiplexer` **не читается** — никакой особой деградации под tmux нет |
+> | 7.8.9 DA1/DA2/XTDA | ❌ ни одного запроса `CSI c` / `CSI > c` / `CSI = c` в коде. Всё определение возможностей — env-переменные плюс два вызова crossterm |
+>
+> Отдельно и по существу: обещание «**никакого** guess-логирования через
+> `$TERM`» (§7.8, принцип opt-in enhancement) нарушено в том же коде, что
+> его реализует, — `detect_multiplexer` матчит подстроки в `$TERM`, а
+> `resolve_color_depth` выводит 256/16/8 из `$TERM`. Не трагедия, но
+> декларация и реализация расходятся; честнее переформулировать принцип как
+> «DA-пробы не делаем, деградируем по окружению».
+
 ### 7.5 Архитектурные практики — дополнение к v1
 
 | Практика | Детали |
@@ -996,6 +1324,23 @@ pub struct TerminalCapabilities {
 | **SIGWINCH → Resize** | Со штатной crossterm |
 | **TestBackend + golden frames** | Тестируемость с первого дня |
 | **Property-тесты стейт-машины ввода** | vi-mode без багов |
+
+> **Реальность (2026-12-09).**
+>
+> | Практика | Код |
+> |---|---|
+> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:633–635`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:648`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
+> | RAII | ✅ `TerminalGuard::drop` (`src/tui.rs:615`) возвращает raw mode и alternate screen; работает при unwind |
+> | panic hook | наполовину: `color_eyre::install()` (`src/main.rs:66`) даёт внятный репорт, отдельного хука «сначала терминал» нет — спасает именно Drop |
+> | `SIGTERM`/`SIGHUP`/`SIGTSTP` | ❌ ни одного обработчика сигналов в `src/` (0 вхождений). Под `SIGTERM` терминал остаётся в alternate screen и raw mode, пока его не восстановит `reset`. Ctrl+C ловится как обычная клавиша, не как сигнал |
+> | Terminal capabilities | ✅ пробятся один раз, живут в `TerminalCapabilities` |
+> | Лестница цвета | ✅ посчитана, ❌ не применена (см. §7.8.6) |
+> | OSC 8 / 52 / 777 | 52 ✅, 777 ✅, 8 ❌ (см. §7.8.7) |
+> | tracing → файл | ✅ `with_writer(Mutex<File>)` (`src/main.rs:76–81`), в терминал не пишет ничего. Ротации нет: `tracing-appender` в зависимостях **не используется**, файл пересоздаётся с нуля на каждом старте (`File::create`) — вчерашний лог теряется |
+> | Фильтр журнала | `EnvFilter::new(&cli.log_level)`, то есть `--log-level` принимает полный синтаксис env-filter (`"warn,tokio=trace"`), а переменная `RUST_LOG` — **игнорируется** |
+> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:776`), ratatui resize при draw |
+> | TestBackend + golden frames | TestBackend ✅ (16 использований в тестах `src/tui.rs`); golden frames/snapshots — ❌, ни `insta`, ни `.snap`-файлов |
+> | Property-тесты стейт-машины ввода | ❌ ни `proptest`, ни `quickcheck` в `Cargo.toml`. Плюс сам объект теста нет: vi-mode не реализован (`tui-textarea-2` подключён без `set_vi_mode`) |
 
 ---
 
@@ -1011,6 +1356,26 @@ POSIX-сокет `~/.local/share/<app>/socket`:
 ```sh
 echo '/say buddy Привет из скрипта!' | socat - ~/.local/share/xmpp-tui/socket
 ```
+
+> **Реальность (2026-12-09).** Сокет работает, но он **односторонний**.
+>
+> - Путь: `$XDG_DATA_HOME/xmpp-tui/socket` (по умолчанию
+>   `~/.local/share/xmpp-tui/socket`), включается `[control] enabled = true`,
+>   переопределяется `socket_path`. Висевший сокет с прошлого запуска
+>   удаляется перед bind (`src/control.rs:41`).
+> - Формат: **только plain text**, по одной slash-команде в строке; `#` и
+>   пустые строки пропускаются. JSON-lines не реализован.
+> - Команды: `/say` и `/msg` (синонимы), `/join <room> [nick]`,
+>   `/leave <room>`, `/search <query>`, `/quit` (`/q`, `/exit`) →
+>   `XmppCommand::Disconnect`. `/rawxml` — ❌ команды такой нет.
+> - **Ответ не возвращается**: в `src/control.rs` нет ни одного `write` в
+>   пользовательский стрим (единственные `write_all` — в тесте). Ошибку
+>   парсинга видно только в журнале, а не в сокете, то есть «двусторонним»
+>   сокет не является. Никакой авторизации тоже нет: любой локальный
+>   пользователь, дописавшийся к сокету, отправляет сообщения от вашего
+>   имени — права на сокет не сужаются.
+> - `socat`-пример из блока выше коррективен ровно в части «ушло и
+>   промолчало».
 
 ---
 
@@ -1049,6 +1414,22 @@ SASL-механизмы расширены.
 - TOML-конфиг с валидацией (в mcabber silent errors)
 - Мигрированные 11 лет переписки
 
+> **Фактический статус вех (2026-12-09, HEAD `46e22a4`).** Оценки в PM
+> оставлены как исторический артефакт планирования; ниже — что из заявленного
+> действительно в коде (детали и доказательства — в разделах на них).
+>
+> | Веха | Статус | Что не доехало |
+> |---|---|---|
+> | **M0** | ✅ | — (соединение, TLS на `ring`, SASL через tokio-xmpp, 1-на-1, ростер, TUI) |
+> | **M1** | 🟡 ~80 % | дедупликация истории ❌ (§5), resume SM через рестарт ❌ (`stream_state` пуста), `mam.log_muc` ❌, «мигрированные 11 лет» ❌ (§6) |
+> | **M2** | 🟡 ~75 % | hotlist ❌ (упомянут только в doc-комментарии `src/buffer.rs:1`), affiliations/roles/XEP-0249 invite/OGTags в MUC ❌ (0 вхождений; список участников — только ники), OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), сокет односторонний (§8) |
+> | **M3** | 🔴 ~5 % | OMEMO — 395 строк `src/omemo.rs` без единого вызова, адаптеры миграции ❌, межкомнатные ссылки ❌ (OSC 8 нет) |
+>
+> То есть «точка архитектурного превосходства над mcabber» достигнута
+> частично: MAM-backfill, FTS5 и strict-конфиг — да, resume и дедуп — нет, а
+> значит исходная аргументация §10 («без MAM/SM `dedup` бесполезен») в коде
+> всё ещё не замкнута: MAM есть, дедупа нет.
+
 ---
 
 ## 10. Открытые решения (ЗАКРЫТЫ)
@@ -1062,6 +1443,15 @@ SASL-механизмы расширены.
 | **Управляющий сокет** | **Да, POSIX-сокет** | FIFO mcabber работает, но сокет удобнее: двусторонний, авторизация, не требует poll |
 | **MUC** | **Полной мерой** (occupants, affiliations, XEP-0249 invite, OGTags) | Без этого «нормальный клиент» не получается |
 | **Судьба 34 МБ корпуса** | Обезличить и включить в тесты | Иначе миграция не тестируется на реальных данных |
+
+> **Что из «закрытого» закрыто кодом (2026-12-09).** Решения как решения
+> действительно не открыты — они реализованы либо явно отменены, кроме трёх
+> строк: **MUC «полной мерой»** — сделано на треть (ни affiliations, ни
+> invites, ни OGTags); **34 МБ корпуса** — в тесты не включены, потому что
+> нечего тестировать (§6); **OMEMO как приоритет** — приоритет остался на
+> бумаге, в рантайме OMEMO нет (§1а, M3). Строка про MAM/SM и «`dedup`
+> бесполезен» описывает мотивацию, а не текущее состояние: дедуп не реализован
+> и по сей день (§5).
 
 ---
 
@@ -1085,6 +1475,26 @@ SASL-механизмы расширены.
 Полная карта — в отдельном файле `docs/design/OPTIONS.md` (создаётся при
 имплементации §4).
 
+> **Реальность (2026-12-09).** `docs/design/OPTIONS.md` **создан** — и
+> именно в нём теперь истина в последней инстанции; этот список оставлен как
+> план, ниже — чем он разошёлся со схемой.
+>
+> | Пункт плана | В схеме |
+> |---|---|
+> | Удалены `password` (plaintext) | ✅ поля `password` нет, пароль только через `password_command` (`@dbus:` / `@builtin:` / argv) |
+> | Удалены `fifo_*` | ✅ вместо них `[control] enabled` + `socket_path` |
+> | `ssl`/`tls` → `tls = "required\|opportunistic\|disabled"` | ✅ ровно так, лежит в `[account.network]` |
+> | Добавлены `sasl_mechanisms`, `sm.*`, `mam.*`, `socket_path`, `tab_bar.enabled` | ✅ все присутствуют; из них `sasl_mechanisms`, `sm.enabled`, `sm.max_resume_time` парсятся и **игнорируются**, `mam.log_muc` — тоже |
+> | Добавлены `search.*`, `history_search` | ❌ таких секций/ключей нет; `/search` есть как команда, настроек поиска — нет |
+> | `[ui.mouse]: enable`, `right_click`, `drag_roster`, `url_cmd` | реальные имена — `enabled`, `right_click_menu`, `url_open_cmd`. `drag_roster` **нет** ни в схеме, ни в коде; `url_open_cmd` игнорируется (§7.6) |
+> | `beep_on_message` → `events.sound` | ❌ секции `[events]` не существует, `[history]` тоже. Звука в клиенте нет вообще: `beep`/BEL — 0 вхождений; уведомления только OSC 777 (§7.8.7) |
+> | `clear_unread_on_carbon` → `history.deduplicate_carbons` | ❌ ключа нет, и дедупа carbons тоже нет (§5) — перенимать нечего |
+>
+> Итого из 112 опций mcabber до живой схемы дожило **32** ключа (полный
+> перечень — OPTIONS.md §4–§7), и **10** из них парсятся, ни на что не влияя.
+> Отдельно горький пункт: `tls` в этой таблице отмечен ✅ как переехавший, но
+> читается он ровно так же, как `sasl_mechanisms` — то есть никак.
+
 ---
 
 ## Приложение Б. Источники фактов v2
@@ -1101,3 +1511,23 @@ SASL-механизмы расширены.
 | Secret Service D-Bus API | freedesktop.org Secret Storage spec + `zbus` docs |
 | Argon2id параметры | RFC 9106 + рекомендации OWASP (mem=64MB, time=3, par=4) |
 | Mouse support design | crossterm `MouseEvent` docs + ratatui event handling patterns + terminal behaviour (Kitty, WezTerm, iTerm2) |
+
+> Поправка к строке про Argon2id: это **источник нормы**, а не описание
+> кода. Фактически применяются дефолты крейта (19 MiB / 2 / 1) — см. §4а.
+
+### Источники фактов блока «Реальность» (2026-12-09)
+
+Все утверждения выше получены одним из четырёх способов; ни одно не взято «на
+глазок».
+
+| Способ | Что им установлено |
+|---|---|
+| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для всех 10 ключей; `add_word`/`hotlist`/`set_permissions`/`SPELLLANG`/OSC 8/сигналы = 0 вхождений; вызовы `store_incoming`/`set_stanza_id` |
+| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`src/tui.rs:826–835`), `TerminalCapabilities` |
+| Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES` |
+| Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи |
+
+Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
+0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
+`zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
+на HEAD `46e22a4`.
