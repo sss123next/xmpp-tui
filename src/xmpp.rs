@@ -853,10 +853,15 @@ async fn handle_event(
                             let body = msg.bodies.get(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
+                            let ids = message_ids(&msg);
+                            // Вердикт показа — до записи: сама запись
+                            // регистрирует id станции в `message_ids`, и
+                            // проверять после неё значило бы принять любую
+                            // комнатную реплику за уже показанную.
+                            let show = room_message_is_new(history, &ids);
                             // Комнатное сообщение: в историю — только по log_muc
                             if stores_in_history(true, mam_config.log_muc) {
                                 let stamp = extract_delay(&msg);
-                                let ids = message_ids(&msg);
                                 store_message(
                                     history,
                                     local_jid,
@@ -867,9 +872,15 @@ async fn handle_event(
                                     &ids,
                                 );
                             }
-                            let _ = event_tx.send(XmppEvent::RoomMessage {
-                                room, nick, body,
-                            });
+                            if show {
+                                let _ = event_tx.send(XmppEvent::RoomMessage {
+                                    room, nick, body,
+                                });
+                            } else {
+                                tracing::debug!(
+                                    "MUC: сервис вернул мою же станцию, показ пропускаем"
+                                );
+                            }
                         } else {
                             let body = msg.bodies.get(
                                 &xmpp_parsers::message::Lang::default()
@@ -1411,6 +1422,27 @@ fn push_id(ids: &mut Vec<(String, IdKind)>, value: &str, kind: IdKind) {
         return;
     }
     ids.push((value.to_string(), kind));
+}
+
+/// Показывать ли живую комнатную реплику.
+///
+/// Комната обязана вернуть сообщение самому автору (XEP-0045 §8.1.2), а
+/// `send_to_target` уже нарисовал локальное эхо в момент отправки — вторая
+/// копия удвоила бы строку. Опознаём её по `@id`: исходящее
+/// сообщение пишется в историю всегда, независимо от `log_muc` (флаг режет
+/// только чужие комнатные строки), значит, выданный при отправке id уже лежит
+/// в `message_ids`. Собственные id несут pid (`next_message_id`), поэтому
+/// чужая станза на тот же ключ попасть не может; станция без id ни с чем не
+/// сопоставима и показывается как обычно.
+fn room_message_is_new(history: &Arc<Mutex<History>>, ids: &[(String, IdKind)]) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let Some(store) = history.lock().ok() else {
+        // База недоступна — как `StoreOutcome::Unknown`: решает вызывающий.
+        return true;
+    };
+    !ids.iter().any(|(sid, _)| store.knows_id(sid).unwrap_or(false))
 }
 
 /// Чем закончилась попытка записать станзу в историю.
@@ -3190,6 +3222,91 @@ mod tests {
             first.starts_with(&format!("xtui-{}-", std::process::id())),
             "id станции обязан нести pid, иначе второй клиент на том же аккаунте\n\
              займёт тот же ключ и чужая копия сообщения утонет как дубликат: {first}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Собственная реплика в комнате (XEP-0045 §8.1.2)
+    // -----------------------------------------------------------------------
+
+    /// Комната возвращает мою же станцию с тем же `@id`, а локальное эхо уже
+    /// нарисовано в момент отправки: второй показ удвоил бы строку.
+    #[test]
+    fn test_the_rooms_own_replica_is_not_shown_twice() {
+        let (history, _dir) = mock_history();
+        let to = Jid::from_str("room@conf.test").expect("valid JID");
+        let (_, id) = body_message(&to, "привет, комната", &None, None, true);
+        // Копия обработчика `SendMessage`: исходящее пишется всегда, `log_muc`
+        // режет только чужие комнатные строки.
+        store_message(
+            &history,
+            "me@test/desktop",
+            "room@conf.test",
+            "привет, комната",
+            Direction::Outgoing,
+            None,
+            &[(id.clone(), IdKind::Origin)],
+        );
+        // Вот что возвращает сервис: `from` — комната с моим ником, `@id` мой.
+        let reflected = message_from_xml(&format!(
+            "<message xmlns='jabber:client' from='room@conf.test/me' \
+             to='me@test/desktop' type='groupchat' id='{id}'>\
+             <body>привет, комната</body></message>"
+        ));
+        assert!(
+            !room_message_is_new(&history, &message_ids(&reflected)),
+            "отражённая собственная станция показана бы была вторично: id {id}"
+        );
+    }
+
+    /// Чужую реплику по тому же признаку гасить нельзя: её id в нашей базе не
+    /// бывает, а станция без id ни с чем не сопоставима.
+    #[test]
+    fn test_a_foreign_room_message_is_still_shown() {
+        let (history, _dir) = mock_history();
+        let foreign = message_from_xml(
+            "<message xmlns='jabber:client' from='room@conf.test/alice' \
+             to='me@test/desktop' type='groupchat' id='gajim-3'>\
+             <body>привет, комната</body></message>",
+        );
+        assert!(
+            room_message_is_new(&history, &message_ids(&foreign)),
+            "чужую станцию с неизвестным id обязано быть видно"
+        );
+        let nameless = message_from_xml(
+            "<message xmlns='jabber:client' from='room@conf.test/bob' \
+             type='groupchat'><body>без id</body></message>",
+        );
+        assert!(
+            room_message_is_new(&history, &message_ids(&nameless)),
+            "станцию без id сопоставить не с чем — показываем"
+        );
+    }
+
+    /// Порядок «сначала вердикт, потом запись» — не косметика: сама запись
+    /// регистрирует id станции, и проверка после неё объявила бы чужую реплику
+    /// уже показанной.
+    #[test]
+    fn test_the_show_verdict_precedes_the_history_write() {
+        let (history, _dir) = mock_history();
+        let foreign = message_from_xml(
+            "<message xmlns='jabber:client' from='room@conf.test/carol' \
+             type='groupchat' id='pidgin-11'><body>в комнату</body></message>",
+        );
+        let ids = message_ids(&foreign);
+        assert!(room_message_is_new(&history, &ids), "первый показ чужой реплики");
+        store_message(
+            &history,
+            "me@test",
+            "room@conf.test",
+            "в комнату",
+            Direction::Incoming,
+            None,
+            &ids,
+        );
+        assert!(
+            !room_message_is_new(&history, &ids),
+            "та же станция вторично — уже показанная, порядок вызовов обязан это учитывать"
         );
     }
 }
