@@ -5196,4 +5196,46 @@ mod tests {
             "заголовок потерял что-то из прежних частей: {t}"
         );
     }
+
+    /// Знак обязан доехать до собранного кадра: `chat_title` сама по себе
+    /// ничего не рисует, а между ней и `ui` стоит адрес открытого буфера —
+    /// без этой проверки тест закрепил бы арифметику заголовка, но не то, что
+    /// индикатор куда-то приклеивается.
+    #[test]
+    fn test_typing_mark_reaches_the_frame() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(chat);
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "composing".into(),
+        });
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains('✎'), "индикатор не доехал до заголовка: {text}");
+
+        // Тот же кадр без печати знака не показывает.
+        let mut quiet = make_app();
+        let chat = quiet.buffers.get_or_create_chat("alice@example.org");
+        quiet.buffers.activate(chat);
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &quiet)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(!text.contains('✎'), "знак не должен появляться сам собой: {text}");
+    }
 }
