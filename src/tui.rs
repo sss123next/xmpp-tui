@@ -412,7 +412,7 @@ impl App {
                 let buf_idx = self.buffers.get_or_create_chat(&from.to_bare().to_string());
                 self.buffers.push_message(buf_idx, line);
 
-                // OSС 777 нотификация, если терминал не в фокусе
+                // OSC 777 нотификация, если терминал не в фокусе
                 if !self.focused && !body.is_empty() {
                     let from_str = from.to_string();
                     let nick = from.node()
@@ -857,6 +857,21 @@ impl Signals {
     }
 }
 
+/// Означает ли результат `xmpp_event_rx.recv()`, что XMPP-задачи больше нет.
+///
+/// `None` приходит, когда канал событий закрыт, а его единственный держатель
+/// живёт внутри XMPP-задачи (`XmppClient` наружу отдаёт только канал команд).
+/// После `XmppCommand::Disconnect` задача возвращает `Ok(())` навсегда —
+/// реконнекта не будет, а каждый последующий ввод TUI уйдёт в закрытый канал
+/// команд и исчезнет молча. Продолжать цикл значит держать живую мёртвую
+/// оболочку с бегающим курсором.
+///
+/// `Disconnected` аргументом не является: его шлёт и обрыв потока перед
+/// переподключением, поэтому на него выходить нельзя.
+fn xmpp_task_gone(event: Option<&XmppEvent>) -> bool {
+    event.is_none()
+}
+
 async fn run_loop(
     caps: &TerminalCapabilities,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
@@ -874,8 +889,13 @@ async fn run_loop(
 
         // XMPP events (async, non-blocking)
         tokio::select! {
-            Some(event) = xmpp_event_rx.recv() => {
-                app.handle_xmpp_event(event);
+            maybe_event = xmpp_event_rx.recv() => {
+                if xmpp_task_gone(maybe_event.as_ref()) {
+                    tracing::info!("канал XMPP-событий закрыт — задача завершилась, выхожу из цикла");
+                    should_quit = true;
+                } else if let Some(event) = maybe_event {
+                    app.handle_xmpp_event(event);
+                }
             }
             _ = tokio::time::sleep(tick_rate) => {
                 app.check_composing_timer(&xmpp_cmd_tx);
@@ -4581,5 +4601,27 @@ mod tests {
             .await
             .expect("SIGTERM не дошёл до цикла TUI");
         assert_eq!(got, Some("SIGTERM"));
+    }
+
+    /// `/quit` из управляющего сокета обязан завершать клиент. XMPP-задача
+    /// после `XmppCommand::Disconnect` возвращает `Ok(())` навсегда, её
+    /// единственный отправитель событий умирает вместе с ней — закрытый канал
+    /// и есть единственный честный признак, что ждать больше не от кого.
+    /// Раньше цикл TUI этого не замечал и крутился вечно мёртвой оболочкой.
+    #[test]
+    fn test_a_closed_event_channel_ends_the_tui() {
+        assert!(xmpp_task_gone(None), "канал закрыт — говорить не с кем");
+    }
+
+    /// `Disconnected` сам по себе — штатный предвестник переподключения
+    /// (`xmpp.rs` рвёт `'connection` и идёт по второму кругу), по нему
+    /// выходить нельзя: иначе обрыв сети ронял бы клиент вместо реконнекта.
+    #[test]
+    fn test_a_transient_disconnect_does_not_end_the_tui() {
+        assert!(
+            !xmpp_task_gone(Some(&XmppEvent::Disconnected("stream EOF".into()))),
+            "обрыв потока — не выход"
+        );
+        assert!(!xmpp_task_gone(Some(&XmppEvent::Error("boom".into()))));
     }
 }

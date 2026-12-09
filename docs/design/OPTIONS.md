@@ -141,7 +141,10 @@ user-юните, `ENV XDG_DATA_HOME=` в образе) означало, что 
 | `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается: `control::ControlServer::listen`; сокет создаётся с правами 0600, при выходе не убирается. При `null` путь считает `control::default_socket_path`, и если он не построился (ни `XDG_DATA_HOME`, ни `HOME`) — сокет не поднимается, `WARN` в журнал |
 
 Протокол сокета — текстовые slash-команды: `/say`, `/msg`, `/join`, `/leave`,
-`/search`, `/quit` (`/q`, `/exit`). См. `src/control.rs`.
+`/search`, `/quit` (`/q`, `/exit`). См. `src/control.rs`. `/quit` завершает
+клиент целиком, а не только соединение: XMPP-задача после `Disconnect` больше
+не перезапускается, цикл TUI видит закрытый канал событий и выходит (с
+2026-12-09, `xmpp_task_gone`).
 
 ## 6. `[secrets]`
 
