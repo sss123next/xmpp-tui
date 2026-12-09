@@ -2,8 +2,8 @@
 
 **Терминальный XMPP-клиент на Rust.** Замена mcabber, который не менялся архитектурно 15 лет.
 
-Статус: **работающий клиент** (декабрь 2026). 13 564 строка Rust в `src/`,
-389 тест, собирается `nix develop --command cargo build`. Клиент подключается,
+Статус: **работающий клиент** (декабрь 2026). 13 827 строка Rust в `src/`,
+399 тест, собирается `nix develop --command cargo build`. Клиент подключается,
 держит 1-на-1 и MUC, пишет историю в SQLite с FTS5, тянет архив через MAM,
 переживает обрыв через Stream Management, умеет OpenPGP (XEP-0373), переключение
 тем (`/theme`; палитра доходит до ростера, чата, поля ввода, контекстного меню,
@@ -146,7 +146,7 @@ fallback для headless/WSL/tmux. Мастер-пароль только в п�
 
 ### 7. Rust, не C
 
-Без UAF, без double-free, без GC-джиттера. **13 564** строка Rust против ~27k LOC C
+Без UAF, без double-free, без GC-джиттера. **13 827** строка Rust против ~27k LOC C
 у mcabber — и это честная цифра на 2026-12-09, а не плановые «25k». Memory
 safety без потери производительности.
 
@@ -256,6 +256,17 @@ paste, focus events). Проверено под настоящим pty: в жу�
 `/room`, `/nick`, `/status`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
 `/rawxml`, `/binds`, `/secrets`, `/config`, `/alias`, `/history`, `/save`,
 `/last` — нет.
+
+> **Реальность (2026-12-09, `src/tui.rs`).** `/topic <текст>` наконец делает то,
+> что написано: станция XEP-0045 §8.2 — `<message to='room@conf'
+> type='groupchat'><subject/></message>` (`room_topic_message` →
+> `send_room_topic`). Раньше команда не слала ничего: тема писалась в заголовок
+> локального буфера с префиксом ` 📋`, комната её не видела, а `<subject/>` от
+> собеседников не разбирался нигде — смену темы не видел никто. Теперь входящая
+> тема печатается в буфере комнаты строкой `*** nick changed the topic to: …`,
+> и в личный чат команда честно отказывает («Not a MUC room»), а без аргумента
+> печатает usage (`test_cmd_topic_reaches_the_connection`,
+> `test_extract_room_topic_reads_the_subject`).
 
 ---
 

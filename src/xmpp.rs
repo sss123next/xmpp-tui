@@ -63,6 +63,11 @@ pub enum XmppEvent {
         role: Option<String>,
     },
     ChatState { from: Jid, state: String },
+    /// Смена темы комнаты (XEP-0045 §8.2): groupchat-станция с `<subject/>`
+    /// вместо `<body/>`. `nick` — автор из ресурсной части `from`; первая
+    /// тема, которую сервер присылает сразу после входа, приходит без
+    /// ресурса — тогда `?`.
+    RoomTopic { room: String, nick: String, topic: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
     /// Результат поиска по истории. `query` — строка запроса: по ней
@@ -93,6 +98,9 @@ pub enum XmppCommand {
     SendChatState { to: Jid, state: String },
     JoinRoom { room: String, nick: String },
     LeaveRoom { room: String },
+    /// Сменить тему комнаты (XEP-0045 §8.2). `room` — bare JID комнаты,
+    /// станция уходит на него сама: ресурс-ник в адресате серверу не нужен.
+    SetTopic { room: String, topic: String },
     /// Поиск по истории сообщений.
     Search { query: String },
     /// Установить настроение (XEP-0107).
@@ -375,6 +383,9 @@ async fn run(
                         }
                         Some(XmppCommand::SendChatState { to, state }) => {
                             send_chat_state(&mut client, &to, &state).await;
+                        }
+                        Some(XmppCommand::SetTopic { room, topic }) => {
+                            send_room_topic(&mut client, &room, &topic).await;
                         }
                         Some(XmppCommand::SetMood { mood, text }) => {
                             if let Some(m) = &mood {
@@ -715,6 +726,15 @@ async fn handle_event(
                         // MUC groupchat message?
                         if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
                             let (room, nick) = split_muc_from(&from);
+                            // Смена темы — та же groupchat-станция, только с
+                            // `<subject/>` вместо `<body/>`. Раньше тема просто
+                            // пропадала: `<body/>` пустой, в комнату уходила
+                            // строка «nick> » без текста, а саму перемену не
+                            // видел никто.
+                            if let Some(topic) = extract_room_topic(&msg) {
+                                let _ = event_tx.send(XmppEvent::RoomTopic { room, nick, topic });
+                                return true;
+                            }
                             let body = msg.bodies.get(
                                 &xmpp_parsers::message::Lang::default()
                             ).cloned().unwrap_or_default();
@@ -977,6 +997,47 @@ async fn send_chat_state(client: &mut Client, to: &Jid, state: &str) {
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send chat state failed: {e}");
     }
+}
+
+/// Станция смены темы комнаты (XEP-0045 §8.2):
+/// `<message to='room@conference' type='groupchat'><subject>…</subject></message>`.
+///
+/// `None` — комната не парсится как JID: станцию с кривым адресатом слать
+/// бессмысленно, сервер ответит ошибкой, а пользователь не узнает почему.
+///
+/// `<body/>` тут намеренно нет: с телом станция выглядела бы как обычное
+/// комнатное сообщение и разъехалась бы по буферу как реплика, а не как тема.
+fn room_topic_message(room: &str, topic: &str) -> Option<Message> {
+    let to = Jid::from_str(room).ok()?;
+    let mut msg = Message::new(Some(to));
+    msg.type_ = xmpp_parsers::message::MessageType::Groupchat;
+    msg.subjects
+        .insert(xmpp_parsers::message::Lang::default(), topic.to_string());
+    Some(msg)
+}
+
+/// Отправить смену темы комнаты.
+async fn send_room_topic(client: &mut Client, room: &str, topic: &str) {
+    match room_topic_message(room, topic) {
+        Some(msg) => {
+            if let Err(e) = client.send_stanza(msg.into()).await {
+                tracing::error!("send room topic failed: {e}");
+            }
+        }
+        None => tracing::warn!("Room topic not sent: {room:?} is not a valid JID"),
+    }
+}
+
+/// Тема комнаты из `<subject/>` (XEP-0045 §8.2).
+///
+/// Язык у темы бывает указан (`xml:lang`) — серверы, которые отдают тему только
+/// с языком, не должны молча теряться, поэтому при отсутствии значения по
+/// умолчанию берётся любая первая запись.
+fn extract_room_topic(msg: &Message) -> Option<String> {
+    msg.subjects
+        .get(&xmpp_parsers::message::Lang::default())
+        .or_else(|| msg.subjects.values().next())
+        .cloned()
 }
 
 /// Jid по умолчанию (для сообщений без from).
@@ -1990,6 +2051,72 @@ mod tests {
         let result = extract_mam_forwarded(&msg).expect("should extract without delay");
         let Archived { stamp, .. } = result;
         assert!(stamp.is_none(), "no delay element means no stamp");
+    }
+
+    /// Станция смены темы (XEP-0045 §8.2): адресат — комната, `type=groupchat`,
+    /// `<subject/>` задан, `<body/>` нет. С телом сервер разослал бы тему как
+    /// обычную реплику.
+    #[test]
+    fn test_room_topic_message_shape() {
+        let msg = room_topic_message("room@conference.test", "Вечер Rust")
+            .expect("комнатный JID валиден");
+        assert_eq!(
+            msg.to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("room@conference.test"),
+            "тема уходит на адрес комнаты, а не на чей-то ресурс"
+        );
+        assert_eq!(
+            msg.type_,
+            xmpp_parsers::message::MessageType::Groupchat,
+            "без type='groupchat' сервер отвергнет станцию"
+        );
+        assert_eq!(
+            msg.subjects
+                .get(&xmpp_parsers::message::Lang::default())
+                .map(String::as_str),
+            Some("Вечер Rust")
+        );
+        assert!(msg.bodies.is_empty(), "`<body/>` в теме не нужен");
+    }
+
+    /// Комната, которая не парсится как JID, — не команда, а опечатка: станцию
+    /// с кривым адресатом слать нельзя, иначе её проглотит сервер.
+    #[test]
+    fn test_room_topic_message_rejects_a_bad_room() {
+        assert!(room_topic_message("not a jid", "t").is_none());
+    }
+
+    #[test]
+    fn test_extract_room_topic_reads_the_subject() {
+        let xml = "<message xmlns='jabber:client' type='groupchat' from='room@conf.test/alice'>\
+                   <subject>Вечер Rust</subject></message>";
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert_eq!(extract_room_topic(&msg).as_deref(), Some("Вечер Rust"));
+    }
+
+    /// Обычная реплика темой считаться не обязана — иначе каждое сообщение
+    /// комнаты печаталось бы как смена темы.
+    #[test]
+    fn test_extract_room_topic_ignores_plain_messages() {
+        let xml = "<message xmlns='jabber:client' type='groupchat' from='room@conf.test/alice'>\
+                   <body>hi</body></message>";
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert!(extract_room_topic(&msg).is_none());
+    }
+
+    /// `xml:lang` у `<subject/>` — не повод терять тему.
+    #[test]
+    fn test_extract_room_topic_falls_back_to_any_language() {
+        let xml = "<message xmlns='jabber:client' type='groupchat' from='room@conf.test'>\
+                   <subject xml:lang='en'>Topic</subject></message>";
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert_eq!(extract_room_topic(&msg).as_deref(), Some("Topic"));
     }
 
     /// `<stanza-id>` обёртки `<forwarded>` — id записи внутри архива, `@id` и

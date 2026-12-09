@@ -499,6 +499,15 @@ impl App {
                     notify_osc777(&format!("[{room}]"), &body);
                 }
             }
+            XmppEvent::RoomTopic { room, nick, topic } => {
+                // Тема — не реплика, а событие комнаты: в лог она идёт строкой
+                // `***`, как входы и выходы. Заголовок буфера не трогаем: его
+                // режет tab bar, и тема в нем только мешает.
+                let ts = now();
+                let line = format!("[{ts}] [{room}] *** {nick} changed the topic to: {topic}");
+                let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.buffers.push_message(buf_idx, line);
+            }
             XmppEvent::RoomPresence { room, nick, available, jid, affiliation, role } => {
                 let ts = now();
                 let status = if available { "joined" } else { "left" };
@@ -1905,10 +1914,34 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             }
         }
         "/topic" if !args.is_empty() => {
-            // Установить тему комнаты (пока только в локальный буфер)
-            let topic = args.to_string();
-            app.buffers.active_mut().title = format!("{} 📋{}", app.buffers.active().title.split(" 📋").next().unwrap_or(&app.buffers.active().title), topic);
-            active_chat_log_mut(app).push(format!("📋 Topic set to: {topic}"));
+            // Комнату отличает тип буфера — тот же признак, что у `/occupants`:
+            // JID заполнен и у личного чата. Менять тему в переписке один-на-один
+            // негде, а молча проглотить команду — значит соврать пользователю.
+            let (is_muc, room) = {
+                let active = app.buffers.active();
+                (active.kind == BufferKind::Muc, active.jid.clone())
+            };
+            match (is_muc, room) {
+                (true, Some(room)) => {
+                    let topic = args.to_string();
+                    let _ = cmd_tx.send(XmppCommand::SetTopic {
+                        room: room.clone(),
+                        topic: topic.clone(),
+                    });
+                    // Локально — только факт отправки. Настоящая смена темы
+                    // приходит эхом от сервера (`RoomTopic`): если сервер её не
+                    // принял, подтверждение не появится и обман вскроется.
+                    active_chat_log_mut(app)
+                        .push(format!("📋 Topic sent to {room}: {topic}"));
+                }
+                _ => {
+                    active_chat_log_mut(app)
+                        .push("ℹ Not a MUC room — no topic to set.".into());
+                }
+            }
+        }
+        "/topic" => {
+            active_chat_log_mut(app).push("Usage: /topic <text>".into());
         }
         "/help" | "/h" => {
             let log = active_chat_log_mut(app);
@@ -2503,6 +2536,109 @@ mod tests {
         let log = app.buffers.active().messages.join("\n");
         assert!(log.contains("Not a MUC room"), "/who — алиас /occupants: {log}");
         assert!(!log.contains("Unknown"), "алиас не должен сваливаться в неизвестные: {log}");
+    }
+
+    /// Слить всё, что команда успела положить в канал.
+    fn drain_commands(cmd_rx: &mut mpsc::UnboundedReceiver<XmppCommand>) -> Vec<XmppCommand> {
+        let mut got = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            got.push(cmd);
+        }
+        got
+    }
+
+    /// `/topic` описан в README и `/help` как «set room topic», но станцию не
+    /// слал никогда: тема писалась в заголовок локального буфера, комната не
+    /// видела ничего, а серверная эхо-строка `<subject/>` игнорировалась и
+    /// поэтому не приходила даже когда тему менял собеседник.
+    #[test]
+    fn test_cmd_topic_reaches_the_connection() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx); // всё, что нагенерировал /join
+
+        handle_command("/topic Вечер Rust", &mut app, &cmd_tx);
+        let got = drain_commands(&mut cmd_rx);
+        let topic = got.iter().find_map(|cmd| match cmd {
+            XmppCommand::SetTopic { room, topic } => Some((room.clone(), topic.clone())),
+            _ => None,
+        });
+        assert_eq!(
+            topic.as_ref().map(|(r, t)| (r.as_str(), t.as_str())),
+            Some(("room@conf.test", "Вечер Rust")),
+            "`/topic` обязан уехать в комнату станцией XEP-0045, а не осесть в заголовке буфера: {got:?}"
+        );
+    }
+
+    /// Смена темы приходит в ту же комнату, а не в активный буфер: её мог
+    /// прислать собеседник, пока человек смотрит другой чат.
+    #[test]
+    fn test_room_topic_event_lands_in_the_room_buffer() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "Вечер Rust".into(),
+        });
+        let log = app.buffers.buffers[idx].messages.join("\n");
+        assert!(
+            log.contains("*** alice changed the topic to: Вечер Rust"),
+            "смена темы — событие комнаты: {log}"
+        );
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    }
+
+    /// Тема не должна прятаться в чужом активном буфере: событие идёт в комнату
+    /// даже когда фокус на другой вкладке.
+    #[test]
+    fn test_room_topic_event_ignores_the_active_buffer() {
+        let mut app = make_app();
+        let other = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(other);
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "t".into(),
+        });
+        assert!(
+            app.buffers.buffers[other].messages.is_empty(),
+            "личному чату тема комнаты не касается: {:?}",
+            app.buffers.buffers[other].messages
+        );
+    }
+
+    /// Сменить тему личного чата нельзя — и молча молчать хуже, чем отказать.
+    #[test]
+    fn test_cmd_topic_outside_a_room_refuses() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/topic Привет", &mut app, &cmd_tx);
+        let got = drain_commands(&mut cmd_rx);
+        assert!(got.is_empty(), "в личный чат тему слать некуда: {got:?}");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Not a MUC room"), "отказ обязан быть явным: {log}");
+    }
+
+    /// `/topic` без аргументов — это usage, а не «Unknown command»: команда
+    /// существует и в списке Tab-дополнения, и в `/help`.
+    #[test]
+    fn test_cmd_topic_without_args_shows_usage() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/topic", &mut app, &cmd_tx);
+        assert!(drain_commands(&mut cmd_rx).is_empty(), "пустая тема — не команда");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Usage: /topic"), "ожидается usage, а не Unknown: {log}");
+        assert!(!log.contains("Unknown"), "команда известная: {log}");
     }
 
     /// `TextArea::cursor()` отдаёт позицию в символах, а слово под курсором

@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 13 564 строка
-> в 15 модулях, 389 тест. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 13 827 строка
+> в 15 модулях, 399 тест. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -994,9 +994,9 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/say <text>` | ✅ в текущий target; пустой ввод без слэша — то же самое |
 | `/msg <jid> <text>` | ✅ |
 | `/target <jid>` | ✅ |
-| `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — `Muc` (`get_or_create_muc`, `src/tui.rs:1522`) |
-| `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`src/tui.rs:1535`) — раньше список участников переживал выход и всплывал при следующем входе |
-| `/topic <text>` | ✅ |
+| `/join <room> [nick]` | ✅ вход в MUC (nick по умолчанию `xmpp-tui`), буфер — `Muc` (`get_or_create_muc`) |
+| `/leave <room>` | ✅; с 2026-12-09 чистит и `room_occupants` (`handle_command`) — раньше список участников переживал выход и всплывал при следующем входе |
+| `/topic <text>` | ✅ с 2026-12-09: уходит станция XEP-0045 §8.2 — `<message to='room' type='groupchat'><subject/></message>` (`room_topic_message`, `send_room_topic`). До этого команда не слала ничего: тема писалась в `Buffer::title` с префиксом ` 📋`, комната о ней не узнавала, а чужие смены темы терялись и в обратную сторону — `<subject/>` не разбирался нигде. Теперь `<subject/>` комнаты → `XmppEvent::RoomTopic` → строка `*** nick changed the topic to: …` в буфере комнаты; в заголовок тема не лезет, его режет `tab_max_title`. Вне комнаты — «Not a MUC room», без аргумента — usage (`test_cmd_topic_reaches_the_connection`, `test_cmd_topic_outside_a_room_refuses`, `test_cmd_topic_without_args_shows_usage`, `test_room_topic_event_lands_in_the_room_buffer`) |
 | `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs:63`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (обе ветки в `handle_command`; первая закрыта `test_cmd_occupants_in_private_chat_says_not_a_room` и `test_cmd_who_is_alias_of_occupants`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию; кавычки, `NOT`, `OR`, дефис и URL в тексте запроса не ломают поиск (`fts5_expression`) |
 | `/theme <name>` | ✅ edge/dark/light, переключение на лету |
@@ -1704,6 +1704,6 @@ SASL-механизмы расширены.
 Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
 0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
 `zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
-на текущем HEAD ветки `feat/tab-bar` (13 564 строка, 389 тест: 377 в lib +
+на текущем HEAD ветки `feat/tab-bar` (13 827 строка, 399 тест: 387 в lib +
 12 в `main.rs`). Номера строк в цитатах расходятся с каждым пакетом правок —
 при расхождении ориентируйтесь на имя функции, а не на номер.
