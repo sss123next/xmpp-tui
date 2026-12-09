@@ -215,6 +215,7 @@ user-юните, `ENV XDG_DATA_HOME=` в образе) означало, что 
 [ui]
 theme = "edge"
 send_mood = false
+roster_width = 26                      # ширина ростера в символах, зажимается в 10..=60
 
 [ui.tab_bar]
 enabled = true
@@ -233,6 +234,7 @@ check_commands = false
 
 [control]
 enabled = false
+socket_path = "/home/user/.local/share/xmpp-tui/socket"   # нет ключа → $XDG_DATA_HOME/xmpp-tui/socket
 
 [secrets]
 store = "auto"
@@ -272,6 +274,13 @@ password_command = ["secret-tool", "lookup", "xmpp", "user"]
 ---
 
 ## 9. Проверка примера
+
+Полноту примера с 2026-12-09 проверяет тест `test_the_documented_example_config_is_complete`:
+имена полей он вытаскивает прямо из serde (все секции под `deny_unknown_fields`, поэтому
+`unknown field` перечисляет схему целиком) и сверяет с ключами блока выше. Новый ключ схемы,
+не попавший в пример, роняет сборку — ровно как и число ключей, названное в README. До этого
+пример считался «полным» два дня и молча не досчитывался `ui.roster_width` и
+`control.socket_path`.
 
 Пример выше прогнан реальным бинарём (`--config`). Единственная поправка на время
 прогона — `password_command = ["printf", "hunter2"]` вместо `secret-tool`: без

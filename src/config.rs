@@ -700,4 +700,126 @@ tls = "super-duper"
         if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
         if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
     }
+
+    // --- Документированный «полный пример» конфига (§8 OPTIONS.md) ---
+    //
+    // README называет §8 источником всех ключей, значит пример обязан быть
+    // полным и разбираемым. Второй список ключей в тесте держать нельзя — он
+    // распоролся бы о схему в новом месте, поэтому имена полей вынимаются из
+    // самого десериализатора: при `deny_unknown_fields` serde на неизвестном
+    // ключе пишет «unknown field `x`, expected one of `a`, `b`» (или
+    // «expected `a` or `b`», когда поля два), а на листе — «invalid type».
+
+    /// Имена секций/полей из сообщения serde об unknown field; `None` — ошибка
+    /// другая, то есть путь лист, а не таблица.
+    fn fields_from_error(msg: &str) -> Option<Vec<String>> {
+        let tail = msg.split_once("unknown field")?.1;
+        let quoted: Vec<String> = tail.split('`').skip(1).step_by(2).map(str::to_string).collect();
+        // Первое имя — сама проба, оно схеме неизвестна по определению.
+        Some(quoted.into_iter().skip(1).collect())
+    }
+
+    /// Поля таблицы по документу пробы (`None` — это лист).
+    fn fields_of(doc: &str) -> Option<Vec<String>> {
+        match toml::from_str::<Config>(&format!("{doc}xtui_probe = 1")) {
+            Err(e) => fields_from_error(&e.to_string()),
+            Ok(_) => panic!("схема приняла неизвестный ключ после `{}` — секция без `deny_unknown_fields`", doc.replace('\n', " ")),
+        }
+    }
+
+    /// Все листья схемы в dotted-нотации (`ui.mouse.scroll_lines`,
+    /// `account.mam.enabled`). Массивы таблиц (`account`) TOML требует
+    /// объявлять `[[...]]`, и вложенная секция обязана идти за элементом.
+    fn schema_leaves(prefix: &str, prologue: &str, fields: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in fields {
+            let path = if prefix.is_empty() { f.clone() } else { format!("{prefix}.{f}") };
+            let table = format!("{prologue}[{path}]\n");
+            let array = format!("{prologue}[[{path}]]\n");
+            if let Some(inner) = fields_of(&table) {
+                out.extend(schema_leaves(&path, &table, &inner));
+            } else if let Some(inner) = fields_of(&array) {
+                out.extend(schema_leaves(&path, &array, &inner));
+            } else {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// Dotted-ключи разобранного TOML (`[[account]]` даёт `account.<ключ>`).
+    fn dotted_keys(value: &toml::Value, prefix: &str, out: &mut Vec<String>) {
+        match value {
+            toml::Value::Table(t) => {
+                for (k, v) in t {
+                    let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                    match v {
+                        toml::Value::Table(_) | toml::Value::Array(_) => dotted_keys(v, &path, out),
+                        _ => out.push(path),
+                    }
+                }
+            }
+            toml::Value::Array(items) => {
+                // Пустой массив — всё равно документированный ключ: `url_open_cmd = []`.
+                if items.is_empty() { out.push(prefix.to_string()); }
+                for item in items {
+                    dotted_keys(item, prefix, out);
+                }
+            }
+            _ => out.push(prefix.to_string()),
+        }
+    }
+
+    /// Первый ```toml-блок после `after`.
+    fn toml_block(doc: &str, after: &str) -> Option<String> {
+        let rest = &doc[doc.find(after)?..];
+        let open = rest.find("```toml")? + "```toml".len();
+        let body = &rest[open..];
+        Some(body[..body.find("```")?].to_string())
+    }
+
+    /// «Полный валидный пример» обязан быть полным: ключ, которого нет в
+    /// примере, человек в конфиге просто не найдёт.
+    #[test]
+    fn test_the_documented_example_config_is_complete() {
+        let doc = std::fs::read_to_string("docs/design/OPTIONS.md")
+            .expect("OPTIONS.md читается из корня пакета");
+        let block = toml_block(&doc, "## 8.").expect("в §8 есть ```toml-блок с примером");
+        let _: Config = toml::from_str(&block).expect("пример из §8 обязан разбираться реальной схемой");
+
+        let value: toml::Value = toml::from_str(&block).expect("пример — валидный TOML");
+        let mut example = Vec::new();
+        dotted_keys(&value, "", &mut example);
+        example.sort();
+        example.dedup();
+
+        let root = fields_of("").expect("корневая таблица обязана перечислить поля схемы");
+        let mut schema = schema_leaves("", "", &root);
+        schema.sort();
+        schema.dedup();
+
+        let missing: Vec<&String> = schema.iter().filter(|k| !example.contains(k)).collect();
+        let extra: Vec<&String> = example.iter().filter(|k| !schema.contains(k)).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "пример в §8 разошёлся со схемой (`Config`): нет {missing:?}, лишнего {extra:?}",
+        );
+
+        // README обязан называть то число ключей, которое действительно в схеме.
+        let readme = std::fs::read_to_string("README.md").expect("README читается из корня пакета");
+        let claimed: Option<usize> = readme.find("со всеми ").and_then(|i| {
+            readme[i + "со всеми ".len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .ok()
+        });
+        assert_eq!(
+            claimed,
+            Some(schema.len()),
+            "README обещает другое число ключей, чем в схеме (`{}` шт.)",
+            schema.len()
+        );
+    }
 }
