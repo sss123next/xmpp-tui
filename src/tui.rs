@@ -520,9 +520,18 @@ impl App {
                 self.buffers.push_message(status_idx, format!("✗ {reason}"));
             }
             XmppEvent::Message(msg, from, stamp) => {
-                let body = msg.bodies.get("")
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
+                // Станция без `<body/>` — не реплика. Отказ на отправленное
+                // сообщение (RFC 6120 §8.6, `type='error'`) приходит именно
+                // такой станцией, а `unwrap_or("")` читал отсутствие тела как
+                // пустое: в буфер уходила строка `[21:03] <alice@example.org> `,
+                // а `get_or_create_chat` заводил вкладку разговора, в котором
+                // собеседник не сказал ничего. Пустое `<body></body>` — другое
+                // дело: тело у станции есть, просто оно пустое.
+                let Some(body) = msg.bodies.get("") else {
+                    tracing::debug!("Сообщение от {from} без <body/> — показываем нечего");
+                    return;
+                };
+                let body = body.as_str();
                 let ts = stamp
                     .map(format_ts_unix)
                     .unwrap_or_else(now);
@@ -2803,7 +2812,12 @@ mod tests {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("test@example.org")
             .map(Jid::from).unwrap();
-        let msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        // Фикстура называлась «empty body», но строила станцию вовсе без
+        // `<body/>` — то есть закрепляла как ожидаемое поведение фантомную
+        // вкладку. Пустое тело здесь теперь действительно пустое тело;
+        // станция без тела разбирается в test_a_stanza_without_a_body_says_nothing.
+        let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg.bodies.insert(xmpp_parsers::message::Lang::default(), String::new());
         app.handle_xmpp_event(XmppEvent::Message(msg, from, None));
         // Буфер для отправителя должен быть создан
         assert!(app.buffers.find_by_jid("test@example.org").is_some(),
@@ -5943,5 +5957,54 @@ mod tests {
             }
             other => panic!("expected SendMessage, got {other:?}"),
         }
+    }
+    /// `<message/>` без `<body/>` — не реплика. Отказ на отправленное
+    /// сообщение (RFC 6120 §8.6, `type='error'`) приходит именно такой
+    /// станцией, а `unwrap_or("")` превращал отсутствие тела в пустое: в
+    /// буфер уходила строка `[21:03] <alice@example.org> `, а
+    /// `get_or_create_chat` заводил вкладку разговора, в котором собеседник
+    /// не сказал ни слова.
+    #[test]
+    fn test_a_stanza_without_a_body_says_nothing() {
+        let mut app = make_app();
+        let jid = Jid::from_str("alice@example.org/matrix").expect("валидный JID");
+        let msg = xmpp_parsers::message::Message::chat(Some(jid.clone()));
+        let status_lines = app.buffers.buffers[0].messages.len();
+
+        app.handle_xmpp_event(XmppEvent::Message(msg, jid, None));
+
+        assert!(
+            app.buffers
+                .buffers
+                .iter()
+                .all(|b| b.jid.as_deref() != Some("alice@example.org")),
+            "станция без тела не должна заводить буфер разговора"
+        );
+        assert_eq!(
+            app.buffers.buffers[0].messages.len(),
+            status_lines,
+            "и не должна писать что-либо в Status"
+        );
+    }
+
+    /// Пустое `<body></body>` — наоборот, реплика: текст станция принесла,
+    /// он просто пустой. Граница «тела нет» / «тело пустое» проходит здесь, и
+    /// молчать на законное пустое сообщение значило бы потерять его.
+    #[test]
+    fn test_an_empty_body_is_still_a_message() {
+        let mut app = make_app();
+        app.handle_xmpp_event(make_msg_event("", "alice@example.org"));
+        let buf = app
+            .buffers
+            .buffers
+            .iter()
+            .find(|b| b.jid.as_deref() == Some("alice@example.org"))
+            .expect("пустое тело — всё ещё сообщение");
+        assert_eq!(buf.messages.len(), 1, "{:?}", buf.messages);
+        assert!(
+            buf.messages[0].ends_with("<alice@example.org> "),
+            "пустое тело не должно ничего придумывать: {:?}",
+            buf.messages[0]
+        );
     }
 }
