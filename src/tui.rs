@@ -93,6 +93,10 @@ pub struct ContextMenu {
     pub y: u16,
     /// JID/URL под курсором, если есть.
     pub target: Option<String>,
+    /// Текст кликнутой строки лога без метки времени. Нужен для «Quote»: без
+    /// него цитировалось только то, что под курсором (JID/URL), а на обычном
+    /// сообщении — то есть почти всегда — поле ввода оставалось пустым.
+    pub line: Option<String>,
 }
 
 impl ContextMenu {
@@ -104,6 +108,7 @@ impl ContextMenu {
             x: 0,
             y: 0,
             target: None,
+            line: None,
         }
     }
 }
@@ -1425,7 +1430,31 @@ fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
         .find(|(start, width, word)| {
             word.contains('@') && !word.starts_with("http") && col >= *start && col < *start + *width
         })
-        .map(|(_, _, word)| word.to_string())
+        // Слово берётся из напечатанной строки, а там JID стоит в префиксе
+        // сообщения — то есть в угловых скобках (`<friend@host>`) и с пунктуацией
+        // рядом. Без снятия обрамления «Reply» сделал бы адресатом значение,
+        // которое парсер станций отвергает, и сообщение не ушло бы никуда.
+        .map(|(_, _, word)| word.trim_matches(|c| matches!(c, '<' | '>' | ',' | '.' | ':' | ';' | ')')))
+        .filter(|word| is_addressable(word))
+        .map(|word| word.to_string())
+}
+
+/// Годится ли это значение как получатель: только настоящий JID. Ссылка под
+/// курсором адресатом быть не может — станза на «https://…» отвалилась бы на
+/// парсинге JID, а адресат тем временем сменился бы молча.
+fn is_addressable(target: &str) -> bool {
+    target.parse::<Jid>().is_ok()
+}
+
+/// Текст строки лога без метки времени (`[чч:мм] `): «Quote» обязан цитировать
+/// сообщение, а не служебный префикс отрисовки.
+fn line_text(line: &str) -> &str {
+    // Метка — ровно 8 байт и только ASCII («[», «чч:мм», «]», пробел), так что
+    // срез по байтовому индексу за ней попадает в начало символа.
+    match line.as_bytes() {
+        [b'[', _, _, _, _, _, b']', b' ', ..] => &line[8..],
+        _ => line,
+    }
 }
 
 /// Аргументы командной строки для открытия URL: `{url}` в `cmd` заменяется
@@ -1493,6 +1522,7 @@ fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     // Таргет («Copy»/«Reply»/«Open in Browser») — только то, что под курсором
     // сейчас: иначе адрес кочевал из открытого меню в открытое.
     app.context_menu.target = None;
+    app.context_menu.line = None;
     let layout = screen_layout(screen, app.tab_visible(), app.roster_width());
     let Some(idx) = message_at_point(app, &layout, x, y) else {
         return;
@@ -1506,6 +1536,9 @@ fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     } else if let Some(jid) = find_jid_in_line(&line, col) {
         app.context_menu.target = Some(jid);
     }
+    // Клик по сообщению запоминает и сам текст: «Quote»/«Copy» работают на любом
+    // сообщении, а не только на том, где под курсором оказался JID или ссылка.
+    app.context_menu.line = Some(line_text(&line).to_string());
 }
 
 /// Обработать клик при открытом контекстном меню. `screen` — размер экрана:
@@ -1543,8 +1576,15 @@ fn execute_menu_action(action: MenuAction, app: &mut App) {
     match action {
         MenuAction::Copy => {
             // OSC 52 clipboard copy (через crossterm, работает в tmux/ssh)
-            let target = app.context_menu.target.clone();
-            if let Some(target) = target {
+            // Под курсором может быть не JID/URL, а обычный текст сообщения —
+            // тогда копируется строка целиком: на такой строке «Copy» раньше не
+            // копировал ничего.
+            let payload = app
+                .context_menu
+                .target
+                .clone()
+                .or_else(|| app.context_menu.line.clone());
+            if let Some(target) = payload {
                 let _ = crossterm::execute!(
                     std::io::stdout(),
                     crossterm::clipboard::CopyToClipboard::to_clipboard_from(target)
@@ -1552,17 +1592,37 @@ fn execute_menu_action(action: MenuAction, app: &mut App) {
             }
         }
         MenuAction::Reply => {
+            // Адресатом становится только JID. Ссылка под курсором не имеет права
+            // молча менять получателя: станза на «https://…» отвалилась бы на
+            // парсинге JID, а пользователь продолжил бы писать не туда.
             let target = app.context_menu.target.clone();
-            if let Some(target) = target {
-                app.current_target = Some(target.clone());
-                active_chat_log_mut(app).push(format!("→ Reply to {target}"));
+            match target.as_deref() {
+                Some(target) if is_addressable(target) => {
+                    app.current_target = Some(target.to_string());
+                    active_chat_log_mut(app).push(format!("→ Reply to {target}"));
+                }
+                // Таргет есть, но это не JID (ссылка, домен с мусором — что
+                // угодно) — отказываем вслух, адресат остаётся прежним.
+                Some(_) => active_chat_log_mut(app)
+                    .push("ℹ Not a JID under the cursor — recipient unchanged".into()),
+                None => active_chat_log_mut(app)
+                    .push("ℹ No recipient under the cursor — recipient unchanged".into()),
             }
         }
         MenuAction::Quote => {
-            let target = app.context_menu.target.clone();
-            if let Some(target) = target {
-                let quoted = format!("> {target}");
-                app.input.insert_str(&quoted);
+            // Цитируется кликнутая строка; JID/URL под курсором — только когда
+            // кликнуть по тексту не удалось (меню открыто на пустом месте).
+            let quoted = app
+                .context_menu
+                .line
+                .clone()
+                .or_else(|| app.context_menu.target.clone());
+            match quoted {
+                Some(text) => {
+                    app.input.insert_str(format!("> {text}"));
+                }
+                None => active_chat_log_mut(app)
+                    .push("ℹ Nothing to quote — clicked outside a message".into()),
             }
         }
         MenuAction::OpenUrl => {
@@ -1571,6 +1631,11 @@ fn execute_menu_action(action: MenuAction, app: &mut App) {
                 if let Err(e) = open_url(&url, &app.ui.mouse.url_open_cmd) {
                     active_chat_log_mut(app).push(format!("⚠ {e}"));
                 }
+            } else {
+                // Ссылки под курсором нет — отказ вслух: меню обещает пункт, и
+                // молча не сделать ничего пользователь замечает не сразу.
+                active_chat_log_mut(app)
+                    .push("ℹ No link under the cursor — nothing to open".into());
             }
         }
     }
@@ -2639,6 +2704,170 @@ mod tests {
         let log = app.buffers.active().messages.join("\n");
         assert!(log.contains("Usage: /topic"), "ожидается usage, а не Unknown: {log}");
         assert!(!log.contains("Unknown"), "команда известная: {log}");
+    }
+
+    /// Экран тестов: геометрию берём из того же `screen_layout`, что и хит-тест.
+    const MENU_SCREEN: Rect = Rect::new(0, 0, 80, 24);
+
+    /// Правый клик по обычному сообщению. Таргет меню — только JID/URL под
+    /// курсором, а на тексте без ссылки он `None`; «Quote» же читал именно
+    /// таргет, поэтому на обычном сообщении не вставлял в поле ввода ничего.
+    #[test]
+    fn test_menu_quote_quotes_the_clicked_line() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers.push_message(idx, "встретимся в 18:00".into());
+
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        show_context_menu(
+            layout.chat_inner.x,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        execute_menu_action(MenuAction::Quote, &mut app);
+        assert!(
+            app.input.lines().join("\n").contains("встретимся в 18:00"),
+            "цитата обязана содержать текст кликнутего сообщения: {:?}",
+            app.input.lines()
+        );
+    }
+
+    /// «Reply» меняет адресата. Адресатом URL быть не может, но прежний код
+    /// писал в `current_target` любой таргет — ссылку в том числе, и следующее
+    /// сообщение улетало на `https://…`.
+    #[test]
+    fn test_menu_reply_does_not_make_a_url_the_recipient() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers
+            .push_message(idx, "смотри https://example.org/docs".into());
+
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        // Колонка на ссылку: после «смотри » она начинается с 8-й колонки контента.
+        show_context_menu(
+            layout.chat_inner.x + 9,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        assert_eq!(
+            app.context_menu.target.as_deref(),
+            Some("https://example.org/docs"),
+            "под курсором ссылка — таргет обязан быть ей"
+        );
+        execute_menu_action(MenuAction::Reply, &mut app);
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("friend@example.org"),
+            "Reply по ссылке не имеет права менять адресата на URL"
+        );
+        let last = active_chat_log(&app).last().expect("отказ обязан быть в логе");
+        assert!(
+            last.contains("Not a JID"),
+            "отказ должен называть причину, а не «таргета нет»: {last:?}"
+        );
+    }
+
+    /// Положительный путь того же кода: клик по `<friend@…>` из префикса
+    /// сообщения делает адресатом `friend@…` — без скобок, иначе следующая
+    /// станза не собралась бы и диалог встал бы намертво.
+    #[test]
+    fn test_menu_reply_targets_the_jid_under_the_cursor() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers
+            .push_message(idx, "[12:34] <other@example.org> привет".into());
+        app.current_target = Some("someone@example.org".into());
+
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        // «[12:34] » — 8 колонок, угловая скобка адреса — девятая.
+        show_context_menu(
+            layout.chat_inner.x + 8,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        assert_eq!(
+            app.context_menu.target.as_deref(),
+            Some("other@example.org"),
+            "таргет — адрес без скобок"
+        );
+        execute_menu_action(MenuAction::Reply, &mut app);
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("other@example.org"),
+            "Reply обязан сделать адресатом кликнутый JID"
+        );
+    }
+
+    /// JID в логе напечатан в угловых скобках (`<friend@host>`): таргет берётся
+    /// из напечатанной строки. Без снятия скобок «Reply» сделал бы адресатом
+    /// значение, которое парсер станций отвергает, — сообщение не ушло бы никуда.
+    #[test]
+    fn test_find_jid_in_line_strips_the_angle_brackets() {
+        let line = "[12:34] <friend@example.org> привет";
+        // «[12:34] » — 8 колонок, «<friend@example.org>» занимает 9…28.
+        assert_eq!(
+            find_jid_in_line(line, 9).as_deref(),
+            Some("friend@example.org"),
+            "скобки — не часть адреса"
+        );
+    }
+
+    /// «Quote» цитирует сообщение, а не служебную метку времени строки.
+    #[test]
+    fn test_line_text_strips_only_the_timestamp() {
+        assert_eq!(line_text("[09:05] <a@b.c> привет"), "<a@b.c> привет");
+        assert_eq!(
+            line_text("[09:05] [room@conf] *** тема"),
+            "[room@conf] *** тема"
+        );
+        assert_eq!(line_text("вообще без метки"), "вообще без метки");
+        assert_eq!(line_text(""), "");
+    }
+
+    /// Адресат — только JID: ссылка, текст и пустота адресатами не становятся.
+    #[test]
+    fn test_is_addressable_accepts_only_jids() {
+        assert!(is_addressable("friend@example.org"));
+        assert!(is_addressable("example.org"), "голый домен — тоже JID");
+        assert!(!is_addressable("https://example.org/docs"));
+        assert!(!is_addressable("<friend@example.org>"));
+        assert!(!is_addressable("не jid"));
+        assert!(!is_addressable(""));
+    }
+
+    /// «Open in Browser» без ссылки под курсором обязан отказаться вслух, а не
+    /// молча не сделать ничего.
+    #[test]
+    fn test_menu_open_url_without_a_link_refuses() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers
+            .push_message(idx, "обычный текст без ссылки".into());
+
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        show_context_menu(
+            layout.chat_inner.x,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        assert_eq!(app.context_menu.target, None, "ссылки под курсором нет");
+        let before = active_chat_log(&app).len();
+        execute_menu_action(MenuAction::OpenUrl, &mut app);
+        let log = active_chat_log(&app);
+        assert_eq!(log.len(), before + 1, "отказ обязан попасть в лог: {log:?}");
+        assert!(
+            log[before].contains("No link"),
+            "отказ должен объяснять причину: {:?}",
+            log[before]
+        );
     }
 
     /// `TextArea::cursor()` отдаёт позицию в символах, а слово под курсором
