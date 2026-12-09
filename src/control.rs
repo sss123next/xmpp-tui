@@ -156,6 +156,10 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
             Ok(Some(XmppCommand::SendMessage {
                 to,
                 body: body.to_string(),
+                // У сокета нет буферов — только строка, — и потому нет ответа на
+                // «комната ли адресат»: тело отсюда всегда личное
+                // (`type='chat'`). В комнату говорят из TUI.
+                groupchat: false,
             }))
         }
         // /join <room> [nick] — без ника идёт `None`: ник по умолчанию знает
@@ -228,9 +232,10 @@ mod tests {
     fn test_parse_msg() {
         let cmd = parse_command("/msg user@example.org Hello!").unwrap().unwrap();
         match cmd {
-            XmppCommand::SendMessage { to, body } => {
+            XmppCommand::SendMessage { to, body, groupchat } => {
                 assert_eq!(to.to_string(), "user@example.org");
                 assert_eq!(body, "Hello!");
+                assert!(!groupchat, "сокет не видит буферов — комната ему неведома");
             }
             _ => panic!("expected SendMessage"),
         }
@@ -240,7 +245,7 @@ mod tests {
     fn test_parse_say() {
         let cmd = parse_command("/say work@example.com Привет").unwrap().unwrap();
         match cmd {
-            XmppCommand::SendMessage { to, body } => {
+            XmppCommand::SendMessage { to, body, groupchat: _ } => {
                 assert_eq!(to.to_string(), "work@example.com");
                 assert_eq!(body, "Привет");
             }
@@ -493,7 +498,7 @@ mod tests {
         // Ждём команду
         let received = timeout(Duration::from_secs(5), cmd_rx.recv()).await;
         match received {
-            Ok(Some(XmppCommand::SendMessage { to, body })) => {
+            Ok(Some(XmppCommand::SendMessage { to, body, groupchat: _ })) => {
                 assert_eq!(to.to_string(), "buddy@test.org");
                 assert_eq!(body, "Hello via socket!");
             }

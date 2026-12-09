@@ -2053,6 +2053,21 @@ fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Вести ли тело как комнатный трафик (XEP-0045 §8.1).
+///
+/// Комната — это буфер `BufferKind::Muc` по адресу получателя: его заводит
+/// `/join`, а приехавшие groupchat-строка и presence участника только
+/// повышают до него чужой буфер. Адрес с ресурсом комнатой быть не может:
+/// `room@conf/nick` — личное сообщение участнику (§8.3), и `groupchat` на
+/// него запрещён.
+fn conversation_is_a_room(app: &App, to: &Jid) -> bool {
+    to.resource().is_none()
+        && app
+            .buffers
+            .find_by_jid(&to.to_bare().to_string())
+            .is_some_and(|idx| app.buffers.buffers[idx].kind == BufferKind::Muc)
+}
+
 /// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
 /// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
 /// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
@@ -2065,8 +2080,9 @@ fn send_to_target(
 ) -> bool {
     match target.parse::<xmpp_parsers::jid::Jid>() {
         Ok(to) => {
+            let groupchat = conversation_is_a_room(app, &to);
             let echo = body.clone();
-            let _ = cmd_tx.send(XmppCommand::SendMessage { to: to.clone(), body });
+            let _ = cmd_tx.send(XmppCommand::SendMessage { to: to.clone(), body, groupchat });
             // Локальное эхо. Без него отправленное видно только когда вернётся
             // carbon `<sent/>` — то есть никогда, если карбоны на сервере
             // выключены. Дубля не будет: станза отправлена с `@id`, carbon
@@ -3566,7 +3582,7 @@ mod tests {
 
         // Проверяем, что команда отправлена
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body } => {
+            XmppCommand::SendMessage { to, body, groupchat: _ } => {
                 assert_eq!(body, "hello there");
                 assert!(to.to_string().contains("friend@example.org"));
             }
@@ -3606,7 +3622,7 @@ mod tests {
         handle_command("/say hello", &mut app, &cmd_tx);
 
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body } => {
+            XmppCommand::SendMessage { to, body, groupchat: _ } => {
                 assert_eq!(body, "hello");
                 assert!(to.to_string().contains("friend@example.org"));
             }
@@ -3753,7 +3769,7 @@ mod tests {
 
         send_chat("hello".into(), &mut app, &cmd_tx);
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body } => {
+            XmppCommand::SendMessage { to, body, groupchat: _ } => {
                 assert_eq!(body, "hello");
                 assert_eq!(to.to_string(), "friend@example.org");
             }
@@ -5598,7 +5614,7 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/msg Alice@Example.org/laptop hello", &mut app, &cmd_tx);
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body } => {
+            XmppCommand::SendMessage { to, body, groupchat: _ } => {
                 assert_eq!(body, "hello");
                 assert_eq!(to.to_string(), "alice@example.org/laptop");
             }
@@ -5882,5 +5898,50 @@ mod tests {
             "жив другой девайс — настроение остаётся при контакте:\n{}",
             rows.join("\n")
         );
+    }
+    /// Тело, напечатанное в вкладке комнаты, обязано уезжать `groupchat`
+    /// (XEP-0045 §8.1). Локальное эхо тем временем уже рисует его как комнатный
+    /// трафик: человек видит свою строку в логе, а комната её не получает.
+    #[test]
+    fn test_a_body_typed_in_a_room_tab_leaves_as_groupchat() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.current_target = Some("room@conf.test".into());
+        send_chat("Привет всем".into(), &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, groupchat } => {
+                assert_eq!(to.to_string(), "room@conf.test");
+                assert_eq!(body, "Привет всем");
+                assert!(
+                    groupchat,
+                    "буфер комнаты (`BufferKind::Muc`) обязан порождать groupchat-станцию, а не chat"
+                );
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+    }
+
+    /// `room@conf/nick` — личное сообщение участнику (XEP-0045 §8.3), хотя
+    /// активный буфер и комнатный: адрес с ресурсом — не комната.
+    #[test]
+    fn test_a_private_word_to_an_occupant_stays_a_chat_stanza() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        assert!(
+            send_to_target(&mut app, &cmd_tx, "room@conf.test/bob", "привет лично".into()),
+            "адрес с ресурсом — валидный JID, команда обязана уйти"
+        );
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, groupchat } => {
+                assert_eq!(to.to_string(), "room@conf.test/bob");
+                assert_eq!(body, "привет лично");
+                assert!(!groupchat, "личное сообщение участнику — `chat` (XEP-0045 §8.3)");
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
     }
 }

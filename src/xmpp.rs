@@ -95,7 +95,15 @@ pub enum XmppEvent {
 /// Команда из TUI в XMPP-задачу.
 #[derive(Debug)]
 pub enum XmppCommand {
-    SendMessage { to: Jid, body: String },
+    /// Тело, уезжающее в сеть. `groupchat` — разговор идёт в комнате: станция
+    /// обязана быть `type='groupchat'` (XEP-0045 §8.1), иначе комната её не
+    /// ретранслирует. Про буфер адресата знает только TUI, поэтому решение
+    /// приезжает вместе с командой, а не выводится из соединения.
+    SendMessage {
+        to: Jid,
+        body: String,
+        groupchat: bool,
+    },
     SendStanza(Stanza),
     SendChatState { to: Jid, state: String },
     /// Вход в комнату (XEP-0045). `nick` — ник, который назвал человек;
@@ -390,8 +398,8 @@ async fn run(
                 }
                 cmd = cmd_rx.recv() => {
                     match cmd {
-                        Some(XmppCommand::SendMessage { to, body }) => {
-                            let id = send_message(&mut client, &to, &body, &current_mood, ox_manager.as_ref()).await;
+                        Some(XmppCommand::SendMessage { to, body, groupchat }) => {
+                            let id = send_message(&mut client, &to, &body, &current_mood, ox_manager.as_ref(), groupchat).await;
                             // В историю — с `@id` ушедшей станции: по нему
                             // carbon-копия и архивная копия того же сообщения не
                             // заведут вторую строку.
@@ -1046,37 +1054,60 @@ fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Ele
     mood_elem
 }
 
-/// Отправить 1-на-1 сообщение с запросом подтверждения (XEP-0184).
-/// Если `current_mood` установлен — добавляет `<mood>`-элемент (XEP-0107).
-/// Если `ox_manager` установлен — подписывает тело сообщения (XEP-0373).
+/// Станция исходящего тела: адресат, `@id`, `<body/>`, запрос рекордов
+/// (XEP-0184), OX-подпись (XEP-0373) и настроение (XEP-0107).
+///
+/// Тип станции следует за разговором. Комната обязана видеть
+/// `type='groupchat'` (XEP-0045 §8.1): станция `type='chat'`, приехавшая на
+/// голый JID комнаты, это личное сообщение самой комнате, и ретранслировать
+/// её некому. Личный чат — `type='chat'` (RFC 6121 §5.1), его и даёт
+/// `Message::new`.
 ///
 /// Станза получает собственный `@id`: это единственный ключ, который есть у
 /// моего сообщения ещё до того, как сервер его заклеймит, и именно он
 /// переезжает в carbon-копию и в архив (`<origin-id>`) — без него моя же
 /// реплика, вернувшаяся из MAM, была бы для истории новым сообщением.
-/// Возвращаем id (или `None` при сбое отправки), чтобы записать его в базу.
-async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>) -> Option<String> {
-    let mut msg = Message::new(Some(to.clone()));
-    // PING_COUNTER — общий счётчик id станз (ping/mam/carbons/сообщения).
+/// PING_COUNTER — общий счётчик id станз (ping/mam/carbons/сообщения).
+fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_sig: Option<&[u8]>, groupchat: bool) -> (Message, String) {
+    let mut msg = if groupchat {
+        Message::groupchat(Some(to.clone()))
+    } else {
+        Message::new(Some(to.clone()))
+    };
     let id = format!("xtui-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     msg.id = Some(Id(id.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
-    // Запрашиваем подтверждение доставки
-    let receipt_req = minidom::Element::builder("request", "urn:xmpp:receipts")
-        .build();
-    msg.payloads.push(receipt_req);
-    // Добавляем OX-подпись, если ключи есть
-    if let Some(mgr) = ox_manager {
-        if let Ok(sig) = mgr.sign(body.as_bytes()) {
-            msg.payloads.push(build_ox_element(&sig));
-        } else {
-            tracing::warn!("OX signing failed for message to {to}");
-        }
+    // Подтверждение доставки просим и в комнате: рекорд шлёт сам участник.
+    msg.payloads.push(minidom::Element::builder("request", "urn:xmpp:receipts").build());
+    if let Some(sig) = ox_sig {
+        msg.payloads.push(build_ox_element(sig));
     }
-    // Добавляем настроение, если установлено
     if let Some((mood, text)) = current_mood {
         msg.payloads.push(build_mood_element(mood, text));
     }
+    (msg, id)
+}
+
+/// Отправить тело: 1-на-1 или в комнату — см. [`body_message`].
+/// Если `current_mood` установлен — добавляет `<mood>`-элемент (XEP-0107).
+/// Если `ox_manager` установлен — подписывает тело сообщения (XEP-0373).
+///
+/// Возвращаем id ушедшей станции (или `None` при сбое отправки), чтобы
+/// записать его в базу.
+async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>, groupchat: bool) -> Option<String> {
+    // Подпись — единственная часть станции, требующая ключей; собираем её
+    // здесь, чтобы [`body_message`] осталась чистой и проверяемой без соединения.
+    let sig = match ox_manager {
+        Some(mgr) => match mgr.sign(body.as_bytes()) {
+            Ok(sig) => Some(sig),
+            Err(_) => {
+                tracing::warn!("OX signing failed for message to {to}");
+                None
+            }
+        },
+        None => None,
+    };
+    let (msg, id) = body_message(to, body, current_mood, sig.as_deref(), groupchat);
     match client.send_stanza(msg.into()).await {
         Ok(_) => Some(id),
         Err(e) => {
@@ -1855,6 +1886,7 @@ mod tests {
         let cmd = XmppCommand::SendMessage {
             to: to.clone(),
             body: "hello".into(),
+            groupchat: false,
         };
         let debug = format!("{cmd:?}");
         assert!(debug.contains("SendMessage"));
@@ -3084,5 +3116,45 @@ mod tests {
             "пустая строка «<alice@example.org> » — плохая замена ключу"
         );
         assert!(cache.is_empty(), "без менеджера ключи в памяти не нужны");
+    }
+    // -------------------------------------------------------------------
+    // Тип исходящей телесной станции (XEP-0045 §8.1 / RFC 6121 §5.1)
+    // -------------------------------------------------------------------
+
+    /// Комната обязана видеть `type='groupchat'` (XEP-0045 §8.1). Станция
+    /// `type='chat'`, приехавшая на голый JID комнаты, — личное сообщение самой
+    /// комнате: до участников она не доезжает, а локальное эхо тем временем уже
+    /// нарисовала её как комнатный трафик.
+    #[test]
+    fn test_a_body_stanza_for_a_room_is_a_groupchat_stanza() {
+        let room = Jid::from_str("room@conf.test").expect("valid JID");
+        let (msg, id) = body_message(&room, "Привет всем", &None, None, true);
+        assert_eq!(
+            msg.type_,
+            xmpp_parsers::message::MessageType::Groupchat,
+            "комнатное тело обязано уезжать `groupchat`"
+        );
+        assert_eq!(
+            msg.to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("room@conf.test"),
+            "groupchat адресуется голому JID комнаты"
+        );
+        assert_eq!(
+            msg.bodies.get(&Lang::default()).map(String::as_str),
+            Some("Привет всем")
+        );
+        assert!(id.starts_with("xtui-"), "id станции нужен истории: {id}");
+    }
+
+    /// Личный чат остаётся `type='chat'` (RFC 6121 §5.1).
+    #[test]
+    fn test_a_body_stanza_for_a_contact_is_a_chat_stanza() {
+        let to = Jid::from_str("alice@example.org").expect("valid JID");
+        let (msg, _) = body_message(&to, "привет", &None, None, false);
+        assert_eq!(
+            msg.type_,
+            xmpp_parsers::message::MessageType::Chat,
+            "личное тело не обязано притворяться комнатным"
+        );
     }
 }
