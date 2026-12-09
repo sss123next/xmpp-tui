@@ -1451,13 +1451,17 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
         return;
     }
 
-    // Клик по строке ввода (input area)
+    // Клик по строке ввода (input area). Левый клик здесь намеренно ничего не
+    // делает — и не по той причине, которая была написана на его месте
+    // («tui-textarea не поддерживает установку позиции по клику»): позицию
+    // виджет ставит, для этого есть `CursorMove::Jump`, и `place_cursor_after`
+    // им пользуется. Не хватает обратного преобразования «клетка экрана →
+    // символ»: `rendered_cursor_position` считает только вперёд, а заворот
+    // длинной строки и горизонтальную прокрутку виджет держит при себе, наружу
+    // отдавая из мерок только `measure` — число строк. Ставить каретку по
+    // колонке клика наугад значило бы ставить её не туда, куда смотрел человек.
     if contains(screen.input, m.column, m.row) {
         match m.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                // В мультилайн-режиме можно было бы установить курсор,
-                // но tui-textarea не поддерживает установку позиции по клику
-            }
             MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
                 show_context_menu(m.column, m.row, app, area);
             }
@@ -6304,5 +6308,48 @@ mod tests {
         submit_input(&mut app, &cmd_tx);
         let shown = app.buffers.active().messages.join("\n");
         assert!(shown.contains("<me> hello"), "эхо уехавшего сообщения обязано быть видно: {shown}");
+    }
+
+    /// Граница, а не фича: левый клик по полю ввода не двигает каретку и не
+    /// открывает меню, правый — открывает. Тест характеризующий, а не
+    /// красный: он нужен потому, что ветка `Down(Left)` в `handle_mouse` была
+    /// пустой и обоснована возможностью, которой у виджета как раз нет
+    /// (`CursorMove::Jump` позицию ставит; нет обратного преобразования
+    /// «клетка экрана → символ»). После удаления мёртвой ветки клики по вводу
+    /// уходят в `_ => {}`, и этот тест — то, что отличает задуманное
+    /// молчание от случайно потерянного обработчика.
+    #[test]
+    fn test_a_left_click_in_the_input_zone_moves_the_caret_nowhere() {
+        let area = Rect::new(0, 0, 60, 12);
+        let mut app = make_app();
+        app.input.insert_str("hello world");
+        app.input.move_cursor(CursorMove::Head);
+        app.ui.mouse.right_click_menu = true;
+
+        let screen = screen_layout(area, app.tab_visible(), 0);
+        let inner = screen.input.inner(Margin::new(1, 1));
+        let click = |button| event::MouseEvent {
+            kind: event::MouseEventKind::Down(button),
+            column: inner.left() + 5,
+            row: inner.top(),
+            modifiers: event::KeyModifiers::NONE,
+        };
+
+        handle_mouse(click(event::MouseButton::Left), &mut app, area);
+        assert_eq!(
+            app.input.cursor(),
+            (0, 0),
+            "левый клик по вводу каретку не двигает — преобразования нет"
+        );
+        assert!(
+            !app.context_menu.visible,
+            "левый клик меню не открывает ни в каком месте экрана"
+        );
+
+        handle_mouse(click(event::MouseButton::Right), &mut app, area);
+        assert!(
+            app.context_menu.visible,
+            "правый клик по полю ввода обязан открыть контекстное меню"
+        );
     }
 }
