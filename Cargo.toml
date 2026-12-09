@@ -55,8 +55,10 @@ rusqlite = { version = "0.34", features = ["bundled"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 curve25519-dalek = "4"
 
-# Date/time for ISO 8601 formatting
-time = { version = "0.3", features = ["formatting", "macros"] }
+# Date/time for ISO 8601 formatting and parsing. `parsing` нужен XEP-0082
+# (`<delay stamp/>`, дата MAM-архива, `mam.since`): свой разбор признавал
+# только пояс «Z» и терял законные «+03:00».
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 
 # Spell checking (Hunspell-compatible)
 zspell = { version = "0.5", features = ["unstable-suggestions"] }

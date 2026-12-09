@@ -1623,34 +1623,19 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
     }
 }
 
-/// Парсинг XEP-0082 timestamp (ISO 8601, `CCYY-MM-DDThh:mm:ssZ`) в Unix timestamp.
+/// Парсинг XEP-0082 timestamp (§3.2.1 DateTime) в Unix timestamp.
+///
+/// Пояс обязателен и допускается в обеих формах стандарта — «Z» и числовом
+/// смещении (`+03:00`), — как и дробные секунды любой длины. Прежний
+/// самодельный разбор признавал только «Z» и отвечал `None` на
+/// `2020-01-01T03:00:00+03:00` — законную дату `<delay/>` от транспорта с
+/// локальным поясом; станция без даты садилась в ленту и в архив как
+/// «сейчас». Разбирается RFC 3339 — тот же профиль, которым `mam_start`
+/// границу докачки и пишет.
 fn parse_xep0082_stamp(s: &str) -> Option<i64> {
-    // Формат: 2020-01-01T12:00:00Z (20 символов + maybe fractional)
-    if s.len() < 20 || !s.ends_with('Z') {
-        return None;
-    }
-    // Отрезаем возможные милисекунды перед Z: 2020-01-01T12:00:00.123Z
-    let base = if s.as_bytes().get(19) == Some(&b'.') {
-        &s[..19]
-    } else if s.as_bytes().get(19) != Some(&b'Z') {
-        return None; // формат не опознан
-    } else {
-        &s[..19]
-    };
-    if base.as_bytes().get(10) != Some(&b'T') {
-        return None;
-    }
-    let year: i32 = base[0..4].parse().ok()?;
-    let month: u8 = base[5..7].parse().ok()?;
-    let day: u8 = base[8..10].parse().ok()?;
-    let hour: u8 = base[11..13].parse().ok()?;
-    let minute: u8 = base[14..16].parse().ok()?;
-    let sec: u8 = base[17..19].parse().ok()?;
-
-    let date = time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
-    let time = time::Time::from_hms(hour, minute, sec).ok()?;
-    let dt = time::OffsetDateTime::new_in_offset(date, time, time::UtcOffset::UTC);
-    Some(dt.unix_timestamp())
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|stamp| stamp.unix_timestamp())
 }
 
 /// Включить Carbons (XEP-0280) — IQ-set на `urn:xmpp:carbons:2`.
@@ -3365,5 +3350,61 @@ mod tests {
 
         let miss = search_history_lines(&history, "отсутствует");
         assert_eq!(miss, vec!["🔍 No results for 'отсутствует'".to_string()]);
+    }
+
+    /// XEP-0082 §3.2.1: пояс — либо «Z», либо числовое смещение, и оба
+    /// законны. Пока разбирался только «Z», `<delay stamp='…+03:00'/>` от
+    /// транспорта или шлюза считался станцией без даты.
+    #[test]
+    fn test_a_stamp_with_a_numeric_zone_offset_is_a_stamp_too() {
+        assert_eq!(
+            parse_xep0082_stamp("2020-01-01T15:00:00+03:00"),
+            Some(1_577_880_000),
+            "положительное смещение"
+        );
+        assert_eq!(
+            parse_xep0082_stamp("2020-01-01T00:00:00-05:00"),
+            Some(1_577_854_800),
+            "отрицательное смещение"
+        );
+        assert_eq!(
+            parse_xep0082_stamp("2020-01-01T00:00:00.500+03:00"),
+            Some(1_577_826_000),
+            "дробные секунды не мешают поясу"
+        );
+    }
+
+    /// Пояс обязателен: наивное «2020-01-01T00:00:00» — не дата-время, а
+    /// молчаливый сдвиг границы MAM на неизвестное число часов. Смещение за
+    /// пределами суток — не дата тоже.
+    #[test]
+    fn test_a_stamp_without_a_usable_zone_is_refused() {
+        assert_eq!(parse_xep0082_stamp("2020-01-01T00:00:00"), None);
+        assert_eq!(parse_xep0082_stamp("2020-01-01T00:00:00+99:00"), None);
+        // RFC 3339 §5.6 разрешает вместо «T» любой одиночный разделитель
+        // (`t`, пробел), и `time` это принимает. XEP-0082 на разделитель
+        // только указывает, поэтому принять шире — не значит ошибиться.
+        assert_eq!(
+            parse_xep0082_stamp("2020-01-01 00:00:00Z"),
+            Some(1_577_836_800)
+        );
+    }
+
+    /// То же через сеть: отложенная станция с локальным поясом обязана прийти
+    /// со своей датой. Без даты она садится в ленту и в SQLite как «сейчас»,
+    /// и помеченная докачкой строка выглядит живой.
+    #[test]
+    fn test_a_delayed_stanza_stamped_with_an_offset_keeps_its_time() {
+        let delayed = message_from_xml(
+            r#"<message xmlns='jabber:client' from='a@b' type='chat'>
+                 <body>hi</body>
+                 <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T03:00:00+03:00'/>
+               </message>"#,
+        );
+        assert_eq!(
+            extract_delay(&delayed),
+            Some(1_577_836_800),
+            "03:00 при +03:00 — это полночь по UTC"
+        );
     }
 }

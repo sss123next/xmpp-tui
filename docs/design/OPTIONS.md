@@ -177,7 +177,7 @@ user-юните, `ENV XDG_DATA_HOME=` в образе) означало, что 
 | `network.tls` | `"required"`\|`"opportunistic"`\|`"disabled"` | `"required"` | читается: `required`/`opportunistic` → `Client::new_starttls`, `disabled` → `Client::new_plaintext` (ради него в `Cargo.toml` включена фича `insecure-tcp`). См. оговорку про `opportunistic` ниже |
 | `mam.enabled` | `bool` | `true` | читается |
 | `mam.max_stanzas` | `u32` | `1000` | читается; уходит в RSM `<set><max>` (`request_mam`), `0` = без `<set/>` вовсе. Продолжения по `after` нет — выгрузка обрывается на первой странице (CLIENT.md §3.3) |
-| `mam.since` | `String?` | `null` | читается: дата XEP-0082, **переопределяет** расчётную границу backfill. Пустая/неразобранная — warning и расчёт, а не выключенный MAM |
+| `mam.since` | `String?` | `null` | читается: дата XEP-0082, **переопределяет** расчётную границу backfill. Пустая/неразобранная — warning и расчёт, а не выключенный MAM. Формат — полный date-time RFC 3339 (`parse_xep0082_stamp`, он же читает `<delay stamp/>` и дату MAM-архива, он же пишет границу): пояс **обязателен** и допускается в обеих формах стандарта — «Z» и числовом смещении (`+03:00`), дробные секунды — любой длины. Голая дата (`2020-01-01`) и время без пояса — `None`, то есть warning и расчёт |
 | `mam.overlap_minutes` | `u32` | `30` | читается: насколько минут раньше `MAX(timestamp)` из истории начинать докачку (`mam_start`). Страховка от станз, доставленных серверу ровно на границе окна; SM-resume недоступен, так что это единственный способ их не потерять |
 | `mam.log_muc` | `bool` | `false` | читается: писать ли комнатные сообщения в историю (`stores_in_history`). На показ не влияет — только на запись в БД |
 | `openpgp.enabled` | `bool` | `false` | читается (`XEP-0373`) |
