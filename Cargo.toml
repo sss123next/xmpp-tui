@@ -32,9 +32,10 @@ minidom = "0.19"
 clap = { version = "4", features = ["derive"] }
 
 # Logging
+# Формат один — текстовый EnvFilter-слой; журнал пишется напрямую в файл
+# (main.rs), поэтому appender-крейт и json-форматирование не нужны.
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Error handling
 color-eyre = "0.6"

@@ -16,7 +16,7 @@
 | Путь конфига | `$XDG_CONFIG_HOME/xmpp-tui/config.toml`, иначе `$HOME/.config/xmpp-tui/config.toml` (`config::config_path`) |
 | Ключ конфига | `--config <PATH>`, `-c <PATH>` |
 | Уровень журнала | `--log-level <FILTER>`, иначе `RUST_LOG`, иначе `info`. Синтаксис — полный env-filter (`"warn,tokio=trace"`); приоритет у флага, чтобы `--log-level error` перебивал забытый в профиле `export RUST_LOG=trace`. Невалидное значение не роняет клиент: в журнал пишется `WARN invalid …, falling back to "info"` и применяется `info` (`log_filter` в `main.rs`) |
-| Файл журнала | `$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, иначе `$HOME/.local/state/xmpp-tui/xmpp-tui.log`. Открывается на **append**: журнал переживает рестарт, каждая сессия начинается строкой `=== xmpp-tui <версия> pid <pid> ===`. Ротации нет (`tracing-appender` не подключён) — размер растёт, чистить надо руками |
+| Файл журнала | `$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, иначе `$HOME/.local/state/xmpp-tui/xmpp-tui.log`. Открывается на **append**: журнал переживает рестарт, каждая сессия начинается строкой `=== xmpp-tui <версия> pid <pid> ===`. Ротации нет — `tracing-appender` был в зависимостях, но не вызывался ни в одном модуле и 2026-12-09 удалён из `Cargo.toml`; размер журнала растёт только вверх, чистить надо руками |
 | База истории | `$XDG_CONFIG_HOME/xmpp-tui/history.db` (`history::History::open`) — **note: в конфиг-директории, не в data/state** |
 | Builtin-секреты | `$XDG_DATA_HOME/xmpp-tui/secrets.enc`, иначе `$HOME/.local/share/xmpp-tui/secrets.enc`. Файл пишется с правами `0600` (`write_private` в `secret.rs`), уже существующий файл с более широкими правами чинится при первом же сохранении |
 | Управляющий сокет | `$XDG_DATA_HOME/xmpp-tui/socket` (`control::default_socket_path`) |
