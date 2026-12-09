@@ -162,7 +162,9 @@ pub struct App {
     pub tab_state: Option<TabState>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
-    /// Настроения контактов (JID → настроение) из XEP-0107.
+    /// Настроения контактов (XEP-0107). Ключ — голый JID, как у
+    /// `RosterEntry::jid`: `mood` приходит с ресурсом, а настроение у
+    /// человека одно, и ростер ищет именно по голому адресу.
     pub contact_moods: std::collections::HashMap<String, String>,
     /// Текущее собственное настроение (XEP-0107).
     pub own_mood: Option<String>,
@@ -601,8 +603,12 @@ impl App {
                 self.buffers.push_message(status_idx, format!("✓ {nick} received [{id}]"));
             }
             XmppEvent::MoodReceived { from, mood, text } => {
-                let jid = from.to_string();
-                let old = self.contact_moods.insert(jid.clone(), mood.clone());
+                // Настроение принадлежит контакту, а не сессии: `mood`
+                // приходит с ресурсом (`alice@example.org/телефон`), а ростер
+                // ключуется по голому JID. Под полным JID отметка была бы
+                // недостижима для ростера и заводилась бы на каждый девайс.
+                let bare = from.to_bare().to_string();
+                let old = self.contact_moods.insert(bare.clone(), mood.clone());
                 let display_mood = match &text {
                     Some(t) if !t.is_empty() => format!("{mood} ({t})"),
                     _ => mood.clone(),
@@ -610,7 +616,7 @@ impl App {
                 // Показываем в статус-буфере
                 let nick = from.node()
                     .map(|n| n.as_ref())
-                    .unwrap_or(&jid);
+                    .unwrap_or(&bare);
                 if old.as_ref() != Some(&mood) {
                     self.buffers.push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
                 }
@@ -5237,5 +5243,112 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(!text.contains('✎'), "знак не должен появляться сам собой: {text}");
+    }
+
+    // -------------------------------------------------------------------
+    // XEP-0107: настроение контакта в ростере
+    // -------------------------------------------------------------------
+
+    /// Настроение принадлежит контакту, а ростер ключуется по голому JID
+    /// (`from.to_bare()`) — иначе на каждый девайс контакта заводилась бы своя
+    /// строка. Значит и ключ `contact_moods` обязан быть голым: отметка,
+    /// записанная под полным JID с ресурсом, ростеру не видна, и `🎭` не
+    /// появится, сколько бы настроений ни приходило.
+    #[test]
+    fn test_contacts_mood_is_keyed_the_way_the_roster_looks_it_up() {
+        let mut app = make_app();
+        let from: Jid = "alice@example.org/phoenix".parse().unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: from.clone(),
+            mood: "happy".into(),
+            text: None,
+        });
+        let alice = app
+            .roster
+            .iter()
+            .find(|e| e.jid == "alice@example.org")
+            .expect("ростер обязан знать Алису")
+            .jid
+            .clone();
+        assert!(
+            app.contact_moods.contains_key(&alice),
+            "настроение не нашлось по тому ключу, под которым ростер хранит контакт: {:?}",
+            app.contact_moods.keys().collect::<Vec<_>>()
+        );
+
+        // Та же Алиса пересела на другой ресурс: настроение одно на человека,
+        // а не по экземпляру на устройство.
+        let laptop: Jid = "alice@example.org/laptop".parse().unwrap();
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: laptop,
+            mood: "sad".into(),
+            text: None,
+        });
+        assert_eq!(
+            app.contact_moods.len(),
+            1,
+            "настроение принадлежит контакту, а не устройству: {:?}",
+            app.contact_moods.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            app.contact_moods.get(&alice).map(String::as_str),
+            Some("sad"),
+            "новое настроение вытесняет прежнее, а не соседствует с ним"
+        );
+    }
+
+    /// Данные данными, а человек видит `🎭` в ростере — проверка на собранном
+    /// кадре, иначе тест закрепил бы только половину связки.
+    #[test]
+    fn test_mood_shows_up_next_to_the_contact() {
+        let mut app = make_app();
+        let from: Jid = "alice@example.org/phoenix".parse().unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let frame = |term: &Terminal<TestBackend>| {
+            let buffer = term.backend().buffer();
+            let width = buffer.area.width as usize;
+            buffer
+                .content()
+                .chunks(width)
+                .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<String>>()
+        };
+        // «В кадре есть 🎭» ничего не доказывает: о той же Алисе сообщает и
+        // строка лога в окне чата (`🎭 alice mood: happy`). В ростере же
+        // настроение идёт ПОСЛЕ имени контакта, в логе — перед ним.
+        let mood_beside_contact = |rows: &[String]| {
+            rows.iter().any(|row| {
+                matches!(
+                    (row.find("alice"), row.find('🎭')),
+                    (Some(name), Some(mood)) if mood > name
+                )
+            })
+        };
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame(&terminal);
+        assert!(
+            !mood_beside_contact(&rows),
+            "настроение не обязано было появляться из пустоты:\n{}",
+            rows.join("\n")
+        );
+
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from,
+            mood: "happy".into(),
+            text: None,
+        });
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame(&terminal);
+        assert!(
+            mood_beside_contact(&rows),
+            "настроение не доехало до ростера:\n{}",
+            rows.join("\n")
+        );
     }
 }
