@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 9 437 строк
-> в 15 модулях, 244 теста. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 9 656 строк
+> в 15 модулях, 251 тест. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -242,7 +242,7 @@ pub trait ServerConnector {
 > описание поведения `tokio-xmpp`, а не клиентского кода. Диагноз приходит как
 > `Error::Auth(AuthError::Fail(condition))`, всплывает наружу через
 > `XmppEvent::Error` (`src/xmpp.rs:105–108`) и печатается одной строкой
-> `⚠ XMPP task failed: …` в статус-буфере (`src/tui.rs:374`): причина не
+> `⚠ XMPP task failed: …` в статус-буфере (`src/tui.rs:411`): причина не
 > разбирается, `not-authorized` от `mechanisms-mismatch` пользователь
 > различит только чтением текста, повторных попыток с другим механизмом нет.
 
@@ -367,7 +367,7 @@ socket_path = null                 # null → $XDG_DATA_HOME/xmpp-tui/socket
 ```toml
 [ui]
 theme        = "edge"              # edge|dark|light
-roster_width = 26                  # парсится, НЕ применяется: ROSTER_WIDTH = 16 в tui.rs
+roster_width = 26                  # применяется, зажимается в 10..=60
 send_mood    = false               # XEP-0107 в исходящих
 
 [ui.tab_bar]
@@ -1000,7 +1000,7 @@ url_open_cmd = ["xdg-open", "{url}"]  # чем открывать ссылки
 | Двойной/тройной клик, Ctrl+Click, средний клик, горизонтальное колесо | ❌ **нет**: обрабатываются ровно три `MouseEventKind` — `Down`, `ScrollDown`, `ScrollUp`. `MouseMoved`, `Drag`, `DoubleClick`, `TripleClick` не читаются вовсе |
 | Drag & drop (JID в input, перестановка буферов/групп) | ❌ нет |
 | Клик в input → установка курсора | ❌ нет — в комментарии прямо сказано: «tui-textarea не поддерживает установку позиции по клику» |
-| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1047`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
+| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1106`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
 | Shift+Wheel — горизонтальный скролл | ❌ нет |
 | Опции `enable` / `drag_drop_roster` / `url_open_cmd` (здесь) vs `right_click` / `drag_roster` / `url_cmd` (§4 выше) | Реальные имена: `mouse.enabled`, `mouse.scroll_lines`, `mouse.right_click_menu`, `mouse.url_open_cmd`. `drag_drop_roster`/`drag_roster` — никогда не существовал; два разных набора имён в одном документе — оба неверны |
 | Захват мыши включается только при `mouse.enabled = true` | ✅ `terminal.rs`: `EnableMouseCapture`/`DisableMouseCapture` по флагу, снятие при восстановлении терминала |
@@ -1038,10 +1038,10 @@ check_commands = false       # не проверять /команды
 >
 > | Проект | Код |
 > |---|---|
-> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:528`) вызывается из каждого витка цикла событий (`src/tui.rs:634`), дебаунса нет |
+> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:565`) вызывается из каждого витка цикла событий (`src/tui.rs:669`), дебаунса нет |
 > | Красное подчёркивание | ✅ `check_line` → `Spans` с underline в тексте ввода |
 > | Не проверять `/команды` | ✅ управляется `ui.spelling.check_commands` |
-> | Список исправлений по правому клику на слове | ❌ контекстное меню (`src/tui.rs:826–835`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
+> | Список исправлений по правому клику на слове | ❌ контекстное меню (`src/tui.rs:861–870`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
 > | `Ctrl-S` | ❌ не привязан; `suggest()` доступен (`zspell` с фичей `unstable-suggestions`), но в UI не выводится |
 > | Системные словари | ✅ `/usr/share/hunspell`, `/usr/share/myspell`, `/usr/share/myspell/dicts` + пути из `HUNSPELL_DICTIONARIES` (Nix) |
 > | `SPELLLANG` | ❌ такой переменной в `src/` нет (0 вхождений). Язык берётся только из `ui.spelling.lang` |
@@ -1293,13 +1293,13 @@ pub struct TerminalCapabilities {
 > | Подраздел | Код |
 > |---|---|
 > | 7.8.1 Kitty keyboard | ✅ `src/terminal.rs:74` пробит через `supports_keyboard_enhancement()`, флаги ровно как в скетче (`DISAMBIGUATE_ESCAPE_CODES \| REPORT_ALL_KEYS_AS_ESCAPE_CODES`), push/pop в `enable_all`/`disable_all` (`src/terminal.rs:111`, `:140`) |
-> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (`src/tui.rs:635`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
-> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:750`), многострочный paste не разлетается на команды |
-> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:335`, `:387`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:757`). Ротации логов в клиенте нет вообще |
+> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (`src/tui.rs:670`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
+> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:785`), многострочный paste не разлетается на команды |
+> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:354`, `:424`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:793`). Ротации логов в клиенте нет вообще |
 > | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
 > | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`src/terminal.rs:280–299`) и ни на что не влияет |
 > | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
-> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1132`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
+> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1191`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
 > | 7.8.7 OSC 777 | ✅ `notify_osc777` (`src/terminal.rs:243`) — байт в байт как в документе |
 > | 7.8.8 Мультиплексоры | ✅ `detect_multiplexer` (`src/terminal.rs:157`): `$TMUX`, `$TERM ~ screen`. Поле `caps.multiplexer` **не читается** — никакой особой деградации под tmux нет |
 > | 7.8.9 DA1/DA2/XTDA | ❌ ни одного запроса `CSI c` / `CSI > c` / `CSI = c` в коде. Всё определение возможностей — env-переменные плюс два вызова crossterm |
@@ -1329,8 +1329,8 @@ pub struct TerminalCapabilities {
 >
 > | Практика | Код |
 > |---|---|
-> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:633–635`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:648`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
-> | RAII | ✅ `TerminalGuard::drop` (`src/tui.rs:615`) возвращает raw mode и alternate screen; работает при unwind |
+> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:668–670`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:683`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
+> | RAII | ✅ `TerminalGuard::drop` (`src/tui.rs:650`) возвращает raw mode и alternate screen; работает при unwind |
 > | panic hook | наполовину: `color_eyre::install()` (`src/main.rs:66`) даёт внятный репорт, отдельного хука «сначала терминал» нет — спасает именно Drop |
 > | `SIGTERM`/`SIGHUP`/`SIGTSTP` | ❌ ни одного обработчика сигналов в `src/` (0 вхождений). Под `SIGTERM` терминал остаётся в alternate screen и raw mode, пока его не восстановит `reset`. Ctrl+C ловится как обычная клавиша, не как сигнал |
 > | Terminal capabilities | ✅ пробятся один раз, живут в `TerminalCapabilities` |
@@ -1338,7 +1338,7 @@ pub struct TerminalCapabilities {
 > | OSC 8 / 52 / 777 | 52 ✅, 777 ✅, 8 ❌ (см. §7.8.7) |
 > | tracing → файл | ✅ `with_writer(Mutex<File>)` (`src/main.rs:76–81`), в терминал не пишет ничего. Ротации нет: `tracing-appender` в зависимостях **не используется**, файл пересоздаётся с нуля на каждом старте (`File::create`) — вчерашний лог теряется |
 > | Фильтр журнала | `EnvFilter::new(&cli.log_level)`, то есть `--log-level` принимает полный синтаксис env-filter (`"warn,tokio=trace"`), а переменная `RUST_LOG` — **игнорируется** |
-> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:776`), ratatui resize при draw |
+> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:811`), ratatui resize при draw |
 > | TestBackend + golden frames | TestBackend ✅ (16 использований в тестах `src/tui.rs`); golden frames/snapshots — ❌, ни `insta`, ни `.snap`-файлов |
 > | Property-тесты стейт-машины ввода | ❌ ни `proptest`, ни `quickcheck` в `Cargo.toml`. Плюс сам объект теста нет: vi-mode не реализован (`tui-textarea-2` подключён без `set_vi_mode`) |
 
@@ -1522,8 +1522,8 @@ SASL-механизмы расширены.
 
 | Способ | Что им установлено |
 |---|---|
-| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для всех 10 ключей; `add_word`/`hotlist`/`set_permissions`/`SPELLLANG`/OSC 8/сигналы = 0 вхождений; вызовы `store_incoming`/`set_stanza_id` |
-| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`src/tui.rs:826–835`), `TerminalCapabilities` |
+| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для всех 9 ключей; `add_word`/`hotlist`/`set_permissions`/`SPELLLANG`/OSC 8/сигналы = 0 вхождений; вызовы `store_incoming`/`set_stanza_id` |
+| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`src/tui.rs:861–870`), `TerminalCapabilities` |
 | Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES` |
 | Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи |
 

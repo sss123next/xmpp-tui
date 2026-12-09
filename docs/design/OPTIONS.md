@@ -63,8 +63,8 @@
 
 | Ключ | Тип | По умолчанию | Статус |
 |---|---|---|---|
-| `roster_width` | `u16` | `26` | **не читается** — ширина ростера захардкожена: `const ROSTER_WIDTH: u16 = 16` в `src/tui.rs` |
-| `theme` | `String` | `"edge"` | читается; неизвестное имя → warn + фолбэк на `edge`. От выбранной палитры до экрана доживает 6 полей из 25 — [`THEMES.md`](THEMES.md) |
+| `roster_width` | `u16` | `26` | читается с 2026-12-09 (`App::roster_width()`); значение зажимается в `10..=60` — `0` или `500` иначе либо съедают ростер, либо не оставляют колонок чату. Проверено пиксельным тестом `test_roster_width_reaches_screen` |
+| `theme` | `String` | `"edge"` | читается; неизвестное имя → warn + фолбэк на `edge`. От выбранной палитры до экрана доживает 19 цветов из 22 и все 3 модификатора — [`THEMES.md`](THEMES.md) |
 | `send_mood` | `bool` | `false` | читается (`XEP-0107` в исходящих) |
 | `tab_bar.enabled` | `bool` | `true` | читается; tab bar показывается только при >1 буфера |
 | `mouse.enabled` | `bool` | `true` | читается (`terminal.rs`: включение мыши crossterm) |
@@ -218,12 +218,14 @@ $ timeout 20 env -u DBUS_SESSION_BUS_ADDRESS HOME=/tmp/xtui-dochk \
 ## 10. Чинить или терпеть
 
 Итог переписи: **32** листа опции в схеме (`AccountConfig`+`UiConfig`+ … без
-4 секционных полей корня), из них **22 читаются** и **10 игнорируются**:
+4 секционных полей корня), из них **23 читаются** и **9 игнорируются**:
 
-`ui.roster_width` · `ui.mouse.url_open_cmd` · `ui.spelling.custom_dict` ·
+`ui.mouse.url_open_cmd` · `ui.spelling.custom_dict` ·
 `account.network.server` · `account.network.port` · `account.network.tls` ·
 `account.auth.sasl_mechanisms` · `account.mam.log_muc` · `account.sm.enabled` ·
 `account.sm.max_resume_time`
+
+`ui.roster_width` из списка выбыл 2026-12-09 — применяется.
 
 Хуже всех `network.tls`: он единственный из списка обещает **безопасность**.
 Конфиг с `tls = "disabled"` пройдёт strict-валидацию и будет молча шифровать
@@ -232,11 +234,11 @@ $ timeout 20 env -u DBUS_SESSION_BUS_ADDRESS HOME=/tmp/xtui-dochk \
 работает, проверит это слишком поздно.
 
 Ключи со статусом **не читается** — не выдумки документатора, а живой конфиг-API:
-сердитый пользователь уже может выставить `roster_width = 40`, получить ноль
-эффекта и написать issue. Два варианта, оба честные:
+сердитый пользователь уже может выставить `sasl_mechanisms = ["plain"]`,
+получить ноль эффекта и написать issue. Два варианта, оба честные:
 
-1. **Реализовать** — `roster_width`, `network.server/port`, `auth.sasl_mechanisms`
-   дают измеримую пользу; `url_open_cmd` и `custom_dict` дёшевы.
+1. **Реализовать** — `network.server/port`, `auth.sasl_mechanisms` дают
+   измеримую пользу; `url_open_cmd` и `custom_dict` дёшевы.
 2. **Удалить из схемы** — тогда unknown key ловится на старте, а не тишиной.
 
 Худший вариант — оставить как есть и помалкивать.

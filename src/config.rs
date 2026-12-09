@@ -18,7 +18,7 @@ pub struct Config {
 }
 
 /// Настройки UI (M0 — минимум).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiConfig {
     #[serde(default = "default_roster_width")]
@@ -86,7 +86,7 @@ fn default_mouse_scroll_lines() -> u16 { 3 }
 fn default_mouse_right_click_menu() -> bool { true }
 
 /// Настройки tab bar.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TabBarConfig {
     /// Включить tab bar.
@@ -128,7 +128,7 @@ impl Default for ControlConfig {
 fn default_control_enabled() -> bool { false }
 
 /// Настройки спелл-чекера.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpellingConfig {
     #[serde(default = "default_spelling_enabled")]

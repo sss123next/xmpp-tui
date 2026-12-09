@@ -238,8 +238,8 @@ impl Theme {
             .add_modifier(self.error_modifier)
     }
 
-    /// Style для таб-бара (inactive) в зависимости от connected.
-    pub fn tab_style(&self, _connected: bool) -> Style {
+    /// Style для неактивной вкладки таб-бара.
+    pub fn tab_style(&self) -> Style {
         Style::default().fg(self.tab_inactive)
     }
 
@@ -342,7 +342,7 @@ mod tests {
     fn test_tab_style() {
         let t = Theme::edge();
         // tab_style для не-активного таба возвращает inactive цвет
-        let s = t.tab_style(true);
+        let s = t.tab_style();
         assert_eq!(s.fg, Some(t.tab_inactive));
     }
 

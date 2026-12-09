@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, Paragraph, Clear},
     Terminal,
@@ -14,14 +15,12 @@ use tui_textarea::TextArea;
 use xmpp_parsers::jid::Jid;
 use crate::buffer::BufferManager;
 use crate::completion::{self, TabState};
-use crate::config::MouseConfig;
+use crate::config::UiConfig;
 use crate::spell::SpellChecker;
 use crate::terminal::{render_with_sync, TerminalCapabilities, notify_osc777};
 use crate::theme::Theme;
 use crate::xmpp::{XmppCommand, XmppEvent};
 
-/// Ширина ростера в символах (хардкод до подключения конфига в TUI).
-const ROSTER_WIDTH: u16 = 16;
 /// Высота строки ввода (строк).
 const INPUT_HEIGHT: u16 = 3;
 /// Высота строки статуса.
@@ -35,6 +34,17 @@ pub enum RosterPresence {
     Dnd,
     Xa,
     Offline,
+}
+
+/// Иконка присутствия перед ником.
+fn presence_icon(p: RosterPresence) -> &'static str {
+    match p {
+        RosterPresence::Online => "● ",
+        RosterPresence::Away => "○ ",
+        RosterPresence::Dnd => "⛔ ",
+        RosterPresence::Xa => "◐ ",
+        RosterPresence::Offline => "– ",
+    }
 }
 
 /// Запись в ростере: отображаемое имя + JID для отправки.
@@ -98,8 +108,8 @@ pub struct App {
     pub last_typed: Instant,
     pub composing_sent: bool,
     pub spell_checker: Option<SpellChecker>,
-    pub tab_bar_enabled: bool,
-    pub mouse_config: MouseConfig,
+    /// Настройки `[ui]`: ширина ростера, tab bar, мышь, send_mood.
+    pub ui: UiConfig,
     pub context_menu: ContextMenu,
     /// Терминал в фокусе (для нотификаций).
     pub focused: bool,
@@ -121,8 +131,6 @@ pub struct App {
     pub contact_moods: std::collections::HashMap<String, String>,
     /// Текущее собственное настроение (XEP-0107).
     pub own_mood: Option<String>,
-    /// Разрешена ли отправка настроения (из конфига).
-    pub send_mood: bool,
     /// Stream Management (XEP-0198) активен.
     pub sm_active: bool,
     /// Последнее подключение через SM resume.
@@ -132,9 +140,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(jid: String, spell_checker: Option<SpellChecker>, tab_bar_enabled: bool, mouse_config: MouseConfig, theme: Theme, send_mood: bool, ox_enabled: bool) -> Self {
+    pub fn new(
+        jid: String,
+        spell_checker: Option<SpellChecker>,
+        ui: UiConfig,
+        theme: Theme,
+        ox_enabled: bool,
+    ) -> Self {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
+        input.set_style(Style::default().fg(theme.input_text));
         let mut buffers = BufferManager::new();
         // Стартовое приветствие в Status-буфер
         buffers.push_message(0, format!("xmpp-tui v{}", env!("CARGO_PKG_VERSION")));
@@ -151,8 +166,7 @@ impl App {
             last_typed: Instant::now(),
             composing_sent: false,
             spell_checker,
-            tab_bar_enabled,
-            mouse_config,
+            ui,
             context_menu: ContextMenu::new(),
             focused: true,
             room_occupants: std::collections::HashMap::new(),
@@ -164,11 +178,16 @@ impl App {
             jid_candidates: Vec::new(),
             contact_moods: std::collections::HashMap::new(),
             own_mood: None,
-            send_mood,
             sm_active: false,
             sm_resumed: false,
             ox_active: ox_enabled,
         }
+    }
+
+    /// Ширина ростера из `[ui] roster_width`. Ноль или пятьсот не оставляют колонок
+    /// чату, поэтому граница зажимается.
+    fn roster_width(&self) -> u16 {
+        self.ui.roster_width.clamp(10, 60)
     }
 
     /// JID активного буфера.
@@ -341,19 +360,37 @@ impl App {
                 }
             }
             XmppEvent::Presence(pres, from) => {
-                let show_str = match pres.show {
-                    Some(ref s) => format!("{s:?}"),
-                    None => "available".into(),
+                // `type="unavailable"` (и отписка по подписке) — контакт ушёл; show в такой
+                // станзе не при чём, а раньше все они попадали в ветку «онлайн».
+                let offline = matches!(
+                    pres.type_,
+                    xmpp_parsers::presence::Type::Unavailable
+                        | xmpp_parsers::presence::Type::Unsubscribed
+                        | xmpp_parsers::presence::Type::Unsubscribe
+                );
+                let show_str = if offline {
+                    "unavailable".into()
+                } else {
+                    match pres.show {
+                        Some(ref s) => format!("{s:?}"),
+                        None => "available".into(),
+                    }
                 };
+                // Без узла в JID остаётся только домен — иначе все сервера сворачиваются в «?».
                 let nick = from.node()
-                    .map_or("?", |n| n.as_ref())
-                    .to_string();
-                let (icon, presence) = match pres.show {
-                    Some(xmpp_parsers::presence::Show::Away) => ("○ ", RosterPresence::Away),
-                    Some(xmpp_parsers::presence::Show::Dnd) => ("⛔ ", RosterPresence::Dnd),
-                    Some(xmpp_parsers::presence::Show::Xa) => ("◐ ", RosterPresence::Xa),
-                    _ => ("● ", RosterPresence::Online),
+                    .map(|n| n.as_ref().to_string())
+                    .unwrap_or_else(|| from.domain().to_string());
+                let presence = if offline {
+                    RosterPresence::Offline
+                } else {
+                    match pres.show {
+                        Some(xmpp_parsers::presence::Show::Away) => RosterPresence::Away,
+                        Some(xmpp_parsers::presence::Show::Dnd) => RosterPresence::Dnd,
+                        Some(xmpp_parsers::presence::Show::Xa) => RosterPresence::Xa,
+                        _ => RosterPresence::Online,
+                    }
                 };
+                let icon = presence_icon(presence);
                 let entry = RosterEntry {
                     jid: from.to_string(),
                     display: format!("{icon}{nick}"),
@@ -573,10 +610,8 @@ pub async fn run_tui(
     xmpp_event_rx: &mut mpsc::UnboundedReceiver<XmppEvent>,
     xmpp_cmd_tx: mpsc::UnboundedSender<XmppCommand>,
     spell_checker: Option<SpellChecker>,
-    tab_bar_enabled: bool,
-    mouse_config: MouseConfig,
+    ui: UiConfig,
     theme: Theme,
-    send_mood: bool,
     ox_enabled: bool,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
@@ -590,7 +625,7 @@ pub async fn run_tui(
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(jid, spell_checker, tab_bar_enabled, mouse_config, theme, send_mood, ox_enabled);
+    let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled);
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -796,7 +831,7 @@ fn handle_mouse(
     terminal: &Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
 ) {
     // Если мышь отключена в конфиге — игнорируем
-    if !app.mouse_config.enabled {
+    if !app.ui.mouse.enabled {
         return;
     }
 
@@ -806,14 +841,14 @@ fn handle_mouse(
         return;
     }
 
-    let (_term_cols, term_rows) = match terminal.size() {
+    let (term_cols, term_rows) = match terminal.size() {
         Ok(s) => (s.width, s.height),
         Err(_) => return,
     };
-    let scroll_lines = app.mouse_config.scroll_lines.max(1) as usize;
+    let scroll_lines = app.ui.mouse.scroll_lines.max(1) as usize;
 
     // Вычисляем высоту tab bar
-    let tab_height = if app.tab_bar_enabled && app.buffers.len() > 1 { 1 } else { 0 };
+    let tab_height = if app.ui.tab_bar.enabled && app.buffers.len() > 1 { 1 } else { 0 };
     let tab_area_height = tab_height;
 
     // Основная область начинается после tab bar
@@ -824,7 +859,7 @@ fn handle_mouse(
     if tab_area_height > 0 && m.row == 0 {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(buf_idx) = tab_buffer_at(app, m.column) {
+                if let Some(buf_idx) = tab_buffer_at(app, m.column, term_cols) {
                     app.activate_buffer(buf_idx);
                 }
             }
@@ -843,7 +878,7 @@ fn handle_mouse(
 
     // События в основной области (ростер + чат)
     if m.row >= main_start_row && m.row < main_start_row + main_height {
-        let roster_area = m.column < ROSTER_WIDTH;
+        let roster_area = m.column < app.roster_width();
         let chat_area = !roster_area;
 
         match m.kind {
@@ -863,7 +898,7 @@ fn handle_mouse(
             }
             // Правый клик → контекстное меню
             MouseEventKind::Down(MouseButton::Right) => {
-                if app.mouse_config.right_click_menu {
+                if app.ui.mouse.right_click_menu {
                     show_context_menu(m.column, m.row, app);
                 }
             }
@@ -903,7 +938,7 @@ fn handle_mouse(
                 // но tui-textarea не поддерживает установку позиции по клику
             }
             MouseEventKind::Down(MouseButton::Right) => {
-                if app.mouse_config.right_click_menu {
+                if app.ui.mouse.right_click_menu {
                     show_context_menu(m.column, m.row, app);
                 }
             }
@@ -912,31 +947,55 @@ fn handle_mouse(
     }
 }
 
+/// Сколько колонок допустимо на одну вкладку таб-бара при ширине `width` и `count` вкладках.
+fn tab_max_title(width: u16, count: usize) -> usize {
+    (width.saturating_sub(4).max(5) as usize) / count.max(1)
+}
+
+/// Обрезать строку по символам, а не по байтам: срез `&s[..n]` внутри многобайтового
+/// UTF-8 (кириллица в заголовке Search-буфера, эмодзи в MUC-нике) паникует.
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    if max <= 2 {
+        return ".".repeat(max);
+    }
+    let head: String = s.chars().take(max - 2).collect();
+    format!("{head}..")
+}
+
+/// Подпись вкладки: префикс активности + символ типа + обрезанный заголовок + счётчик
+/// непрочитанного. Рендер и обработка клика обязаны строить текст одной функцией, иначе
+/// координата клика разъезжается с нарисованным. Ширина — экранные колонки
+/// (`Span::width`), а не байты: « │ » занимает 3 байта и одну колонку.
+fn tab_label(buf: &crate::buffer::Buffer, active: bool, max_title: usize) -> (String, usize) {
+    let prefix = if active { "▸ " } else { "  " };
+    let kind = match buf.kind {
+        crate::buffer::BufferKind::Chat => "",
+        crate::buffer::BufferKind::Muc => "#",
+        crate::buffer::BufferKind::Roster => "☰",
+        crate::buffer::BufferKind::Status => "ℹ",
+        crate::buffer::BufferKind::Debug => "⚙",
+        crate::buffer::BufferKind::Search => "🔍",
+    };
+    let unread = if buf.unread > 0 { format!(" ({})", buf.unread) } else { String::new() };
+    let label = format!("{prefix}{kind}{}{unread}", truncate_chars(&buf.title, max_title));
+    let len = Span::raw(label.as_str()).width();
+    (label, len)
+}
+
 /// Определить индекс буфера по позиции в tab bar.
-fn tab_buffer_at(app: &App, col: u16) -> Option<usize> {
+fn tab_buffer_at(app: &App, col: u16, term_cols: u16) -> Option<usize> {
+    let max_title = tab_max_title(term_cols, app.buffers.len());
     let mut x: u16 = 0;
     for (i, buf) in app.buffers.tab_items().enumerate() {
         if i > 0 {
-            x += 3; // " │ "
+            x += Span::raw(" │ ").width() as u16;
         }
-        let prefix = if i == app.buffers.active { 2 } else { 2 }; // "▸ " или "  "
-        x += prefix;
-        let kind_ch = match buf.kind {
-            crate::buffer::BufferKind::Chat => "",
-            crate::buffer::BufferKind::Muc => "#",
-            crate::buffer::BufferKind::Roster => "☰",
-            crate::buffer::BufferKind::Status => "ℹ",
-            crate::buffer::BufferKind::Debug => "⚙",
-            crate::buffer::BufferKind::Search => "🔍",
-        };
-        x += kind_ch.len() as u16;
-        let unread_suffix = if buf.unread > 0 {
-            format!(" ({})", buf.unread)
-        } else {
-            String::new()
-        };
-        let label_len = buf.title.len() as u16 + unread_suffix.len() as u16;
-        if col >= x.saturating_sub(prefix) && col < x + label_len {
+        let (_, label_len) = tab_label(buf, i == app.buffers.active, max_title);
+        let label_len = label_len as u16;
+        if col >= x && col < x + label_len {
             return Some(i);
         }
         x += label_len;
@@ -1177,15 +1236,22 @@ fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     let items: Vec<ListItem> = menu.items.iter().enumerate()
         .map(|(i, item)| {
             let prefix = if i == menu.selected { "▸ " } else { "  " };
-            ListItem::new(format!("{}{}", prefix, item.label))
+            // Выбран пункт или нет — решаем сами (List тут без собственного selection),
+            // поэтому цвет вешаем на пункт, а не на highlight_style пустого списка.
+            let style = if i == menu.selected {
+                Style::default().fg(app.theme.menu_highlight)
+            } else {
+                Style::default().fg(app.theme.menu_item)
+            };
+            ListItem::new(format!("{}{}", prefix, item.label)).style(style)
         })
         .collect();
 
     let list = List::new(items)
         .block(Block::default()
             .title(" Actions ")
-            .borders(Borders::ALL))
-        .highlight_style(ratatui::style::Style::default().fg(app.theme.menu_highlight));
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(app.theme.menu_border)));
 
     frame.render_widget(list, area);
 }
@@ -1358,6 +1424,8 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 Some(new_theme) => {
                     let theme_name = new_theme.name.to_string();
                     app.theme = new_theme;
+                    // Поле ввода красится напрямую, а не через виджет — обновляем вручную.
+                    app.input.set_style(Style::default().fg(app.theme.input_text));
                     active_chat_log_mut(app).push(format!("🎨 Theme switched to '{theme_name}'"));
                 }
                 None => {
@@ -1377,10 +1445,10 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                     None => "🎭 No mood set. Use /mood <name> [text]".into(),
                 };
                 active_chat_log_mut(app).push(msg);
-                if !app.send_mood {
+                if !app.ui.send_mood {
                     active_chat_log_mut(app).push("ℹ Mood sending is disabled. Set [ui] send_mood = true in config.".into());
                 }
-            } else if !app.send_mood {
+            } else if !app.ui.send_mood {
                 active_chat_log_mut(app).push("✋ Mood sending is disabled in config ([ui] send_mood = true). Receiving works always.".into());
             } else {
                 let (mood_name, mood_text) = match args.split_once(' ') {
@@ -1439,7 +1507,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
 
     // Определяем layout с опциональным tab bar
-    let (tab_height, main_offset, input_offset, status_offset) = if app.tab_bar_enabled && app.buffers.len() > 1 {
+    let (tab_height, main_offset, input_offset, status_offset) = if app.ui.tab_bar.enabled && app.buffers.len() > 1 {
         (1u16, 1u16, 2u16, 3u16)
     } else {
         (0u16, 1u16, 2u16, 3u16)
@@ -1458,31 +1526,24 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // --- Tab bar ---
     if tab_height > 0 {
         let tab_area = chunks[0];
-        let mut tab_text = String::new();
+        let max_title = tab_max_title(tab_area.width, app.buffers.len());
+        let sep_style = Style::default().fg(app.theme.tab_inactive);
+        let mut spans: Vec<Span> = Vec::new();
         for (i, buf) in app.buffers.tab_items().enumerate() {
-            if i > 0 { tab_text.push_str(" │ "); }
-            let prefix = if i == app.buffers.active { "▸ " } else { "  " };
-            let unread = if buf.unread > 0 { format!(" ({})", buf.unread) } else { String::new() };
-            let kind = match buf.kind {
-                crate::buffer::BufferKind::Chat => "",
-                crate::buffer::BufferKind::Muc => "#",
-                crate::buffer::BufferKind::Roster => "☰",
-                crate::buffer::BufferKind::Status => "ℹ",
-                crate::buffer::BufferKind::Debug => "⚙",
-                crate::buffer::BufferKind::Search => "🔍",
-            };
-            // Обрезаем заголовок, чтобы помещалось
-            let max_title = (tab_area.width.saturating_sub(4).max(5) as usize) / app.buffers.len().max(1);
-            let title = if buf.title.len() > max_title {
-                format!("{}..", &buf.title[..max_title.saturating_sub(2)])
+            if i > 0 {
+                spans.push(Span::styled(" │ ", sep_style));
+            }
+            // Рендер и хит-тест клика строят подпись одной tab_label: иначе
+            // клик попадал бы в соседнюю вкладку.
+            let (label, _) = tab_label(buf, i == app.buffers.active, max_title);
+            let style = if i == app.buffers.active {
+                app.theme.tab_active_style()
             } else {
-                buf.title.clone()
+                app.theme.tab_style()
             };
-            tab_text.push_str(&format!("{}{kind}{title}{unread}", prefix));
+            spans.push(Span::styled(label, style));
         }
-        let tab_style = ratatui::style::Style::default().fg(app.theme.tab_inactive);
-        let tab_widget = Paragraph::new(ratatui::text::Span::styled(tab_text, tab_style));
-        frame.render_widget(tab_widget, tab_area);
+        frame.render_widget(Paragraph::new(Line::from(spans)), tab_area);
     }
 
     let main_area = chunks[main_offset as usize];
@@ -1490,7 +1551,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let main_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length(ROSTER_WIDTH),
+            Constraint::Length(app.roster_width()),
             Constraint::Min(1),
         ])
         .split(main_area);
@@ -1511,7 +1572,14 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
             let mood_suffix = app.contact_moods.get(&entry.jid)
                 .map(|m| format!(" 🎭{m}"))
                 .unwrap_or_default();
-            ListItem::new(format!("{}{}", entry.display, mood_suffix))
+            let mut style = Style::default().fg(app.theme.roster_item);
+            if entry.presence == RosterPresence::Offline {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            if app.current_target.as_deref() == Some(entry.jid.as_str()) {
+                style = style.fg(app.theme.roster_highlight).add_modifier(Modifier::BOLD);
+            }
+            ListItem::new(format!("{}{}", entry.display, mood_suffix)).style(style)
         })
         .collect();
 
@@ -1521,8 +1589,12 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         (0, d) => format!(" Roster ↓{d} "),
         (u, d) => format!(" Roster ↑{u} ↓{d} "),
     };
-    let roster = List::new(roster_items)
-        .block(Block::default().borders(Borders::ALL).title(roster_title));
+    let roster_block = Block::default()
+        .borders(Borders::ALL)
+        .title(roster_title)
+        .border_style(Style::default().fg(app.theme.roster_border))
+        .title_style(Style::default().fg(app.theme.roster_title));
+    let roster = List::new(roster_items).block(roster_block);
     frame.render_widget(roster, main_chunks[0]);
 
     // --- Чат (используем активный буфер) ---
@@ -1546,8 +1618,12 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .iter()
         .map(|msg| make_message_line(msg, &app.theme))
         .collect();
-    let log = Paragraph::new(chat_lines)
-        .block(Block::default().borders(Borders::ALL).title(chat_title));
+    let chat_block = Block::default()
+        .borders(Borders::ALL)
+        .title(chat_title)
+        .border_style(Style::default().fg(app.theme.chat_border))
+        .title_style(Style::default().fg(app.theme.chat_title));
+    let log = Paragraph::new(chat_lines).block(chat_block);
     frame.render_widget(log, main_chunks[1]);
 
     // --- Строка ввода ---
@@ -1555,7 +1631,11 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         Some(t) => format!(" Input → {t} "),
         None => " Input ".into(),
     };
-    let input_block = Block::default().borders(Borders::ALL).title(input_block_title);
+    let input_block = Block::default()
+        .borders(Borders::ALL)
+        .title(input_block_title)
+        .border_style(Style::default().fg(app.theme.input_border))
+        .title_style(Style::default().fg(app.theme.input_title));
     let input_area = input_block.inner(chunks[main_offset as usize + 1]);
     frame.render_widget(input_block, chunks[main_offset as usize + 1]);
     frame.render_widget(&app.input, input_area);
@@ -1580,10 +1660,13 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         ""
     };
-    let status = format!(
-        " {} {}  |  {}  {}{}{}{}{}",
+    let status_conn = format!(
+        " {} {} ",
         if app.connected { "●" } else { "○" },
         if app.connected { "Connected" } else { "Disconnected" },
+    );
+    let status_rest = format!(
+        " |  {}  {}{}{}{}{}",
         app.jid,
         app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
         mood_str,
@@ -1591,7 +1674,14 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         ox_str,
         unread_str,
     );
-    frame.render_widget(Paragraph::new(status), chunks[main_offset as usize + 2]);
+    let status_conn_style = Style::default().fg(
+        if app.connected { app.theme.status_connected } else { app.theme.status_disconnected },
+    );
+    let status_line = Line::from(vec![
+        Span::styled(status_conn, status_conn_style),
+        Span::styled(status_rest, Style::default().fg(app.theme.status_fg)),
+    ]);
+    frame.render_widget(Paragraph::new(status_line), chunks[main_offset as usize + 2]);
 
     // --- Контекстное меню (правый клик) ---
     if app.context_menu.visible {
@@ -1612,7 +1702,10 @@ mod tests {
 
     /// Создать App для тестов.
     fn make_app() -> App {
-        App::new("test@example.org".into(), None, false, MouseConfig::default(), crate::theme::Theme::edge(), false, false)
+        let mut ui = UiConfig::default();
+        // В конфиге tab bar по умолчанию включён, но тесты layout'а считают высоты без него.
+        ui.tab_bar.enabled = false;
+        App::new("test@example.org".into(), None, ui, crate::theme::Theme::edge(), false)
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {
@@ -1840,6 +1933,30 @@ mod tests {
     }
 
     #[test]
+    fn test_handle_presence_offline() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("ghost@example.org")
+            .map(Jid::from).unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::Unavailable,
+        );
+        // show в unavailable-станзе может быть что угодно — важен только type_
+        pres.show = Some(xmpp_parsers::presence::Show::Chat);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
+
+        assert_eq!(app.roster.len(), 1);
+        assert_eq!(app.roster[0].presence, RosterPresence::Offline,
+                   "type=unavailable не должен оставаться «онлайн»");
+
+        // Возврат в сеть
+        let back = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        app.handle_xmpp_event(XmppEvent::Presence(back, from));
+        assert_eq!(app.roster[0].presence, RosterPresence::Online);
+    }
+
+    #[test]
     fn test_handle_presence_duplicate_not_added() {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
@@ -2032,7 +2149,7 @@ mod tests {
     #[test]
     fn test_cmd_mood_set() {
         let mut app = make_app();
-        app.send_mood = true; // sending must be enabled to set mood
+        app.ui.send_mood = true; // sending must be enabled to set mood
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mood happy", &mut app, &cmd_tx);
 
@@ -2055,7 +2172,7 @@ mod tests {
     #[test]
     fn test_cmd_mood_set_with_text() {
         let mut app = make_app();
-        app.send_mood = true;
+        app.ui.send_mood = true;
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mood happy Feeling great!", &mut app, &cmd_tx);
 
@@ -2076,7 +2193,7 @@ mod tests {
     #[test]
     fn test_cmd_mood_none() {
         let mut app = make_app();
-        app.send_mood = true;
+        app.ui.send_mood = true;
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mood none", &mut app, &cmd_tx);
 
@@ -2097,7 +2214,7 @@ mod tests {
     #[test]
     fn test_cmd_mood_send_disabled() {
         let mut app = make_app();
-        app.send_mood = false; // default, but explicit
+        app.ui.send_mood = false; // default, but explicit
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mood happy", &mut app, &cmd_tx);
         let last = app.buffers.active().messages.last().unwrap();
@@ -2443,7 +2560,109 @@ mod tests {
     fn test_tab_buffer_at() {
         let app = make_app();
         // With default buffers (Status, Roster), no tab bar for <2 visible
-        assert!(tab_buffer_at(&app, 0).is_none() || tab_buffer_at(&app, 0) == Some(0));
+        assert!(tab_buffer_at(&app, 0, 80).is_none() || tab_buffer_at(&app, 0, 80) == Some(0));
+    }
+
+    // -----------------------------------------------------------------------
+    // Tab bar: обрезка заголовка (паниковала на UTF-8) и клик
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_truncate_chars_utf8() {
+        // «Search: привет»: байтовый срез по индексу 13 попадает внутрь «и» и паникует.
+        let t = truncate_chars("Search: привет", 13);
+        assert_eq!(t, "Search: при..");
+        assert_eq!(t.chars().count(), 13);
+    }
+
+    #[test]
+    fn test_truncate_chars_noop_and_zero() {
+        assert_eq!(truncate_chars("short", 10), "short");
+        assert_eq!(truncate_chars("short", 5), "short");
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("привет", 3), "п..");
+    }
+
+    #[test]
+    fn test_tab_label_width_is_columns_not_bytes() {
+        let mut app = make_app();
+        app.buffers.buffers[0].title = "Search: привет".into();
+        let buf = &app.buffers.buffers[0];
+        let (label, w) = tab_label(buf, true, 100);
+        assert!(label.starts_with("▸ "), "активная вкладка помечена стрелкой");
+        assert_eq!(w, Span::raw(label.as_str()).width());
+        let (_, w_inactive) = tab_label(buf, false, 100);
+        assert_eq!(w, w_inactive, "▸ и два пробела — одинаковая ширина");
+        // Обрезка по колонкам не должна паниковать и обязана влезать в лимит
+        let (cut, cut_w) = tab_label(buf, false, 13);
+        assert!(cut.ends_with(".."), "обрезанный заголовок помечен");
+        assert!(cut_w <= 13 + "  ".len() + "🔍".len(), "ширина учитывает префикс");
+    }
+
+    // -----------------------------------------------------------------------
+    // Ширина ростера из [ui] roster_width
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_roster_width_clamped() {
+        let mut app = make_app();
+        app.ui.roster_width = 0;
+        assert_eq!(app.roster_width(), 10, "нулевая ширина зажимается снизу");
+        app.ui.roster_width = 500;
+        assert_eq!(app.roster_width(), 60, "гигантская — сверху");
+        app.ui.roster_width = 40;
+        assert_eq!(app.roster_width(), 40);
+    }
+
+    #[test]
+    fn test_roster_width_reaches_screen() {
+        let mut app = make_app();
+        app.ui.roster_width = 30;
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert_eq!(buf[(29u16, 1u16)].symbol(), "│", "правый край ростера на width-1");
+        assert_eq!(buf[(30u16, 1u16)].symbol(), "│", "слева от него начинается чат");
+
+        app.ui.roster_width = 10;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert_eq!(buf[(9u16, 1u16)].symbol(), "│", "конфиг реально двигает границу");
+        assert_eq!(buf[(10u16, 1u16)].symbol(), "│");
+    }
+
+    /// Регресс: таб-бар обрезал заголовок побайтовым срезом `&title[..n]` и
+    /// паниковал на кириллице (`/search привет` → «byte index is not a char
+    /// boundary»). Проверяется именно рендер: протестированные по отдельности
+    /// хелперы сами себе не помогают, если `ui()` их не зовёт.
+    #[test]
+    fn test_tab_bar_renders_utf8_title() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = true;
+        let idx = app.buffers.get_or_create_chat("search:привет мир");
+        app.buffers.buffers[idx].kind = crate::buffer::BufferKind::Search;
+        app.buffers.buffers[idx].title = "Search: привет мир".into();
+        app.activate_buffer(idx);
+
+        // Просторный терминал: заголовок влезает целиком и виден на экране.
+        let wide = tab_max_title(120, app.buffers.len());
+        assert!(wide >= 18, "тест рассчитан на просторный таб-бар, вышло {wide} колонок");
+        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let row: String = (0..120u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(row.contains("▸"), "активный таб помечается: {row:?}");
+        assert!(row.contains("привет мир"), "UTF-8 заголовок виден целиком: {row:?}");
+
+        // Узкий терминал: включается обрезка — именно она и паниковала.
+        // (24 колонок для этого не годятся: третья вкладка не влезает целиком,
+        // таб-бар не скроллит к активной — обрезку видно только с запасом.)
+        let mut narrow = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        narrow.draw(|f| ui(f, &app)).unwrap();
+        let buf = narrow.backend().buffer().clone();
+        let row: String = (0..40u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(row.contains(".."), "обрезка отмечена точками: {row:?}");
+        assert!(!row.contains("привет мир"), "на 40 колонках заголовок тесно: {row:?}");
     }
 
     #[test]
@@ -2451,7 +2670,7 @@ mod tests {
         let mut app = make_app();
         assert!(!app.context_menu.visible);
         // Right click at position should show menu (if enabled)
-        app.mouse_config.right_click_menu = true;
+        app.ui.mouse.right_click_menu = true;
         show_context_menu(10, 5, &mut app);
         assert!(app.context_menu.visible);
         assert_eq!(app.context_menu.items.len(), 4); // Copy, Reply, Quote, Open in Browser
@@ -2483,9 +2702,9 @@ mod tests {
     fn test_mouse_disabled_ignores_events() {
         // When mouse is disabled, handle_mouse returns early
         let mut app = make_app();
-        app.mouse_config.enabled = false;
+        app.ui.mouse.enabled = false;
         // We can't easily test the full handle_mouse without terminal backend,
         // but the early return is covered by the first check in handle_mouse
-        assert!(!app.mouse_config.enabled);
+        assert!(!app.ui.mouse.enabled);
     }
 }
