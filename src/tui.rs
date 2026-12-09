@@ -1155,16 +1155,7 @@ async fn run_loop(
                             }
                             // Enter без модификаторов → отправить сообщение
                             KeyCode::Enter if key.modifiers.bits() == 0 => {
-                                let text = app.input.lines().join("\n");
-                                if !text.is_empty() {
-                                    app.push_history(&text);
-                                    if text.starts_with('/') {
-                                        handle_command(&text, app, &xmpp_cmd_tx);
-                                    } else {
-                                        send_chat(text, app, &xmpp_cmd_tx);
-                                    }
-                                }
-                                app.input.clear();
+                                submit_input(app, &xmpp_cmd_tx);
                                 // После отправки → active, сбрасываем composing
                                 app.composing_sent = false;
                                 app.last_typed = Instant::now();
@@ -2087,6 +2078,15 @@ fn send_to_target(
     target: &str,
     body: String,
 ) -> bool {
+    // Тело из одних пробелов — не сообщение: такая станция выглядит у
+    // собеседника пустым пузырём, а в комнате читается как спам. Проверка здесь,
+    // а не в ветках диспетчера: сюда сходятся Enter, `/say` и `/msg`, так что
+    // «одна дорога» не разъезжается на три по-разному проверяющих правила.
+    if body.trim().is_empty() {
+        tracing::debug!("Пустое тело для '{target}' — не отправляем");
+        active_chat_log_mut(app).push(format!("⚠ Not sent to '{target}': empty message"));
+        return false;
+    }
     match target.parse::<xmpp_parsers::jid::Jid>() {
         Ok(to) => {
             let groupchat = conversation_is_a_room(app, &to);
@@ -2120,6 +2120,25 @@ fn send_chat(input: String, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCo
             active_chat_log_mut(app).push("ℹ No target set — use /msg <jid> <text>".into());
         }
     }
+}
+
+/// Отправить то, что стоит во вводной зоне: одна дорога для Enter.
+///
+/// Пробельный ввод — не сообщение. Он не уходит наружу (см. [`send_to_target`])
+/// и не попадает в историю: `push_history` при переполнении сдвигает голову, и
+/// несколько пустых строк вытеснили бы настоящие записи, оставив вместо истории
+/// мусор, который ещё и листается стрелками вверх/вниз.
+fn submit_input(app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+    let text = app.input.lines().join("\n");
+    if !text.trim().is_empty() {
+        app.push_history(&text);
+        if text.starts_with('/') {
+            handle_command(&text, app, cmd_tx);
+        } else {
+            send_chat(text, app, cmd_tx);
+        }
+    }
+    app.input.clear();
 }
 
 /// Справка об одной команде: строка для `/help` и подсказка для вызова без
@@ -6005,6 +6024,92 @@ mod tests {
             buf.messages[0].ends_with("<alice@example.org> "),
             "пустое тело не должно ничего придумывать: {:?}",
             buf.messages[0]
+        );
+    }
+
+    /// Тело из одних пробелов — не сообщение. Станция с `<body>   </body>`
+    /// выглядит у собеседника пустым пузырём, а в комнате — спамом; локальное
+    /// эхо при этом рисует реплику, которой по сути нет.
+    #[test]
+    fn test_a_body_of_only_spaces_never_leaves_the_client() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("alice@example.org".into()),
+            ..make_app()
+        };
+
+        send_chat("   ".into(), &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "тело из пробелов не должно уходить в канал задач"
+        );
+        let echoed = app
+            .buffers
+            .buffers
+            .iter()
+            .flat_map(|b| b.messages.iter())
+            .filter(|l| l.contains("<me>"))
+            .count();
+        assert_eq!(echoed, 0, "локальное эхо пустого сообщения: {echoed}");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("отказ обязан быть виден в логе");
+        assert!(last.contains("empty"), "отказ не объяснён: {last}");
+    }
+
+    /// `/msg <jid> <пробелы>`: адрес разбирается, тела нет. Отказ не должен ещё
+    /// и переключать цель — иначе одна опечатка перенацеливает весь последующий
+    /// ввод на того, кому на самом деле ничего не ушло.
+    #[test]
+    fn test_a_blank_body_does_not_move_the_target() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("bob@example.org".into()),
+            ..make_app()
+        };
+
+        handle_command("/msg alice@example.org   ", &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "пустое тело не должно уходить в канал задач"
+        );
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("bob@example.org"),
+            "цель не должна уезжать на адрес, которому ничего не отправлено"
+        );
+    }
+
+    /// Enter с пробелами: ввод обязан очиститься, а история — не запомнить
+    /// пустую строку. `push_history` при переполнении сдвигает голову, так что
+    /// несколько «пустых сообщений» вытеснили бы настоящие записи, оставив
+    /// вместо истории мусор, который ещё и листается стрелками.
+    #[test]
+    fn test_blank_input_is_not_a_history_entry() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("alice@example.org".into()),
+            ..make_app()
+        };
+        app.input.set_lines(vec!["   ".to_string()], (0, 3));
+
+        submit_input(&mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "пробелы — не сообщение");
+        assert!(
+            app.input_history.is_empty(),
+            "пустая строка попала в историю: {:?}",
+            app.input_history
+        );
+        assert!(
+            app.input.lines().join("").is_empty(),
+            "ввод обязан очищаться и при отказе: {:?}",
+            app.input.lines()
         );
     }
 }
