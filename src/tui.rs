@@ -236,11 +236,16 @@ impl App {
     /// запрос мог прийти не из TUI (`/search` через управляющий сокет).
     /// Адрес буфера (`search:<query>`) и есть связь «запрос → ответ», поэтому
     /// отдельная таблица соответствий была бы лишней.
+    ///
+    /// Сюда же входит и правило «в буфере только последний ответ»: зовут его
+    /// обе двери — и ветка `/search`, и обработчик результата, — так что
+    /// очистка обязана жить здесь, а не в одной из веток.
     fn search_buffer_for(&mut self, query: &str) -> usize {
         let idx = self.buffers.get_or_create_chat(&format!("search:{query}"));
         let buf = &mut self.buffers.buffers[idx];
         buf.kind = crate::buffer::BufferKind::Search;
         buf.title = format!("Search: {query}");
+        buf.clear_lines();
         idx
     }
 
@@ -2003,10 +2008,10 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             }
         }
         "/search" if !args.is_empty() => {
+            // `search_buffer_for` и чистит старый ответ, и заводит буфер: правило
+            // живёт в одном месте, потому что результат может прийти и из сокета,
+            // где этой ветки нет.
             let buf_idx = app.search_buffer_for(args);
-            // Новый поиск в тот же запрос не должен оставлять старые результаты
-            app.buffers.buffers[buf_idx].messages.clear();
-            app.buffers.buffers[buf_idx].scroll = 0;
             app.activate_buffer(buf_idx);
             app.buffers.push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
             let _ = cmd_tx.send(XmppCommand::Search {
@@ -2017,15 +2022,11 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             active_chat_log_mut(app).push("Usage: /search <query>".into());
         }
         "/clear" => {
-            let buf = app.buffers.active_mut();
-            buf.messages.clear();
-            buf.scroll = 0;
-            // Непрочитанные считаются по этим строкам (`Buffer::push` считает
-            // всё, что пришло ниже окна), поэтому вместе со строками обязан
-            // уйти и счётчик: сбрасывается он только при фокусе, а активный
-            // буфер фокуса не теряет — вкладка звала бы в строки, которых
-            // больше нет, и счётчик продолжал бы расти.
-            buf.unread = 0;
+            // Строки, окно и счётчик непрочитанного — одно состояние: `Buffer::push`
+            // считает всё, что пришло ниже окна, а при фокусе счётчик сбрасывается
+            // только у неактивного буфера, так что активный звал бы на строки,
+            // которых больше нет.
+            app.buffers.active_mut().clear_lines();
         }
         "/occupants" | "/who" => {
             // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
@@ -4897,6 +4898,65 @@ mod tests {
             app.input.lines(),
             ["привет мир", "/theme"],
             "дополнение касается только строки под кареткой"
+        );
+    }
+
+    /// Второй ответ на тот же запрос обязан заменить прежний, а не дописаться
+    /// к нему: `/search` из TUI чистит буфер руками в своей ветке, а запрос,
+    /// пришедший через управляющий сокет, той очистки не проходит — в буфере
+    /// оставались две копии одних и тех же строк.
+    #[test]
+    fn test_second_search_result_replaces_the_previous_one() {
+        let mut app = make_app();
+        for _ in 0..2 {
+            app.handle_xmpp_event(XmppEvent::SearchResult {
+                query: Some("foo".into()),
+                results: vec!["hit".into(), "hit again".into()],
+            });
+        }
+
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| matches!(b.kind, crate::buffer::BufferKind::Search))
+            .expect("search buffer");
+        assert_eq!(
+            app.buffers.buffers[idx].messages.len(),
+            2,
+            "в буфере только последний ответ, а не два: {:?}",
+            app.buffers.buffers[idx].messages
+        );
+    }
+
+    /// Новые результаты показываются с начала: `scroll` считается по строкам,
+    /// которые чистятся вместе с ними, а оставшись, он уводит окно за край
+    /// свежей выборки — человек видит пустой буфер вместо результатов.
+    #[test]
+    fn test_new_search_results_reset_the_scroll() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("foo".into()),
+            results: (0..10).map(|i| format!("старое {i}")).collect(),
+        });
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| matches!(b.kind, crate::buffer::BufferKind::Search))
+            .expect("search buffer");
+        app.buffers.buffers[idx].scroll = 7;
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("foo".into()),
+            results: vec!["новое".into()],
+        });
+
+        let buf = &app.buffers.buffers[idx];
+        assert_eq!(buf.scroll, 0, "окно обязано вернуться к концу выборки");
+        assert!(
+            !buf.visible_lines(4).is_empty(),
+            "свежие результаты обязаны быть видны"
         );
     }
 }
