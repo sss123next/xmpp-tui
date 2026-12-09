@@ -19,6 +19,17 @@ pub enum SpellCheckResult {
     Skipped,
 }
 
+/// Что делать с пользовательским словарём (`ui.spelling.custom_dict`).
+#[derive(Debug, Clone)]
+pub enum CustomDict {
+    /// Файл по умолчанию: `$XDG_DATA_HOME/xmpp-tui/dictionary.aff`.
+    Default,
+    /// Явный путь (тесты, нестандартная раскладка).
+    Path(PathBuf),
+    /// Только память: файл ни читается, ни пишется (`custom_dict = false`).
+    Off,
+}
+
 /// Спелл-чекер.
 pub struct SpellChecker {
     /// Загруженный словарь zspell.
@@ -39,9 +50,9 @@ impl SpellChecker {
     /// Пытается найти системный словарь для `lang`. Если не находит —
     /// проверка орфографии отключена (все слова считаются Correct).
     ///
-    /// `custom_dict_path` — путь к файлу пользовательского словаря.
-    /// Если `None` — вычисляется через XDG_DATA_HOME.
-    pub fn new(lang: &str, check_commands: bool, custom_dict_path: Option<PathBuf>) -> Self {
+    /// `custom_dict` — судьба пользовательского словаря: файл по умолчанию,
+    /// явный путь или `Off` (только память, см. `ui.spelling.custom_dict`).
+    pub fn new(lang: &str, check_commands: bool, custom_dict: CustomDict) -> Self {
         let dict = Self::load_dictionary(lang);
         if dict.is_none() {
             tracing::warn!(
@@ -49,14 +60,11 @@ impl SpellChecker {
             );
         }
 
-        let custom_dict_path = custom_dict_path.or_else(|| {
-            let base = std::env::var("XDG_DATA_HOME")
-                .unwrap_or_else(|_| {
-                    let home = std::env::var("HOME").unwrap_or_default();
-                    format!("{home}/.local/share")
-                });
-            Some(PathBuf::from(base).join("xmpp-tui").join("dictionary.aff"))
-        });
+        let custom_dict_path = match custom_dict {
+            CustomDict::Off => None,
+            CustomDict::Path(path) => Some(path),
+            CustomDict::Default => Some(Self::default_custom_dict_path()),
+        };
 
         let custom_words = Self::load_custom_dict(custom_dict_path.as_ref());
 
@@ -67,6 +75,21 @@ impl SpellChecker {
             custom_dict_path,
             check_commands,
         }
+    }
+
+    /// Путь пользовательского словаря по умолчанию (`XDG_DATA_HOME`, с
+    /// фолбэком на `~/.local/share`).
+    fn default_custom_dict_path() -> PathBuf {
+        let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/.local/share")
+        });
+        PathBuf::from(base).join("xmpp-tui").join("dictionary.aff")
+    }
+
+    /// Персистентен ли пользовательский словарь (`false` при `CustomDict::Off`).
+    pub fn persists_custom_dict(&self) -> bool {
+        self.custom_dict_path.is_some()
     }
 
     /// Создать спелл-чекер с отключённой проверкой (все слова Correct).
@@ -163,6 +186,9 @@ impl SpellChecker {
     }
 
     /// Добавить слово в пользовательский словарь.
+    ///
+    /// При `CustomDict::Off` слово живёт до конца процесса: пути нет, на диск
+    /// не пишем — это и есть обещание `custom_dict = false`.
     pub fn add_word(&mut self, word: &str) -> Result<(), String> {
         let lower = word.to_lowercase();
         if lower.is_empty() {
@@ -499,10 +525,83 @@ mod tests {
     #[test]
     fn test_new_disabled_when_no_dict() {
         // Не должно упасть при отсутствии системного словаря
-        let sc = SpellChecker::new("nonexistent_LANG", false, None);
+        let sc = SpellChecker::new("nonexistent_LANG", false, CustomDict::Off);
         assert!(!sc.is_available());
         // Все слова Correct при недоступном словаре
         assert_eq!(sc.check("hello"), SpellCheckResult::Correct);
+    }
+
+    // -----------------------------------------------------------------------
+    // CustomDict — судьба пользовательского словаря (ui.spelling.custom_dict)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_custom_dict_path_is_read_at_startup() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let path = dir.path().join("dictionary.aff");
+        std::fs::write(&path, "# тест\nxmpp-tui-rocks\n").unwrap();
+
+        let sc = SpellChecker::new("nonexistent_LANG", false, CustomDict::Path(path));
+        assert!(sc.persists_custom_dict());
+        assert!(
+            sc.custom_words.contains("xmpp-tui-rocks"),
+            "файл по явному пути обязан читаться на старте"
+        );
+    }
+
+    #[test]
+    fn test_custom_dict_off_neither_reads_nor_writes() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let path = dir.path().join("dictionary.aff");
+        std::fs::write(&path, "alice\n").unwrap();
+
+        let mut sc = SpellChecker::new("nonexistent_LANG", false, CustomDict::Off);
+        assert!(!sc.persists_custom_dict(), "Off — персистентности нет");
+        assert!(sc.custom_words.is_empty(), "Off — файл не читается");
+
+        // Слово принимается, но живёт только в памяти
+        sc.add_word("newword").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "alice\n",
+            "Off — файл не должен меняться"
+        );
+    }
+
+    #[test]
+    fn test_custom_dict_path_saves_on_add_word() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let path = dir.path().join("dictionary.aff");
+
+        let mut sc = SpellChecker::new("nonexistent_LANG", false, CustomDict::Path(path.clone()));
+        sc.add_word("saved").unwrap();
+        assert!(path.exists(), "явный путь — слово пишется на диск");
+        assert!(SpellChecker::load_custom_dict(Some(&path)).contains("saved"));
+    }
+
+    #[test]
+    fn test_custom_dict_default_path_follows_xdg_data_home() {
+        let _env = crate::EnvGuard::lock();
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let saved = std::env::var("XDG_DATA_HOME").ok();
+        std::env::set_var("XDG_DATA_HOME", dir.path());
+        let sc = SpellChecker::new("nonexistent_LANG", false, CustomDict::Default);
+        match saved {
+            Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+
+        let path = sc.custom_dict_path.expect("Default обязан вычислить путь");
+        assert!(path.starts_with(dir.path()), "{path:?} вне XDG_DATA_HOME");
+        assert!(path.ends_with("xmpp-tui/dictionary.aff"), "{path:?} не тот файл");
     }
 
     #[test]

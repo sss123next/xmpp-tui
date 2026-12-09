@@ -207,10 +207,16 @@ async fn main() -> color_eyre::Result<()> {
 
     // Спелл-чекер
     let spell_checker = if cfg.ui.spelling.enabled {
+        let custom_dict = if cfg.ui.spelling.custom_dict {
+            spell::CustomDict::Default
+        } else {
+            tracing::info!("Spell checker: custom dictionary disabled by config");
+            spell::CustomDict::Off
+        };
         Some(spell::SpellChecker::new(
             &cfg.ui.spelling.lang,
             cfg.ui.spelling.check_commands,
-            None,
+            custom_dict,
         ))
     } else {
         None
