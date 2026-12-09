@@ -39,7 +39,7 @@ xmpp-tui: config not found
 ///
 /// Если password_command — один элемент, начинающийся с `@`, парсится
 /// как SecretRef (@dbus:, @builtin:). Иначе считается внешней командой.
-fn resolve_password(
+async fn resolve_password(
     password_command: &[String],
     secrets: &secret::Secrets,
 ) -> color_eyre::Result<String> {
@@ -50,18 +50,17 @@ fn resolve_password(
         secret::SecretRef::Command(password_command.to_vec())
     };
 
-    let secret = secrets.resolve(&secret_ref)
+    let secret = secrets.resolve(&secret_ref).await
         .map_err(|e| color_eyre::eyre::eyre!("Password resolution failed: {e}"))?
         .ok_or_else(|| color_eyre::eyre::eyre!("Password resolved to empty value"))?;
 
     Ok(secret.as_str().to_string())
 }
 
-// Multi-thread обязателен: синхронный API секретов (secret.rs) мостит
-// sync->async через tokio::task::block_in_place + Handle::block_on, что
-// законно только на multi-thread рантайме. Плюс TUI крутит блокирующие
-// crossterm::event::poll/read прямо в async-цикле (tui.rs), что на
-// одиночном потоке останавливает весь XMPP I/O и таймеры SM/ping.
+// Multi-thread: цикл TUI крутит блокирующие crossterm::event::poll/read прямо
+// внутри async-цикла (tui.rs), и на одиночном потоке это останавливает весь
+// XMPP I/O вместе с таймерами SM/ping. Секреты multi-thread уже не требуют —
+// Secrets нативно async, block_in_place из кода убран.
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
@@ -128,10 +127,11 @@ async fn main() -> color_eyre::Result<()> {
 
     // Инициализация Secret Store и разрешение пароля
     let secrets = secret::Secrets::open(&cfg.secrets.store, &cfg.secrets.builtin_master_command)
+        .await
         .map_err(|e| color_eyre::eyre::eyre!("Failed to open secret store: {e}"))?;
     tracing::info!("Secret store opened (available={})", secrets.is_any_available());
 
-    let password = resolve_password(&account.password_command, &secrets)?;
+    let password = resolve_password(&account.password_command, &secrets).await?;
 
     // Запуск XMPP-клиента (в отдельной задаче)
     let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, password, history);
@@ -186,28 +186,29 @@ mod tests {
     use tempfile::TempDir;
     use xmpp_tui::secret;
 
-    fn test_secrets() -> (secret::Secrets, TempDir) {
+    async fn test_secrets() -> (secret::Secrets, TempDir) {
         let dir = TempDir::with_prefix("xmpp-tui-main-test-").unwrap();
         let secrets = secret::Secrets::open_at("builtin", &["echo".into(), "test-master".into()], Some(dir.path()))
+            .await
             .expect("test secrets");
         (secrets, dir)
     }
 
-    #[test]
-    fn test_resolve_password_command() {
+    #[tokio::test]
+    async fn test_resolve_password_command() {
         // Legacy command-style: secret-tool lookup xmpp user
-        let (secrets, _dir) = test_secrets();
+        let (secrets, _dir) = test_secrets().await;
         let pwd = resolve_password(
             &["echo".into(), "mysecret".into()],
             &secrets,
-        ).unwrap();
+        ).await.unwrap();
         assert_eq!(pwd, "mysecret");
     }
 
-    #[test]
-    fn test_resolve_password_builtin_ref() {
+    #[tokio::test]
+    async fn test_resolve_password_builtin_ref() {
         // @builtin reference — требуется builtin store
-        let (mut secrets, _dir) = test_secrets();
+        let (mut secrets, _dir) = test_secrets().await;
 
         // Сохраняем пароль в builtin store
         secrets.builtin_set("xmpp/password", "secret123").unwrap();
@@ -215,26 +216,26 @@ mod tests {
         let pwd = resolve_password(
             &["@builtin:xmpp/password".into()],
             &secrets,
-        ).unwrap();
+        ).await.unwrap();
         assert_eq!(pwd, "secret123");
     }
 
-    #[test]
-    fn test_resolve_password_invalid_ref() {
-        let (secrets, _dir) = test_secrets();
+    #[tokio::test]
+    async fn test_resolve_password_invalid_ref() {
+        let (secrets, _dir) = test_secrets().await;
         let result = resolve_password(
             &["@unknown:foo".into()],
             &secrets,
-        );
+        ).await;
         assert!(result.is_err());
         let msg = format!("{}", result.unwrap_err());
         assert!(msg.contains("secret"), "error should mention secret ref: {msg}");
     }
 
-    #[test]
-    fn test_resolve_password_empty() {
-        let (secrets, _dir) = test_secrets();
-        let result = resolve_password(&[], &secrets);
+    #[tokio::test]
+    async fn test_resolve_password_empty() {
+        let (secrets, _dir) = test_secrets().await;
+        let result = resolve_password(&[], &secrets).await;
         assert!(result.is_err());
     }
 }

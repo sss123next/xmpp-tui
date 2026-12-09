@@ -104,18 +104,18 @@ pub struct Secrets {
 
 impl Secrets {
     /// Открыть хранилище согласно конфигу.
-    pub fn open(store_kind: &str, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::open_at(store_kind, master_cmd, None)
+    pub async fn open(store_kind: &str, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_at(store_kind, master_cmd, None).await
     }
 
     /// Открыть хранилище с опциональным переопределением директории (для тестов).
-    pub fn open_at(
+    pub async fn open_at(
         store_kind: &str,
         master_cmd: &[String],
         base_dir: Option<&std::path::Path>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let dbus = match store_kind {
-            "dbus" | "auto" => match DbusStore::try_open() {
+            "dbus" | "auto" => match DbusStore::try_open().await {
                 Ok(s) => {
                     tracing::info!("Secret store: D-Bus Secret Service");
                     Some(s)
@@ -159,11 +159,11 @@ impl Secrets {
     }
 
     /// Разрешить секрет по ссылке.
-    pub fn resolve(&self, secret_ref: &SecretRef) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+    pub async fn resolve(&self, secret_ref: &SecretRef) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
         match secret_ref {
             SecretRef::Dbus { label, account } => {
                 match &self.dbus {
-                    Some(s) => s.retrieve(label, account.as_deref()),
+                    Some(s) => s.retrieve(label, account.as_deref()).await,
                     None => Err("D-Bus store not available".into()),
                 }
             }
@@ -203,11 +203,8 @@ pub struct DbusStore {
 }
 
 impl DbusStore {
-    fn try_open() -> Result<Self, Box<dyn std::error::Error>> {
-        let rt = tokio::runtime::Handle::current();
-        let conn = tokio::task::block_in_place(|| {
-            rt.block_on(async { zbus::Connection::session().await })
-        })?;
+    async fn try_open() -> Result<Self, Box<dyn std::error::Error>> {
+        let conn = zbus::Connection::session().await?;
         Ok(Self { connection: conn })
     }
 
@@ -217,78 +214,76 @@ impl DbusStore {
     /// - `"label"` → label
     /// - `"account"` → account (если указан)
     /// - `"application"` → "xmpp-tui"
-    fn retrieve(&self, label: &str, account: Option<&str>) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
-        let rt = tokio::runtime::Handle::current();
+    async fn retrieve(&self, label: &str, account: Option<&str>) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
         let label = label.to_string();
         let account = account.map(|s| s.to_string());
         let conn = self.connection.clone();
 
-        let result = tokio::task::block_in_place(|| {
-            rt.block_on(async move {
-                // 1. Подключаемся к Secret Service
-                let proxy = zbus::Proxy::new(
-                    &conn,
-                    "org.freedesktop.secrets",
-                    "/org/freedesktop/secrets",
-                    "org.freedesktop.Secret.Service",
-                ).await.map_err(|e| format!("Secret Service proxy: {e}"))?;
+        let result = async move {
+            // 1. Подключаемся к Secret Service
+            let proxy = zbus::Proxy::new(
+                &conn,
+                "org.freedesktop.secrets",
+                "/org/freedesktop/secrets",
+                "org.freedesktop.Secret.Service",
+            ).await.map_err(|e| format!("Secret Service proxy: {e}"))?;
 
-                // 2. Поиск по атрибутам
-                let mut attrs: std::collections::HashMap<String, String> = [
-                    ("application".into(), "xmpp-tui".into()),
-                    ("label".into(), label),
-                ].into();
-                if let Some(acct) = account {
-                    attrs.insert("account".into(), acct);
-                }
+            // 2. Поиск по атрибутам
+            let mut attrs: std::collections::HashMap<String, String> = [
+                ("application".into(), "xmpp-tui".into()),
+                ("label".into(), label),
+            ].into();
+            if let Some(acct) = account {
+                attrs.insert("account".into(), acct);
+            }
 
-                // SearchItems возвращает (unlocked[], locked[])
-                let result: (Vec<zbus::OwnedObjectPath>, Vec<zbus::OwnedObjectPath>) = proxy
-                    .call_method("SearchItems", &(attrs,))
-                    .await
-                    .map_err(|e| format!("SearchItems failed: {e}"))?
-                    .body()
-                    .deserialize()
-                    .map_err(|e| format!("SearchItems deserialize: {e}"))?;
+            // SearchItems возвращает (unlocked[], locked[])
+            let result: (Vec<zbus::OwnedObjectPath>, Vec<zbus::OwnedObjectPath>) = proxy
+                .call_method("SearchItems", &(attrs,))
+                .await
+                .map_err(|e| format!("SearchItems failed: {e}"))?
+                .body()
+                .deserialize()
+                .map_err(|e| format!("SearchItems deserialize: {e}"))?;
 
-                let all_items: Vec<zbus::OwnedObjectPath> = result.0.into_iter().chain(result.1).collect();
-                if all_items.is_empty() {
-                    return Ok::<_, Box<dyn std::error::Error>>(None);
-                }
+            let all_items: Vec<zbus::OwnedObjectPath> = result.0.into_iter().chain(result.1).collect();
+            if all_items.is_empty() {
+                return Ok::<_, Box<dyn std::error::Error>>(None);
+            }
 
-                // 3. Открываем сессию (plain)
-                let session_body = proxy
-                    .call_method("OpenSession", &("plain", zbus::Variant::new("")))
-                    .await
-                    .map_err(|e| format!("OpenSession failed: {e}"))?
-                    .body();
-                let session_result: (zbus::OwnedObjectPath, zbus::Variant<'_>) = session_body
-                    .deserialize()
-                    .map_err(|e| format!("OpenSession deserialize: {e}"))?;
-                let _session_path = session_result.0;
+            // 3. Открываем сессию (plain)
+            let session_body = proxy
+                .call_method("OpenSession", &("plain", zbus::Variant::new("")))
+                .await
+                .map_err(|e| format!("OpenSession failed: {e}"))?
+                .body();
+            let session_result: (zbus::OwnedObjectPath, zbus::Variant<'_>) = session_body
+                .deserialize()
+                .map_err(|e| format!("OpenSession deserialize: {e}"))?;
+            let _session_path = session_result.0;
 
-                // 4. Получаем секреты
-                let item_paths = all_items;
-                // GetSecrets возвращает a{oa{sv}} — HashMap<ObjectPath, Dict>
-                // Secret Dict: {session: ObjectPath, parameters: byte[], value: byte[], content_type: string}
-                // Используем 4-tuple: (ObjectPath, Vec<u8>, Vec<u8>, String)
-                let secrets: std::collections::HashMap<zbus::OwnedObjectPath, (zbus::OwnedObjectPath, Vec<u8>, Vec<u8>, String)> = proxy
-                    .call_method("GetSecrets", &(item_paths,))
-                    .await
-                    .map_err(|e| format!("GetSecrets failed: {e}"))?
-                    .body()
-                    .deserialize()
-                    .map_err(|e| format!("GetSecrets deserialize: {e}"))?;
+            // 4. Получаем секреты
+            let item_paths = all_items;
+            // GetSecrets возвращает a{oa{sv}} — HashMap<ObjectPath, Dict>
+            // Secret Dict: {session: ObjectPath, parameters: byte[], value: byte[], content_type: string}
+            // Используем 4-tuple: (ObjectPath, Vec<u8>, Vec<u8>, String)
+            let secrets: std::collections::HashMap<zbus::OwnedObjectPath, (zbus::OwnedObjectPath, Vec<u8>, Vec<u8>, String)> = proxy
+                .call_method("GetSecrets", &(item_paths,))
+                .await
+                .map_err(|e| format!("GetSecrets failed: {e}"))?
+                .body()
+                .deserialize()
+                .map_err(|e| format!("GetSecrets deserialize: {e}"))?;
 
-                // Берём первый найденный секрет (третий элемент кортежа — value)
-                if let Some((_session, _params, value, _content_type)) = secrets.into_values().next() {
-                    let s = String::from_utf8(value)
-                        .map_err(|e| format!("Secret not valid UTF-8: {e}"))?;
-                    return Ok::<_, Box<dyn std::error::Error>>(Some(SecretString::new(s)));
-                }
-                Ok::<_, Box<dyn std::error::Error>>(None)
-            })
-        })?;
+            // Берём первый найденный секрет (третий элемент кортежа — value)
+            if let Some((_session, _params, value, _content_type)) = secrets.into_values().next() {
+                let s = String::from_utf8(value)
+                    .map_err(|e| format!("Secret not valid UTF-8: {e}"))?;
+                return Ok::<_, Box<dyn std::error::Error>>(Some(SecretString::new(s)));
+            }
+            Ok::<_, Box<dyn std::error::Error>>(None)
+        }
+        .await?;
         Ok(result)
     }
 }
@@ -627,11 +622,26 @@ mod tests {
         assert_eq!(display, "***");
     }
 
-    #[test]
-    fn test_secrets_no_store() {
-        let secrets = Secrets::open("none", &[]).unwrap();
+    #[tokio::test]
+    async fn test_secrets_no_store() {
+        let secrets = Secrets::open("none", &[]).await.unwrap();
         assert!(!secrets.is_any_available());
-        assert!(secrets.resolve(&SecretRef::Builtin { key: "x".into() }).is_err());
+        assert!(secrets.resolve(&SecretRef::Builtin { key: "x".into() }).await.is_err());
+    }
+
+    /// Регрессия на `panicked: can call blocking only when running on the
+    /// multi-threaded runtime` (secret.rs:208, до перевода Secrets в async).
+    ///
+    /// Путь D-Bus обязан работать на любом flavor рантайма: отсутствие
+    /// session bus — штатная ситуация, возвращаем Err, а не паникуем.
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_dbus_store_works_on_current_thread_runtime() {
+        // Отсутствие session bus / Secret Service — штатная ситуация: open()
+        // обязан вернуть Err, а не паниковать. Проверкой служит сам факт
+        // возврата из await.
+        if let Ok(secrets) = Secrets::open("dbus", &[]).await {
+            assert!(secrets.is_any_available());
+        }
     }
 
     #[test]
