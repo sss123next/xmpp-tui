@@ -119,13 +119,8 @@ impl SpellChecker {
             return SpellCheckResult::Skipped;
         }
 
-        // JID (содержит @)
-        if word.contains('@') {
-            return SpellCheckResult::Skipped;
-        }
-
-        // URL (содержит ://)
-        if word.contains("://") {
+        // JID (содержит @) или URL (содержит ://).
+        if is_address_like(word) {
             return SpellCheckResult::Skipped;
         }
 
@@ -158,31 +153,55 @@ impl SpellChecker {
     /// Разбить строку на слова (для подсветки в input).
     ///
     /// Возвращает список (слово, начало, конец, результат проверки).
+    ///
+    /// Сначала строка режется кусками по пробелам, и кусок-адрес (`@` или `://`)
+    /// отдаётся целиком, не разрезаясь. `@` и `:` сидят в списке разделителей, и
+    /// если резать сразу по ним, в `check` приходит уже `user` / `example` / `org`:
+    /// защита от адресов не срабатывает, а подсветка чертит красным середину
+    /// адреса, который напечатали правильно. Остальные куски режутся по
+    /// пунктуации, как раньше.
     pub fn check_line<'a>(&'a self, line: &'a str) -> Vec<(&'a str, usize, usize, SpellCheckResult)> {
         let mut results = Vec::new();
-        let mut start = 0;
         let bytes = line.as_bytes();
         let len = bytes.len();
+        let mut cursor = 0;
 
-        while start < len {
-            // Пропускаем разделители
-            while start < len && is_word_separator(bytes[start]) {
-                start += 1;
+        while cursor < len {
+            // Пробел — единственный разделитель, который не может быть частью адреса.
+            while cursor < len && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
             }
-            if start >= len {
-                break;
+            let chunk_start = cursor;
+            while cursor < len && !bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            let chunk_end = cursor;
+            let chunk = &line[chunk_start..chunk_end];
+
+            if is_address_like(chunk) {
+                results.push((chunk, chunk_start, chunk_end, SpellCheckResult::Skipped));
+                continue;
             }
 
-            // Ищем конец слова
-            let mut end = start;
-            while end < len && !is_word_separator(bytes[end]) {
-                end += 1;
-            }
+            // Обычный кусок: ищем слова между разделителями.
+            let mut start = chunk_start;
+            while start < chunk_end {
+                while start < chunk_end && is_word_separator(bytes[start]) {
+                    start += 1;
+                }
+                if start >= chunk_end {
+                    break;
+                }
+                let mut end = start;
+                while end < chunk_end && !is_word_separator(bytes[end]) {
+                    end += 1;
+                }
 
-            let word = &line[start..end];
-            let result = self.check(word);
-            results.push((word, start, end, result));
-            start = end;
+                let word = &line[start..end];
+                let result = self.check(word);
+                results.push((word, start, end, result));
+                start = end;
+            }
         }
 
         results
@@ -318,7 +337,19 @@ impl SpellChecker {
     }
 }
 
+/// JID это или ссылка — то, что проверять на орфографию нельзя.
+///
+/// `@` и `:` — законные части адреса, а не опечатка, поэтому адрес опознаётся
+/// по этим символам и больше не режется (`check_line`).
+fn is_address_like(word: &str) -> bool {
+    word.contains('@') || word.contains("://")
+}
+
 /// Проверить, является ли байт разделителем слова.
+///
+/// `@` здесь нет намеренно: кусок с `@` — адрес, и до разбора на слова он не
+/// доходит (`check_line` отдаёт его целиком). Держать `@` в этом списке значит
+/// резать адреса на фрагменты, которые словарь считает опечатками.
 fn is_word_separator(b: u8) -> bool {
     b.is_ascii_whitespace()
         || b == b',' || b == b'.'
@@ -333,7 +364,6 @@ fn is_word_separator(b: u8) -> bool {
         || b == b'|'
         || b == b'~'
         || b == b'`'
-        || b == b'@'
         || b == b'#' || b == b'$'
         || b == b'%' || b == b'^'
         || b == b'&' || b == b'*'
@@ -442,6 +472,95 @@ mod tests {
         assert_eq!(sc.check("http://example.com"), SpellCheckResult::Skipped);
     }
 
+    /// Словарь из двух слов. Нужен именно словарь: без него любое слово —
+    /// `Correct`, и «в строке нет ошибок» ничего не проверяло бы.
+    fn checker_with_tiny_dict() -> SpellChecker {
+        use tempfile::TempDir;
+        let dir = TempDir::with_prefix("xmpp-tui-spell-test-").unwrap();
+        let aff = dir.path().join("t.aff");
+        let dic = dir.path().join("t.dic");
+        std::fs::write(&aff, "SET UTF-8\n").unwrap();
+        std::fs::write(&dic, "2\nhello\nworld\n").unwrap();
+        let dict =
+            SpellChecker::load_from_files(&aff, &dic).expect("минимальные .aff/.dic должны собираться");
+        SpellChecker {
+            dict: Some(dict),
+            custom_words: HashSet::new(),
+            lang: "t".into(),
+            custom_dict_path: None,
+            check_commands: false,
+        }
+    }
+
+    /// Адрес — не токен. `@` стоит в списке разделителей, поэтому JID рвался на
+    /// `user` / `example` / `org`, и каждый кусок уходил в словарь; защита от JID
+    /// в `check` была недостижима из `check_line` — то есть из единственного места,
+    /// где её результат видно человеку: подсветка ввода чертила красным по середине
+    /// адреса, который пользователь только что напечатал правильно.
+    #[test]
+    fn test_check_line_keeps_a_jid_whole() {
+        let sc = checker_with_tiny_dict();
+        assert!(sc.is_available(), "без словаря тест ничего не проверяет");
+        // Предпосылка: словарь живой — неизвестное слово действительно Misspelled.
+        assert!(
+            matches!(sc.check("zqxwr"), SpellCheckResult::Misspelled(_)),
+            "предпосылка теста: словаря нет или он не читает слова"
+        );
+
+        let results = sc.check_line("write to user@example.org");
+        let words: Vec<&str> = results.iter().map(|(w, ..)| *w).collect();
+        assert_eq!(words, ["write", "to", "user@example.org"], "JID разрезан");
+        assert_eq!(results[2].1, 9, "начало адреса не то");
+        assert_eq!(results[2].2, 25, "конец адреса не то");
+        assert_eq!(results[2].3, SpellCheckResult::Skipped);
+    }
+
+    /// То же со ссылкой: `:` в разделителях режет `https://…` так, что `://` не
+    /// попадает ни в один токен, а `//example` спасается только случайно — он
+    /// начинается с `/` и попадает под защиту от команд. Остальное
+    /// (`org/xmpp-tui/notes`) — одно «ошибочное» слово на всё поле ввода.
+    #[test]
+    fn test_check_line_keeps_a_url_whole() {
+        let sc = checker_with_tiny_dict();
+        let results = sc.check_line("see https://example.org/xmpp-tui/notes");
+        let words: Vec<&str> = results.iter().map(|(w, ..)| *w).collect();
+        assert_eq!(words, ["see", "https://example.org/xmpp-tui/notes"]);
+        assert_eq!(results[1].3, SpellCheckResult::Skipped);
+        // Подсветка в поле ввода = Misspelled. Внутри адреса (4..38) не должно
+        // быть ни одного фрагмента, а значит и подчёркивания. `see` снаружи
+        // адреса словарь из двух слов не знает — это нормально.
+        let in_url: Vec<&str> = results
+            .iter()
+            .filter(|(_, s, e, _)| *s >= 4 && *e <= 38)
+            .map(|(w, ..)| *w)
+            .collect();
+        assert_eq!(in_url, ["https://example.org/xmpp-tui/notes"]);
+        assert!(
+            results
+                .iter()
+                .filter(|(_, s, e, _)| *s >= 4 && *e <= 38)
+                .all(|(_, _, _, r)| matches!(r, SpellCheckResult::Skipped)),
+            "внутри ссылки нашлось подчёркивание: {results:?}"
+        );
+    }
+
+    /// Слово с адресом внутри всё равно режется по обычной пунктуации — защита
+    /// от адресов не должна превращать всю строку в один токен. Хвостовая
+    /// запятая едет вместе с адресом намеренно: единственный потребитель
+    /// `check_line` — подсветка, а обрезать пунктуацию значило бы снова резать
+    /// адрес.
+    #[test]
+    fn test_check_line_still_splits_ordinary_words_around_an_address() {
+        let sc = checker_with_tiny_dict();
+        let results = sc.check_line("hello, world! mail a@b.ru, kthxbye");
+        let words: Vec<&str> = results.iter().map(|(w, ..)| *w).collect();
+        assert_eq!(
+            words,
+            ["hello", "world", "mail", "a@b.ru,", "kthxbye"],
+            "обычные слова разрезались или склеились с адресом"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // Custom dictionary
     // -----------------------------------------------------------------------
@@ -472,6 +591,8 @@ mod tests {
         assert!(is_word_separator(b'!'));
         assert!(!is_word_separator(b'a'));
         assert!(!is_word_separator(b'1'));
+        // `@` — не разделитель: он помечает адрес, а адрес не режется вовсе.
+        assert!(!is_word_separator(b'@'));
     }
 
     // -----------------------------------------------------------------------
