@@ -120,14 +120,14 @@ impl OxManager {
         use pgp::crypto::sym::SymmetricKeyAlgorithm;
         use smallvec::smallvec;
 
-        let mut rng = OsRng;
+        let rng = OsRng;
 
         let mut key_params = SecretKeyParamsBuilder::default();
         key_params
             .key_type(KeyType::Ed25519Legacy)
             .can_certify(true)
             .can_sign(true)
-            .primary_user_id(format!("xmpp-tui <{}>", whoami()?).into())
+            .primary_user_id(format!("xmpp-tui <{}>", whoami()?))
             .preferred_symmetric_algorithms(smallvec![SymmetricKeyAlgorithm::AES128])
             .preferred_hash_algorithms(smallvec![HashAlgorithm::Sha256])
             .preferred_compression_algorithms(smallvec![])
@@ -144,7 +144,7 @@ impl OxManager {
             .map_err(|e| format!("key params: {e}"))?;
 
         let signed_secret_key: SignedSecretKey = secret_key_params
-            .generate(&mut rng)
+            .generate(rng)
             .map_err(|e| format!("key generation: {e}"))?;
 
         let signed_public_key: SignedPublicKey = signed_secret_key.to_public_key();
@@ -201,10 +201,10 @@ impl OxManager {
             .secret_key
             .as_ref()
             .ok_or("OX keys not generated yet")?;
-        let mut rng = OsRng;
+        let rng = OsRng;
 
         let sig = DetachedSignature::sign_binary_data(
-            &mut rng,
+            rng,
             &secret.primary_key,
             &Password::empty(),
             HashAlgorithm::Sha256,

@@ -225,15 +225,15 @@ fn warn_about_tls(policy: &crate::config::TlsPolicy, event_tx: &mpsc::UnboundedS
     let _ = event_tx.send(XmppEvent::Error(msg));
 }
 
+/// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
+static PING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Основной цикл XMPP-соединения.
 ///
 /// 1. Получает пароль
 /// 2. Создаёт клиента по `account.network` (`build_client`) — без `.await`
 /// 3. В цикле обрабатывает события и команды
 /// 4. При разрыве — переподключается с экспоненциальной задержкой
-/// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
-static PING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 async fn run(
     account: AccountConfig,
     password: String,

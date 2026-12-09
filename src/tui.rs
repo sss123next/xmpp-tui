@@ -305,17 +305,16 @@ impl App {
         }
 
         let cursor = self.input.cursor();
-        let col = cursor.1 as usize; // column within the line
+        let col = cursor.1; // column within the line
 
         // Если уже циклируем — берём prefix/suffix до мутации
-        if self.tab_state.is_some() {
-            let prefix = self.tab_state.as_ref().unwrap().prefix.clone();
-            let suffix = self.tab_state.as_ref().unwrap().suffix.clone();
-            let state_mut = self.tab_state.as_mut().unwrap();
+        if let Some(state) = &mut self.tab_state {
+            let prefix = state.prefix.clone();
+            let suffix = state.suffix.clone();
             let next = if shift {
-                completion::cycle_shift_tab(state_mut)
+                completion::cycle_shift_tab(state)
             } else {
-                completion::cycle_tab(state_mut)
+                completion::cycle_tab(state)
             };
             if let Some(candidate) = next {
                 let final_line = format!("{prefix}{candidate}{suffix}");
@@ -1050,10 +1049,8 @@ fn handle_mouse(
                 handle_chat_click(m.column as usize, click_row, app);
             }
             // Правый клик → контекстное меню
-            MouseEventKind::Down(MouseButton::Right) => {
-                if app.ui.mouse.right_click_menu {
-                    show_context_menu(m.column, m.row, app);
-                }
+            MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
+                show_context_menu(m.column, m.row, app);
             }
             // Скролл в области чата
             MouseEventKind::ScrollDown if chat_area => {
@@ -1090,10 +1087,8 @@ fn handle_mouse(
                 // В мультилайн-режиме можно было бы установить курсор,
                 // но tui-textarea не поддерживает установку позиции по клику
             }
-            MouseEventKind::Down(MouseButton::Right) => {
-                if app.ui.mouse.right_click_menu {
-                    show_context_menu(m.column, m.row, app);
-                }
+            MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
+                show_context_menu(m.column, m.row, app);
             }
             _ => {}
         }

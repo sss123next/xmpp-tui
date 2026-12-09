@@ -90,6 +90,12 @@ pub struct BufferManager {
     next_id: usize,
 }
 
+impl Default for BufferManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BufferManager {
     /// Создать менеджер со стандартными буферами: Status и Roster.
     pub fn new() -> Self {
@@ -158,6 +164,12 @@ impl BufferManager {
     /// Всего буферов.
     pub fn len(&self) -> usize {
         self.buffers.len()
+    }
+
+    /// Ни одного буфера. На практике пусто не бывает: `new` сеет Status и
+    /// Roster, а буферы отсюда не удаляются.
+    pub fn is_empty(&self) -> bool {
+        self.buffers.is_empty()
     }
 
     /// Переключиться на следующий буфер (с unread, если skip_read=true).
@@ -230,6 +242,13 @@ mod tests {
         let bm = BufferManager::new();
         assert_eq!(bm.len(), 2); // Status + Roster
         assert_eq!(bm.active, 0);
+    }
+
+    #[test]
+    fn test_default_matches_new_and_is_not_empty() {
+        let def = BufferManager::default();
+        assert_eq!(def.len(), BufferManager::new().len(), "`Default` обязан совпадать с `new`");
+        assert!(!def.is_empty(), "менеджер пуст не бывает: `new` сеет Status и Roster");
     }
 
     #[test]

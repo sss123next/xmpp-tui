@@ -42,13 +42,13 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
     }
     // Идём назад от col до разделителя
     let start = line[..col]
-        .rfind(|c: char| c == ' ' || c == '\t')
+        .rfind([' ', '\t'])
         .map(|i| i + 1)
         .unwrap_or(0);
     // Идём вперёд от col до разделителя
     let after = &line[col..];
     let end = col + after
-        .find(|c: char| c == ' ' || c == '\t')
+        .find([' ', '\t'])
         .unwrap_or(after.len());
     (start, end)
 }
@@ -57,14 +57,13 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
 ///
 /// - Если слово начинается с `/` — ищем команды.
 /// - Иначе — ищем JID в `jid_candidates`, где JID содержит слово.
-/// Возвращает `None`, если кандидатов нет.
+///   Возвращает `None`, если кандидатов нет.
 pub fn find_candidates(word: &str, jid_candidates: &[String]) -> Option<Vec<String>> {
     if word.is_empty() {
         return None;
     }
 
-    if word.starts_with('/') {
-        let partial = &word[1..]; // без слэша
+    if let Some(partial) = word.strip_prefix('/') {
         let matches: Vec<String> = COMMANDS
             .iter()
             .filter(|c| c.starts_with(partial))

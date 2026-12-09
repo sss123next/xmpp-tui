@@ -268,7 +268,7 @@ fn default_mam_overlap() -> u32 { 30 }
 fn default_mam_log_muc() -> bool { false }
 
 /// Настройки OpenPGP (XEP-0373).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OxConfig {
     /// Включить OX: подписывать исходящие сообщения и проверять входящие.
@@ -277,12 +277,6 @@ pub struct OxConfig {
     /// Автоматически публиковать публичный ключ через PEP при подключении.
     #[serde(default)]
     pub auto_publish: bool,
-}
-
-impl Default for OxConfig {
-    fn default() -> Self {
-        Self { enabled: false, auto_publish: false }
-    }
 }
 
 /// Настройки хранилища секретов.
