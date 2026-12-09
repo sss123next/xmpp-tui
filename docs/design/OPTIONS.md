@@ -15,10 +15,10 @@
 |---|---|
 | Путь конфига | `$XDG_CONFIG_HOME/xmpp-tui/config.toml`, иначе `$HOME/.config/xmpp-tui/config.toml` (`config::config_path`) |
 | Ключ конфига | `--config <PATH>`, `-c <PATH>` |
-| Уровень журнала | `--log-level <LEVEL>`, по умолчанию `info` (`trace`/`debug`/`info`/`warn`/`error`) |
-| Файл журнала | `$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, иначе `$HOME/.local/state/xmpp-tui/xmpp-tui.log` |
+| Уровень журнала | `--log-level <FILTER>`, иначе `RUST_LOG`, иначе `info`. Синтаксис — полный env-filter (`"warn,tokio=trace"`); приоритет у флага, чтобы `--log-level error` перебивал забытый в профиле `export RUST_LOG=trace`. Невалидное значение не роняет клиент: в журнал пишется `WARN invalid …, falling back to "info"` и применяется `info` (`log_filter` в `main.rs`) |
+| Файл журнала | `$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, иначе `$HOME/.local/state/xmpp-tui/xmpp-tui.log`. Открывается на **append**: журнал переживает рестарт, каждая сессия начинается строкой `=== xmpp-tui <версия> pid <pid> ===`. Ротации нет (`tracing-appender` не подключён) — размер растёт, чистить надо руками |
 | База истории | `$XDG_CONFIG_HOME/xmpp-tui/history.db` (`history::History::open`) — **note: в конфиг-директории, не в data/state** |
-| Builtin-секреты | `$XDG_DATA_HOME/xmpp-tui/secrets.enc`, иначе `$HOME/.local/share/xmpp-tui/secrets.enc` |
+| Builtin-секреты | `$XDG_DATA_HOME/xmpp-tui/secrets.enc`, иначе `$HOME/.local/share/xmpp-tui/secrets.enc`. Файл пишется с правами `0600` (`write_private` в `secret.rs`), уже существующий файл с более широкими правами чинится при первом же сохранении |
 | Управляющий сокет | `$XDG_DATA_HOME/xmpp-tui/socket` (`control::default_socket_path`) |
 | Пользовательский словарь | `$XDG_DATA_HOME/xmpp-tui/dictionary.aff` (`spell::SpellChecker::new`) |
 
@@ -249,6 +249,41 @@ $ xmpp-tui --config oldauth.toml     # [account.auth] sasl_mechanisms = ["plain"
         |          ^^^^
       unknown field `auth`, expected one of `jid`, `password_command`, `resource`,
      `nick`, `network`, `mam`, `openpgp`
+```
+
+### 9.1. Как проверялись журнал и уровень логирования (2026-12-09)
+
+Append. Три запуска одним конфигом в один и тот же `$XDG_STATE_HOME`; до правки
+второй и третий затирали предыдущие:
+
+```
+$ RUST_LOG=xmpp=debug xmpp-tui --config full2.toml   # сессия 1
+$ xmpp-tui --config full2.toml                        # сессия 2
+$ RUST_LOG='xmpp=nosuchlevel' xmpp-tui --config full2.toml --log-level warn   # сессия 3
+# xmpp-tui.log — в файле 21 строка, все сессии на месте:
+2026-12-09T09:11:43.938161Z  INFO === xmpp-tui 0.1.0 pid 143829 ===
+2026-12-09T09:11:43.939331Z  INFO Loaded 1 account(s)
+…
+2026-12-09T09:11:44.169200Z  INFO === xmpp-tui 0.1.0 pid 143869 ===
+```
+
+Третья сессия дала только `WARN`/`ERROR`: переданный `--log-level warn` перебил
+`RUST_LOG` — ровно тот приоритет, который заявлен в §1.
+
+Уровень из окружения:
+
+| Запуск | Строк в журнале |
+|---|---|
+| `RUST_LOG=error` | 1 (только `ERROR Failed to connect`) |
+| `RUST_LOG=debug` | 51, из них 22 `DEBUG` |
+| без ничего | 9 (`INFO` + `WARN`) |
+
+Невалидное значение не роняет клиент и не молчит:
+
+```
+$ RUST_LOG='xmpp=[bad' xmpp-tui --config full2.toml
+2026-12-09T09:12:01.741230Z  WARN invalid RUST_LOG="xmpp=[bad": error parsing level filter…
+2026-12-09T09:12:01.741280Z  INFO === xmpp-tui 0.1.0 pid 144088 ===
 ```
 
 ---

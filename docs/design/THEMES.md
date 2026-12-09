@@ -32,8 +32,8 @@
 |---|---|
 | Конфиг | `ui.theme = "edge"` (строка, по умолчанию `edge`) |
 | Регистр | не важен: `ThemeName::from_str` режет `trim().to_lowercase()` — `"EDGE"`, `" Dark "` сработают (`src/theme.rs:42`) |
-| Неизвестное имя в конфиге | **не** ошибка старта: `tracing::warn!("Unknown theme '{}', falling back to 'edge'")` и работа на `edge` (`src/main.rs:169–173`) |
-| Смена на лету | `/theme <имя>`; на неизвестное имя — в лог буфера `Unknown theme '…'. Available: edge, dark, light` (`src/tui.rs:1447–1462`). Там же перекрашивается поле ввода: `input.set_style(input_text)`, иначе текст набранного остаётся старого цвета |
+| Неизвестное имя в конфиге | **не** ошибка старта: `tracing::warn!("Unknown theme '{}', falling back to 'edge'")` и работа на `edge` (`src/main.rs:223–227`) |
+| Смена на лету | `/theme <имя>`; на неизвестное имя — в лог буфера `Unknown theme '…'. Available: edge, dark, light` (`src/tui.rs:1545–1562`). Там же перекрашивается поле ввода: `input.set_style(input_text)`, иначе текст набранного остаётся старого цвета |
 | Список тем | `ThemeName::all()` → `[Edge, Dark, Light]`. Других тем нет |
 | Свои темы | ❌ не поддерживаются: ни `[theme.*]` в конфиге (unknown key уронил бы старт), ни чтения палитр из файлов. Добавить тему = правка `theme.rs` + `ThemeName` + `FromStr` |
 

@@ -3,8 +3,8 @@
 Дата: 2026-12-02. Статус: **проект**, код не написан.
 Рабочий документ.
 
-> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 10 001 строка
-> в 15 модулях, 267 тестов. Документ ниже остаётся проектным — он описывает
+> **Синхронизация с кодом — 2026-12-09.** Код написан и работает: 10 295 строк
+> в 15 модулях, 276 тестов. Документ ниже остаётся проектным — он описывает
 > *замысел*, и местами расходится с реализацией. Отклонения вынесены в блоки
 > **«Реальность»**; исчерпывающий конфиг-API — в
 > [`OPTIONS.md`](OPTIONS.md). Если блок «Реальность» противоречит тексту выше,
@@ -246,7 +246,8 @@ pub trait ServerConnector {
 > описание поведения `tokio-xmpp`, а не клиентского кода. Диагноз приходит как
 > `Error::Auth(AuthError::Fail(condition))`, всплывает наружу через
 > `XmppEvent::Error` (`src/xmpp.rs:108–111`) и печатается одной строкой
-> `⚠ XMPP task failed: …` в статус-буфере (`src/tui.rs:423`): причина не
+> `⚠ XMPP task failed: …` в статус-буфере (текст собирает `src/xmpp.rs:109`,
+> в буфер кладёт `src/tui.rs:424`): причина не
 > разбирается, `not-authorized` от `mechanisms-mismatch` пользователь
 > различит только чтением текста, повторных попыток с другим механизмом нет.
 
@@ -633,13 +634,20 @@ encrypt AES-256-GCM → запись. **Не TOML**, как утверждал �
 - `zeroize` на все копии паролей в памяти — да, механизмом `zeroize` внутри
   `SecretString` (`master_password`, значения `SecretString`)
 - `Drop` гарантирует затирание и при панике — да
-- **Файл `secrets.enc` НЕ защищён правами:** в `src/` нет ни одного
-  `set_permissions`/`Permissions` (проверено grep'ом по всему дереву), запись
-  идёт `std::fs::write` → режим `0666 & ~umask`, при типичной `umask 0022` это
-  **`0644`, world-readable**. Утверждение «права `600`» из этого раздела —
-  замысел, не факт. Шанс об этом: файл зашифрован, но голый мастер-пароль из
-  `builtin_master_command` часто хранится рядом в keychain — не считайте 0644
-  безобидным
+- **Файл `secrets.enc` защищён правами `0600` (с 2026-12-09):** запись идёт
+  через `write_private` (`src/secret.rs:443`) — `OpenOptions::mode(0o600)` при
+  создании **плюс** `set_permissions` (fchmod по уже открытому дескриптору)
+  следом. Второе не лишнее: `mode()` действует только при создании файла, а
+  файл, созданный более ранней сборкой через `std::fs::write`
+  (`0666 & ~umask` = `0644` при типичной `umask 0022`), иначе остался бы
+  world-readable навечно. Поведение закреплено тестами
+  `test_builtin_store_file_is_private` и
+  `test_builtin_store_fixes_loose_permissions`. До этой правки утверждению
+  «права `600`» не соответствовал ни один `set_permissions` в `src/` (grep по
+  всему дереву давал 0 вхождений), и файл действительно читался всеми.
+  Оговорка остаётся: на диске лежат только шифртекст с Argon2id-солью, но голый
+  мастер-пароль из `builtin_master_command` обычно живёт рядом в keychain —
+  тонкий файл всё равно стоит того, чтобы быть приватным
 - **Нет** RAM-forensic resistance (это не HSM; для xmpp-клиента достаточно)
 
 **Соседний факт (OX-ключ, §4а рядом по смыслу):** секретный ключ OpenPGP лежит
@@ -1003,7 +1011,7 @@ url_open_cmd = ["xdg-open", "{url}"]  # чем открывать ссылки
 | Двойной/тройной клик, Ctrl+Click, средний клик, горизонтальное колесо | ❌ **нет**: обрабатываются ровно три `MouseEventKind` — `Down`, `ScrollDown`, `ScrollUp`. `MouseMoved`, `Drag`, `DoubleClick`, `TripleClick` не читаются вовсе |
 | Drag & drop (JID в input, перестановка буферов/групп) | ❌ нет |
 | Клик в input → установка курсора | ❌ нет — в комментарии прямо сказано: «tui-textarea не поддерживает установку позиции по клику» |
-| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1118`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
+| Клик по URL в логе → открыть браузер | ⚠️ только через «Open in Browser» в контекстном меню и только для `http://`/`https://`. `open_url` (`src/tui.rs:1216`) **хардкодит** `xdg-open` (Linux/прочее) / `open` (macOS), ошибки запуска глотает; `url_open_cmd` из конфига **не читается** — настроить браузер нельзя |
 | Shift+Wheel — горизонтальный скролл | ❌ нет |
 | Опции `enable` / `drag_drop_roster` / `url_open_cmd` (здесь) vs `right_click` / `drag_roster` / `url_cmd` (§4 выше) | Реальные имена: `mouse.enabled`, `mouse.scroll_lines`, `mouse.right_click_menu`, `mouse.url_open_cmd`. `drag_drop_roster`/`drag_roster` — никогда не существовал; два разных набора имён в одном документе — оба неверны |
 | Захват мыши включается только при `mouse.enabled = true` | ✅ `terminal.rs`: `EnableMouseCapture`/`DisableMouseCapture` по флагу, снятие при восстановлении терминала |
@@ -1041,10 +1049,10 @@ check_commands = false       # не проверять /команды
 >
 > | Проект | Код |
 > |---|---|
-> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:577`) вызывается из каждого витка цикла событий (`src/tui.rs:681`), дебаунса нет |
+> | Пауза ~300 мс | нет: `App::update_spell_highlights` (`src/tui.rs:577`) вызывается из каждого витка цикла событий (`src/tui.rs:772`), дебаунса нет |
 > | Красное подчёркивание | ✅ `check_line` → `Spans` с underline в тексте ввода |
 > | Не проверять `/команды` | ✅ управляется `ui.spelling.check_commands` |
-> | Список исправлений по правому клику на слове | ❌ контекстное меню (`src/tui.rs:873–882`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
+> | Список исправлений по правому клику на слове | ❌ контекстное меню (`show_context_menu` — `src/tui.rs:1233`, обработка клика — `handle_context_menu_click` `src/tui.rs:1262`) не знает про опечатки: пункты — Copy / Reply / Quote / Open in Browser |
 > | `Ctrl-S` | ❌ не привязан; `suggest()` доступен (`zspell` с фичей `unstable-suggestions`), но в UI не выводится |
 > | Системные словари | ✅ `/usr/share/hunspell`, `/usr/share/myspell`, `/usr/share/myspell/dicts` + пути из `HUNSPELL_DICTIONARIES` (Nix) |
 > | `SPELLLANG` | ❌ такой переменной в `src/` нет (0 вхождений). Язык берётся только из `ui.spelling.lang` |
@@ -1296,13 +1304,13 @@ pub struct TerminalCapabilities {
 > | Подраздел | Код |
 > |---|---|
 > | 7.8.1 Kitty keyboard | ✅ `src/terminal.rs:74` пробит через `supports_keyboard_enhancement()`, флаги ровно как в скетче (`DISAMBIGUATE_ESCAPE_CODES \| REPORT_ALL_KEYS_AS_ESCAPE_CODES`), push/pop в `enable_all`/`disable_all` (`src/terminal.rs:111`, `:140`) |
-> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (`src/tui.rs:682`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
-> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:797`), многострочный paste не разлетается на команды |
-> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:366`, `:424`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:805`). Ротации логов в клиенте нет вообще |
+> | 7.8.2 Synchronized updates | ✅ `render_with_sync` оборачивает **каждый** кадр (вызов в цикле — `src/tui.rs:775`, сам хелпер — в `src/terminal.rs`); вручную `Begin`/`End`, трейт `SynchronizedUpdate::sync_update()` не используется |
+> | 7.8.3 Bracketed paste | ✅ включён, `Event::Paste` → `input.insert_str` одной вставкой (`src/tui.rs:895`), многострочный paste не разлетается на команды |
+> | 7.8.4 Focus events | ✅ включены. FocusLost → chatState `paused`; `app.focused` гейтит OSC 777 (`src/tui.rs:366`, `:436`). Переотправки presence на FocusGained **нет** — там до сих пор комментарий «Возможно переотправить presence» (`src/tui.rs:903`). Ротации логов в клиенте нет вообще (журнал дописывается, но не перекатывается — см. §7.5) |
 > | 7.8.5 Pixel dimensions | наполовину: `window_size()` вызывается (`src/terminal.rs:78`), но `caps.pixel_dimensions` **не читает ни один модуль**, кроме `terminal.rs` |
 > | 7.8.6 Цветовая лестница | ✅ `resolve_color_depth` (`src/terminal.rs:179`): `NO_COLOR` → `COLORTERM` → `TERM`. Имя функции не `resolve_color_capability`, тип — `ColorDepth`. **`caps.color_depth`/`true_color` нигде не применяются**: цвета резолвит сам ratatui/termion-слой, а не клиент. Лестница протестирована (`src/terminal.rs:280–299`) и ни на что не влияет |
 > | 7.8.7 OSC 8 | ❌ 0 вхождений в `src/` — кликабельных ссылок нет; URL только подсвечивается (`chat_url_modifier`) и открывается через «Open in Browser» |
-> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1203`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
+> | 7.8.7 OSC 52 | ✅ `crossterm::clipboard::CopyToClipboard` (`src/tui.rs:1301`, фича `osc52` в `Cargo.toml`). API называется не `SetClipboard` |
 > | 7.8.7 OSC 777 | ✅ `notify_osc777` (`src/terminal.rs:243`) — байт в байт как в документе |
 > | 7.8.8 Мультиплексоры | ✅ `detect_multiplexer` (`src/terminal.rs:157`): `$TMUX`, `$TERM ~ screen`. Поле `caps.multiplexer` **не читается** — никакой особой деградации под tmux нет |
 > | 7.8.9 DA1/DA2/XTDA | ❌ ни одного запроса `CSI c` / `CSI > c` / `CSI = c` в коде. Всё определение возможностей — env-переменные плюс два вызова crossterm |
@@ -1332,17 +1340,17 @@ pub struct TerminalCapabilities {
 >
 > | Практика | Код |
 > |---|---|
-> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:680–682`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:695`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
-> | RAII | ✅ `TerminalGuard::drop` (`src/tui.rs:662`) возвращает raw mode и alternate screen; работает при unwind |
-> | panic hook | наполовину: `color_eyre::install()` (`src/main.rs:66`) даёт внятный репорт, отдельного хука «сначала терминал» нет — спасает именно Drop |
-> | `SIGTERM`/`SIGHUP`/`SIGTSTP` | ❌ ни одного обработчика сигналов в `src/` (0 вхождений). Под `SIGTERM` терминал остаётся в alternate screen и raw mode, пока его не восстановит `reset`. Ctrl+C ловится как обычная клавиша, не как сигнал |
+> | Рендер 30–60 Гц, троттлинг + коалесинг | ❌ наоборот: `run_loop` перерисовывает **безусловно на каждом витке** (`src/tui.rs:773–775`), а виток случается на каждое XMPP-событие, на каждый тик (50 мс) и на каждое нажатие (`event::poll(5 мс)`, `src/tui.rs:793`). Итог: ~20 Гц на пустом клиенте и **полный redraw на каждый входящий пакет** в шуме MAM-backfill. Коалесинга нет |
+> | RAII | ✅ `TerminalGuard` (`restore()` — `src/tui.rs:677`, `Drop` — `src/tui.rs:693`) возвращает raw mode и alternate screen; работает при unwind. С 2026-12-09 guard создаётся **сразу** после `EnterAlternateScreen`, а возможности терминала добираются позже через `arm()` (`src/tui.rs:668`): раньше `enable_raw_mode`/`caps.detect` падали уже после входа в alternate screen и терминал оставался захваченным. `restore()` идемпотентна — явный вызов в конце и `Drop` на панике не конфликтуют |
+> | panic hook | наполовину: `color_eyre::install()` (`src/main.rs:102`) даёт внятный репорт, отдельного хука «сначала терминал» нет — спасает именно Drop |
+> | `SIGTERM`/`SIGHUP`/`SIGTSTP` | 🟡 с 2026-12-09: `SIGTERM`, `SIGHUP` и `SIGINT` обработаны — третий arm в `tokio::select!` (`src/tui.rs:785`, обёртка `Signals` на `tokio::signal::unix::SignalKind`, `src/tui.rs:708`) ведёт себя как `q`: шлёт `XmppCommand::Disconnect`, выходит из цикла и роняет терминал через `guard.restore()`. Проверено под настоящим pty: `INFO SIGTERM received, exiting`, код выхода 0. **`SIGTSTP`/`SIGCONT` — по-прежнему ❌**: suspend не сохраняет курсорные состояния, `kill -STOP` оставит терминал в alternate screen. `Ctrl+C` с клавиатуры — и раньше, и теперь обычная клавиша: в raw mode терминал не генерирует `SIGINT`, так что в поле ввода это символ, а не сигнал (внешний `kill -INT` — уже сигнал, он обрабатывается) |
 > | Terminal capabilities | ✅ пробятся один раз, живут в `TerminalCapabilities` |
 > | Лестница цвета | ✅ посчитана, ❌ не применена (см. §7.8.6) |
 > | OSC 8 / 52 / 777 | 52 ✅, 777 ✅, 8 ❌ (см. §7.8.7) |
-> | tracing → файл | ✅ `with_writer(Mutex<File>)` (`src/main.rs:76–81`), в терминал не пишет ничего. Ротации нет: `tracing-appender` в зависимостях **не используется**, файл пересоздаётся с нуля на каждом старте (`File::create`) — вчерашний лог теряется |
-> | Фильтр журнала | `EnvFilter::new(&cli.log_level)`, то есть `--log-level` принимает полный синтаксис env-filter (`"warn,tokio=trace"`), а переменная `RUST_LOG` — **игнорируется** |
-> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:823`), ratatui resize при draw |
-> | TestBackend + golden frames | TestBackend ✅ (16 использований в тестах `src/tui.rs`); golden frames/snapshots — ❌, ни `insta`, ни `.snap`-файлов |
+> | tracing → файл | ✅ `with_writer(Mutex<File>)` (`src/main.rs:113–125`), в терминал не пишет ничего. С 2026-12-09 файл открывается на **append** (`OpenOptions::append(true)`) и журнал переживает рестарт; раньше был `File::create` — вчерашний лог стерся бы при первом же запуске. Каждую сессию отделяет строка `=== xmpp-tui <версия> pid <pid> ===`. Ротации нет: `tracing-appender` в зависимостях **не используется**, размер растёт только вверх и чистить его надо руками |
+> | Фильтр журнала | С 2026-12-09 приоритет такой: `--log-level` → `RUST_LOG` → `info` (`log_filter` в `src/main.rs:31`). То есть забытый в shell-профиле `export RUST_LOG=trace` больше не глушит `--log-level error`, а без флага `RUST_LOG` наконец работает: `RUST_LOG=error` дал 1 строку в журнале, `RUST_LOG=debug` — 51 (из них 22 `DEBUG`), пустое окружение — 9. Невалидное значение (`RUST_LOG='xmpp=[bad'`) не роняет клиент: в журнал пишется `WARN invalid RUST_LOG="xmpp=[bad": error parsing level filter…` и применяется `info`. Раньше было `EnvFilter::new(&cli.log_level)` с `default_value = "info"` — переменная `RUST_LOG` игнорировалась |
+> | SIGWINCH → Resize | ✅ штатно через crossterm (`src/tui.rs:921`), ratatui resize при draw |
+> | TestBackend + golden frames | TestBackend ✅ (17 использований `TestBackend::new` в тестах `src/tui.rs`); golden frames/snapshots — ❌, ни `insta`, ни `.snap`-файлов |
 > | Property-тесты стейт-машины ввода | ❌ ни `proptest`, ни `quickcheck` в `Cargo.toml`. Плюс сам объект теста нет: vi-mode не реализован (`tui-textarea-2` подключён без `set_vi_mode`) |
 
 ---
@@ -1417,7 +1425,7 @@ SASL-механизмы расширены.
 - TOML-конфиг с валидацией (в mcabber silent errors)
 - Мигрированные 11 лет переписки
 
-> **Фактический статус вех (2026-12-09, HEAD `46e22a4`).** Оценки в PM
+> **Фактический статус вех (2026-12-09, HEAD ветки `feat/tab-bar`).** Оценки в PM
 > оставлены как исторический артефакт планирования; ниже — что из заявленного
 > действительно в коде (детали и доказательства — в разделах на них).
 >
@@ -1528,12 +1536,14 @@ SASL-механизмы расширены.
 
 | Способ | Что им установлено |
 |---|---|
-| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `add_word`/`hotlist`/`set_permissions`/`SPELLLANG`/OSC 8/сигналы = 0 вхождений; вызовы `store_incoming`/`set_stanza_id` |
-| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`src/tui.rs:873–882`), `TerminalCapabilities` |
-| Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES` |
-| Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи |
+| `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `SPELLLANG`, OSC 8 (`Hyperlink`/`osc8`) = **0** вхождений; `set_permissions` = **3** (один рабочий вызов в `write_private`, один в тесте, один в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs:719–724`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `hotlist` = 1 и это doc-комментарий `src/buffer.rs:1`, реализации нет; `add_word` существует только как метод `SpellChecker` (`src/spell.rs:166`) — из TUI его не вызывает никто; `store_incoming`/`set_stanza_id` — вызовов `set_stanza_id`/`set_mam_id` нет; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
+| Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`handle_mouse`, `src/tui.rs:938–1059`), `TerminalCapabilities` |
+| Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES`, публичность `Signal::poll_recv` в `tokio` 1.54.1 (`signal/unix.rs:482`) — на ней держится `Signals::recv` без лезания в приватные `unix_future` |
+| Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи; append-журнал (три запуска → 21 строка и три разделителя сессий), таблица «строк в журнале» для `RUST_LOG=error/debug/пусто`, `WARN invalid RUST_LOG=…` на мусорном фильтре, и **`SIGTERM` под настоящим pty** (`socat pty` → `kill -TERM`): `INFO SIGTERM received, exiting`, код выхода 0, последовательности `ESC[?1049h`/`ESC[?1049l` сбалансированы. Замерялось `target/debug/xmpp-tui` после `cargo build` — `cargo test` бинарь не обновляет, первый замер дал устаревший файл |
 
 Версии зависимостей взяты из `Cargo.lock` (`ratatui 0.30.2`, `crossterm
 0.29.0`, `tokio 1.54.1`, `tokio-xmpp 6.0.0`, `zbus 6.6.0`, `rusqlite 0.34.0`,
 `zspell 0.5.5`, `pgp 0.21.1`, `argon2 0.5.3`); объёмы кода — `wc -l src/*.rs`
-на HEAD `46e22a4`.
+на текущем HEAD ветки `feat/tab-bar` (10 295 строк, 276 тестов: 267 `#[test]` +
+9 `#[tokio::test]`). Номера строк в цитатах расходятся с каждым пакетом правок —
+при расхождении ориентируйтесь на имя функции, а не на номер.

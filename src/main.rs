@@ -10,8 +10,44 @@ use xmpp_tui::{config, history, secret, spell, tui, xmpp};
 struct Cli {
     #[arg(short, long)]
     config: Option<String>,
-    #[arg(long, default_value = "info")]
-    log_level: String,
+    /// Фильтр журнала (синтаксис env-filter). Без флага берётся RUST_LOG,
+    /// иначе — "info".
+    #[arg(long)]
+    log_level: Option<String>,
+}
+
+/// Уровень журнала по умолчанию.
+const DEFAULT_LOG_FILTER: &str = "info";
+
+/// Собрать фильтр журнала.
+///
+/// Приоритет: явный `--log-level` > `RUST_LOG` > `info`. Флаг важнее переменной
+/// окружения: `--log-level error` должен перебивать забытый в профиле
+/// `export RUST_LOG=trace`. Неваличное значение не роняет клиент — берётся
+/// дефолт, а о причине сообщается уже после установки подписчика.
+///
+/// `rust_log` передаётся аргументом, а не читается из окружения, чтобы функция
+/// осталась тестируемой без гонки за процесс-глобальное состояние.
+fn log_filter(
+    explicit: Option<&str>,
+    rust_log: Option<&str>,
+) -> (EnvFilter, Option<String>) {
+    let (source, raw) = match explicit {
+        Some(level) => ("--log-level", level.to_string()),
+        None => match rust_log {
+            Some(raw) if !raw.trim().is_empty() => ("RUST_LOG", raw.to_string()),
+            _ => ("default", DEFAULT_LOG_FILTER.to_string()),
+        },
+    };
+    match EnvFilter::try_new(&raw) {
+        Ok(filter) => (filter, None),
+        Err(e) => (
+            EnvFilter::new(DEFAULT_LOG_FILTER),
+            Some(format!(
+                "invalid {source}={raw:?}: {e}, falling back to {DEFAULT_LOG_FILTER:?}"
+            )),
+        ),
+    }
 }
 
 /// Вывести подсказку по созданию конфига и завершиться.
@@ -72,13 +108,31 @@ async fn main() -> color_eyre::Result<()> {
             .unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))
     ).join("xmpp-tui");
     std::fs::create_dir_all(&log_dir)?;
-    let log_file = std::fs::File::create(log_dir.join("xmpp-tui.log"))?;
+    // append, не truncate: обрыв соединения смотрят именно после рестарта, а
+    // при `File::create` предыстория затиралась следующим запуском.
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("xmpp-tui.log"))?;
+    let (filter, filter_notice) = log_filter(
+        cli.log_level.as_deref(),
+        std::env::var("RUST_LOG").ok().as_deref(),
+    );
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::new(&cli.log_level))
+        .with_env_filter(filter)
         .with_target(false)
         .compact()
         .with_writer(std::sync::Mutex::new(log_file))
         .init();
+    if let Some(notice) = filter_notice {
+        tracing::warn!("{notice}");
+    }
+    // Разделитель сессий: журнал теперь общий для всех запусков.
+    tracing::info!(
+        "=== xmpp-tui {} pid {} ===",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    );
 
     // Устанавливаем rustls crypto provider (ring)
     tokio_xmpp::rustls::crypto::ring::default_provider()
@@ -237,5 +291,40 @@ mod tests {
         let (secrets, _dir) = test_secrets().await;
         let result = resolve_password(&[], &secrets).await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_log_filter_default_without_env() {
+        let (filter, notice) = log_filter(None, None);
+        assert!(notice.is_none(), "дефолт не должен предупреждать");
+        assert_eq!(filter.to_string(), "info");
+    }
+
+    #[test]
+    fn test_log_filter_honors_rust_log() {
+        let (filter, notice) = log_filter(None, Some("xmpp=trace"));
+        assert!(notice.is_none(), "notice: {notice:?}");
+        assert_eq!(filter.to_string(), "xmpp=trace");
+    }
+
+    #[test]
+    fn test_log_filter_empty_rust_log_ignored() {
+        let (filter, _) = log_filter(None, Some("   "));
+        assert_eq!(filter.to_string(), "info");
+    }
+
+    #[test]
+    fn test_log_level_flag_beats_rust_log() {
+        let (filter, notice) = log_filter(Some("error"), Some("trace"));
+        assert!(notice.is_none(), "notice: {notice:?}");
+        assert_eq!(filter.to_string(), "error");
+    }
+
+    #[test]
+    fn test_log_filter_invalid_falls_back() {
+        let (filter, notice) = log_filter(Some("xmpp=nosuchlevel"), None);
+        assert_eq!(filter.to_string(), "info", "невалидное значение не должно остаться в фильтре");
+        let notice = notice.expect("о невалидном значении надо сообщить");
+        assert!(notice.contains("--log-level"), "notice: {notice}");
     }
 }

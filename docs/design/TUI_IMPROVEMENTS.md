@@ -42,12 +42,12 @@
 > | Пункт плана | Факт |
 > |---|---|
 > | `input_history` / `history_pos` в `App` | ✅ `src/tui.rs:123`, `:125` |
-> | пушить в `send_chat` | ✅, но выше по стеку: `push_history(&text)` вызывается в ветке Enter **до** развилки «команда / сообщение» (`src/tui.rs:736`) — значит **slash-команды тоже попадают в историю** (`/theme dark` будет предложен по Up) |
-> | Up / Down | ✅ `history_previous` (`:205`) / `history_next` (`:233`), биндинг `KeyCode::Up`/`Down` — `:775–780` |
+> | пушить в `send_chat` | ✅, но выше по стеку: `push_history(&text)` вызывается в ветке Enter **до** развилки «команда / сообщение» (`src/tui.rs:834`) — значит **slash-команды тоже попадают в историю** (`/theme dark` будет предложен по Up) |
+> | Up / Down | ✅ `history_previous` (`:217`) / `history_next` (`:233`), биндинг `KeyCode::Up`/`Down` — `:873–878` |
 > | «кольцевой буфер» | ❌ форма другая: `Vec` + `remove(0)` при длине > 50 (`:259–261`) — сдвиг головы, не кольцо. На 50 элементах безразлично |
 > | дедуп | ✅, но только относительно **последней** записи (`:255`): `a, b, a` дадут три строки |
-> | Escape сбрасывает `history_pos` | ❌ `Esc` в `tui.rs:715` закрывает только контекстное меню; к истории не прикасается. После Up по стрелке вниз надо идти до конца истории либо отправить сообщение |
-> | Тесты | ✅, имена: `test_history_empty`, `test_push_history`, `test_push_history_dedup`, `test_history_previous_empty`, `test_history_previous_recall`, `test_history_cycle`, `test_history_max_capacity` (`src/tui.rs:1768–1843`) |
+> | Escape сбрасывает `history_pos` | ❌ `Esc` в `tui.rs:813` закрывает только контекстное меню; к истории не прикасается. После Up по стрелке вниз надо идти до конца истории либо отправить сообщение |
+> | Тесты | ✅, имена: `test_history_empty`, `test_push_history`, `test_push_history_dedup`, `test_history_previous_empty`, `test_history_previous_recall`, `test_history_cycle`, `test_history_max_capacity` (`src/tui.rs:1868–1941`) |
 
 ---
 
@@ -85,11 +85,11 @@
 > | `src/completion.rs` | ✅ есть, но это **набор свободных функций**, а не движок: `word_bounds`, `find_candidates`, `apply_completion`, `cycle_tab`, `cycle_shift_tab` (`src/completion.rs:39, 61, 87, 95, 105`) |
 > | `CompletionEngine` | ❌ такого типа нет и не было — кандидаты приходят аргументом в `find_candidates` |
 > | `App::update_completions()` | ✅ под другим именем: `update_jid_candidates` (`src/tui.rs:266`) — ростер + JID из буферов, кроме `Search`/`Status`/`Debug` |
-> | `handle_tab()` | ✅ `handle_tab(&mut self, shift: bool)` (`src/tui.rs:289`); биндинг Tab / Shift+Tab — `:782–786` |
+> | `handle_tab()` | ✅ `handle_tab(&mut self, shift: bool)` (`src/tui.rs:289`); биндинг Tab / Shift+Tab — `:880–884` |
 > | `TabState` | ✅ `candidates / current / prefix / suffix` (`src/completion.rs:25`) — поля называются `current`, а не `current_index` |
 > | Список команд | Константа `COMMANDS` (`src/completion.rs:8–21`): `help, h, msg, say, target, search, join, leave, topic, clear, theme, mood, quit, q`. **`/occupants` и `/who` в списке нет**, хотя команды реализованы — по Tab они не дополняются |
 > | «слово с `@` → JID, иначе тоже JID» | ✅ упрощено до одной ветки: без leading `/` — подстроковый поиск по списку JID без учёта регистра (`contains`, `src/completion.rs:76–80`). Команды — по префиксу (`starts_with`, `:70`) |
-> | «курсор перемещается в конец дополненного слова» | ❌ `input.clear()` + `insert_str(вся строка)` (`src/tui.rs:334–335`, `:307–310`) — курсор всегда уезжает в **конец строки**. Если Tab нажат в середине фразы, следующие символы впишутся в конец |
+> | «курсор перемещается в конец дополненного слова» | ❌ `input.clear()` + `insert_str(вся строка)` (`src/tui.rs:335–336`, `:310–311`) — курсор всегда уезжает в **конец строки**. Если Tab нажат в середине фразы, следующие символы впишутся в конец |
 > | Тесты | ✅ 17 тестов в `src/completion.rs`: `test_word_bounds_*`, `test_find_candidates_*`, `test_apply_completion*`, `test_cycle_tab`, `test_cycle_shift_tab`, `test_cycle_empty` — plan-имён нет, покрытие то же |
 
 ---
@@ -113,14 +113,14 @@
 >
 > | Пункт плана | Факт |
 > |---|---|
-> | `/search <query>` | ✅ `src/tui.rs:1413–1426`; посылает `XmppCommand::Search`, пишет в буфер `🔍 Searching for '…'...`. Без аргумента — `Usage: /search <query>` (`src/tui.rs:1424`), пустой запрос в XMPP не уходит. Повторный запрос по тому же тексту переиспользует буфер и очищает старые результаты и `scroll` |
+> | `/search <query>` | ✅ `src/tui.rs:1511–1524`; посылает `XmppCommand::Search`, пишет в буфер `🔍 Searching for '…'...`. Без аргумента — `Usage: /search <query>` (`src/tui.rs:1523`), пустой запрос в XMPP не уходит. Повторный запрос по тому же тексту переиспользует буфер и очищает старые результаты и `scroll` |
 > | «открывает новый Search-буфер» | 🟡 тип не новый: `App::search_buffer_for` (`src/tui.rs:208`) берёт/заводит обычный чат-буфер с псевдо-JID `search:<query>` и меняет ему `kind` на `Search`. Отдельного типа буфера нет — это перекрашенный чат-буфер, но его адрес теперь несёт смысл: `search:<query>` и есть связь «запрос ↔ ответ» |
 > | `XmppEvent::SearchResult` | ✅ `src/xmpp.rs:51`: payload `query: Option<String>, results: Vec<String>`. `query` — строка запроса, то есть адрес буфера-получателя; `None` — строка, к поиску не относящаяся (финиш MAM: «MAM: archive replay complete»), ей место в статус-буфере |
 > | доставка результатов | ✅ в буфер своего запроса: `handle_xmpp_event` (`src/tui.rs:528–541`) зовёт `search_buffer_for(query)`. Раньше было `rposition` по **последнему** search-буферу: два `/search` в сессии → результаты доезжали до буфера, созданного позже, а не до того, что запросил. Запрос не из TUI (управляющий сокет) теперь тоже находит/создаёт свой буфер — раньше для него search-буфера не появлялось вовсе |
-> | ⚠ потерянные сообщения | ✅ закрыто: `send_to_target` (`src/tui.rs:1330`) при неразбираемом адресе пишет в лог `⚠ Not sent to '…': not a JID (…)` — Enter в search-буфере (`current_target = "search:…"`) виден пользователю, а не только в `tracing`. `/msg` с битым JID больше не меняет `current_target` (`src/tui.rs:1374–1387`), `/say` теперь буквально тот же `send_chat` (`src/tui.rs:1373`), чтобы ветки не разъезжались в обработке ошибок |
+> | ⚠ потерянные сообщения | ✅ закрыто: `send_to_target` (`src/tui.rs:1428`) при неразбираемом адресе пишет в лог `⚠ Not sent to '…': not a JID (…)` — Enter в search-буфере (`current_target = "search:…"`) виден пользователю, а не только в `tracing`. `/msg` с битым JID больше не меняет `current_target` (`src/tui.rs:1472–1485`), `/say` теперь буквально тот же `send_chat` (`src/tui.rs:1471`), чтобы ветки не разъезжались в обработке ошибок |
 > | «Enter на результате → jump к оригинальному буферу» | ❌ не реализовано и на текущей модели нереализуемо: `results` — готовые текстовые строки, без id сообщения и без JID, джамить нечем. `jump`/`scroll_to`/`origin` по `src/` — 0 совпадений |
 > | «не сохраняется между сессиями» | ✅ формально так, но тривиально: в БД не сохраняется **ни один** буфер — `History::insert` зовёт только `xmpp.rs`, `Buffer::push_message` (`src/buffer.rs:189`) пишет в `Vec<String>`. После рестарта теряются все открытые разговоры, не только поиск |
-> | Тесты | ✅ 8 штук (`src/tui.rs:2282–2450`): `test_send_chat_to_search_pseudo_jid_reports_failure`, `test_cmd_msg_invalid_jid_keeps_previous_target`, `test_cmd_search_creates_buffer_for_query`, `test_cmd_search_no_args_shows_usage`, `test_search_result_goes_to_matching_query`, `test_search_result_creates_buffer_for_unknown_query`, `test_search_result_without_query_goes_to_status`, `test_cmd_search_reuses_buffer_and_clears_results`. Плановых имён (`test_search_switch_back`) нет — джампа нет |
+> | Тесты | ✅ 8 штук (`src/tui.rs:2381–2545`): `test_send_chat_to_search_pseudo_jid_reports_failure`, `test_cmd_msg_invalid_jid_keeps_previous_target`, `test_cmd_search_creates_buffer_for_query`, `test_cmd_search_no_args_shows_usage`, `test_search_result_goes_to_matching_query`, `test_search_result_creates_buffer_for_unknown_query`, `test_search_result_without_query_goes_to_status`, `test_cmd_search_reuses_buffer_and_clears_results`. Плановых имён (`test_search_switch_back`) нет — джампа нет |
 
 ---
 
@@ -145,14 +145,14 @@
 > |---|---|
 > | `presence: Option<String>` | 🟡 тип другой и он строже: `RosterPresence { Online, Away, Dnd, Xa, Offline }` (`src/tui.rs:30–37`), поле `presence: RosterPresence` в `RosterEntry` (`:51–56`) |
 > | иконки `● / 🟡 / 🔴 / ○` | 🟡 другие: `● ` online, `○ ` away, `⛔ ` dnd, `◐ ` xa, `– ` offline — `presence_icon` (`src/tui.rs:40–48`). Иконка одна на всю строку, цвета у неё нет |
-> | иконка в `display` | ✅ иконка **вклеивается в строку** `display` (`src/tui.rs:405–410`), а рендер ростера печатает именно `display` (`:1569–1583`) |
-> | «цвет иконки из темы» | 🟡 половинчато: полей `presence_*` в `Theme` не существует (см. [`THEMES.md`](THEMES.md)), зато ростер **стал цветным** — `ListItem::style()` с `roster_item`, офлайн дополнительно гасится `Modifier::DIM`, текущий адресат — `roster_highlight` + `Modifier::BOLD`; рамка и заголовок блока берут `roster_border` / `roster_title` (`:1569–1597`). Иконка красится цветом своей строки, отдельного цвета presence нет |
+> | иконка в `display` | ✅ иконка **вклеивается в строку** `display` (`src/tui.rs:405–410`), а рендер ростера печатает именно `display` (`:1692–1706`) |
+> | «цвет иконки из темы» | 🟡 половинчато: полей `presence_*` в `Theme` не существует (см. [`THEMES.md`](THEMES.md)), зато ростер **стал цветным** — `ListItem::style()` с `roster_item`, офлайн дополнительно гасится `Modifier::DIM`, текущий адресат — `roster_highlight` + `Modifier::BOLD`; рамка и заголовок блока берут `roster_border` / `roster_title` (`:1698–1719`). Иконка красится цветом своей строки, отдельного цвета presence нет |
 > | `handle_xmpp_event(Presence)` обновляет ростер | ✅ `src/tui.rs:374–419`: апдейт по `jid`, иначе `push`; дубликат не плодится |
-> | офлайн | ✅ с 2026-12-09: `type ∈ {unavailable, unsubscribe, unsubscribed}` → `RosterPresence::Offline`, и это **важнее** `<show>` (станза ухода со `show=away` — всё равно офлайн). Тест `test_handle_presence_offline` (`src/tui.rs:1961`). ❌ осталось: `type="error"` не разбирается, запись из ростера при уходе не удаляется |
+> | офлайн | ✅ с 2026-12-09: `type ∈ {unavailable, unsubscribe, unsubscribed}` → `RosterPresence::Offline`, и это **важнее** `<show>` (станза ухода со `show=away` — всё равно офлайн). Тест `test_handle_presence_offline` (`src/tui.rs:2059`). ❌ осталось: `type="error"` не разбирается, запись из ростера при уходе не удаляется |
 > | откуда вообще ростер | Только из входящих presence-станз. Roster get (XEP-0323) не запрашивается: `roster_get`/`RequestRoster` по `src/` — 0 совпадений. На старте ростер пуст и заполняется по мере входящего presence |
-> | occupant count в tab bar | 🟡 сделано через **заголовок буфера**: `title = "{title} [{n}]"` при каждом RoomPresence (`src/tui.rs:456–460`). Условие «если >0» отсутствует — `[0]` тоже печатается. Обрезка заголовка с 2026-12-09 **символьная**: `tab_max_title` / `truncate_chars` / `tab_label` (`src/tui.rs:963–1013`) считают колонки через `Span::width()`, рендер таб-бара и хит-тест клика строят подпись одной `tab_label`. Panic «byte index N is not a char boundary» (срез `&buf.title[..k]` по байтам, воспроизводился на `/search привет` в 49 колонках при трёх буферах) **устранён**, закрыт тестами `test_truncate_chars_utf8`, `test_tab_label_width_is_columns_not_bytes`, `test_tab_bar_renders_utf8_title` (`src/tui.rs:2762, 2587, 2639`) |
+> | occupant count в tab bar | 🟡 сделано через **заголовок буфера**: `title = "{title} [{n}]"` при каждом RoomPresence (`src/tui.rs:456–460`). Условие «если >0» отсутствует — `[0]` тоже печатается. Обрезка заголовка с 2026-12-09 **символьная**: `tab_max_title` / `truncate_chars` / `tab_label` (`src/tui.rs:1061–1097`) считают колонки через `Span::width()`, рендер таб-бара и хит-тест клика строят подпись одной `tab_label`. Panic «byte index N is not a char boundary» (срез `&buf.title[..k]` по байтам, воспроизводился на `/search привет` в 49 колонках при трёх буферах) **устранён**, закрыт тестами `test_truncate_chars_utf8`, `test_tab_label_width_is_columns_not_bytes`, `test_tab_bar_renders_utf8_title` (`src/tui.rs:2861, 2877, 2929`) |
 > | ⚠ чего не хватает в таб-баре | Таб-бар **не прокручивается к активной вкладке**: на узком терминале третья и далее вкладки не попадают в отрисованные колонки, и активный буфер на экране не видно (в `test_tab_bar_renders_utf8_title` — причина, почему он проверяется на 40 колонках, а не на 24) |
-> | Тесты | ✅ `test_handle_presence_available`, `test_handle_presence_away`, `test_handle_presence_offline`, `test_handle_presence_duplicate_not_added`, плюс `test_roster_width_clamped` / `test_roster_width_reaches_screen` (`src/tui.rs:2798, 2618`) и тесты таб-бара выше. Пиксельные проверки ростера есть только на ширину колонок: `TestBackend` в этих тестах читает `Cell::symbol()`, цвета не проверяются |
+> | Тесты | ✅ `test_handle_presence_available`, `test_handle_presence_away`, `test_handle_presence_offline`, `test_handle_presence_duplicate_not_added`, плюс `test_roster_width_clamped` / `test_roster_width_reaches_screen` (`src/tui.rs:2897, 2908`) и тесты таб-бара выше. Пиксельные проверки ростера есть только на ширину колонок: `TestBackend` в этих тестах читает `Cell::symbol()`, цвета не проверяются |
 
 ---
 
@@ -174,13 +174,13 @@
 >
 > | Пункт плана | Факт |
 > |---|---|
-> | `/occupants` / `/who` | ✅ обе ветки в одном матче (`src/tui.rs:1431–1445`) |
+> | `/occupants` / `/who` | ✅ обе ветки в одном матче (`src/tui.rs:1529–1543`) |
 > | «отдельный буфер или popup» | ❌ вывод едет в **текущий** чат-лог (`active_chat_log_mut`): `👥 N occupants:` + `  • nick` |
-> | JID + affiliation + role + presence | ❌ хранится только ник: `room_occupants: HashMap<String, Vec<String>>` (`src/tui.rs:117`). `XmppEvent::RoomPresence { room, nick, available }` (`src/xmpp.rs:43`) — в самом событии нет ни `jid`, ни `affiliation`, ни `role`. Плановая фраза «RoomPresence уже содержит jid, affiliation, role» **неверна**: `affiliation` по `src/` не встречается вовсе, а разбор в `xmpp.rs:586–592` из stanza берёт только `from.resource()` и `type_` |
+> | JID + affiliation + role + presence | ❌ хранится только ник: `room_occupants: HashMap<String, Vec<String>>` (`src/tui.rs:117`). `XmppEvent::RoomPresence { room, nick, available }` (`src/xmpp.rs:43`) — в самом событии нет ни `jid`, ни `affiliation`, ни `role`. Плановая фраза «RoomPresence уже содержит jid, affiliation, role» **неверна**: `affiliation` по `src/` не встречается вовсе, а разбор в `xmpp.rs:666–672` из stanza берёт только `from.resource()` и `type_` |
 > | обновление при входе/выходе | ✅ `src/tui.rs:448–455`: `available` → push (с дедупом), иначе `retain` |
 > | `RosterEntry.rooms: Vec<String>` | ❌ поля нет — в структуре три (`jid`, `display`, `presence`) |
-> | «для 1-на-1 пишет ошибку» | 🟡 не так: проверка — `active.jid.is_some()`, а у приватного буфера jid есть → печатается «ℹ No occupant info available for this room.» (`src/tui.rs:1436`). «Not a MUC room — no occupants.» (`:1419`) достижимо только в буфере без JID (Status/Roster) |
-> | ⚠ как определяется «это MUC» | Эвристикой `from.resource().is_some() && type != error` (`src/xmpp.rs:586–592`) — по наличию ресурса, а не по домену `conference`/payload `muc#user`. Любой presence с ресурсом (`contact@example.org/mobile`) заводится как «комната contact@example.org, ник mobile», а `type="unavailable"` с ресурсом — как «занимает/покидает» её. Счётчик в заголовке буфера (`tui.rs:456–460`) растёт от чужих девайсов |
+> | «для 1-на-1 пишет ошибку» | 🟡 не так: проверка — `active.jid.is_some()`, а у приватного буфера jid есть → печатается «ℹ No occupant info available for this room.» (`src/tui.rs:1534`). «Not a MUC room — no occupants.» (`:1542`) достижимо только в буфере без JID (Status/Roster) |
+> | ⚠ как определяется «это MUC» | Эвристикой `from.resource().is_some() && type != error` (`src/xmpp.rs:666–672`) — по наличию ресурса, а не по домену `conference`/payload `muc#user`. Любой presence с ресурсом (`contact@example.org/mobile`) заводится как «комната contact@example.org, ник mobile», а `type="unavailable"` с ресурсом — как «занимает/покидает» её. Счётчик в заголовке буфера (`tui.rs:456–460`) растёт от чужих девайсов |
 > | Тесты | ❌ `test_occupants_list` / `test_occupants_non_muc` не написаны; `/occupants` не покрыт |
 
 ---

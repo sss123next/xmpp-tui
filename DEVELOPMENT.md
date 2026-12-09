@@ -23,8 +23,8 @@
 
 - **Юнит-тесты** — в том же файле, что и код, в `#[cfg(test)] mod tests`.
 - **Интеграционные тесты** — в `tests/` на уровне крейта (для сквозных сценариев,
-  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 267
-  теста — модульные (`263` в lib + `4` в `main.rs`). Правило остаётся
+  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 276
+  теста — модульные (`267` в lib + `9` в `main.rs`). Правило остаётся
   разрешённым, но не задействованным.*
 - **Одна проверка на тест** — название отражает что проверяется:
   `test_handle_message_empty_body`, `test_resolve_password_failed_status`.
@@ -85,9 +85,10 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 конфига (`unused: #[allow(dead_code)]`), которые станут нужны в следующих
 итерациях — каждое с комментарием `// TODO: used in M1+`.
 
-> **Фактическое состояние на 2026-12-09 (после правки конфига: `account.network`,
-> `account.resource`, `mam.log_muc`; до этого — тема/presence/таб-бар и
-> маршрутизация поиска).**
+> **Фактическое состояние на 2026-12-09 (после правки секретов/журнала/сигналов:
+> `0600` на `secrets.enc`, `RUST_LOG`, append-журнал, SIGTERM/SIGHUP/SIGINT; до
+> этого — `account.network`, `account.resource`, `mam.log_muc`, а ещё раньше —
+> тема/presence/таб-бар и маршрутизация поиска).**
 >
 > - `cargo clippy --all-targets`: **21** предупреждение в lib, **29** с учётом
 >   тестовой сборки — ровно столько же, сколько до правки (новых не добавляем).
@@ -122,15 +123,15 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 | Аспект | Правило |
 |--------|---------|
 | **TLS backend** | `ring`, не `aws_lc_rs`. `aws-lc-sys` несовместим с GCC 16.2 + `_FORTIFY_SOURCE` + `-O0`. Фича `ring` в Cargo.toml для tokio-xmpp |
-| **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `main.rs:64`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
-> (`src/secret.rs:638`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
+| **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `main.rs:100`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
+> (`src/secret.rs:704`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
 | **Каналы** | `mpsc::unbounded_channel()` для XmppCommand/XmppEvent. В тестах с `try_recv()` или `timeout` |
 | **Stanza** | `xmpp_parsers::stanza::Stanza` — не из корня, а из модуля `stanza` с маленькой буквы |
 | **Jid** | `Jid::from(BareJid)` вместо deprecated `Jid::Bare`. `bound_jid` — поле в `Event::Online` |
 | **Message::bodies** | Ключ — пустая строка `""`, не `Lang::default()` (избегаем E0283) |
 | **Cell** | ratatui 0.30: метод `.symbol()`, не поле `.char` |
 | **TOML десериализация** | Единичные enum-значения тестировать через `#[derive(Deserialize)] struct Wrapper { field: TlsPolicy }`, не напрямую `toml::from_str::<T>` |
-| **Env-var тесты** | `cargo test` гоняет `#[test]` в параллельных тредах одного процесса, а `set_var`/`remove_var` меняют окружение глобально. С 2026-12-09 (коммит `04b7019`, починка flakes) правила два: **1)** сериализация — `let _env = crate::EnvGuard::lock();` первой строкой теста (`EnvGuard` — `#[cfg(test)]`-структура в `src/lib.rs`, держит глобальный `Mutex<()>` до конца области видимости и не боится poisoning); **2)** сохранение/восстановление значений вручную (`let saved = std::env::var(..).ok()` → `set_var`/`remove_var` в конце).Guard сейчас стоит в 7 тестах (`config.rs`, `control.rs`, `terminal.rs`); новый env-тест без него — воспроизводится раз на N прогонов, а не падает всегда |
+| **Env-var тесты** | `cargo test` гоняет `#[test]` в параллельных тредах одного процесса, а `set_var`/`remove_var` меняют окружение глобально. С 2026-12-09 (коммит `04b7019`, починка flakes) правила два: **1)** сериализация — `let _env = crate::EnvGuard::lock();` первой строкой теста (`EnvGuard` — `#[cfg(test)]`-структура в `src/lib.rs`, держит глобальный `Mutex<()>` до конца области видимости и не боится poisoning); **2)** сохранение/восстановление значений вручную (`let saved = std::env::var(..).ok()` → `set_var`/`remove_var` в конце).Guard сейчас стоит в 7 тестах (`config.rs`, `control.rs`, `terminal.rs`); новый env-тест без него — воспроизводится раз на N прогонов, а не падает всегда. **Предпочтительный вариант — вообще не трогать окружение:** `log_filter(explicit, rust_log)` в `main.rs` принимает значение из переменной аргументом, поэтому её пять тестов (`test_log_filter_*`) не берут `EnvGuard` и не воюют с параллельными тестами |
 
 ---
 
@@ -145,7 +146,7 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 5. Тесты новой функциональности написаны до или вместе с кодом
 
 > Срез на 2026-12-09: пункт 1 выполнен — `cargo test` даёт
-> **263 + 4 passed, 0 failed**. Пункты 2 и 3 — нет: 11 предупреждений rustc и
+> **267 + 9 passed, 0 failed**. Пункты 2 и 3 — нет: 11 предупреждений rustc и
 > 21 clippy (детали и разбор — §2.4). Ни один из этих пунктов не блокировал
 > коммиты последних вех, то есть определение DONE работает как ориентир, а не
 > как приёмочный барьер. Либо чинить фон, либо признать порог «не добавлять
@@ -223,8 +224,8 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 >
 > | Метрика | Лимит | Факт | Статус |
 > |---|---|---|---|
-> | Строк в одном `.rs` | ≤1500 | **2902** (`src/tui.rs`), дальше **1864** (`src/xmpp.rs`) | 🔴 превышен в 1.93×, второй файл — в 1.24× |
-> | Строк в крейте | ≤5000 | **10001** (`src/*.rs`, 15 модулей) | 🔴 превышен ровно в 2× |
+> | Строк в одном `.rs` | ≤1500 | **3040** (`src/tui.rs`), дальше **1864** (`src/xmpp.rs`) | 🔴 превышен в 2.03×, второй файл — в 1.24× |
+> | Строк в крейте | ≤5000 | **10295** (`src/*.rs`, 15 модулей) | 🔴 превышен в 2.06× |
 > | Публичных типов в модуле | ≤20 | **12** (`config.rs`; было 14, пока из схемы не выгнали `AuthConfig` и `SmConfig`), далее 6 (`tui.rs`, `omemo.rs`) | 🟢 в пределах |
 > | Глубина вложенности | ≤6 | **13** уровней (`src/xmpp.rs:624`, 52 пробела при шаге 4) | 🔴 превышена вдвое |
 >
@@ -269,6 +270,6 @@ Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>
 > |---|---|
 > | 1. M0 — скелет: соединение, TUI, конфиг, тесты | ✅ |
 > | 2. M1 — MAM, Stream Management, IQ-обработка | ✅ MAM + RSM, ✅ ping/receipts/chatstates/carbons, IQ-обработка есть; resume через рестарт — нет (`stream_state` пуста) |
-> | 3. M2 — Secret Storage + D-Bus | ✅ `zbus` 6 + builtin AES-GCM/Argon2id; два дефекта описаны в CLIENT.md §4а (0644 на `secrets.enc`, теряющийся мастер-пароль первого запуска) |
+> | 3. M2 — Secret Storage + D-Bus | ✅ `zbus` 6 + builtin AES-GCM/Argon2id; из двух дефектов, описанных в CLIENT.md §4а, остался один — теряющийся мастер-пароль первого запуска (0644 на `secrets.enc` исправлен 2026-12-09: файл пишется через `write_private` с `0600` и чинит права над уже созданным) |
 > | 4. M3 — SQLite история + FTS5 | ✅ `rusqlite` bundled, FTS5, WAL; дедуп не сделан |
-> | 5. M4 — OMEMO, MUC, финальный TUI | 🟡 MUC есть (join/leave/occupants-по-никам/topic), остального нет: OMEMO не подключён, hotlist нет, «финальный TUI» = 2901 строка в одном файле |
+> | 5. M4 — OMEMO, MUC, финальный TUI | 🟡 MUC есть (join/leave/occupants-по-никам/topic), остального нет: OMEMO не подключён, hotlist нет, «финальный TUI» = 3040 строк в одном файле |

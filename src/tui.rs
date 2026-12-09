@@ -628,11 +628,16 @@ pub async fn run_tui(
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+    // Guard заводится сразу после входа в alternate screen: любая ошибка ниже
+    // (raw mode, детект возможностей, enable_all) обязана вернуть терминал, а
+    // не бросить пользователя в альтернативном экране с включённым курсором.
+    let mut guard = TerminalGuard::new();
     crossterm::terminal::enable_raw_mode()?;
 
     // Terminal capabilities detection + enable advanced protocols
     let caps = TerminalCapabilities::detect()?;
-    let _guard = TerminalGuard::new(&caps)?;
+    caps.enable_all()?;
+    guard.arm(&caps);
 
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -641,29 +646,116 @@ pub async fn run_tui(
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
-    // Восстановление
-    crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
+    // Восстановление (идемпотентно: Drop после него — пустой)
+    guard.restore()?;
     Ok(())
 }
 
-/// Guard: восстанавливает протоколы ввода и терминал при панике.
+/// Guard: восстанавливает протоколы ввода и терминал при выходе или панике.
 struct TerminalGuard {
-    caps: TerminalCapabilities,
+    /// Включённые протоколы ввода. `None` — пока `enable_all` не отработал:
+    /// выключать тогда нечего, но экран и raw mode всё равно возвращаем.
+    caps: Option<TerminalCapabilities>,
+    restored: bool,
 }
 
 impl TerminalGuard {
-    fn new(caps: &TerminalCapabilities) -> Result<Self, std::io::Error> {
-        caps.enable_all()?;
-        Ok(Self { caps: caps.clone() })
+    fn new() -> Self {
+        Self { caps: None, restored: false }
+    }
+
+    /// Запомнить, что продвинутые протоколы включены — их надо выключить.
+    fn arm(&mut self, caps: &TerminalCapabilities) {
+        self.caps = Some(caps.clone());
+    }
+
+    /// Вернуть терминал в исходное состояние. Идемпотентно.
+    ///
+    /// Все шаги выполняются всегда, даже если предыдущий вернул ошибку:
+    /// терминал надо возвращать к жизни до конца. Ошибку отдаём наружу, но не
+    /// вместо остальных шагов.
+    fn restore(&mut self) -> std::io::Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+        self.restored = true;
+        let protocols = match &self.caps {
+            Some(caps) => caps.disable_all(),
+            None => Ok(()),
+        };
+        let raw = crossterm::terminal::disable_raw_mode();
+        let screen =
+            crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+        protocols.and(raw).and(screen)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = self.caps.disable_all();
-        let _ = crossterm::terminal::disable_raw_mode();
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+        // На штатном пути restore() уже вызван; здесь остаётся только паника
+        // и ранний выход по `?`.
+        let _ = self.restore();
+    }
+}
+
+/// Сигналы, по которым TUI обязан закрыться штатно.
+///
+/// Без обработчика SIGHUP и SIGTERM убивают процесс дефолтным действием:
+/// терминал остаётся в alternate screen с включённым raw mode, mouse capture и
+/// kitty-флагами, а XMPP-задача не успевает отослать `unavailable`. Обработчик
+/// превращает сигнал в тот же путь, что и `q` на пустой строке: Disconnect в
+/// командный канал и обычный teardown.
+struct Signals {
+    #[cfg(unix)]
+    streams: Vec<(&'static str, tokio::signal::unix::Signal)>,
+}
+
+impl Signals {
+    /// Зарегистрировать обработчики. Сигнал, который в этом окружении
+    /// зарегистрировать не вышло, не роняет клиент — он просто остаётся без
+    /// обработчика (ошибка в журнал).
+    #[cfg(unix)]
+    fn new() -> Self {
+        use tokio::signal::unix::SignalKind;
+        let mut streams = Vec::new();
+        for (name, kind) in [
+            ("SIGHUP", SignalKind::hangup()),
+            ("SIGINT", SignalKind::interrupt()),
+            ("SIGTERM", SignalKind::terminate()),
+        ] {
+            match tokio::signal::unix::signal(kind) {
+                Ok(signal) => streams.push((name, signal)),
+                Err(e) => tracing::warn!("no handler for {name}: {e}"),
+            }
+        }
+        Self { streams }
+    }
+
+    /// Имя первого пришедшего сигнала.
+    #[cfg(unix)]
+    async fn recv(&mut self) -> Option<&'static str> {
+        use std::task::Poll;
+        std::future::poll_fn(|cx| {
+            for (name, signal) in self.streams.iter_mut() {
+                if let Poll::Ready(Some(())) = signal.poll_recv(cx) {
+                    return Poll::Ready(Some(*name));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    #[cfg(not(unix))]
+    fn new() -> Self {
+        Self {}
+    }
+
+    /// На не-Unix ветка select'а должна никогда не срабатывать.
+    #[cfg(not(unix))]
+    async fn recv(&mut self) -> Option<&'static str> {
+        std::future::pending::<()>().await;
+        None
     }
 }
 
@@ -676,6 +768,7 @@ async fn run_loop(
     tick_rate: Duration,
 ) -> color_eyre::Result<()> {
     let mut should_quit = false;
+    let mut signals = Signals::new();
 
     loop {
         app.update_spell_highlights();
@@ -688,6 +781,11 @@ async fn run_loop(
             }
             _ = tokio::time::sleep(tick_rate) => {
                 app.check_composing_timer(&xmpp_cmd_tx);
+            }
+            Some(name) = signals.recv() => {
+                tracing::info!("{name} received, exiting");
+                let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
+                should_quit = true;
             }
         }
 
@@ -2898,5 +2996,45 @@ mod tests {
         // We can't easily test the full handle_mouse without terminal backend,
         // but the early return is covered by the first check in handle_mouse
         assert!(!app.ui.mouse.enabled);
+    }
+
+    /// Повторный restore — no-op: после штатного выхода `Drop` не должен слать
+    /// вторые DisableMouseCapture / LeaveAlternateScreen.
+    #[test]
+    fn test_terminal_guard_restore_is_idempotent() {
+        let caps = TerminalCapabilities::default();
+
+        // До arm() guard уже обязан работать: в alternate screen мы входим до
+        // raw mode и enable_all, значит падать там можно только уже под guard'ом.
+        let mut guard = TerminalGuard::new();
+        guard.restore().ok();
+        guard.restore().expect("повторный restore не должен ошибаться");
+
+        let mut guard = TerminalGuard::new();
+        guard.arm(&caps);
+        guard.restore().ok();
+        guard.restore().expect("повторный restore не должен ошибаться");
+    }
+
+    /// SIGHUP/SIGINT/SIGTERM обязан перехватываться и доходить до цикла: без
+    /// обработчика процесс умирает дефолтным действием, и терминал остаётся в
+    /// alternate screen с включёнными raw mode и mouse capture.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_signals_are_caught() {
+        let mut signals = Signals::new();
+        assert_eq!(signals.streams.len(), 3, "не зарегистрированы все три сигнала");
+
+        let pid = std::process::id();
+        // `kill` тут встроенная команда шелла — отдельного бинарника в окружении нет.
+        std::process::Command::new("sh")
+            .args(["-c", &format!("kill -TERM {pid}")])
+            .status()
+            .expect("послать сигнал самому себе");
+
+        let got = tokio::time::timeout(Duration::from_secs(5), signals.recv())
+            .await
+            .expect("SIGTERM не дошёл до цикла TUI");
+        assert_eq!(got, Some("SIGTERM"));
     }
 }

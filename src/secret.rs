@@ -413,7 +413,7 @@ impl BuiltinStore {
         out.extend_from_slice(&salt);
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&ciphertext);
-        std::fs::write(&self.path, out)?;
+        write_private(&self.path, &out)?;
         Ok(())
     }
 
@@ -430,6 +430,34 @@ impl BuiltinStore {
         self.secrets.remove(key);
         self.flush()
     }
+}
+
+/// Записать файл, выставив 0600 до того, как в нём появятся данные.
+///
+/// `OpenOptions::mode` действует только при создании, поэтому для уже
+/// существующего файла права ставятся отдельным `set_permissions` (fchmod по
+/// открытому дескриптору, без окна между «открыли» и «починили»). Иначе
+/// `secrets.enc`, созданный под обычной umask 022, навсегда оставался бы
+/// world-readable — с шифртекстом, salt и nonce внутри.
+#[cfg(unix)]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(data)?;
+    file.flush()
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
 }
 
 /// Вывести ключ AES-256 из мастер-пароля через Argon2id.
@@ -611,6 +639,45 @@ mod tests {
         let store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
             .expect("open");
         assert!(store.retrieve("nonexistent").unwrap().is_none());
+    }
+
+    /// secrets.enc содержит шифртекст, salt и nonce — на файле обязан стоять 0600.
+    #[cfg(unix)]
+    #[test]
+    fn test_builtin_store_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("perms");
+        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
+            .expect("open");
+        store.store("test@example.org", "hunter2").unwrap();
+
+        let path = dir.path().join("secrets.enc");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "secrets.enc создан world-readable");
+    }
+
+    /// Файл, созданный прежней версией под umask 022, чинится при первом же
+    /// сохранении — иначе 0644 переживает обновления клиента бесконечно.
+    #[cfg(unix)]
+    #[test]
+    fn test_builtin_store_fixes_loose_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("perms-fix");
+        let path = dir.path().join("secrets.enc");
+
+        let mut store = BuiltinStore::open_at(dir.path(), &["echo".into(), "pw".into()])
+            .expect("open");
+        store.store("test@example.org", "hunter2").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        store.store("other", "secret").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "права не починены при перезаписи");
+        // и содержимое по-прежнему читается
+        assert_eq!(
+            store.retrieve("test@example.org").unwrap().unwrap().as_str(),
+            "hunter2"
+        );
     }
 
     #[test]
