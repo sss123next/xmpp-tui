@@ -1997,8 +1997,15 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             active_chat_log_mut(app).push("Usage: /search <query>".into());
         }
         "/clear" => {
-            app.buffers.active_mut().messages.clear();
-            app.buffers.active_mut().scroll = 0;
+            let buf = app.buffers.active_mut();
+            buf.messages.clear();
+            buf.scroll = 0;
+            // Непрочитанные считаются по этим строкам (`Buffer::push` считает
+            // всё, что пришло ниже окна), поэтому вместе со строками обязан
+            // уйти и счётчик: сбрасывается он только при фокусе, а активный
+            // буфер фокуса не теряет — вкладка звала бы в строки, которых
+            // больше нет, и счётчик продолжал бы расти.
+            buf.unread = 0;
         }
         "/occupants" | "/who" => {
             // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
@@ -4713,5 +4720,32 @@ mod tests {
         assert_eq!(sent.1.as_deref(), Some("bob"));
         let log = app.buffers.active().messages.join("\n");
         assert!(log.contains("Joining room@conf.test as bob"), "отчёт обязан называть ник, под которым реально заходят: {log}");
+    }
+
+    /// `/clear` убирает строки — обязан убрать и счётчик, который считал ровно
+    /// их. Пока буфер отскроллирован от нового конца, приходящее снизу
+    /// непрочитанно (`Buffer::push`), и после `/clear` вкладка продолжала кричать
+    /// «1 новое» про буфер, где не осталось ни одной строки, а число ползло вверх
+    /// до следующего переключения таба.
+    #[test]
+    fn test_slash_clear_resets_the_unread_counter_too() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let chat = app.buffers.get_or_create_chat("buddy@example.org");
+        app.activate_buffer(chat);
+        for i in 0..5 {
+            app.buffers.push_message(chat, format!("l{i}"));
+        }
+        app.buffers.buffers[chat].scroll = 3;
+        app.buffers.push_message(chat, "пришло, пока листали".into());
+        assert_eq!(app.buffers.buffers[chat].unread, 1, "премисса: строка ниже окна посчитана");
+
+        handle_command("/clear", &mut app, &cmd_tx);
+
+        assert!(app.buffers.buffers[chat].messages.is_empty(), "строки убраны");
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 0,
+            "счётчик не имеет права пережить строки, которые считал"
+        );
     }
 }
