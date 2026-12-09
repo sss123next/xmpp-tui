@@ -313,6 +313,11 @@ impl History {
     /// Дописать `stanza_id` уже сохранённой строке (идентификатор иногда
     /// доезжает позже станзы). Держится в согласии с `message_ids`, иначе
     /// колонка и дедуп-ключ начнут врать друг другу.
+    ///
+    /// Вызывающих из клиента нет: идентификаторы пишутся в момент вставки
+    /// (`store_message` → `insert_with_ids`), а станза с новым id для уже
+    /// сохранённой строки — это как раз та копия, которую `insert_with_ids`
+    /// отбраковывает как дубликат. Держим как API хранилища.
     pub fn set_stanza_id(
         &self,
         id: i64,
@@ -326,6 +331,7 @@ impl History {
     }
 
     /// Дописать `mam_id` (id записи в архиве) уже сохранённой строке.
+    /// Вызывающих нет — по той же причине, что у [`Self::set_stanza_id`].
     pub fn set_mam_id(
         &self,
         id: i64,
@@ -338,7 +344,9 @@ impl History {
         self.register_id(mam_id, IdKind::Result, id)
     }
 
-    /// Знает ли история станзу с таким идентификатором?
+    /// Знает ли история станзу с таким идентификатором? Из клиента не
+    /// вызывается: `insert_with_ids` проверяет те же ключи сам — им, а не этим
+    /// методом, нужен запрос внутри транзакции.
     pub fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>> {
         let found: Option<i64> = self
             .conn
@@ -445,7 +453,8 @@ impl History {
         Ok(results)
     }
 
-    /// Получить сообщение по ID.
+    /// Получить сообщение по ID. Точечных обращений у клиента нет: TUI читает
+    /// историю срезами — `recent` и `search`.
     pub fn get_by_id(&self, id: i64) -> Result<Option<HistoryMessage>, Box<dyn std::error::Error>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
@@ -536,6 +545,11 @@ impl History {
 // Миграция схемы
 // ---------------------------------------------------------------------------
 
+/// Версия схемы в `PRAGMA user_version`. Ноль значится и за старыми базами
+/// (с данными), и за свежесозданными (без данных): ни одна версия программы
+/// отметку не выставляла. Различает их число строк.
+const SCHEMA_VERSION: i64 = 1;
+
 /// Разовая правка схемы поверх баз, написанных до дедупликации.
 ///
 /// 1. Сворачивает уже накопившиеся полные дубликаты: те же собеседники, тот же
@@ -546,36 +560,55 @@ impl History {
 ///    цена ошибки — одна строка, а цена молчания — кратная история.
 /// 2. Переносит `stanza_id`/`mam_id` из колонок в `message_ids`, чтобы строки
 ///    прошлых версий тоже переставали дублироваться.
+///
+/// «Разовая» — не фигура речи, а `PRAGMA user_version`. Правка нужна базам,
+/// которые писались ДО дедупликации, и только при первом открытии. Без порога
+/// она гонялась на каждом запуске и по новым базам, где повторная выкладка
+/// уже невозможна — `insert_with_ids` отсекает её на входе. Значит, единственный
+/// достижимый исход такой гонки — удалить законный повтор одного текста в одну
+/// секунду: строк без идентификаторов защищать нечем, а «ок», отправленное
+/// дважды, нормальный диалог (`test_insert_without_ids_never_dedups`). Свежая
+/// база получает отметку, ещё не увидев ни строки, старая — ровно однажды.
 fn migrate_dedup(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
-    let dupes: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (
-            SELECT 1 FROM messages
-            GROUP BY jid_local, jid_remote, direction, body, timestamp
-            HAVING COUNT(*) > 1)",
-        params![],
-        |row| row.get(0),
-    )?;
-    if dupes > 0 {
-        let removed = conn.execute(
-            "DELETE FROM messages
-             WHERE id NOT IN (
-                 SELECT MIN(id) FROM messages
-                 GROUP BY jid_local, jid_remote, direction, body, timestamp)",
+    let version: i64 = conn.query_row("PRAGMA user_version", params![], |row| row.get(0))?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM messages", params![], |row| row.get(0))?;
+    if rows > 0 {
+        let dupes: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT 1 FROM messages
+                GROUP BY jid_local, jid_remote, direction, body, timestamp
+                HAVING COUNT(*) > 1)",
+            params![],
+            |row| row.get(0),
+        )?;
+        if dupes > 0 {
+            let removed = conn.execute(
+                "DELETE FROM messages
+                 WHERE id NOT IN (
+                     SELECT MIN(id) FROM messages
+                     GROUP BY jid_local, jid_remote, direction, body, timestamp)",
+                params![],
+            )?;
+            tracing::info!("history: свёрнуто {removed} дубликатов сообщений");
+        }
+
+        conn.execute(
+            "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+             SELECT stanza_id, 'stanza', id FROM messages WHERE stanza_id IS NOT NULL",
             params![],
         )?;
-        tracing::info!("history: свёрнуто {removed} дубликатов сообщений");
+        conn.execute(
+            "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+             SELECT mam_id, 'result', id FROM messages WHERE mam_id IS NOT NULL",
+            params![],
+        )?;
     }
-
-    conn.execute(
-        "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
-         SELECT stanza_id, 'stanza', id FROM messages WHERE stanza_id IS NOT NULL",
-        params![],
-    )?;
-    conn.execute(
-        "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
-         SELECT mam_id, 'result', id FROM messages WHERE mam_id IS NOT NULL",
-        params![],
-    )?;
+    // `PRAGMA` не принимает параметров, а значение — константа программы, не
+    // пользовательский ввод, так что интерполяция здесь безопасна.
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -908,6 +941,16 @@ mod tests {
         assert_eq!(reopened.count().unwrap(), 1);
     }
 
+    /// База, записанная нынешним кодом, размечена `PRAGMA user_version` и
+    /// правку не проходит. Чтобы проверить саму правку, базу приходится
+    /// откатать к виду версии до дедупликации: пустой перечень идентификаторов
+    /// и неотмеченная версия.
+    fn rewind_to_legacy(dir: &Path) {
+        let conn = Connection::open(dir.join("history.db")).expect("legacy conn");
+        conn.execute_batch("DELETE FROM message_ids; PRAGMA user_version = 0;")
+            .expect("rewind to legacy");
+    }
+
     /// Базу, написанную до дедупликации, миграция сворачивает сама.
     #[test]
     fn test_migration_collapses_exact_duplicates() {
@@ -919,6 +962,7 @@ mod tests {
         }
         assert_eq!(history.count().unwrap(), 3);
         drop(history);
+        rewind_to_legacy(dir.path());
 
         let migrated = History::open_at(dir.path()).expect("reopen migrated");
         assert_eq!(migrated.count().unwrap(), 1, "дубликаты должны схлопнуться");
@@ -932,6 +976,7 @@ mod tests {
         history.insert("me@t", "them@t", "ok", Direction::Incoming, 101).unwrap();
         history.insert("me@t", "other@t", "ok", Direction::Incoming, 100).unwrap();
         drop(history);
+        rewind_to_legacy(dir.path());
 
         let migrated = History::open_at(dir.path()).expect("reopen migrated");
         assert_eq!(migrated.count().unwrap(), 3);
@@ -1037,5 +1082,48 @@ mod tests {
 
         if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
         if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+    }
+
+    /// Повтор одного текста в одну секунду — законное сообщение: у строк без
+    /// идентификаторов ключа дедупликации нет, и «ок», отправленное дважды,
+    /// живёт двумя строками (см. `test_insert_without_ids_never_dedups`).
+    /// Схлопка без порога версии схемы съедала такой повтор при следующем
+    /// запуске — то есть молча удаляла историю из базы, написанной уже после
+    /// дедупликации, где настоящая повторная выкладка невозможна по построению.
+    #[test]
+    fn test_identical_repeats_survive_a_restart() {
+        let (history, dir) = open_test_db("repeat_survives");
+        history.insert("me@t", "them@t", "ок", Direction::Incoming, 777).unwrap();
+        history.insert("me@t", "them@t", "ок", Direction::Incoming, 777).unwrap();
+        assert_eq!(history.count().unwrap(), 2);
+        drop(history);
+
+        let reopened = History::open_at(dir.path()).expect("reopen");
+        assert_eq!(
+            reopened.count().unwrap(),
+            2,
+            "законный повтор не обязан исчезать с перезапуском"
+        );
+    }
+
+    /// Миграция обязана быть **разовой**: старая база схлопывается при первом
+    /// открытии, а всё, что написано после, остаётся как есть.
+    #[test]
+    fn test_legacy_migration_runs_once_and_never_again() {
+        let (history, dir) = open_test_db("migration_once");
+        for _ in 0..3 {
+            history.insert("me@t", "them@t", "old replay", Direction::Incoming, 777).unwrap();
+        }
+        drop(history);
+        rewind_to_legacy(dir.path());
+
+        let migrated = History::open_at(dir.path()).expect("reopen migrated");
+        assert_eq!(migrated.count().unwrap(), 1, "старая база обязана схлопнуться");
+        migrated.insert("me@t", "them@t", "ок", Direction::Incoming, 999).unwrap();
+        migrated.insert("me@t", "them@t", "ок", Direction::Incoming, 999).unwrap();
+        drop(migrated);
+
+        let again = History::open_at(dir.path()).expect("reopen after migration");
+        assert_eq!(again.count().unwrap(), 3, "правка больше не повторяется");
     }
 }
