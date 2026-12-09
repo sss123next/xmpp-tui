@@ -620,6 +620,16 @@ impl App {
                 let bare = from.to_bare().to_string();
                 let resource = from.resource().map_or("", |r| r.as_str());
                 let presence = self.presence_of(&bare, resource, presence, offline);
+                // Настроение приехало внутри presence (XEP-0107), а `unavailable`
+                // закрывает доступность — и всё, что в ней висело. `contact_moods`
+                // пополнялся и никогда не пустел, поэтому `🎭happy` стояло в
+                // ростере рядом с серым значком ушедшего контакта до следующего
+                // настроения, которого могло не случиться. Отпускает по
+                // агрегату: живой девайс держит настроение, даже если телефон,
+                // приславший его, уже отвалился.
+                if presence == RosterPresence::Offline {
+                    self.contact_moods.remove(&bare);
+                }
                 let entry = RosterEntry {
                     display: format!("{}{nick}", presence_icon(presence)),
                     jid: bare,
@@ -5773,6 +5783,104 @@ mod tests {
             app.buffers.buffers[chat].unread,
             0,
             "все строки перед глазами — бейдж обязан погаснуть"
+        );
+    }
+
+    /// Текст собранного кадра построчно — чтобы тест смотрел на интерфейс, а не
+    /// на внутренние поля.
+    fn frame_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        let width = buffer.area.width as usize;
+        buffer
+            .content()
+            .chunks(width)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect()
+    }
+
+    /// Настроение в ростере стоит ПОСЛЕ имени контакта, а в строке журнала
+    /// (`🎭 alice mood: happy`) — перед ним; без этого различия «🎭 в кадре»
+    /// ничего не доказывало бы: журнал видит тот же смайл.
+    fn mood_beside_contact(rows: &[String]) -> bool {
+        rows.iter().any(|row| {
+            matches!(
+                (row.find("alice"), row.find('🎭')),
+                (Some(name), Some(mood)) if mood > name
+            )
+        })
+    }
+
+    /// Настроение приезжает внутри presence (XEP-0107) и кончается вместе с
+    /// ним: `unavailable` закрывает доступность, а с ней и всё, что в ней
+    /// висело. `contact_moods` знал про `insert` и не знал про `remove`, и
+    /// `🎭happy` стояло в ростере рядом с серым `○alice` до следующего
+    /// настроения — которого могло не случиться никогда.
+    #[test]
+    fn test_a_contact_going_offline_takes_its_mood_with_it() {
+        let mut app = make_app();
+        let phone: Jid = "alice@example.org/phoenix".parse().unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            phone.clone(),
+        ));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: phone,
+            mood: "happy".into(),
+            text: None,
+        });
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        assert!(
+            mood_beside_contact(&frame_rows(&terminal)),
+            "премисса: настроение видно рядом с контактом"
+        );
+
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/phoenix",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            !mood_beside_contact(&rows),
+            "ушедший контакт не обязан держать настроение:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    /// Настроение гаснет вместе с контактом, а не вместе с устройством, которое
+    /// его прислало: телефон сказал `happy` и отвалился, но ноутбук Алисы всё
+    /// ещё в сети — контакт живой, и `🎭` обязан остаться на месте.
+    #[test]
+    fn test_a_mood_outlives_the_device_that_announced_it() {
+        let mut app = make_app();
+        let phone: Jid = "alice@example.org/phoenix".parse().unwrap();
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/laptop",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            phone.clone(),
+        ));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: phone,
+            mood: "happy".into(),
+            text: None,
+        });
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/phoenix",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            mood_beside_contact(&rows),
+            "жив другой девайс — настроение остаётся при контакте:\n{}",
+            rows.join("\n")
         );
     }
 }
