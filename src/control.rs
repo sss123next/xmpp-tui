@@ -32,7 +32,10 @@ impl ControlServer {
     /// `socket_path` — путь к сокету. Создаётся при старте с правами 0600;
     /// висящий файл от прошлого запуска удаляется перед `bind`, а при выходе
     /// сокет остаётся на диске — удалять его некому (задача живёт до конца
-    /// процесса), следующий старт сам уберёт мусор.
+    /// процесса), следующий старт сам уберёт мусор. Файл, однако, убирается
+    /// только после пробы ([`socket_is_live`]): сокет живого клиента не
+    /// отбирается, вместо этого `listen` отказывает с «занят» — и это единственное,
+    /// что замечает запуск второй копии поверх уже работающей.
     /// `cmd_tx` — канал для отправки команд в XMPP-цикл.
     ///
     /// Если `socket_path` — директория, вычисляется `$XDG_DATA_HOME/xmpp-tui/socket`.
@@ -42,8 +45,18 @@ impl ControlServer {
     ) -> color_eyre::Result<()> {
         let path = socket_path.as_ref();
 
-        // Удаляем старый сокет, если висит
+        // Файл сокета на диске — ещё не признак мусора: точно так же выглядит
+        // сокет работающего клиента, а `exists()` различий не видит вовсе.
+        // Условный `remove_file` вслепую отбирал управляющий канал у первого
+        // процесса: второй вставал на его место, а первый продолжал работать
+        // уже без сокета — и молчал вместе со скриптами.
         if path.exists() {
+            if socket_is_live(path).await {
+                return Err(color_eyre::eyre::eyre!(
+                    "Control socket at {path:?} занят другим запущенным клиентом — \
+                     сначала остановите его"
+                ));
+            }
             std::fs::remove_file(path)
                 .map_err(|e| color_eyre::eyre::eyre!("Cannot remove stale socket {path:?}: {e}"))?;
         }
@@ -85,6 +98,30 @@ impl ControlServer {
                 }
             }
         }
+    }
+}
+
+/// Поднят ли по этому пути живой слушатель, а не висящий файл с прошлого запуска.
+///
+/// По метаданным они неотличимы — только вопросом: `connect` к живому `bind`
+/// проходит (соединение ложится в чужой backlog), к висящему файлу отвечает
+/// `ECONNREFUSED`. Проба дешёвая и локальная: Unix-сокет — запись в файловую
+/// систему, блокироваться на сети нечему. Оброшенное соединение для чужого
+/// слушателя — пустая строка, его `handle_connection` закрывает молча.
+async fn socket_is_live(path: &Path) -> bool {
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        tokio::net::UnixStream::connect(path),
+    )
+    .await;
+    match probe {
+        // Соединение принято чужим слушателем — файл нам не принадлежит.
+        Ok(Ok(_stream)) => true,
+        // `ECONNREFUSED` — файл без слушателя; `ENOENT` — его успели убрать.
+        Ok(Err(_)) => false,
+        // Живой слушатель с переполненным backlog пробу не примет: решать в
+        // пользу «занято», а не в пользу гонки за чужой файл.
+        Err(_elapsed) => true,
     }
 }
 
@@ -529,5 +566,93 @@ mod tests {
 
         if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
         if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+    }
+
+    // -----------------------------------------------------------------------
+    // Живой сокет против висящего файла
+    // -----------------------------------------------------------------------
+
+    /// Висящий файл с прошлого запуска и сокет работающего клиента — разные
+    /// вещи, а `remove_file` различает их только ценой вопроса. Без вопроса
+    /// второй запуск (вторая копия в worktree, рестарт без убивания первого)
+    /// стирал канал первого клиента, и скрипты уходили к новому процессу, пока
+    /// первый продолжал работать без сокета — молча с обеих сторон.
+    #[tokio::test]
+    async fn test_a_live_socket_is_not_stolen_from_a_running_client() {
+        use tokio::time::{timeout, Duration};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("taken.sock");
+        // Первый клиент держит сокет и не принимает соединения сам.
+        let first = UnixListener::bind(&path).unwrap();
+
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let taken = timeout(Duration::from_secs(2), ControlServer::listen(&path, cmd_tx)).await;
+
+        let err = match taken {
+            Err(_elapsed) => panic!(
+                "второй клиент не отказал, а встал в accept: сокет отобран у первого"
+            ),
+            Ok(Err(e)) => e,
+            Ok(Ok(())) => panic!("`listen` обязан вернуть ошибку, а не завершаться"),
+        };
+        assert!(
+            err.to_string().contains("занят"),
+            "отказ обязан называть причину: {err}"
+        );
+        assert!(path.exists(), "файл чужого сокета обязан остаться на месте");
+
+        // Файл по-прежнему принадлежит первому слушателю: probe второго
+        // клиента дошёл до его backlog.
+        timeout(Duration::from_secs(2), first.accept())
+            .await
+            .expect("первый слушатель обязан остаться владельцем файла")
+            .expect("проба обязана дойти до первого клиента");
+    }
+
+    /// Отказ не должен сломать обычный рестарт: файл после убитого процесса
+    /// соединить нельзя — он и есть «висящий», его убирают.
+    #[tokio::test]
+    async fn test_a_stale_socket_of_a_dead_client_is_replaced() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::{timeout, Duration};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("stale.sock");
+        let dead = UnixListener::bind(&path).unwrap();
+        drop(dead);
+        assert!(path.exists(), "после `drop` файл сокета остаётся");
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let path2 = path.clone();
+        let srv = tokio::spawn(async move { ControlServer::listen(&path2, cmd_tx).await });
+
+        // `connect` на висящем файле отказывает немедленно, раньше, чем спавннутая
+        // задача успевает поднять слушатель — поэтому ждём, а не требуем сразу.
+        let mut risen = None;
+        for _ in 0..100 {
+            match tokio::net::UnixStream::connect(&path).await {
+                Ok(stream) => {
+                    risen = Some(stream);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        let mut stream = risen.expect("новый клиент обязан поднять сокет поверх висящего файла");
+        stream
+            .write_all("/say buddy@test.org поверх висящего\n".as_bytes())
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+
+        match timeout(Duration::from_secs(5), cmd_rx.recv()).await {
+            Ok(Some(XmppCommand::SendMessage { to, body, .. })) => {
+                assert_eq!(to.to_string(), "buddy@test.org");
+                assert_eq!(body, "поверх висящего");
+            }
+            other => panic!("команда не дошла: {other:?}"),
+        }
+        srv.abort();
     }
 }

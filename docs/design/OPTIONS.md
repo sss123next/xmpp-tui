@@ -141,7 +141,7 @@ user-юните, `ENV XDG_DATA_HOME=` в образе) означало, что 
 | Ключ | Тип | По умолчанию | Статус |
 |---|---|---|---|
 | `enabled` | `bool` | `false` | читается |
-| `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается: `control::ControlServer::listen`; сокет создаётся с правами 0600, при выходе не убирается. При `null` путь считает `control::default_socket_path`, и если он не построился (ни `XDG_DATA_HOME`, ни `HOME`) — сокет не поднимается, `WARN` в журнал |
+| `socket_path` | `String?` | `null` → `$XDG_DATA_HOME/xmpp-tui/socket` | читается: `control::ControlServer::listen`; сокет создаётся с правами 0600, при выходе не убирается. При `null` путь считает `control::default_socket_path`, и если он не построился (ни `XDG_DATA_HOME`, ни `HOME`) — сокет не поднимается, `WARN` в журнал. Файл по этому пути убирается с `bind` только если проба `control::socket_is_live` не смогла соединиться: сокет живого клиента не отбирается, `listen` отказывает с «занят» (`ERROR` в журнал) — иначе вторая копия клиента глушила управляющий канал первой |
 
 Протокол сокета — текстовые slash-команды: `/say`, `/msg`, `/join`, `/leave`,
 `/search`, `/quit` (`/q`, `/exit`). См. `src/control.rs`. `/quit` завершает
