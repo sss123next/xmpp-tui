@@ -87,6 +87,22 @@ impl Buffer {
         }
     }
 
+    /// Установить смещение окна.
+    ///
+    /// `unread` — это строки **ниже** окна (`push`), поэтому у окна, дошедшего
+    /// до нового конца, непрочитанного быть не может: вниз от прежнего положения
+    /// `scroll` не прыгают, и по дороге к концу все засчитанные строки уже
+    /// стояли на экране. Раньше это правило знало только `focus`, и вкладка,
+    /// на которую человек вернулся колесом мыши, продолжала носить бейдж
+    /// реплик, которые он как раз дочитал, — а `Alt+N` в режиме «только с
+    /// unread» звал обратно в буфер, где читать нечего.
+    pub fn set_scroll(&mut self, scroll: usize) {
+        self.scroll = scroll;
+        if scroll == 0 {
+            self.unread = 0;
+        }
+    }
+
     /// Выбросить все строки буфера.
     ///
     /// `scroll` и `unread` вычислены по этим строкам, поэтому уходят вместе с
@@ -549,5 +565,28 @@ mod tests {
         assert_eq!(buf.visible_lines(4), &buf.messages[6..10]);
         buf.scroll = 99;
         assert_eq!(buf.visible_window(4), (0, 0), "за начало — пусто, без паники");
+    }
+
+    /// `unread` определён как «строки ниже окна», и `set_scroll` — единственная
+    /// дверь, которая знает вторую половину правила: окно дошло до нового конца,
+    /// считать больше нечего. Промежуточное положение гасить счётчик не имеет
+    /// права — снизу ещё остались невидимые строки.
+    #[test]
+    fn test_reaching_the_new_end_consumes_the_unread_lines() {
+        let mut bm = BufferManager::new();
+        let chat = bm.get_or_create_chat("c@example.org");
+        bm.activate(chat);
+        for i in 0..20 {
+            bm.push_message(chat, format!("l{i}"));
+        }
+        bm.buffers[chat].set_scroll(4);
+        bm.push_message(chat, "below the window".into());
+        assert_eq!(bm.buffers[chat].unread, 1, "строка осталась ниже окна");
+
+        bm.buffers[chat].set_scroll(2);
+        assert_eq!(bm.buffers[chat].unread, 1, "окно ещё не дошло до нового конца");
+
+        bm.buffers[chat].set_scroll(0);
+        assert_eq!(bm.buffers[chat].unread, 0, "окно на новом конце — читать нечего");
     }
 }

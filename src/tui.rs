@@ -1913,10 +1913,6 @@ fn active_scroll(app: &App) -> usize {
     app.buffers.active().scroll
 }
 
-fn active_scroll_mut(app: &mut App) -> &mut usize {
-    &mut app.buffers.active_mut().scroll
-}
-
 /// Раскладка текущего терминала — нужна клавиатурной прокрутке, чтобы резать
 /// ход по той же высоте окна, что видит рендер.
 fn app_screen(
@@ -1947,11 +1943,15 @@ fn chat_scroll_delta(kind: MouseEventKind, lines: usize) -> Option<isize> {
 /// Ограничители с обеих сторон: ниже нового конца и выше первого сообщения
 /// хода нет. Без верхнего `PageUp` уводил `scroll` за начало, окно
 /// съезжало в пустоту и чат рисовался чистым экраном.
+///
+/// Окно ставит [`Buffer::set_scroll`], а не пишет в поле: счётчик непрочитанного
+/// определён как «строки ниже окна», и окно, вернувшееся к новому концу, не
+/// имеет права его носить.
 fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
     let height = screen.chat_inner.height as usize;
     let max_offset = active_chat_log(app).len().saturating_sub(height);
     let next = (active_scroll(app) as isize + lines).clamp(0, max_offset as isize);
-    *active_scroll_mut(app) = next as usize;
+    app.buffers.active_mut().set_scroll(next as usize);
 }
 
 /// Маркер строки, приехавшей из архива (MAM) или из carbon: часы перед временем
@@ -5736,6 +5736,43 @@ mod tests {
         assert!(
             line.to_lowercase().contains("subscribe"),
             "просьбу о подписке терять нельзя: {line}"
+        );
+    }
+
+    /// Счётчик `unread` считает строки **ниже окна** (см. `Buffer::push`), но
+    /// окно, вернувшееся к новому концу, бейдж не гасило: пять реплик,
+    /// приехавших, пока человек листал историю, продолжали кричать «(5)» на
+    /// вкладке, когда все пять уже стояли перед глазами.
+    #[test]
+    fn test_scrolling_back_to_the_new_end_clears_the_unread_count() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("chat@example.com");
+        app.activate_buffer(chat);
+        for i in 0..40 {
+            app.buffers.push_message(chat, format!("old{i}"));
+        }
+        let screen =
+            screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        let h = screen.chat_inner.height as usize;
+        assert!(app.buffers.buffers[chat].messages.len() > h, "есть что прокручивать");
+        assert_eq!(app.buffers.buffers[chat].unread, 0, "на новом конце читать нечего");
+
+        scroll_chat(&mut app, &screen, 10);
+        for i in 0..5 {
+            app.buffers.push_message(chat, format!("new{i}"));
+        }
+        assert_eq!(
+            app.buffers.buffers[chat].unread,
+            5,
+            "премисса: пять строк остались ниже окна"
+        );
+
+        scroll_chat(&mut app, &screen, -1000);
+        assert_eq!(app.buffers.active().scroll, 0, "окно вернулось к новому концу");
+        assert_eq!(
+            app.buffers.buffers[chat].unread,
+            0,
+            "все строки перед глазами — бейдж обязан погаснуть"
         );
     }
 }
