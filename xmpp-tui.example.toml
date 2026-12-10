@@ -1,0 +1,113 @@
+# ============================================================================
+# xmpp-tui — example configuration
+# ============================================================================
+#
+# Place this file at:
+#   $XDG_CONFIG_HOME/xmpp-tui/config.toml   (usually ~/.config/xmpp-tui/config.toml)
+#
+# Or generate it inside the client with:  /config example
+#
+# All sections and keys have defaults; this file lists everything you can set.
+# Omitted keys take their default value.
+# ============================================================================
+
+# ── Account ─────────────────────────────────────────────────────────────────
+[[account]]
+jid = "user@example.org"
+
+# Command to fetch the password.  stdout of the first successful run is used.
+# Examples:
+#   password_command = ["secret-tool", "lookup", "xmpp-tui password"]
+#   password_command = ["pass", "xmpp/xmpp-tui"]
+password_command = ["secret-tool", "lookup", "xmpp-tui password"]
+
+# Optional resource identifier.  Server picks one when omitted.
+# resource = "laptop"
+
+# Default nickname for MUC rooms (`/join room@conf` without a nick).
+# Falls back to "xmpp-tui" when unset.
+# nick = "mynick"
+
+  [account.network]
+  # Force a specific server host (skip SRV lookup).
+  # server = "xmpp.example.org"
+  # port = 5222
+
+  # TLS policy: "required" (default), "opportunistic", or "disabled".
+  # "disabled" sends password and messages in plaintext — use only for testing.
+  # tls = "required"
+
+  [account.mam]
+  # Enable Message Archive Management (XEP-0313) on connect.
+  enabled = true
+  # Maximum stanzas per MAM request (0 = unlimited).
+  max_stanzas = 1000
+  # Fixed lower bound for the query window (RFC 3339).
+  # Overrides overlap_minutes when set and valid.
+  # since = "2026-01-01T00:00:00Z"
+  # Overlap minutes beyond the last seen message.
+  overlap_minutes = 30
+  # Log MUC messages to the local history database (off by default).
+  log_muc = false
+
+  [account.openpgp]
+  # Enable OpenPGP for XMPP (XEP-0373) — sign outgoing messages, verify incoming.
+  enabled = false
+  # Auto-publish public key via PEP on connect.
+  auto_publish = false
+
+# ── UI ──────────────────────────────────────────────────────────────────────
+[ui]
+# Roster panel width in columns.
+roster_width = 26
+
+# Color theme: "edge" (default), "dark", or "light".
+theme = "edge"
+
+# Send mood (XEP-0107) via /mood command.  Receiving works always.
+send_mood = false
+
+  [ui.tab_bar]
+  # Show tab bar when multiple conversation buffers are open.
+  enabled = true
+
+  [ui.mouse]
+  # Enable mouse support (scroll, click on roster, right-click menu).
+  enabled = true
+  # Lines per scroll event.
+  scroll_lines = 3
+  # Show context menu on right click.
+  right_click_menu = true
+  # Command to open URLs (click on a URL in chat).  {url} is substituted.
+  # Without {url} the URL is appended as the last argument.
+  # Examples:
+  #   url_open_cmd = ["firefox", "--private-window"]
+  #   url_open_cmd = ["xdg-open"]
+  # url_open_cmd = []
+
+  [ui.spelling]
+  # Enable spell-checking in the input area (requires hunspell dictionaries).
+  enabled = false
+  # Language code for the spell checker.
+  lang = "en_US"
+  # Load custom/user dictionary.
+  custom_dict = true
+  # Check command lines (starting with /) for spelling too.
+  check_commands = false
+
+# ── Control socket ──────────────────────────────────────────────────────────
+[control]
+# Enable the Unix-domain control socket for external commands.
+# Disabled by default for security; enable only when you need it.
+enabled = false
+# Explicit socket path.  Default: $XDG_DATA_HOME/xmpp-tui/socket
+# socket_path = "/run/user/1000/xmpp-tui.sock"
+
+# ── Secrets ─────────────────────────────────────────────────────────────────
+[secrets]
+# Backend for the secrets store: "auto" (default), "file", or "memory".
+# "auto" tries secret-service (D-Bus), falls back to encrypted file.
+store = "auto"
+# Command to derive the master encryption key for the file store.
+# When empty, the user is prompted on stdin.
+# builtin_master_command = ["secret-tool", "lookup", "xmpp-tui master"]

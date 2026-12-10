@@ -2339,7 +2339,7 @@ struct CommandHelp {
 }
 
 /// Единственный список команд — и для `/help`, и для подсказки «команда без
-/// аргументов».
+/// аргументов», и для `/config example`.
 ///
 /// Раньше справка была набором литералов внутри ветки `/help`, а подсказка —
 /// отдельными ветками `/search` и `/topic`, то есть только там, где автор о ней
@@ -2360,6 +2360,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "history", usage: "/history [jid]", about: "fetch MAM archive", requires_args: false },
     CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
     CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
+    CommandHelp { name: "config", usage: "/config [example]", about: "print/set config", requires_args: false },
     CommandHelp { name: "quit", usage: "/quit", about: "exit", requires_args: false },
 ];
 
@@ -2576,6 +2577,21 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 }
             }
         }
+        "/config" => {
+            if args == "example" {
+                let example = include_str!("../xmpp-tui.example.toml");
+                active_chat_log_mut(app).push("── Example config ──────────────────────────".into());
+                for line in example.lines() {
+                    active_chat_log_mut(app).push(line.into());
+                }
+            } else {
+                // Показ текущего пути конфига
+                match crate::config::config_path() {
+                    Ok(p) => active_chat_log_mut(app).push(format!("Config path: {}", p.display())),
+                    Err(e) => active_chat_log_mut(app).push(format!("⚠ Cannot determine config path: {e}")),
+                }
+            }
+        }
         "/mood" => {
             if args.is_empty() {
                 // Показать текущее настроение
@@ -2642,11 +2658,28 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
         }
         "/help" | "/h" => {
             let log = active_chat_log_mut(app);
-            log.push("Commands:".into());
+            log.push("── Commands ──────────────────────────────".into());
             for c in COMMAND_HELP {
                 log.push(format!("  {:<21}— {}", c.usage, c.about));
             }
-            log.push("  Just type to send to current target".into());
+            log.push("".into());
+            log.push("── Keys ──────────────────────────────────".into());
+            const KEYS: &[(&str, &str)] = &[
+                ("Enter", "send message to current target"),
+                ("Tab / Shift+Tab", "complete JID or command"),
+                ("Up / Down", "input history"),
+                ("PageUp / PageDown", "scroll chat"),
+                ("Alt+N", "next conversation buffer"),
+                ("Alt+P", "previous conversation buffer"),
+                ("q (empty input)", "quit"),
+                ("Mouse scroll", "scroll roster / chat"),
+                ("Right click", "context menu"),
+            ];
+            for (key, desc) in KEYS {
+                log.push(format!("  {:<21}— {}", key, desc));
+            }
+            log.push("".into());
+            log.push("Just type to send to current target".into());
         }
         // Команда из справочника, у которой ветка отфильтрована guard'ом
         // `!args.is_empty()`, — это неполный вызов, а не неизвестная команда.
