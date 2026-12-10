@@ -117,12 +117,6 @@ impl Buffer {
         self.unread = 0;
     }
 
-    /// Вычислить видимые строки для заданной высоты.
-    pub fn visible_lines(&self, height: usize) -> &[String] {
-        let (start, end) = self.visible_window(height);
-        &self.messages[start..end]
-    }
-
     /// Окно видимых сообщений `[start, end)` при текущем `scroll`.
     ///
     /// Единственный источник правды для рендера чата и хит-теста мыши: две
@@ -429,21 +423,23 @@ mod tests {
     }
 
     #[test]
-    fn test_visible_lines() {
+    fn test_visible_window() {
         let mut buf = Buffer::new(0, BufferKind::Chat, Some("test@test.org".into()), "Test".into());
         buf.push("line 1".into());
         buf.push("line 2".into());
         buf.push("line 3".into());
         buf.push("line 4".into());
 
-        let visible = buf.visible_lines(2);
+        let w = buf.visible_window(2);
+        let visible = &buf.messages[w.0..w.1];
         assert_eq!(visible.len(), 2);
         assert_eq!(visible[0], "line 3");
         assert_eq!(visible[1], "line 4");
 
         // Со скроллом
         buf.scroll = 2;
-        let visible = buf.visible_lines(2);
+        let w = buf.visible_window(2);
+        let visible = &buf.messages[w.0..w.1];
         assert_eq!(visible.len(), 2);
         assert_eq!(visible[0], "line 1");
         assert_eq!(visible[1], "line 2");
@@ -562,7 +558,6 @@ mod tests {
             buf.push(format!("l{i}"));
         }
         assert_eq!(buf.visible_window(4), (6, 10));
-        assert_eq!(buf.visible_lines(4), &buf.messages[6..10]);
         buf.scroll = 99;
         assert_eq!(buf.visible_window(4), (0, 0), "за начало — пусто, без паники");
     }

@@ -1132,8 +1132,7 @@ pub struct Buffer {
   уезжало в пустоту. Тесты `test_second_search_result_replaces_the_previous_one`,
   `test_new_search_results_reset_the_scroll`.
 - Окно видимых строк считается одной функцией `Buffer::visible_window` — ею
-  пользуются и рендер `ui()`, и хит-тест мыши `message_at_point`, и
-  `visible_lines`. Две копии арифметики `len - scroll` означали бы клик не в
+  пользуются и рендер `ui()`, и хит-тест мыши `message_at_point`. Две копии арифметики `len - scroll` означали бы клик не в
   то сообщение (`test_visible_window_agrees_with_lines_and_clamps`).
 - `BufferKind::Debug` **никто не создаёт**: он фигурирует только в таблице
   иконок (`⚙`) и в одном skip-фильтре — `/rawxml` буфер не заводит, иконка

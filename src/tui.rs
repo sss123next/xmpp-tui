@@ -5346,7 +5346,7 @@ mod tests {
         let buf = &app.buffers.buffers[idx];
         assert_eq!(buf.scroll, 0, "окно обязано вернуться к концу выборки");
         assert!(
-            !buf.visible_lines(4).is_empty(),
+            !buf.messages[buf.visible_window(4).0..buf.visible_window(4).1].is_empty(),
             "свежие результаты обязаны быть видны"
         );
     }
