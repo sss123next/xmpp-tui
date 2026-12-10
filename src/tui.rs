@@ -6276,6 +6276,56 @@ mod tests {
         );
     }
 
+    /// Enter в буфере с `current_target`: локальное эхо обязано появиться.
+    /// Без него отправленное сообщение пропадает из поля зрения, хотя
+    /// принимающая сторона его получает.
+    #[test]
+    fn test_enter_in_chat_buffer_shows_the_local_echo() {
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("alice@example.org".into()),
+            ..make_app()
+        };
+        // В буфере уже есть сообщение — имитируем, что разговор идёт
+        let idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(idx);
+        app.current_target = Some("alice@example.org".into());
+
+        app.input.set_lines(vec!["hello world".to_string()], (0, 11));
+        submit_input(&mut app, &cmd_tx);
+
+        let echoed = app.buffers.active().messages.iter()
+            .filter(|l| l.contains("<me>"))
+            .count();
+        assert!(
+            echoed >= 1,
+            "локальное эхо не найдено в активном буфере: {:?}",
+            app.buffers.active().messages
+        );
+    }
+
+    /// Enter в MUC-комнате: эхо видно, и серверный возврат собственной же
+    /// реплики не дублирует строку (дедупликация в `room_message_is_new`).
+    #[test]
+    fn test_enter_in_a_room_shows_one_copy_of_the_message() {
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.current_target = Some("room@conf.test".into());
+
+        app.input.set_lines(vec!["hi".to_string()], (0, 2));
+        submit_input(&mut app, &cmd_tx);
+
+        // После submit_input эхо уже в буфере
+        let echoed: Vec<&str> = app.buffers.active().messages.iter()
+            .filter(|l| l.contains("<me>"))
+            .map(|s| s.as_str())
+            .collect();
+        assert!(!echoed.is_empty(), "эхо не появилось:\n{:?}", app.buffers.active().messages);
+        assert_eq!(echoed.len(), 1, "ровно одна собственная строка: {echoed:?}");
+    }
+
     /// Клавиатурный помощник: нажатие с модификаторами (`kind = Press` — ровно
     /// то, что фильтрует `run_loop`).
     fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
