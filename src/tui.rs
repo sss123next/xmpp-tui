@@ -11,6 +11,7 @@ use ratatui::{
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
 use tui_textarea::{CursorMove, TextArea};
 use xmpp_parsers::jid::Jid;
 use crate::buffer::{BufferKind, BufferManager};
@@ -1199,11 +1200,38 @@ async fn run_loop(
 ) -> color_eyre::Result<()> {
     let mut should_quit = false;
     let mut signals = Signals::new();
+    let mut tick_timer = tokio::time::Instant::now();
+
+    /// Максимум XMPP-событий за один кадр: больше — меньше задержка ввода,
+    /// меньше — дольше разгребается лавина (MAM/Carbons). 5 — разумный
+    /// компромисс: события мелкие (форматирование строки, push в буфер).
+    const MAX_EVENTS_PER_TICK: usize = 5;
 
     loop {
-        // Каждое событие и каждый тик сюда приходят, а ответ зависит только от
-        // строки ввода и темы: пересчёт словаря на лишний виток не нужен,
-        // он кэшируется в `spell_highlights_for`.
+        // 1. Неблокирующий приём XMPP-событий — до N за кадр.
+        //    Без `select!`: канал не доминирует над вводом и рендером.
+        for _ in 0..MAX_EVENTS_PER_TICK {
+            match xmpp_event_rx.try_recv() {
+                Ok(event) => {
+                    if xmpp_task_gone(Some(&event)) {
+                        tracing::info!("канал XMPP-событий закрыт — задача завершилась, выхожу из цикла");
+                        should_quit = true;
+                        break;
+                    }
+                    app.handle_xmpp_event(event);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    should_quit = true;
+                    break;
+                }
+            }
+        }
+        if should_quit {
+            break;
+        }
+
+        // 2. Spell-check + render
         app.update_spell_highlights();
         let render_start = std::time::Instant::now();
         render_with_sync(caps, terminal, |f| ui(f, app))?;
@@ -1212,27 +1240,13 @@ async fn run_loop(
             tracing::info!("SLOW RENDER: {render_us}µs  bufs={} roster={}", app.buffers.len(), app.roster.len());
         }
 
-        // XMPP events (async, non-blocking)
-        tokio::select! {
-            maybe_event = xmpp_event_rx.recv() => {
-                if xmpp_task_gone(maybe_event.as_ref()) {
-                    tracing::info!("канал XMPP-событий закрыт — задача завершилась, выхожу из цикла");
-                    should_quit = true;
-                } else if let Some(event) = maybe_event {
-                    app.handle_xmpp_event(event);
-                }
-            }
-            _ = tokio::time::sleep(tick_rate) => {
-                app.check_composing_timer(&xmpp_cmd_tx);
-            }
-            Some(name) = signals.recv() => {
-                tracing::info!("{name} received, exiting");
-                let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
-                should_quit = true;
-            }
+        // 3. Composing timer
+        if tick_timer.elapsed() >= tick_rate {
+            app.check_composing_timer(&xmpp_cmd_tx);
+            tick_timer = tokio::time::Instant::now();
         }
 
-        // Input events (non-blocking poll)
+        // 4. Input events (non-blocking poll)
         if event::poll(Duration::from_millis(5))? {
             let crossterm_event = event::read()?;
             match crossterm_event {
@@ -1365,6 +1379,16 @@ async fn run_loop(
                     let area = terminal.get_frame().area();
                     handle_mouse(m, app, area);
                 }
+            }
+        }
+
+        // 5. Yield + signal check (единственный блокирующий await в цикле)
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+            Some(name) = signals.recv() => {
+                tracing::info!("{name} received, exiting");
+                let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
+                should_quit = true;
             }
         }
 
