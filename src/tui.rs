@@ -814,9 +814,11 @@ impl App {
             // «печатает…» остаётся навсегда.
             if let Some(target) = self.current_target.clone() {
                 if let Ok(to) = target.parse::<Jid>() {
+                    let groupchat = conversation_is_a_room(self, &to);
                     let _ = cmd_tx.send(XmppCommand::SendChatState {
                         to,
                         state: "composing".into(),
+                        groupchat,
                     });
                 }
             }
@@ -829,9 +831,11 @@ impl App {
             self.composing_sent = false;
             if let Some(target) = &self.current_target {
                 if let Ok(to) = target.parse::<Jid>() {
+                    let groupchat = conversation_is_a_room(self, &to);
                     let _ = cmd_tx.send(XmppCommand::SendChatState {
                         to,
                         state: "paused".into(),
+                        groupchat,
                     });
                 }
             }
@@ -1182,9 +1186,11 @@ async fn run_loop(
                                 app.last_typed = Instant::now();
                                 if let Some(target) = &app.current_target {
                                     if let Ok(to) = target.parse::<Jid>() {
+                                        let groupchat = conversation_is_a_room(app, &to);
                                         let _ = xmpp_cmd_tx.send(XmppCommand::SendChatState {
                                             to,
                                             state: "active".into(),
+                                            groupchat,
                                         });
                                     }
                                 }
@@ -1250,9 +1256,11 @@ async fn run_loop(
                         app.composing_sent = false;
                         if let Some(target) = &app.current_target {
                             if let Ok(to) = target.parse::<Jid>() {
+                                let groupchat = conversation_is_a_room(app, &to);
                                 let _ = xmpp_cmd_tx.send(XmppCommand::SendChatState {
                                     to,
                                     state: "paused".into(),
+                                    groupchat,
                                 });
                             }
                         }
@@ -3478,7 +3486,7 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         app.on_typed(&cmd_tx);
         match cmd_rx.try_recv().expect("composing must be queued") {
-            XmppCommand::SendChatState { to, state } => {
+            XmppCommand::SendChatState { to, state, .. } => {
                 assert_eq!(state, "composing");
                 assert_eq!(
                     to.to_string(),
@@ -6351,5 +6359,50 @@ mod tests {
             app.context_menu.visible,
             "правый клик по полю ввода обязан открыть контекстное меню"
         );
+    }
+
+    /// `composing` в комнату обязан уезжать помеченным как комнатный: про тип
+    /// беседы знает только TUI (`conversation_is_a_room`), а станции тип
+    /// ставит уже соединение — XEP-0085 §5.4.3. Если флаг доезжает ложным,
+    /// комната станцию отбрасывает (XEP-0045 §17.2.1), и «печатает…» не
+    /// появляется ни у кого.
+    #[test]
+    fn test_a_room_chat_state_is_queued_as_groupchat() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.example");
+        app.activate_buffer(idx);
+        app.current_target = Some("room@conf.example".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+        match cmd_rx.try_recv().expect("composing must be queued") {
+            XmppCommand::SendChatState {
+                to,
+                state,
+                groupchat,
+            } => {
+                assert_eq!(state, "composing");
+                assert_eq!(to.to_string(), "room@conf.example");
+                assert!(groupchat, "буфер — комната, значит type='groupchat'");
+            }
+            other => panic!("expected SendChatState, got {other:?}"),
+        }
+    }
+
+    /// Приватный разговор — не комната: флаг обязан быть снят, иначе
+    /// собеседнику уедет `groupchat`, на который он по §5.4.3 не смотрит.
+    #[test]
+    fn test_a_personal_chat_state_is_queued_without_the_room_flag() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(idx);
+        app.current_target = Some("alice@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+        match cmd_rx.try_recv().expect("composing must be queued") {
+            XmppCommand::SendChatState { groupchat, .. } => {
+                assert!(!groupchat, "1-на-1 — не комната");
+            }
+            other => panic!("expected SendChatState, got {other:?}"),
+        }
     }
 }

@@ -105,7 +105,15 @@ pub enum XmppCommand {
         groupchat: bool,
     },
     SendStanza(Stanza),
-    SendChatState { to: Jid, state: String },
+    /// `groupchat` — буфер адресата есть комната (`BufferKind::Muc`). Как и у
+    /// [`XmppCommand::SendMessage`], про тип беседы знает только TUI, а от типа
+    /// зависит атрибут `type` станции (XEP-0085 §5.4.3), поэтому решение
+    /// приезжает вместе с командой.
+    SendChatState {
+        to: Jid,
+        state: String,
+        groupchat: bool,
+    },
     /// Вход в комнату (XEP-0045). `nick` — ник, который назвал человек;
     /// `None` значит «не назван», и тогда ник берётся из `[account] nick` —
     /// решение о нике по умолчанию принимает соединение, потому что только
@@ -433,8 +441,8 @@ async fn run(
                                 tracing::error!("send_stanza failed: {e}");
                             }
                         }
-                        Some(XmppCommand::SendChatState { to, state }) => {
-                            send_chat_state(&mut client, &to, &state).await;
+                        Some(XmppCommand::SendChatState { to, state, groupchat }) => {
+                            send_chat_state(&mut client, &to, &state, groupchat).await;
                         }
                         Some(XmppCommand::SetTopic { room, topic }) => {
                             send_room_topic(&mut client, &room, &topic).await;
@@ -1126,12 +1134,34 @@ async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &
     }
 }
 
-/// Отправить chat state notification (XEP-0085).
-async fn send_chat_state(client: &mut Client, to: &Jid, state: &str) {
-    let ns = "http://jabber.org/protocol/chatstates";
-    let payload = minidom::Element::builder(state, ns).build();
+/// Станция чат-состояния (XEP-0085): standalone-`<message/>` без `<body/>`.
+///
+/// `groupchat` решает всё. §5.4.3 требует `type='chat'` в 1-на-1 и
+/// `type='groupchat'` в многоточевой беседе, а §5.4.2 не рекомендует протокол
+/// любым другим типам. Станция без атрибута — это `type='normal'`: получатель
+/// волен не считать её уведомлением вообще. Для комнаты это решающе: XEP-0045
+/// §7.4 и §17.2.1 прямо разрешают сервису «ignore messages that are improperly
+/// typed, or reject them with a bad-request error» — то есть «печатает…» из
+/// комнаты уезжало в пустоту или в ошибку, адресованную мне.
+///
+/// `<body/>` тут нет намеренно: содержательное сообщение — не уведомление, и с
+/// телом станция открыла бы у собеседника пустой пузырёк.
+fn chat_state_message(to: &Jid, state: &str, groupchat: bool) -> Message {
     let mut msg = Message::new(Some(to.clone()));
-    msg.payloads.push(payload);
+    msg.type_ = if groupchat {
+        xmpp_parsers::message::MessageType::Groupchat
+    } else {
+        xmpp_parsers::message::MessageType::Chat
+    };
+    msg.payloads.push(
+        minidom::Element::builder(state, "http://jabber.org/protocol/chatstates").build(),
+    );
+    msg
+}
+
+/// Отправить chat state notification (XEP-0085).
+async fn send_chat_state(client: &mut Client, to: &Jid, state: &str, groupchat: bool) {
+    let msg = chat_state_message(to, state, groupchat);
     if let Err(e) = client.send_stanza(msg.into()).await {
         tracing::error!("send chat state failed: {e}");
     }
@@ -3607,5 +3637,49 @@ mod tests {
     fn test_a_page_of_results_is_not_a_fin() {
         let page = fin_element("<result xmlns='urn:xmpp:mam:2' id='r1'/>");
         assert_eq!(mam_fin_status(&page), None, "страница результатов — не завершение");
+    }
+
+    // ------------------------------------------------------------------
+    // XEP-0085 §5.4: тип исходящей станции чат-состояния
+    // ------------------------------------------------------------------
+
+    fn has_chat_state(msg: &Message, state: &str) -> bool {
+        msg.payloads
+            .iter()
+            .any(|p| p.is(state, "http://jabber.org/protocol/chatstates"))
+    }
+
+    /// §5.4.3: «type» обязан быть `chat` для 1-на-1. Станция без атрибута —
+    /// это `normal`, а §5.4.2 не рекомендует протокол для любых других типов:
+    /// собеседник вправе не считать такое уведомлением.
+    #[test]
+    fn test_a_one_to_one_chat_state_leaves_as_a_chat_stanza() {
+        let to = Jid::from_str("alice@example.org").unwrap();
+        let msg = chat_state_message(&to, "composing", false);
+        assert_eq!(
+            msg.type_,
+            xmpp_parsers::message::MessageType::Chat,
+            "standalone-уведомление без @type читается получателем как normal"
+        );
+        assert!(
+            msg.bodies.is_empty(),
+            "уведомление не содержательное сообщение: пустой пузырь у собеседника"
+        );
+        assert!(has_chat_state(&msg, "composing"), "состояние в нагрузке");
+    }
+
+    /// XEP-0045 §7.4 и §17.2.1: станция в комнату без `type='groupchat'` —
+    /// «a service MAY ignore … or reject them with a bad-request error». То
+    /// есть «печатает…» из комнаты уезжает в пустоту или в ошибку.
+    #[test]
+    fn test_a_room_chat_state_leaves_as_a_groupchat_stanza() {
+        let to = Jid::from_str("room@conf.example").unwrap();
+        let msg = chat_state_message(&to, "paused", true);
+        assert_eq!(
+            msg.type_,
+            xmpp_parsers::message::MessageType::Groupchat,
+            "комната отбрасывает станцию без groupchat — уведомление не доходит"
+        );
+        assert!(has_chat_state(&msg, "paused"), "состояние в нагрузке");
     }
 }
