@@ -263,14 +263,20 @@ nick             = "sss"
 Этого достаточно для запуска. После запуска:
 
 - `/help` (`/h`) — список всех команд и горячих клавиш внутри TUI.
-- `/config example` — полный пример конфига со всеми опциями и комментариями.
+- `/config example` — полный пример конфига (все опции с комментариями).
 - `/config example > ~/.config/xmpp-tui/config.toml` — сохранить пример в файл.
 
 Снаружи: полный аннотированный конфиг лежит в
-[`xmpp-tui.example.toml`](xmpp-tui.example.toml), а детальный разбор каждого
-ключа — в [`OPTIONS.md`](docs/design/OPTIONS.md).
+[`xmpp-tui.example.toml`](xmpp-tui.example.toml), а детальный разбор
+со всеми 30 ключами — в [`OPTIONS.md`](docs/design/OPTIONS.md).
 
 Подробное руководство пользователя — [`docs/USAGE.md`](docs/USAGE.md).
+
+Полный пример конфига можно получить и без запуска TUI:
+
+```sh
+xmpp-tui config-example > ~/.config/xmpp-tui/config.toml
+```
 
 Флагов два: `--config/-c <PATH>` и
 `--log-level <FILTER>` (полный синтаксис env-filter); оба действуют и после

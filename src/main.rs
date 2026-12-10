@@ -28,6 +28,8 @@ enum Command {
     /// Записать секрет, не поднимая клиента
     #[command(subcommand)]
     Secret(SecretAction),
+    /// Напечатать полный пример конфига в stdout и завершиться
+    ConfigExample,
 }
 
 #[derive(Subcommand)]
@@ -177,6 +179,14 @@ async fn store_secret_from_stdin(cfg: &config::Config, key: &str) -> color_eyre:
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
+
+    // Подкоманда config-example: печатает конфиг и уходит — не нужно ничего
+    // из того, что ниже (журнал, конфиг, хранилище, XMPP, TUI).
+    if matches!(cli.command, Some(Command::ConfigExample)) {
+        let example = include_str!("../xmpp-tui.example.toml");
+        println!("{example}");
+        return Ok(());
+    }
 
     // Tracing → файл, не в stderr (на альтернативном экране не виден)
     let log_dir = log_dir()?;
