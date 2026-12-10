@@ -190,6 +190,7 @@ type OxKeyCache = std::collections::HashMap<xmpp_parsers::jid::BareJid, String>;
 /// XMPP-клиент. Запускается в отдельной tokio-задаче.
 pub struct XmppClient {
     pub cmd_tx: mpsc::UnboundedSender<XmppCommand>,
+    pub history: Arc<Mutex<History>>,
 }
 
 impl XmppClient {
@@ -202,6 +203,7 @@ impl XmppClient {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
+        let history_clone = history.clone();
         tokio::spawn(async move {
             if let Err(e) = run(account, password, &event_tx, cmd_rx, history).await {
                 let msg = format!("XMPP task failed: {e}");
@@ -210,7 +212,7 @@ impl XmppClient {
             }
         });
 
-        (Self { cmd_tx }, event_rx)
+        (Self { cmd_tx, history: history_clone }, event_rx)
     }
 }
 

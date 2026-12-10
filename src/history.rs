@@ -420,17 +420,32 @@ impl History {
         jid_remote: &str,
         limit: usize,
     ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        self.recent_with_offset(jid_remote, limit, 0)
+    }
+
+    /// Сообщения с указанным контактом с пагинацией (limit + offset).
+    ///
+    /// `offset` — сколько последних строк пропустить (0 = без пропуска).
+    /// Используется для `/more`: история читается пачками от нового конца
+    /// вглубь архива.
+    pub fn recent_with_offset(
+        &self,
+        jid_remote: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
         let limit = limit as i64;
+        let offset = offset as i64;
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
                     timestamp, stanza_id, mam_id
              FROM messages
              WHERE jid_remote = ?1
              ORDER BY timestamp DESC
-             LIMIT ?2"
+             LIMIT ?2 OFFSET ?3"
         )?;
 
-        let rows = stmt.query_map(params![jid_remote, limit], |row| {
+        let rows = stmt.query_map(params![jid_remote, limit, offset], |row| {
             Ok(HistoryMessage {
                 id: row.get(0)?,
                 jid_local: row.get(1)?,

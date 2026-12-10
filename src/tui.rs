@@ -1,5 +1,6 @@
 //! TUI-ядро: ratatui terminal, лэйаут, event loop, рендер.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
 use ratatui::{
@@ -17,6 +18,7 @@ use xmpp_parsers::jid::Jid;
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
 use crate::config::UiConfig;
+use crate::history::{self, History};
 use crate::spell::SpellChecker;
 use crate::terminal::{render_with_sync, TerminalCapabilities, notify_osc777};
 use crate::theme::Theme;
@@ -115,6 +117,9 @@ pub struct RosterEntry {
     pub presence: RosterPresence,
     /// Группы контакта из IQ-ростера (RFC 6121).
     pub groups: Vec<String>,
+    /// Читаемое имя из ростера (RFC 6121 §2.1.1). Если не задано — вместо
+    /// него используется узел JID.
+    pub roster_name: Option<String>,
 }
 
 /// Участник MUC-комнаты: ник и то, что сообщил `<item/>` в последнем
@@ -181,6 +186,11 @@ pub struct App {
     pub roster: Vec<RosterEntry>,
     pub input: TextArea<'static>,
     pub connected: bool,
+    /// SQLite история сообщений. `None` — хранилище не открылось (старт без
+    /// истории возможен, но `/search`, подгрузка `recent` и команды истории
+    /// тогда просто молчат). Хранилище thread-safe через Mutex, снаружи
+    /// XMPP-задачи — только чтение.
+    pub history: Option<Arc<Mutex<History>>>,
     pub jid: String,
     pub current_target: Option<String>,
     pub roster_offset: usize,
@@ -247,6 +257,7 @@ impl App {
         ui: UiConfig,
         theme: Theme,
         ox_enabled: bool,
+        history: Option<Arc<Mutex<History>>>,
     ) -> Self {
         let mut input = TextArea::default();
         input.set_placeholder_text("Type a message...");
@@ -288,6 +299,7 @@ impl App {
             sm_resumed: false,
             ox_active: ox_enabled,
             quit_requested: false,
+            history,
         }
     }
 
@@ -306,8 +318,59 @@ impl App {
 
     /// Активировать буфер и обновить current_target.
     fn activate_buffer(&mut self, idx: usize) {
+        let jid = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
         self.buffers.activate(idx);
         self.current_target = self.buffers.active().jid.clone();
+        // Подгружаем историю, если буфер пуст
+        if self.buffers.active().messages.is_empty() {
+            if let Some(ref jid) = jid {
+                self.load_history_for_buffer(jid, idx, 50);
+            }
+        }
+    }
+
+    /// Загрузить историю из SQLite в буфер, если он пуст (новая беседа).
+    fn load_history_if_empty(&mut self, buf_idx: usize) {
+        if self.buffers.buffers[buf_idx].messages.is_empty() {
+            if let Some(ref jid) = self.buffers.buffers[buf_idx].jid.clone() {
+                self.load_history_for_buffer(jid, buf_idx, 50);
+            }
+        }
+    }
+
+    /// Загрузить последние N сообщений из SQLite-истории в начало буфера (без offset).
+    fn load_history_for_buffer(&mut self, jid: &str, buf_idx: usize, limit: usize) {
+        self.load_history_at_offset(jid, buf_idx, limit, 0);
+    }
+
+    /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
+    /// Возвращает количество загруженных строк (меньше limit = история кончилась).
+    fn load_history_at_offset(
+        &mut self, jid: &str, buf_idx: usize, limit: usize, offset: usize,
+    ) -> u64 {
+        let history = match self.history {
+            Some(ref h) => h,
+            None => return 0,
+        };
+        let msgs = match history.lock() {
+            Ok(h) => h.recent_with_offset(jid, limit, offset).unwrap_or_default(),
+            Err(_) => return 0,
+        };
+        let count = msgs.len() as u64;
+        if msgs.is_empty() {
+            return count;
+        }
+        // История отдана от свежих к старым; в буфер кладём от старых к свежим.
+        for msg in msgs.into_iter().rev() {
+            let direction = match msg.direction {
+                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Outgoing => "<me>".into(),
+            };
+            let ts = crate::tui::format_ts_unix(msg.timestamp);
+            let line = format!("[{ts}] {direction} {}", msg.body);
+            self.buffers.prepend_message(buf_idx, line);
+        }
+        count
     }
 
     /// Буфер с результатами поиска по `query`; создаётся, если его ещё нет —
@@ -551,6 +614,7 @@ impl App {
                 // не разъезжает: `store_message` нормализует ключ сам.
                 let key = conversation_key(&self.buffers, &from);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
+                self.load_history_if_empty(buf_idx);
                 let empty = self.buffers.buffers[buf_idx].messages.is_empty();
                 if stamp.is_some() && !empty {
                     self.buffers.prepend_message(buf_idx, line);
@@ -586,6 +650,7 @@ impl App {
                 let line = format!("[{ts}] {prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
+                self.load_history_if_empty(buf_idx);
                 let empty = self.buffers.buffers[buf_idx].messages.is_empty();
                 if stamp.is_some() && !empty {
                     self.buffers.prepend_message(buf_idx, line);
@@ -675,17 +740,29 @@ impl App {
                 if presence == RosterPresence::Offline {
                     self.contact_moods.remove(&bare);
                 }
+                // Определяем отображаемое имя: roster_name > JID node
+                let display_name = {
+                    let existing = self.roster.iter().find(|e| e.jid == bare);
+                    match existing.and_then(|e| e.roster_name.as_ref()) {
+                        Some(name) => name.clone(),
+                        None => nick.clone(),
+                    }
+                };
                 let entry = RosterEntry {
-                    display: format!("{}{nick}", presence_icon(presence)),
-                    jid: bare,
+                    display: format!("{}{}", presence_icon(presence), display_name),
+                    jid: bare.clone(),
                     presence,
                     groups: Vec::new(),
+                    roster_name: None, // будет обновлено при Roster IQ
                 };
 
                 // Обновить существующую запись или добавить новую
-                if let Some(existing) = self.roster.iter_mut().find(|e| e.jid == entry.jid) {
+                let idx = self.roster.iter().position(|e| e.jid == bare);
+                if let Some(idx) = idx {
+                    let existing = &mut self.roster[idx];
                     existing.display = entry.display;
                     existing.presence = entry.presence;
+                    // roster_name, groups не затираем — они приходят из Roster IQ
                 } else {
                     self.roster.push(entry);
                 }
@@ -709,6 +786,7 @@ impl App {
                 // groupchat-сообщение бывает только из комнаты: буфер обязан
                 // быть Muc, иначе `/occupants` не узнает её от 1-на-1 чата.
                 let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);
 
                 // OSC 777 нотификация, если терминал не в фокусе
@@ -723,6 +801,7 @@ impl App {
                 let ts = now();
                 let line = format!("[{ts}] [{room}] *** {nick} changed the topic to: {topic}");
                 let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);
             }
             XmppEvent::RoomPresence { room, nick, available, jid, affiliation, role } => {
@@ -730,6 +809,7 @@ impl App {
                 let status = if available { "joined" } else { "left" };
                 let line = format!("[{ts}] [{room}] {nick} {status}");
                 let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);
 
                 // Трекинг occupant count и списка участников
@@ -848,20 +928,28 @@ impl App {
                 for ri in items {
                     if let Some(existing) = self.roster.iter_mut().find(|e| e.jid == ri.jid) {
                         existing.groups = ri.groups;
+                        existing.roster_name = ri.name.clone();
                         if let Some(n) = ri.name {
                             // Перерисовываем дисплей: если roster.name задан,
                             // он приоритетнее ресурса из presence.
                             existing.display = format!("{}{n}", presence_icon(existing.presence));
+                        } else {
+                            // Roster name был сброшен — возвращаемся к JID-узлу
+                            let nick = ri.jid.split('@').next().unwrap_or(&ri.jid).to_string();
+                            existing.display = format!("{}{nick}", presence_icon(existing.presence));
                         }
                     } else {
                         // Контакт из ростера, который ещё не прислал presence
                         let jid = ri.jid.clone();
-                        let nick = ri.name.unwrap_or(jid.clone());
+                        let nick = ri.name.clone().unwrap_or_else(|| {
+                            ri.jid.split('@').next().unwrap_or(&ri.jid).to_string()
+                        });
                         self.roster.push(RosterEntry {
                             jid,
                             display: format!("– {nick}"),
                             presence: RosterPresence::Offline,
                             groups: ri.groups,
+                            roster_name: ri.name,
                         });
                     }
                 }
@@ -1015,6 +1103,7 @@ pub async fn run_tui(
     ui: UiConfig,
     theme: Theme,
     ox_enabled: bool,
+    history: Option<Arc<Mutex<History>>>,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -1037,7 +1126,7 @@ pub async fn run_tui(
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled);
+    let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled, history);
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -2358,6 +2447,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
     CommandHelp { name: "history", usage: "/history [jid]", about: "fetch MAM archive", requires_args: false },
+    CommandHelp { name: "more", usage: "/more", about: "load older messages from history and MAM", requires_args: false },
     CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
     CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
     CommandHelp { name: "config", usage: "/config [example]", about: "print/set config", requires_args: false },
@@ -2489,6 +2579,25 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             });
         }
         "/history" => {
+            let active_jid = app.buffers.active().jid.clone();
+            // Если аргумент — число: показать последние N из локальной истории
+            if let Ok(n) = args.parse::<usize>() {
+                let Some(ref jid) = active_jid else {
+                    active_chat_log_mut(app)
+                        .push("ℹ Нет адреса для показа истории (буфер без JID)".into());
+                    return;
+                };
+                let count = app.load_history_at_offset(jid, app.buffers.active, n, 0);
+                if count == 0 {
+                    active_chat_log_mut(app)
+                        .push(format!("ℹ Сообщений с {jid} в истории нет."));
+                } else {
+                    active_chat_log_mut(app)
+                        .push(format!("📜 Показано {count} сообщений из истории."));
+                }
+                return;
+            }
+            // Иначе — запрос MAM-архива
             let target_str = if args.is_empty() {
                 // Backfill the current buffer
                 app.buffers.active().jid.clone()
@@ -2509,6 +2618,43 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 }
                 None => active_chat_log_mut(app)
                     .push("ℹ Нет адреса для запроса архива (буфер без JID)".into()),
+            }
+        }
+        "/more" => {
+            // Подгрузка более старых сообщений: сначала из локальной SQLite,
+            // затем — MAM-запросом, если локальные кончились.
+            let (jid, oldest_stamp) = {
+                let active = app.buffers.active();
+                (active.jid.clone(), active.oldest_stamp)
+            };
+            let Some(ref jid) = jid else {
+                active_chat_log_mut(app).push("ℹ No JID for this buffer — cannot load history.".into());
+                return;
+            };
+            // Сколько уже загружено — столько и пропускаем при запросе.
+            let loaded = app.buffers.active().messages.len();
+            // Загружаем ещё 50 строк из локальной истории с offset.
+            let limit = 50;
+            let loaded = app.load_history_at_offset(jid, app.buffers.active, limit, loaded);
+            if loaded < limit as u64 {
+                // Локальная история кончилась — запрашиваем MAM, если есть oldest_stamp
+                if let Some(end) = oldest_stamp {
+                    match jid.parse::<Jid>().ok() {
+                        Some(to) => {
+                            let groupchat = conversation_is_a_room(app, &to);
+                            let _ = cmd_tx.send(XmppCommand::RequestMam {
+                                to, max: 50, end: Some(end), groupchat,
+                            });
+                            active_chat_log_mut(app)
+                                .push("→ Запрашиваю архив сервера…".into());
+                        }
+                        None => active_chat_log_mut(app)
+                            .push("ℹ Невалидный JID — MAM-запрос невозможен.".into()),
+                    }
+                } else {
+                    active_chat_log_mut(app)
+                        .push("ℹ Архивные сообщения закончились.".into());
+                }
             }
         }
         "/clear" => {
@@ -2707,6 +2853,83 @@ fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) -> Str
     }
 }
 
+/// Построить сгруппированный по группам список для рендера ростера.
+///
+/// Каждый элемент — либо заголовок группы (стиль `roster_group_header`), либо
+/// контакт (стиль `roster_item`/`roster_highlight`). Контакты без групп
+/// попадают в секцию «☰ General» в начале. Если у контакта несколько групп —
+/// он отображается в первой (по алфавиту).
+fn build_grouped_roster(app: &App) -> Vec<ListItem<'static>> {
+    use std::collections::HashMap;
+
+    // Собираем контакты по группам
+    let mut groups: HashMap<String, Vec<&RosterEntry>> = HashMap::new();
+    let mut no_group: Vec<&RosterEntry> = Vec::new();
+
+    for entry in &app.roster {
+        if entry.groups.is_empty() {
+            no_group.push(entry);
+        } else {
+            groups
+                .entry(entry.groups[0].clone())
+                .or_default()
+                .push(entry);
+        }
+    }
+
+    let mut items: Vec<ListItem<'static>> = Vec::new();
+
+    // 1. Секция без группы
+    if !no_group.is_empty() {
+        items.push(
+            ListItem::new(" ☰ General")
+                .style(Style::default().fg(app.theme.roster_group_header)),
+        );
+        for entry in &no_group {
+            items.push(make_roster_contact_line(entry, app));
+        }
+    }
+
+    // 2. Группы по алфавиту
+    let mut group_names: Vec<&String> = groups.keys().collect();
+    group_names.sort();
+    for name in group_names {
+        let contacts = &groups[name];
+        items.push(
+            ListItem::new(format!(" ☰ {name}"))
+                .style(Style::default().fg(app.theme.roster_group_header)),
+        );
+        for entry in contacts {
+            items.push(make_roster_contact_line(entry, app));
+        }
+    }
+
+    // Если групп нет и контакты все без групп — просто список контактов
+    if items.is_empty() {
+        for entry in &app.roster {
+            items.push(make_roster_contact_line(entry, app));
+        }
+    }
+
+    items
+}
+
+/// Одна строка контакта в ростере: иконка + имя/ник + настроение + стиль.
+fn make_roster_contact_line(entry: &RosterEntry, app: &App) -> ListItem<'static> {
+    let mood_suffix = app.contact_moods.get(&entry.jid)
+        .map(|m| format!(" 🎭{m}"))
+        .unwrap_or_default();
+    let mut style = Style::default().fg(app.theme.roster_item);
+    if entry.presence == RosterPresence::Offline {
+        style = style.add_modifier(Modifier::DIM);
+    }
+    if app.current_target.as_deref() == Some(entry.jid.as_str()) {
+        style = style.fg(app.theme.roster_highlight).add_modifier(Modifier::BOLD);
+    }
+    ListItem::new(format!("{}{}", entry.display, mood_suffix)).style(style)
+}
+
+#[allow(dead_code)]
 fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
 
@@ -2761,30 +2984,16 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let chat_height = screen.chat_inner.height as usize;
 
     // --- Ростер (offset = сдвиг от начала) ---
-    let roster_total = app.roster.len();
+    // Строим сгруппированный по группам список: секции (Friends:, Family:) и
+    // контакты под ними. Если групп нет вообще — плоский список как раньше.
+    let grouped = build_grouped_roster(app);
+    let roster_total = grouped.len();
     let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
     let roster_to = (roster_from + roster_height).min(roster_total);
     let roster_below = roster_total.saturating_sub(roster_to);
 
-    let roster_items: Vec<ListItem> = app.roster[roster_from..roster_to]
-        .iter()
-        .map(|entry| {
-            let mood_suffix = app.contact_moods.get(&entry.jid)
-                .map(|m| format!(" 🎭{m}"))
-                .unwrap_or_default();
-            let group_tag = entry.groups.first()
-                .map(|g| format!(" [{}]", g))
-                .unwrap_or_default();
-            let mut style = Style::default().fg(app.theme.roster_item);
-            if entry.presence == RosterPresence::Offline {
-                style = style.add_modifier(Modifier::DIM);
-            }
-            if app.current_target.as_deref() == Some(entry.jid.as_str()) {
-                style = style.fg(app.theme.roster_highlight).add_modifier(Modifier::BOLD);
-            }
-            ListItem::new(format!("{}{}{}", entry.display, mood_suffix, group_tag)).style(style)
-        })
-        .collect();
+    let roster_items: Vec<ListItem> = grouped[roster_from..roster_to]
+        .to_vec();
 
     let roster_title = match (app.roster_offset, roster_below) {
         (0, 0) => " Roster ".into(),
@@ -2909,7 +3118,7 @@ mod tests {
         let mut ui = UiConfig::default();
         // В конфиге tab bar по умолчанию включён, но тесты layout'а считают высоты без него.
         ui.tab_bar.enabled = false;
-        App::new("test@example.org".into(), None, ui, crate::theme::Theme::edge(), false)
+        App::new("test@example.org".into(), None, ui, crate::theme::Theme::edge(), false, None)
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {
@@ -4388,8 +4597,8 @@ mod tests {
     fn test_ui_roster_items() {
         let app = App {
             roster: vec![
-                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online, groups: Vec::new() },
-                RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away, groups: Vec::new() },
+                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online, groups: Vec::new(), roster_name: None },
+                RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away, groups: Vec::new(), roster_name: None },
             ],
             ..make_app()
         };
@@ -4493,6 +4702,7 @@ mod tests {
                 display: format!("● user{i}"),
                 presence: RosterPresence::Online,
                 groups: Vec::new(),
+                roster_name: None,
             })
             .collect();
         let app = App { roster, roster_offset: 0, ..make_app() };
@@ -4512,6 +4722,7 @@ mod tests {
                 display: format!("● user{i}"),
                 presence: RosterPresence::Online,
                 groups: Vec::new(),
+                roster_name: None,
             })
             .collect();
         let app = App { roster, roster_offset: 10, ..make_app() };
@@ -5326,6 +5537,7 @@ mod tests {
             ui,
             Theme::edge(),
             false,
+            None,
         )
     }
 
@@ -6463,6 +6675,7 @@ mod tests {
                 display: format!("● user{i}"),
                 presence: RosterPresence::Online,
                 groups: Vec::new(),
+                roster_name: None,
             })
             .collect();
         let mut app = App { roster, ..make_app() };
@@ -6515,6 +6728,7 @@ mod tests {
                 display: (*jid).into(),
                 presence: RosterPresence::Online,
                 groups: Vec::new(),
+                roster_name: None,
             })
             .collect();
         let mut app = App { roster, ..make_app() };

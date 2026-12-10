@@ -58,6 +58,7 @@ pub struct Theme {
     pub roster_title: Color,
     pub roster_item: Color,
     pub roster_highlight: Color,
+    pub roster_group_header: Color,
 
     // Chat
     pub chat_border: Color,
@@ -112,6 +113,7 @@ impl Theme {
             roster_title:    rgb(0x7a, 0xa2, 0xf7),
             roster_item:     rgb(0xa9, 0xb1, 0xd6),
             roster_highlight: rgb(0x7a, 0xa2, 0xf7),
+            roster_group_header: rgb(0x73, 0x7c, 0x9f),
 
             chat_border:     rgb(0x56, 0x5f, 0x89),
             chat_title:      rgb(0x7a, 0xa2, 0xf7),
@@ -151,6 +153,7 @@ impl Theme {
             roster_title:     Color::Cyan,
             roster_item:      Color::White,
             roster_highlight: Color::Cyan,
+            roster_group_header: Color::DarkGray,
 
             chat_border:      Color::DarkGray,
             chat_title:       Color::Cyan,
@@ -190,6 +193,7 @@ impl Theme {
             roster_title:     Color::Blue,
             roster_item:      Color::Black,
             roster_highlight: Color::Blue,
+            roster_group_header: Color::Gray,
 
             chat_border:      Color::Gray,
             chat_title:       Color::Blue,
