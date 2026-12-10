@@ -195,21 +195,6 @@ impl XmppClient {
 // Внутренняя реализация
 // ---------------------------------------------------------------------------
 
-/// Разрешить пароль: выполнить `password_command`.
-#[allow(dead_code)]
-fn resolve_password(cmd: &[String]) -> Result<String, Box<dyn std::error::Error>> {
-    if cmd.is_empty() {
-        return Err("password_command is empty".into());
-    }
-    let out = std::process::Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .output()?;
-    if !out.status.success() {
-        return Err(format!("password_command exited with {}", out.status).into());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// Запасной порт для `_xmpp-client._tcp`, когда SRV не ответил (RFC 6120 §3.2.3).
 const DEFAULT_XMPP_PORT: u16 = 5222;
 
@@ -1927,48 +1912,6 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-test-history-").unwrap();
         let history = History::open_at(dir.path()).expect("test history");
         (Arc::new(Mutex::new(history)), dir)
-    }
-
-    // -----------------------------------------------------------------------
-    // resolve_password
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_resolve_password_echo() {
-        let cmd = vec!["echo".into(), "my_secret".into()];
-        let pwd = resolve_password(&cmd).expect("echo should work");
-        assert_eq!(pwd, "my_secret");
-    }
-
-    #[test]
-    fn test_resolve_password_echo_multiline() {
-        let cmd = vec!["echo".into(), "-e".into(), "pass1\\npass2".into()];
-        // echo -e adds a trailing newline; resolve_password trims
-        let pwd = resolve_password(&cmd).expect("echo -e should work");
-        assert_eq!(pwd, "pass1\npass2");
-    }
-
-    #[test]
-    fn test_resolve_password_empty() {
-        let cmd: Vec<String> = vec![];
-        let err = resolve_password(&cmd).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("empty"), "error should mention empty: {msg}");
-    }
-
-    #[test]
-    fn test_resolve_password_nonexistent() {
-        let cmd = vec!["/nonexistent/command_xyzzy".into()];
-        let err = resolve_password(&cmd);
-        assert!(err.is_err(), "nonexistent command should fail");
-    }
-
-    #[test]
-    fn test_resolve_password_failed_status() {
-        let cmd = vec!["false".into()]; // false exits with 1
-        let err = resolve_password(&cmd).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("exited with"), "error should mention exit status: {msg}");
     }
 
     // -----------------------------------------------------------------------

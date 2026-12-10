@@ -23,13 +23,14 @@
 
 - **Юнит-тесты** — в том же файле, что и код, в `#[cfg(test)] mod tests`.
 - **Интеграционные тесты** — в `tests/` на уровне крейта (для сквозных сценариев,
-  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 521
-  теста — модульные (`504` в lib + `17` в `main.rs`; снимок 2026-12-10, после
-  подкоманды `secret set`, считаются `#[test]` и `#[tokio::test]` в `src/*.rs`;
-  прежняя фраза противоречила сама себе — `493 + 12` это 505, а не 455). Правило
-  остаётся разрешённым, но не задействованным.*
+  требующих нескольких модулей). *Каталога `tests/` в репозитории нет: все 523
+  теста — модульные (`502` в lib + `21` в `main.rs`; снимок 2026-12-10 после
+  удаления дубля `resolve_password`, считаются `#[test]` и `#[tokio::test]` в
+  `src/*.rs`; прежняя фраза противоречила сама себе — `493 + 12` это 505, а не
+  455). Правило остаётся разрешённым, но не задействованным.*
 - **Одна проверка на тест** — название отражает что проверяется:
-  `test_handle_message_empty_body`, `test_resolve_password_failed_status`.
+  `test_handle_message_empty_body`,
+  `test_a_failing_password_command_reports_the_exit_status`.
 - **Никаких `#[ignore]`** — упавший тест фиксится сразу, или задача
   откладывается явно. Долгоиграющие тесты (с таймаутами >1 с) — в отдельный
   модуль `slow` с причиной в комментарии.
@@ -51,7 +52,7 @@
 CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test
 
 # Фильтр по имени теста (регистрочувствителен)
-CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test test_resolve_password_echo
+CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test test_secret_ref_parse_builtin
 
 # Все тесты модуля
 CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test -- config
@@ -59,6 +60,10 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo test -- config
 # Сборка без запуска тестов (быстрая проверка)
 CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo check
 ```
+
+- `src/main.rs` — это бинарь `xmpp-tui`, отдельный тестовый таргет: прогон с
+  `--lib` его тестов не увидит вообще (фильтр по имени покажёт «N filtered
+  out» и ни одной новой проверки). Либо без `--lib`, либо `--bin xmpp-tui`.
 
 > **Окружение:** система использует Nix, `/home` примонтирован `noexec`
 > (поэтому скрипты запускаются через `bash script.sh`, не напрямую).
@@ -126,10 +131,13 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 >   `store_message` стоит ровно на лимите в 7 параметров — восьмой аргумент
 >   (например, `nick` для MUC) уже потребует `#[allow]`.
 > - Оговорка про «поля конфига с `// TODO: used in M1+`» **не про текущий
->   код**: таких маркеров в `src/` ноль, а `#[allow(dead_code)]` стоят не на
->   конфигах, а на `fn resolve_password` (`src/xmpp.rs`, дубль основной
->   реализации из `main.rs`) и на тестовом хэлпере `assert_send`
->   (`src/xmpp.rs`).
+>   код**: таких маркеров в `src/` ноль, а `#[allow(dead_code)]` стоит ровно
+>   один — на тестовом хэлпере `assert_send` (`src/xmpp.rs`). Второй висел на
+>   `fn resolve_password` там же: копия правила из `secret.rs`, которую клиент
+>   не зовёт. Удалена 2026-12-10 — живое вызываемое правило не покрывалось ни
+>   одним тестом реального пути, пять тестов копии создавали видимость
+>   покрытия, и обе копии одинаково пропускали пустой вывод команды как
+>   настоящий пароль (правило разобрано в `CLIENT.md` §4а).
 >
 > Номера строк в этом разделе — самый ветхий вид документации: правка секретов
 > сдвинула `too_many_arguments` с 397 на 470, MUC-правка — ещё на 486;

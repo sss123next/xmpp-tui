@@ -522,6 +522,12 @@ fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; KEY_LEN], Box<dyn std
 }
 
 /// Выполнить внешнюю команду для получения пароля.
+///
+/// `Ok(None)` означает «значения нет»: пустой argv **и** нулевой код возврата с
+/// пустым stdout. Пустой вывод не может быть секретом — иначе `secret-tool
+/// lookup` на пустой записи отдаёт клиенту пароль из ничего, а
+/// `builtin_master_command` без вывода шифрует `secrets.enc` ключом из пустой
+/// строки: файл выглядит защищённым, а защиты в нём нет.
 fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
     if args.is_empty() {
         return Ok(None);
@@ -533,6 +539,9 @@ fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box
         return Err(format!("password_command exited with {}", out.status).into());
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(SecretString::new(s)))
 }
 
@@ -829,5 +838,53 @@ mod tests {
 
         if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
         if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+    }
+
+    /// `builtin_master_command` с нулевым кодом и пустым stdout — не мастер-пароль.
+    /// Молча шифровать `secrets.enc` ключом из пустой строки значит выдать
+    /// обещание шифрования, которого нет: файл выглядит защищённым, а пароль в
+    /// нём — отсутствие пароля.
+    #[tokio::test]
+    async fn test_an_empty_master_password_is_refused() {
+        let dir = test_dir("empty-master");
+        let opened = Secrets::open_at("builtin", &["true".into()], Some(dir.path())).await;
+        let err = match opened {
+            Ok(_) => panic!("пустой вывод мастер-команды — отказ, а не ключ"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("empty"), "текст ошибки: {err}");
+        assert!(
+            !dir.path().join("secrets.enc").exists(),
+            "контейнер нечем создавать, значит его нет"
+        );
+    }
+
+    /// Команда, которая ничего не напечатала, не считается секретом — иначе
+    /// `secret-tool lookup …` без найденной записи отдаёт пустой пароль дальше.
+    #[tokio::test]
+    async fn test_a_silent_command_resolves_to_nothing() {
+        let dir = test_dir("silent-command");
+        let secrets = Secrets::open_at("builtin", &["echo".into(), "master".into()], Some(dir.path()))
+            .await
+            .expect("хранилище с мастер-командой открывается");
+        let found = secrets
+            .resolve(&SecretRef::Command(vec!["true".into()]))
+            .await
+            .expect("команда с нулевым кодом — не ошибка выполнения");
+        assert!(found.is_none(), "пустой вывод обязан означать «секрета нет»");
+    }
+
+    /// Ненулевой код возврата — ошибка с кодом в тексте, а не пустой секрет.
+    #[tokio::test]
+    async fn test_a_failing_command_reports_its_exit_status() {
+        let dir = test_dir("failing-command");
+        let secrets = Secrets::open_at("builtin", &["echo".into(), "master".into()], Some(dir.path()))
+            .await
+            .expect("хранилище с мастер-командой открывается");
+        let err = secrets
+            .resolve(&SecretRef::Command(vec!["false".into()]))
+            .await
+            .expect_err("код возврата 1 обязан быть ошибкой");
+        assert!(err.to_string().contains("exited with"), "текст ошибки: {err}");
     }
 }

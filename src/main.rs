@@ -608,4 +608,60 @@ mod tests {
         assert!(err.contains("nothing on stdin"), "текст ошибки: {err}");
         assert!(secret_value("").is_err(), "пустой stdin — не пустой пароль");
     }
+
+    /// Команда с нулевым кодом и пустым stdout — не пароль: клиент обязан
+    /// остановиться на старте, а не идти на SASL с пустой строкой. Раньше
+    /// «пусто» ловилось только тогда, когда argv пуст.
+    #[tokio::test]
+    async fn test_a_silent_password_command_is_not_an_empty_password() {
+        let (secrets, _dir) = test_secrets().await;
+        let err = resolve_password(&["true".into()], &secrets)
+            .await
+            .expect_err("пустой вывод команды — это отказ, а не пароль");
+        assert!(err.to_string().contains("empty"), "текст ошибки: {err}");
+    }
+
+    /// Пустой argv и пустой вывод обязаны звучать одинаково: пользователь
+    /// читает текст ошибки, а не угадывает, какая из двух веток сработала.
+    #[tokio::test]
+    async fn test_an_empty_command_and_an_empty_output_agree() {
+        let (secrets, _dir) = test_secrets().await;
+        let argv_empty = resolve_password(&[], &secrets)
+            .await
+            .expect_err("пустого password_command не бывает");
+        let out_empty = resolve_password(&["true".into()], &secrets)
+            .await
+            .expect_err("пустого вывода бывает, и он не пароль");
+        assert_eq!(
+            argv_empty.to_string(),
+            out_empty.to_string(),
+            "оба отказа обязаны одним и тем же сообщением"
+        );
+    }
+
+    /// Ненулевой код возврата команды обязан дойти до старта текстом с кодом —
+    /// это ровно то, что делает `secret-tool lookup` на заблокированном
+    /// keyring'е.
+    #[tokio::test]
+    async fn test_a_failing_password_command_reports_the_exit_status() {
+        let (secrets, _dir) = test_secrets().await;
+        let err = resolve_password(&["false".into()], &secrets)
+            .await
+            .expect_err("код возврата 1 — не пароль");
+        assert!(err.to_string().contains("exited with"), "текст ошибки: {err}");
+    }
+
+    /// Срезается только хвостовой перевод строки: многострочный вывод команды
+    /// остаётся многострочным, внутренний перенос — часть значения.
+    #[tokio::test]
+    async fn test_the_inner_newline_of_a_command_output_is_kept() {
+        let (secrets, _dir) = test_secrets().await;
+        let pwd = resolve_password(
+            &["echo".into(), "-e".into(), "pass1\\npass2".into()],
+            &secrets,
+        )
+        .await
+        .expect("многострочный вывод разбирается");
+        assert_eq!(pwd, "pass1\npass2", "срезается только хвост");
+    }
 }
