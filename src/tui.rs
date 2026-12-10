@@ -1205,7 +1205,12 @@ async fn run_loop(
         // строки ввода и темы: пересчёт словаря на лишний виток не нужен,
         // он кэшируется в `spell_highlights_for`.
         app.update_spell_highlights();
+        let render_start = std::time::Instant::now();
         render_with_sync(caps, terminal, |f| ui(f, app))?;
+        let render_us = render_start.elapsed().as_micros();
+        if render_us > 100_000 {
+            tracing::info!("SLOW RENDER: {render_us}µs  bufs={} roster={}", app.buffers.len(), app.roster.len());
+        }
 
         // XMPP events (async, non-blocking)
         tokio::select! {
