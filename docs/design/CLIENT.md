@@ -1205,11 +1205,12 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 **Что добавлено:** `/search` (FTS5), `/history` (MAM-backfill), `/theme` (переключение),
 `/toggle` (быстрое: `/toggle muc_log`).
 
-**Реальность: 14 команд, не 38** (`src/tui.rs`, dispatch в `handle_command`;
-текст `/help` печатается из `COMMAND_HELP` — того же списка, что подсказывает
-вызов без аргументов; Tab-дополнение живёт своим списком `COMMANDS` в
-`src/completion.rs`, и их сводит тест
-`test_every_documented_command_is_completable`):
+**Реальность: 13 команд и 3 алиаса, не 38** (`src/tui.rs`, dispatch в
+`handle_command`; алиасы `/q`, `/who`, `/h` разбираются теми же ветками, но в
+справочник не носим; текст `/help` печатается из `COMMAND_HELP` — того же списка,
+что подсказывает вызов без аргументов, и в нём самом `/help` нет: человек уже читает
+его вывод; Tab-дополнение живёт своим списком `COMMANDS` в `src/completion.rs`, и их
+сводит тест `test_every_documented_command_is_completable`):
 
 | Команда | Статус |
 |---|---|
