@@ -1618,16 +1618,15 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
                 let inner = screen.roster_inner;
                 if contains(inner, m.column, m.row) {
                     let idx = app.roster_offset + usize::from(m.row - inner.top());
-                    if let Some(jid) = app.roster.get(idx).map(|e| e.jid.clone()) {
-                        // Одна дорога с `/target`: буфер находится (или
-                        // создаётся) и становится видимым. Отдельно
-                        // перенацеленный `current_target` врал дважды: реплику
-                        // `send_to_target` пишет в буфер адресата, а не в
-                        // открытый экран, — Enter прятал отправленное сообщение
-                        // сразу после отправки.
-                        let buf_idx = app.buffers.get_or_create_chat(&jid);
-                        app.activate_buffer(buf_idx);
-                        active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                    // Ищем контакт в сгруппированном списке: пропускаем заголовки групп.
+                    let (_, roster_idx) = build_grouped_roster(app);
+                    if let Some(Some(ri)) = roster_idx.get(idx) {
+                        if let Some(entry) = app.roster.get(*ri) {
+                            let jid = entry.jid.clone();
+                            let buf_idx = app.buffers.get_or_create_chat(&jid);
+                            app.activate_buffer(buf_idx);
+                            active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                        }
                     }
                 }
             }
@@ -2859,25 +2858,26 @@ fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) -> Str
 /// контакт (стиль `roster_item`/`roster_highlight`). Контакты без групп
 /// попадают в секцию «☰ General» в начале. Если у контакта несколько групп —
 /// он отображается в первой (по алфавиту).
-fn build_grouped_roster(app: &App) -> Vec<ListItem<'static>> {
+fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<usize>>) {
     use std::collections::HashMap;
 
     // Собираем контакты по группам
-    let mut groups: HashMap<String, Vec<&RosterEntry>> = HashMap::new();
-    let mut no_group: Vec<&RosterEntry> = Vec::new();
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut no_group: Vec<usize> = Vec::new();
 
-    for entry in &app.roster {
+    for (i, entry) in app.roster.iter().enumerate() {
         if entry.groups.is_empty() {
-            no_group.push(entry);
+            no_group.push(i);
         } else {
             groups
                 .entry(entry.groups[0].clone())
                 .or_default()
-                .push(entry);
+                .push(i);
         }
     }
 
     let mut items: Vec<ListItem<'static>> = Vec::new();
+    let mut roster_idx: Vec<Option<usize>> = Vec::new();
 
     // 1. Секция без группы
     if !no_group.is_empty() {
@@ -2885,8 +2885,10 @@ fn build_grouped_roster(app: &App) -> Vec<ListItem<'static>> {
             ListItem::new(" ☰ General")
                 .style(Style::default().fg(app.theme.roster_group_header)),
         );
-        for entry in &no_group {
-            items.push(make_roster_contact_line(entry, app));
+        roster_idx.push(None); // заголовок — не контакт
+        for &i in &no_group {
+            items.push(make_roster_contact_line(&app.roster[i], app));
+            roster_idx.push(Some(i));
         }
     }
 
@@ -2899,19 +2901,22 @@ fn build_grouped_roster(app: &App) -> Vec<ListItem<'static>> {
             ListItem::new(format!(" ☰ {name}"))
                 .style(Style::default().fg(app.theme.roster_group_header)),
         );
-        for entry in contacts {
-            items.push(make_roster_contact_line(entry, app));
+        roster_idx.push(None); // заголовок — не контакт
+        for &i in contacts {
+            items.push(make_roster_contact_line(&app.roster[i], app));
+            roster_idx.push(Some(i));
         }
     }
 
     // Если групп нет и контакты все без групп — просто список контактов
     if items.is_empty() {
-        for entry in &app.roster {
+        for (i, entry) in app.roster.iter().enumerate() {
             items.push(make_roster_contact_line(entry, app));
+            roster_idx.push(Some(i));
         }
     }
 
-    items
+    (items, roster_idx)
 }
 
 /// Одна строка контакта в ростере: иконка + имя/ник + настроение + стиль.
@@ -2929,7 +2934,6 @@ fn make_roster_contact_line(entry: &RosterEntry, app: &App) -> ListItem<'static>
     ListItem::new(format!("{}{}", entry.display, mood_suffix)).style(style)
 }
 
-#[allow(dead_code)]
 fn ui(frame: &mut ratatui::Frame, app: &App) {
     let area = frame.area();
 
@@ -2986,7 +2990,8 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // --- Ростер (offset = сдвиг от начала) ---
     // Строим сгруппированный по группам список: секции (Friends:, Family:) и
     // контакты под ними. Если групп нет вообще — плоский список как раньше.
-    let grouped = build_grouped_roster(app);
+    // `roster_idx[i]` — индекс в `app.roster` для i-го элемента (None = заголовок).
+    let (grouped, _roster_idx) = build_grouped_roster(app);
     let roster_total = grouped.len();
     let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
     let roster_to = (roster_from + roster_height).min(roster_total);
@@ -6744,7 +6749,8 @@ mod tests {
             event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 2,
-                row: inner.top() + 1,
+                // После группировки: строка 0 = a@example.org, 1 = ☰ General, 2 = b@example.org
+                row: inner.top() + 2, // клик по второму контакту (b@example.org)
                 modifiers: KeyModifiers::NONE,
             },
             &mut app,
