@@ -1489,7 +1489,7 @@ async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_
         to: Some(local_bare.clone().into()),
         id: format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
     };
-    let iq = Iq::assemble(header, IqPayload::Get(query));
+    let iq = Iq::assemble(header, IqPayload::Set(query));
     client.send_stanza(iq.into()).await?;
     tracing::info!("MAM query sent (since {start_str})");
     Ok(())
@@ -1562,7 +1562,7 @@ async fn request_mam_for_jid(
         to: Some(to),
         id: id.clone(),
     };
-    let iq = Iq::assemble(header, IqPayload::Get(query));
+    let iq = Iq::assemble(header, IqPayload::Set(query));
     client.send_stanza(iq.into()).await?;
     tracing::info!("MAM query sent for {target} (groupchat={groupchat}, start={start:?}, end={end:?})");
     Ok(())
