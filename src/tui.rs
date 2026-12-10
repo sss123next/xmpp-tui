@@ -248,6 +248,9 @@ pub struct App {
     /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
     /// screen.
     pub quit_requested: bool,
+    /// Канал для отправки команд в XMPP-задачу. `None` — до первого вызова
+    /// `run_loop`; после инициализации живёт всё время сессии.
+    pub cmd_tx: Option<mpsc::UnboundedSender<XmppCommand>>,
 }
 
 impl App {
@@ -299,6 +302,7 @@ impl App {
             sm_resumed: false,
             ox_active: ox_enabled,
             quit_requested: false,
+            cmd_tx: None,
             history,
         }
     }
@@ -371,6 +375,36 @@ impl App {
             self.buffers.prepend_message(buf_idx, line);
         }
         count
+    }
+
+    /// Автоматически подгрузить ещё истории, если скролл достиг верха буфера.
+    /// Вызывается после PageUp / ScrollUp в чате. Использует `self.cmd_tx`
+    /// для отправки MAM-запроса при исчерпании локальной истории.
+    fn try_auto_load_more(&mut self) {
+        let (scroll, msg_len, jid, oldest_stamp, kind) = {
+            let buf = &self.buffers.buffers[self.buffers.active];
+            (buf.scroll, buf.messages.len(), buf.jid.clone(), buf.oldest_stamp, buf.kind)
+        };
+        let max_scroll = msg_len.saturating_sub(1);
+        if scroll < max_scroll {
+            return; // не на самом верху
+        }
+        let Some(ref jid) = jid else { return };
+        let limit = 50;
+        let count = self.load_history_at_offset(jid, self.buffers.active, limit, msg_len);
+        if count < limit as u64 {
+            // Локальная история кончилась — пробуем MAM
+            if let Some(ref cmd_tx) = self.cmd_tx {
+                if let Some(end) = oldest_stamp {
+                    if let Ok(to) = jid.parse::<Jid>() {
+                        let groupchat = kind == BufferKind::Muc;
+                        let _ = cmd_tx.send(XmppCommand::RequestMam {
+                            to, max: 50, end: Some(end), groupchat,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /// Буфер с результатами поиска по `query`; создаётся, если его ещё нет —
@@ -1291,6 +1325,9 @@ async fn run_loop(
     let mut signals = Signals::new();
     let mut tick_timer = tokio::time::Instant::now();
 
+    // Сохраняем cmd_tx в App для автоподгрузки истории и других нужд
+    app.cmd_tx = Some(xmpp_cmd_tx.clone());
+
     /// Максимум XMPP-событий за один кадр: больше — меньше задержка ввода,
     /// меньше — дольше разгребается лавина (MAM/Carbons). 5 — разумный
     /// компромисс: события мелкие (форматирование строки, push в буфер).
@@ -1395,6 +1432,7 @@ async fn run_loop(
                                 if let Some(screen) = app_screen(terminal, app) {
                                     scroll_chat(app, &screen, 10);
                                 }
+                                app.try_auto_load_more();
                             }
                             KeyCode::PageDown => {
                                 if let Some(screen) = app_screen(terminal, app) {
@@ -1645,6 +1683,9 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
             k @ (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) if in_chat => {
                 if let Some(delta) = chat_scroll_delta(k, scroll_lines) {
                     scroll_chat(app, &screen, delta);
+                    if k == MouseEventKind::ScrollUp {
+                        app.try_auto_load_more();
+                    }
                 }
             }
             // Скролл в ростере
