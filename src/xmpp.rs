@@ -89,7 +89,19 @@ pub enum XmppEvent {
     SmStatus { active: bool, resumed: bool },
     /// Статус OpenPGP для XMPP (XEP-0373).
     OxStatus { active: bool },
+    /// Пришёл ответ на IQ-roster (RFC 6121): полный список контактов с
+    /// группами. TUI заменяет или дополняет им presence-построенный списов.
+    /// При push-обновлении приходит один элемент (добавление/изменение).
+    Roster { items: Vec<RosterItem> },
     Error(String),
+}
+
+/// Контакт из IQ-ростера (RFC 6121 §2.1).
+#[derive(Debug, Clone)]
+pub struct RosterItem {
+    pub jid: String,
+    pub name: Option<String>,
+    pub groups: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -133,7 +145,9 @@ pub enum XmppCommand {
     /// `room@conf` — комната, `room@conf/nick` — приват участника.
     /// `max` — лимит станз (0 = без лимита, серверный умолчание).
     /// `end` — Unix-метка, до которой запрашивать (пагинация «ещё раньше»).
-    RequestMam { to: Jid, max: u32, end: Option<i64> },
+    /// `groupchat` — запрос к комнате (MUC MAM, XEP-0313 §3.1.4), а не к
+    /// серверу с фильтром `with` (личный архив, §3.1.2).
+    RequestMam { to: Jid, max: u32, end: Option<i64>, groupchat: bool },
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
@@ -441,13 +455,21 @@ async fn run(
                         Some(XmppCommand::SetTopic { room, topic }) => {
                             send_room_topic(&mut client, &room, &topic).await;
                         }
-                        Some(XmppCommand::RequestMam { to, max, end }) => {
-                            if let Some(start) = mam_start(&account.mam, None, now_unix()) {
-                                if let Err(e) = request_mam_for_jid(&mut client, &to, &start, max, end).await {
-                                    tracing::warn!("MAM request for {to} failed: {e}");
-                                }
+                        Some(XmppCommand::RequestMam { to, max, end, groupchat }) => {
+                            // Пагинация: только `end`, без `start` — иначе
+                            // граница `now-24h` сдвигает окно назад, а не
+                            // вперёд в глубь архива.
+                            let start = if end.is_some() {
+                                None
                             } else {
-                                tracing::warn!("MAM: не вычислить границу выборки для {to}");
+                                mam_start(&account.mam, None, now_unix())
+                            };
+                            let server = account.jid.parse::<BareJid>()
+                                .expect("account JID must be a valid bare JID for MAM routing");
+                            if let Err(e) = request_mam_for_jid(
+                                &mut client, &to, start.as_deref(), max, end, groupchat, &server,
+                            ).await {
+                                tracing::warn!("MAM request for {to} failed: {e}");
                             }
                         }
                         Some(XmppCommand::SetMood { mood, text }) => {
@@ -650,24 +672,25 @@ async fn handle_event(
                     .flatten();
                 match mam_start(mam_config, last_seen, now_unix()) {
                     Some(start) => {
-                        if let Ok(bare) = local_jid.parse::<BareJid>() {
-                            if let Err(e) = request_mam(client, mam_config, &bare, &start).await {
-                                tracing::warn!("MAM request failed (server may not support it): {e}");
-                            }
-                        } else {
-                            tracing::warn!("Cannot parse local JID for MAM query");
-                        }
-                        // MAM для каждой уже присоединённой комнаты (MUC MAM,
-                        // XEP-0313 §3.1.4): запрашиваем отдельно, потому что
-                        // серверный архив личных сообщений комнатные станзы
-                        // не включает.
-                        for room in joined_rooms.iter() {
-                            if let Err(e) = request_mam_for_jid(
-                                client, &room.clone().into(), &start,
-                                mam_config.max_stanzas, None,
-                            ).await {
-                                tracing::warn!("MAM request for room {room} failed: {e}");
-                            }
+                        match local_jid.parse::<BareJid>() {
+                            Ok(bare) => {
+                                if let Err(e) = request_mam(client, mam_config, &bare, &start).await {
+                                    tracing::warn!("MAM request failed (server may not support it): {e}");
+                                }
+                                // MAM для каждой уже присоединённой комнаты (MUC MAM,
+                                // XEP-0313 §3.1.4): запрашиваем отдельно, потому что
+                                // серверный архив личных сообщений комнатные станзы
+                                // не включает.
+                                for room in joined_rooms.iter() {
+                                    if let Err(e) = request_mam_for_jid(
+                                        client, &room.clone().into(), Some(&start),
+                                        mam_config.max_stanzas, None, true, &bare,
+                                    ).await {
+                                        tracing::warn!("MAM request for room {room} failed: {e}");
+                                    }
+                                }
+                            },
+                            Err(_) => tracing::warn!("Cannot parse local JID for MAM query"),
                         }
                     }
                     None => tracing::warn!("MAM: границу выборки не вычислить, пропускаем"),
@@ -677,6 +700,20 @@ async fn handle_event(
             // Carbons (XEP-0280): включить пересылку сообщений с других ресурсов
             if let Err(e) = enable_carbons(client).await {
                 tracing::warn!("Carbons enable failed (server may not support it): {e}");
+            }
+
+            // Roster (RFC 6121): запрос списка контактов с группами. IQ уходит
+            // после всего остального — он не влияет на видимый функционал,
+            // а сервер может отвечать с задержкой.
+            let roster_query = minidom::Element::builder("query", ns::ROSTER).build();
+            let roster_header = IqHeader {
+                from: None,
+                to: None,
+                id: format!("roster-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            };
+            let roster_iq = Iq::assemble(roster_header, IqPayload::Get(roster_query));
+            if let Err(e) = client.send_stanza(roster_iq.into()).await {
+                tracing::error!("Failed to request roster: {e}");
             }
 
             true
@@ -1001,12 +1038,14 @@ async fn handle_event(
                                 tracing::error!("Failed to respond to IQ: {e}");
                             }
                         }
-                        // Result/Error — пробрасываем в TUI (для MAM, disco).
+                        // Result/Set/Error — пробрасываем в TUI, но сначала
+                        // проверяем, не ростер ли это (RFC 6121).
                         // `<fin/>` XEP-0313 §4 живёт именно здесь, внутри
                         // `<iq type='result'/>`, а не в сообщении: прежняя
                         // проверка искала его в payloads входящих сообщений и
                         // не срабатывала никогда.
                         other => {
+                            // MAM fin (не потребляет other)
                             if let Iq::Result { payload: Some(el), .. } = &other {
                                 if let Some(status) = mam_fin_status(el) {
                                     tracing::debug!("MAM archive replay finished");
@@ -1016,7 +1055,32 @@ async fn handle_event(
                                     });
                                 }
                             }
-                            let _ = event_tx.send(XmppEvent::Iq(other));
+
+                            // Ростер: ответ на наш запрос или push-обновление
+                            let roster_items = match &other {
+                                Iq::Result { payload: Some(el), .. }
+                                    if el.is("query", ns::ROSTER) =>
+                                {
+                                    Some(parse_roster_query(el))
+                                }
+                                Iq::Set { payload: el, .. }
+                                    if el.is("query", ns::ROSTER) =>
+                                {
+                                    Some(parse_roster_query(el))
+                                }
+                                _ => None,
+                            };
+
+                            match roster_items {
+                                Some(items) => {
+                                    let _ = event_tx.send(
+                                        XmppEvent::Roster { items },
+                                    );
+                                }
+                                None => {
+                                    let _ = event_tx.send(XmppEvent::Iq(other));
+                                }
+                            }
                         }
                     }
                 }
@@ -1414,25 +1478,49 @@ async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_
 }
 
 /// Запросить MAM-архив для конкретного адресата — комнаты, контакта или
-/// участника комнаты. IQ уходит на `target`, сервер отвечает станзами
-/// этого разговора (XEP-0313 §3.1.2 for `with` JID, §3.1.4 for MUC MAM).
+/// участника комнаты.
+///
+/// **MUC MAM** (XEP-0313 §3.1.4): `groupchat = true` — IQ уходит на `target`
+/// (JID комнаты), сервер отвечает станзами этой комнаты.
+///
+/// **Личный архив** (§3.1.2): `groupchat = false` — IQ уходит на сервер
+/// пользователя (`server`), а `target` указывает в `<field var='with'>`,
+/// фильтруя разговор с конкретным контактом.
+///
+/// `start` — нижняя граница даты (RFC 3339); `None` — без нижней границы.
+/// `end` — Unix-метка верхней границы; `None` — до «сейчас».
 /// `max` — RSM paging, 0 = без лимита.
 async fn request_mam_for_jid(
     client: &mut Client,
     target: &Jid,
-    start_str: &str,
+    start: Option<&str>,
     max: u32,
     end: Option<i64>,
+    groupchat: bool,
+    server: &BareJid,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut query_xml = format!(
-        r#"<query xmlns='urn:xmpp:mam:2'>
+    let mut query_xml = r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
-    <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
-    <field var='start'><value>{start_str}</value></field>"#
-    );
-    if let Some(end) = end {
+    <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>"#.to_string();
+    if let Some(start_str) = start {
         query_xml.push_str(&format!(
-            r#"    <field var='end'><value>{end}</value></field>"#,
+            r#"    <field var='start'><value>{start_str}</value></field>"#,
+        ));
+    }
+    if let Some(end_ts) = end {
+        if let Some(end_str) = format_rfc3339(end_ts) {
+            query_xml.push_str(&format!(
+                r#"    <field var='end'><value>{end_str}</value></field>"#,
+            ));
+        } else {
+            tracing::warn!("MAM end={end_ts}: не удалось отформатировать как RFC 3339, пропускаем");
+        }
+    }
+    if !groupchat {
+        // Личный архив §3.1.2: фильтр по собеседнику
+        query_xml.push_str(&format!(
+            r#"    <field var='with'><value>{}</value></field>"#,
+            target.to_bare(),
         ));
     }
     query_xml.push_str(
@@ -1449,14 +1537,16 @@ async fn request_mam_for_jid(
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
     let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    // MUC MAM → IQ на комнату; личный архив → IQ на свой сервер
+    let to = if groupchat { target.clone() } else { server.clone().into() };
     let header = IqHeader {
         from: None,
-        to: Some(target.clone()),
+        to: Some(to),
         id: id.clone(),
     };
     let iq = Iq::assemble(header, IqPayload::Get(query));
     client.send_stanza(iq.into()).await?;
-    tracing::info!("MAM query sent for {target} (since {start_str})");
+    tracing::info!("MAM query sent for {target} (groupchat={groupchat}, start={start:?}, end={end:?})");
     Ok(())
 }
 
@@ -1778,6 +1868,32 @@ fn parse_xep0082_stamp(s: &str) -> Option<i64> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .ok()
         .map(|stamp| stamp.unix_timestamp())
+}
+
+/// Обратная [`parse_xep0082_stamp`]: Unix-метка → RFC 3339.
+fn format_rfc3339(ts: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(ts)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
+/// Разобрать `<query xmlns='jabber:iq:roster'>` из IQ-ответа или push.
+fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
+    let mut items = Vec::new();
+    for item_el in el.children() {
+        if item_el.is("item", ns::ROSTER) {
+            let jid = item_el.attr("jid").unwrap_or("").to_string();
+            let name = item_el.attr("name").map(|s| s.to_string());
+            let groups: Vec<String> = item_el
+                .children()
+                .filter(|g| g.is("group", ns::ROSTER))
+                .map(|g| g.text())
+                .collect();
+            items.push(RosterItem { jid, name, groups });
+        }
+    }
+    items
 }
 
 /// Включить Carbons (XEP-0280) — IQ-set на `urn:xmpp:carbons:2`.

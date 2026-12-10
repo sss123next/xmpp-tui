@@ -112,6 +112,8 @@ pub struct RosterEntry {
     pub jid: String,
     pub display: String,
     pub presence: RosterPresence,
+    /// Группы контакта из IQ-ростера (RFC 6121).
+    pub groups: Vec<String>,
 }
 
 /// Участник MUC-комнаты: ник и то, что сообщил `<item/>` в последнем
@@ -676,6 +678,7 @@ impl App {
                     display: format!("{}{nick}", presence_icon(presence)),
                     jid: bare,
                     presence,
+                    groups: Vec::new(),
                 };
 
                 // Обновить существующую запись или добавить новую
@@ -837,6 +840,30 @@ impl App {
             XmppEvent::OxStatus { active } => {
                 self.ox_active = active;
                 tracing::debug!("OX status: active={active}");
+            }
+            XmppEvent::Roster { items } => {
+                // IQ-ростер пришёл с сервера: обновляем группы контактов.
+                // Presence-построенные записи уже есть; добавляем к ним группы.
+                for ri in items {
+                    if let Some(existing) = self.roster.iter_mut().find(|e| e.jid == ri.jid) {
+                        existing.groups = ri.groups;
+                        if let Some(n) = ri.name {
+                            // Перерисовываем дисплей: если roster.name задан,
+                            // он приоритетнее ресурса из presence.
+                            existing.display = format!("{}{n}", presence_icon(existing.presence));
+                        }
+                    } else {
+                        // Контакт из ростера, который ещё не прислал presence
+                        let jid = ri.jid.clone();
+                        let nick = ri.name.unwrap_or(jid.clone());
+                        self.roster.push(RosterEntry {
+                            jid,
+                            display: format!("– {nick}"),
+                            presence: RosterPresence::Offline,
+                            groups: ri.groups,
+                        });
+                    }
+                }
             }
             XmppEvent::SearchResult { query, results } => {
                 // Результат едет в буфер того самого запроса: search-буфер
@@ -2445,7 +2472,8 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             };
             match target_str.and_then(|s| s.parse::<Jid>().ok()) {
                 Some(jid) => {
-                    let _ = cmd_tx.send(XmppCommand::RequestMam { to: jid, max: 50, end });
+                    let groupchat = conversation_is_a_room(app, &jid);
+                    let _ = cmd_tx.send(XmppCommand::RequestMam { to: jid, max: 50, end, groupchat });
                     active_chat_log_mut(app)
                         .push("→ Запрашиваю архив…".into());
                 }
@@ -2682,6 +2710,9 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
             let mood_suffix = app.contact_moods.get(&entry.jid)
                 .map(|m| format!(" 🎭{m}"))
                 .unwrap_or_default();
+            let group_tag = entry.groups.first()
+                .map(|g| format!(" [{}]", g))
+                .unwrap_or_default();
             let mut style = Style::default().fg(app.theme.roster_item);
             if entry.presence == RosterPresence::Offline {
                 style = style.add_modifier(Modifier::DIM);
@@ -2689,7 +2720,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
             if app.current_target.as_deref() == Some(entry.jid.as_str()) {
                 style = style.fg(app.theme.roster_highlight).add_modifier(Modifier::BOLD);
             }
-            ListItem::new(format!("{}{}", entry.display, mood_suffix)).style(style)
+            ListItem::new(format!("{}{}{}", entry.display, mood_suffix, group_tag)).style(style)
         })
         .collect();
 
@@ -4295,8 +4326,8 @@ mod tests {
     fn test_ui_roster_items() {
         let app = App {
             roster: vec![
-                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online },
-                RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away },
+                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online, groups: Vec::new() },
+                RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away, groups: Vec::new() },
             ],
             ..make_app()
         };
@@ -4399,6 +4430,7 @@ mod tests {
                 jid: format!("user{i}@host"),
                 display: format!("● user{i}"),
                 presence: RosterPresence::Online,
+                groups: Vec::new(),
             })
             .collect();
         let app = App { roster, roster_offset: 0, ..make_app() };
@@ -4417,6 +4449,7 @@ mod tests {
                 jid: format!("user{i}@host"),
                 display: format!("● user{i}"),
                 presence: RosterPresence::Online,
+                groups: Vec::new(),
             })
             .collect();
         let app = App { roster, roster_offset: 10, ..make_app() };
@@ -6317,6 +6350,7 @@ mod tests {
                 jid: format!("user{i}@host"),
                 display: format!("● user{i}"),
                 presence: RosterPresence::Online,
+                groups: Vec::new(),
             })
             .collect();
         let mut app = App { roster, ..make_app() };
@@ -6368,6 +6402,7 @@ mod tests {
                 jid: (*jid).into(),
                 display: (*jid).into(),
                 presence: RosterPresence::Online,
+                groups: Vec::new(),
             })
             .collect();
         let mut app = App { roster, ..make_app() };
