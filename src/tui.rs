@@ -718,16 +718,32 @@ impl App {
                 self.buffers.buffers[buf_idx].title = format!("{} [{}]", title, current);
             }
             XmppEvent::ChatState { from, state } => {
-                // Индикатор относится к разговору, а не к устройству:
-                // `composing` приходит с ресурсом (`alice@example.org/телефон`),
-                // а человек смотрит в буфер голого JID.
-                let bare = from.to_bare().to_string();
+                // В 1-на-1 ресурс — чужое устройство, а разговор один, поэтому
+                // отметка принадлежит голому JID: `composing` приезжает с
+                // `alice@example.org/телефон`, а человек смотрит в буфер
+                // `alice@example.org`. В комнате ресурс — ник участника, и тот
+                // же срез превращает весь состав в одно лицо: `paused` одного
+                // гасит чужую печать, `composing` одного зажигает знак на весь
+                // разговор. Ключ выбирается по типу беседы — тем же предикатом,
+                // что и `type` у уходящей станции.
+                let bare = from.to_bare();
+                let room = conversation_is_a_room(self, &bare);
+                // XEP-0085 §5.5 п.3: `<gone/>` от другого участника
+                // игнорируется. Он значит «покинул комнату», а не «закрыл чат
+                // со мной», и таких станций в комнате ровно столько, сколько в
+                // ней уходят. Чужая отметка доживёт до `TYPING_TIMEOUT`, больше
+                // она ничем не обязана.
+                if room && state == "gone" {
+                    tracing::debug!("chat state {state} from {from} ignored in a room");
+                    return;
+                }
+                let sender = if room { from.to_string() } else { bare.to_string() };
                 // Зажигает только `composing`, всё остальное гасит. Раньше
                 // `paused` дописывал в Status вторую строку, а `active`,
                 // `inactive` и `gone` уходили в debug-лог: собеседник закрыл
                 // чат и ушёл, а «печатает…» осталось висеть в скроллбэке
                 // навсегда — и в том буфере, где его никто не ждёт.
-                self.set_typing(&bare, state == "composing", Instant::now());
+                self.set_typing(&sender, state == "composing", Instant::now());
                 tracing::debug!("chat state {state} from {from}");
             }
             XmppEvent::MessageReceipt { id, from } => {
@@ -842,7 +858,8 @@ impl App {
         }
     }
 
-    /// Запомнить или снять отметку «печатает» для голого JID.
+    /// Запомнить или снять отметку «печатает» для адресата: голого JID
+    /// контакта в 1-на-1 и полного — у участника комнаты.
     ///
     /// `now` передаётся извне, а не берётся внутри: иначе срок годности
     /// отметки нельзя было бы проверить нигде, кроме как проспав минуту.
@@ -857,13 +874,19 @@ impl App {
             .retain(|(_, at)| now.saturating_duration_since(*at) < TYPING_TIMEOUT);
     }
 
-    /// Печатает ли владелец этого голого JID. Буфер комнаты светится тоже:
-    /// `composing` участника приходит как `room@conf/nick`, а голый JID у него
-    /// комнатный — знак тогда означает «кто-то в комнате печатает».
+    /// Печатает ли владелец этого разговора. Ключ отметки — адресат приехавшей
+    /// станции, а спрашивается она адресом открытого буфера; в комнате это разные
+    /// адреса (`room@conf/nick` против `room@conf`), поэтому сравниваются голые
+    /// JID. Знак «кто-то в комнате печатает» держится, пока печать свежа у
+    /// любого участника, и гаснет вместе с последней свежей отметкой, а не с
+    /// первым чужим `paused`.
     fn is_typing(&self, jid: &str, now: Instant) -> bool {
         self.typing
             .iter()
-            .any(|(j, at)| j == jid && now.saturating_duration_since(*at) < TYPING_TIMEOUT)
+            .any(|(key, at)| {
+                same_conversation(key, jid)
+                    && now.saturating_duration_since(*at) < TYPING_TIMEOUT
+            })
     }
 
     /// Обновить подсветку ошибок в строке ввода.
@@ -2107,6 +2130,15 @@ fn conversation_is_a_room(app: &App, to: &Jid) -> bool {
             .is_some_and(|idx| app.buffers.buffers[idx].kind == BufferKind::Muc)
 }
 
+/// Описывают ли два адреса один разговор — целиком или голыми JID. Ключи
+/// отметок «печатает» строятся из адресов приехавших станций, а спрашиваются
+/// они адресом открытого буфера; сравнение строк тут выбрало бы одну из двух
+/// половинок и потеряло либо участников комнаты, либо устройства контакта.
+/// Неразбираемый ключ (псевдо-JID search-буфера) совпадает только целиком.
+fn same_conversation(key: &str, jid: &str) -> bool {
+    key == jid || canonical_bare_jid(key).is_ok_and(|bare| bare == jid)
+}
+
 /// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
 /// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
 /// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
@@ -2600,9 +2632,9 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
 
     let chat_above = chat_start; // older lines above the visible window
-    // Индикатор относится к открытому разговору; у комнаты он горит, когда
-    // печатает любой участник — `composing` участника приходит с голым JID
-    // самой комнаты.
+    // Индикатор относится к открытому разговору, поэтому спрашивается адресом
+    // его буфера. У комнаты он горит, когда печатает любой участник: станция
+    // приезжает под ником (`room@conf/nick`), а сопоставляется по голому JID.
     let typing = app
         .buffers
         .active()
@@ -6404,5 +6436,118 @@ mod tests {
             }
             other => panic!("expected SendChatState, got {other:?}"),
         }
+    }
+
+    // -------------------------------------------------------------------
+    // XEP-0085: приём чат-состояний в комнате
+    // -------------------------------------------------------------------
+
+    /// Отметка «печатает» принадлежит человеку. В 1-на-1 это голый JID: ресурс
+    /// — чужое устройство, а разговор один. В комнате ресурсом сидит ник
+    /// участника, и срез до голого JID превращает весь состав в одно лицо:
+    /// `composing` беты приезжает под тем же ключом, что `paused` альфы, и
+    /// чужая пауза гасит индикатор, который бета зарабатывала.
+    #[test]
+    fn test_one_occupant_paused_keeps_another_typing() {
+        let mut app = make_app();
+        app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "composing".into(),
+        });
+        assert!(
+            app.is_typing("room@conf.example", Instant::now()),
+            "участник печатает — комната обязана светиться"
+        );
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/beta".parse().unwrap(),
+            state: "composing".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "paused".into(),
+        });
+        assert!(
+            app.is_typing("room@conf.example", Instant::now()),
+            "бета всё ещё печатает, а индикатор погас чужой паузой"
+        );
+        assert!(
+            !app.is_typing("other@conf.example", Instant::now()),
+            "отметка не должна доставаться соседней комнате"
+        );
+    }
+
+    /// XEP-0085 §5.5 п.3: `<gone/>`, приехавший от другого участника комнаты,
+    /// клиент игнорирует. Комнатный `gone` ничего не обещает — occupant ушёл из
+    /// комнаты, а не из разговора со мной, и таких станций на комнату с
+    /// десятком участников прилетает столько же, сколько уходят люди. Гасить им
+    /// общий знак — значит отдавать право на индикатор любому прохожему.
+    #[test]
+    fn test_a_room_occupant_gone_is_ignored() {
+        let mut app = make_app();
+        app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "composing".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/gamma".parse().unwrap(),
+            state: "gone".into(),
+        });
+        assert!(
+            app.is_typing("room@conf.example", Instant::now()),
+            "чужой `gone` не вправе гасить чужую печать"
+        );
+    }
+
+    /// Комнатное правило не имеет права перетечь в 1-на-1: там `gone` — это и
+    /// есть «собеседник закрыл чат и ушёл», и он гасит индикатор (XEP-0085
+    /// §5.2). Комната заведена рядом нарочно: проверка должна пройти потому, что
+    /// адресат не комната, а не потому, что комнатной отметки нет вовсе.
+    #[test]
+    fn test_a_personal_gone_still_extinguishes_the_indicator() {
+        let mut app = make_app();
+        app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "composing".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "gone".into(),
+        });
+        assert!(
+            !app.is_typing("alice@example.org", Instant::now()),
+            "личный `gone` обязан погасить индикатор"
+        );
+    }
+
+    /// Комнатная печать обязана доехать до собранного кадра: `is_typing`
+    /// запрашивается адресом открытого буфера (голый JID комнаты), а отметка
+    /// живёт под ником участника — без проверки на собранном кадре правка
+    /// могла бы перестать зажигать комнату вовсе, оставив юнит-тесты зелёными.
+    #[test]
+    fn test_room_typing_mark_reaches_the_frame() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.buffers.activate(room);
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "composing".into(),
+        });
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains('✎'),
+            "печать участника не доехала до заголовка комнаты: {text}"
+        );
     }
 }
