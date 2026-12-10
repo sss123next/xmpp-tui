@@ -129,6 +129,10 @@ pub enum XmppCommand {
     SetTopic { room: String, topic: String },
     /// Поиск по истории сообщений.
     Search { query: String },
+    /// Запросить MAM-архив для заданного адресата: голый JID — 1-на-1,
+    /// `room@conf` — комната, `room@conf/nick` — приват участника.
+    /// `max` — лимит станз (0 = без лимита, серверный умолчание).
+    RequestMam { to: Jid, max: u32 },
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
@@ -436,6 +440,15 @@ async fn run(
                         Some(XmppCommand::SetTopic { room, topic }) => {
                             send_room_topic(&mut client, &room, &topic).await;
                         }
+                        Some(XmppCommand::RequestMam { to, max }) => {
+                            if let Some(start) = mam_start(&account.mam, None, now_unix()) {
+                                if let Err(e) = request_mam_for_jid(&mut client, &to, &start, max).await {
+                                    tracing::warn!("MAM request for {to} failed: {e}");
+                                }
+                            } else {
+                                tracing::warn!("MAM: не вычислить границу выборки для {to}");
+                            }
+                        }
                         Some(XmppCommand::SetMood { mood, text }) => {
                             if let Some(m) = &mood {
                                 // Парсим строку через XML-элемент (единственный способ для MoodEnum)
@@ -642,6 +655,18 @@ async fn handle_event(
                             }
                         } else {
                             tracing::warn!("Cannot parse local JID for MAM query");
+                        }
+                        // MAM для каждой уже присоединённой комнаты (MUC MAM,
+                        // XEP-0313 §3.1.4): запрашиваем отдельно, потому что
+                        // серверный архив личных сообщений комнатные станзы
+                        // не включает.
+                        for room in joined_rooms.iter() {
+                            if let Err(e) = request_mam_for_jid(
+                                client, &room.clone().into(), &start,
+                                mam_config.max_stanzas,
+                            ).await {
+                                tracing::warn!("MAM request for room {room} failed: {e}");
+                            }
                         }
                     }
                     None => tracing::warn!("MAM: границу выборки не вычислить, пропускаем"),
@@ -1384,6 +1409,45 @@ async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_
     let iq = Iq::assemble(header, IqPayload::Get(query));
     client.send_stanza(iq.into()).await?;
     tracing::info!("MAM query sent (since {start_str})");
+    Ok(())
+}
+
+/// Запросить MAM-архив для конкретного адресата — комнаты, контакта или
+/// участника комнаты. IQ уходит на `target`, сервер отвечает станзами
+/// этого разговора (XEP-0313 §3.1.2 for `with` JID, §3.1.4 for MUC MAM).
+/// `max` — RSM paging, 0 = без лимита.
+async fn request_mam_for_jid(
+    client: &mut Client,
+    target: &Jid,
+    start_str: &str,
+    max: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut query_xml = format!(
+        r#"<query xmlns='urn:xmpp:mam:2'>
+  <x xmlns='jabber:x:data' type='submit'>
+    <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
+    <field var='start'><value>{start_str}</value></field>
+  </x>"#
+    );
+    if max > 0 {
+        query_xml.push_str(&format!(
+            r#"  <set xmlns='http://jabber.org/protocol/rsm'>
+    <max>{max}</max>
+  </set>"#,
+        ));
+    }
+    query_xml.push_str("</query>");
+    let query: minidom::Element = query_xml.parse()
+        .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
+    let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let header = IqHeader {
+        from: None,
+        to: Some(target.clone()),
+        id: id.clone(),
+    };
+    let iq = Iq::assemble(header, IqPayload::Get(query));
+    client.send_stanza(iq.into()).await?;
+    tracing::info!("MAM query sent for {target} (since {start_str})");
     Ok(())
 }
 

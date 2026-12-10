@@ -1088,8 +1088,8 @@ pub struct Buffer {
   MAM-докачка за неделю утаскивали клиента в своп и дальше в OOM. Отрезанное от
   головы не пропало — строки лежат в SQLite-истории и достаются `/search`
   (результаты приходят в отдельный search-буфер). Обратно в свой буфер их не
-  вернуть: `/history` не реализован, `History::recent` не зовёт никто — см.
-  список нереализованных команд ниже. Тест
+  вернуть: `/history` с 2026-12-10 реализован (запрос MAM для текущего буфера),
+  `History::recent` не зовёт никто — см. список нереализованных команд ниже. Тест
   `test_buffer_history_is_capped_and_scroll_stays_valid`.
 - Счётчик непрочитанных считается **по окну**, а не по признаку «буфер не
   активен»: `Buffer::push` добавляет unread, когда `scroll > 0` (пришедшее
@@ -1237,6 +1237,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/topic <text>` | ✅ с 2026-12-09: уходит станция XEP-0045 §8.2 — `<message to='room' type='groupchat'><subject/></message>` (`room_topic_message`, `send_room_topic`). До этого команда не слала ничего: тема писалась в `Buffer::title` с префиксом ` 📋`, комната о ней не узнавала, а чужие смены темы терялись и в обратную сторону — `<subject/>` не разбирался нигде. Теперь `<subject/>` комнаты → `XmppEvent::RoomTopic` → строка `*** nick changed the topic to: …` в буфере комнаты; в заголовок тема не лезет, его режет `tab_max_title`. Вне комнаты — «Not a MUC room», без аргумента — usage (`test_cmd_topic_reaches_the_connection`, `test_cmd_topic_outside_a_room_refuses`, `test_cmd_topic_without_args_shows_usage`, `test_room_topic_event_lands_in_the_room_buffer`) |
 | `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role` и JID участника (`Occupant`, `src/tui.rs`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (обе ветки в `handle_command`; первая закрыта `test_cmd_occupants_in_private_chat_says_not_a_room` и `test_cmd_who_is_alias_of_occupants`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию; кавычки, `NOT`, `OR`, дефис и URL в тексте запроса не ломают поиск (`fts5_expression`). Ответ целиком собирается в `search_history_lines`, и отказ (сорванный запрос, отравленный замок истории) — та же строка с `⚠` в том же буфере, а не паника задачи XMPP (`test_a_poisoned_history_lock_answers_instead_of_killing_the_client`) |
+| `/history [jid]` | ✅ с 2026-12-10: MAM-запрос архива для адресата (текущий буфер, если JID не задан). Работает для комнаты, 1-на-1 и привата участника. RSM-лимит — 50 станз; при старте сессии запросы летят и на каждую уже присоединённую комнату (`request_mam_for_jid`). `RequestMam` — новый вариант `XmppCommand`, сборка станции в `src/xmpp.rs` |
 | `/theme <name>` | ✅ edge/dark/light, переключение на лету |
 | `/mood [name] [text]` | ✅ XEP-0107 (отправка — только при `ui.send_mood = true`). Приём: `🎭{mood}` в строке ростера контакта плюс строка в Status-буфере при смене настроения. С 2026-12-09 `App::contact_moods` ключуется по голому JID — как и сам ростер: `mood` приходит с ресурсом, а под полным JID ростер не находил отметку никогда, и `🎭` в интерфейсе не появлялся ни при каком настроении собеседника (строка в Status-буфере при этом писалась честно, поэтому дефект был невидим). Тесты `test_contacts_mood_is_keyed_the_way_the_roster_looks_it_up`, `test_mood_shows_up_next_to_the_contact`. Там же, 2026-12-09, настроение и отпускает: `mood` приезжает внутри presence, а `unavailable` закрывает доступность — значит, и всё, что в ней висело. `contact_moods` пополнялся и никогда не пустел, поэтому `🎭happy` досиживало в ростере рядом с серым значком ушедшего контакта до следующего настроения, которого могло не случиться. Гаснет по агрегату доступности: живой девайс держит настроение, даже если телефон, приславший его, уже отвалился. Тесты `test_a_contact_going_offline_takes_its_mood_with_it`, `test_a_mood_outlives_the_device_that_announced_it` |
 | `/clear`, `/help` (`/h`), `/quit` (`/q`) | ✅ |
@@ -1387,8 +1388,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 
 Из таблицы замысла **не реализовано ничего** из остального: `/msay`, `/say_to`,
 `/add`, `/del`, `/move`, `/rename`, `/group`, `/room`, `/part`, `/invite`,
-`/connect`, `/source`, `/history` (backfill запускается сам при коннекте, не
-командой), `/toggle`. Конфиг правится только редактированием TOML + перезапуск.
+`/connect`, `/source`, `/toggle`. Конфиг правится только редактированием TOML + перезапуск.
 `/gibberish` в исходнике встречается — это строка из тестов, не команда.
 
 ### 7.6 Полная поддержка мыши

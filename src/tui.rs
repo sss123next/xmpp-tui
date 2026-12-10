@@ -2279,6 +2279,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "topic", usage: "/topic <text>", about: "set room topic", requires_args: true },
     CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
+    CommandHelp { name: "history", usage: "/history [jid]", about: "fetch MAM archive", requires_args: false },
     CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
     CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
     CommandHelp { name: "quit", usage: "/quit", about: "exit", requires_args: false },
@@ -2407,6 +2408,24 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let _ = cmd_tx.send(XmppCommand::Search {
                 query: args.to_string(),
             });
+        }
+        "/history" => {
+            let target_str = if args.is_empty() {
+                // Backfill the current buffer
+                app.buffers.active().jid.clone()
+            } else {
+                Some(args.to_string())
+            };
+            match target_str.and_then(|s| s.parse::<Jid>().ok()) {
+                Some(jid) => {
+                    // 0 = server default limit
+                    let _ = cmd_tx.send(XmppCommand::RequestMam { to: jid, max: 50 });
+                    active_chat_log_mut(app)
+                        .push("→ Запрашиваю архив…".into());
+                }
+                None => active_chat_log_mut(app)
+                    .push("ℹ Нет адреса для запроса архива (буфер без JID)".into()),
+            }
         }
         "/clear" => {
             // Строки, окно и счётчик непрочитанного — одно состояние: `Buffer::push`
