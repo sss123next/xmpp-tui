@@ -548,7 +548,18 @@ impl App {
                 // не разъезжает: `store_message` нормализует ключ сам.
                 let key = conversation_key(&self.buffers, &from);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
-                self.buffers.push_message(buf_idx, line);
+                let empty = self.buffers.buffers[buf_idx].messages.is_empty();
+                if stamp.is_some() && !empty {
+                    self.buffers.prepend_message(buf_idx, line);
+                } else {
+                    self.buffers.push_message(buf_idx, line);
+                }
+                if let Some(ts_i) = stamp {
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                        buf.oldest_stamp = Some(ts_i);
+                    }
+                }
 
                 // OSC 777 нотификация, если терминал не в фокусе
                 if !self.focused && !body.is_empty() {
@@ -572,7 +583,18 @@ impl App {
                 let line = format!("[{ts}] {prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
-                self.buffers.push_message(buf_idx, line);
+                let empty = self.buffers.buffers[buf_idx].messages.is_empty();
+                if stamp.is_some() && !empty {
+                    self.buffers.prepend_message(buf_idx, line);
+                } else {
+                    self.buffers.push_message(buf_idx, line);
+                }
+                if let Some(ts_i) = stamp {
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                        buf.oldest_stamp = Some(ts_i);
+                    }
+                }
                 // Нотификация не нужна: это собственная реплика.
             }
             XmppEvent::Presence(pres, from) => {
@@ -2416,10 +2438,14 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             } else {
                 Some(args.to_string())
             };
+            let end = if args.is_empty() {
+                app.buffers.active().oldest_stamp
+            } else {
+                None
+            };
             match target_str.and_then(|s| s.parse::<Jid>().ok()) {
                 Some(jid) => {
-                    // 0 = server default limit
-                    let _ = cmd_tx.send(XmppCommand::RequestMam { to: jid, max: 50 });
+                    let _ = cmd_tx.send(XmppCommand::RequestMam { to: jid, max: 50, end });
                     active_chat_log_mut(app)
                         .push("→ Запрашиваю архив…".into());
                 }

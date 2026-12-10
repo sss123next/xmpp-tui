@@ -132,7 +132,8 @@ pub enum XmppCommand {
     /// Запросить MAM-архив для заданного адресата: голый JID — 1-на-1,
     /// `room@conf` — комната, `room@conf/nick` — приват участника.
     /// `max` — лимит станз (0 = без лимита, серверный умолчание).
-    RequestMam { to: Jid, max: u32 },
+    /// `end` — Unix-метка, до которой запрашивать (пагинация «ещё раньше»).
+    RequestMam { to: Jid, max: u32, end: Option<i64> },
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
@@ -440,9 +441,9 @@ async fn run(
                         Some(XmppCommand::SetTopic { room, topic }) => {
                             send_room_topic(&mut client, &room, &topic).await;
                         }
-                        Some(XmppCommand::RequestMam { to, max }) => {
+                        Some(XmppCommand::RequestMam { to, max, end }) => {
                             if let Some(start) = mam_start(&account.mam, None, now_unix()) {
-                                if let Err(e) = request_mam_for_jid(&mut client, &to, &start, max).await {
+                                if let Err(e) = request_mam_for_jid(&mut client, &to, &start, max, end).await {
                                     tracing::warn!("MAM request for {to} failed: {e}");
                                 }
                             } else {
@@ -663,7 +664,7 @@ async fn handle_event(
                         for room in joined_rooms.iter() {
                             if let Err(e) = request_mam_for_jid(
                                 client, &room.clone().into(), &start,
-                                mam_config.max_stanzas,
+                                mam_config.max_stanzas, None,
                             ).await {
                                 tracing::warn!("MAM request for room {room} failed: {e}");
                             }
@@ -1421,13 +1422,21 @@ async fn request_mam_for_jid(
     target: &Jid,
     start_str: &str,
     max: u32,
+    end: Option<i64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut query_xml = format!(
         r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
     <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
-    <field var='start'><value>{start_str}</value></field>
-  </x>"#
+    <field var='start'><value>{start_str}</value></field>"#
+    );
+    if let Some(end) = end {
+        query_xml.push_str(&format!(
+            r#"    <field var='end'><value>{end}</value></field>"#,
+        ));
+    }
+    query_xml.push_str(
+        r#"  </x>"#
     );
     if max > 0 {
         query_xml.push_str(&format!(

@@ -51,6 +51,10 @@ pub struct Buffer {
     pub unread: usize,
     /// Смещение скролла (0 = низ, т.е. последние сообщения).
     pub scroll: usize,
+    /// Самая старая Unix-метка среди сообщений, пришедших из MAM (backfill).
+    /// Используется как `end` в повторном MAM-запросе для пагинации «ещё
+    /// раньше». None, если MAM-сообщений в буфере нет.
+    pub oldest_stamp: Option<i64>,
 }
 
 impl Buffer {
@@ -64,6 +68,7 @@ impl Buffer {
             messages: Vec::new(),
             unread: 0,
             scroll: 0,
+            oldest_stamp: None,
         }
     }
 
@@ -84,6 +89,18 @@ impl Buffer {
         }
         if self.scroll > 0 {
             self.unread += 1;
+        }
+    }
+
+    /// Вставить строку в начало буфера (для MAM-пагинации «ещё раньше»).
+    /// Не меняет `unread` и `scroll`: подгружаются старые строки, а не новые.
+    /// Если буфер переполнен, отрезается от самого старого края (начала).
+    pub fn prepend(&mut self, line: String) {
+        self.messages.insert(0, line);
+        if self.messages.len() > MAX_BUFFER_LINES {
+            let excess = self.messages.len() - MAX_BUFFER_LINES;
+            self.messages.drain(..excess);
+            // Новый конец не сдвинулся, scroll не меняется.
         }
     }
 
@@ -290,6 +307,13 @@ impl BufferManager {
             if idx != self.active && !counted_by_push {
                 buf.unread += 1;
             }
+        }
+    }
+
+    /// Вставить сообщение в начало буфера (MAM-пагинация). Не увеличивает unread.
+    pub fn prepend_message(&mut self, idx: usize, line: String) {
+        if let Some(buf) = self.buffers.get_mut(idx) {
+            buf.prepend(line);
         }
     }
 
