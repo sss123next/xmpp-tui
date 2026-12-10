@@ -538,10 +538,12 @@ impl App {
                 let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
                 let line = format!("[{ts}] {prefix}<{from}> {body}");
 
-                // Буфер — на голый JID: история тоже ключуется по нему, иначе
-                // каждый ресурс контакта (`.../телефон`, `.../десктоп`)
-                // заводил бы собственную вкладку и свою ветку истории.
-                let buf_idx = self.buffers.get_or_create_chat(&from.to_bare().to_string());
+                // Буфер — по ключу разговора: голый JID контакта (иначе каждый
+                // ресурс — `.../телефон`, `.../десктоп` — заводил бы вкладку),
+                // но полный JID участника комнаты: личное (§8.3). Историю это
+                // не разъезжает: `store_message` нормализует ключ сам.
+                let key = conversation_key(&self.buffers, &from);
+                let buf_idx = self.buffers.get_or_create_chat(&key);
                 self.buffers.push_message(buf_idx, line);
 
                 // OSC 777 нотификация, если терминал не в фокусе
@@ -560,7 +562,8 @@ impl App {
                 let ts = stamp.map(format_ts_unix).unwrap_or_else(now);
                 let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
                 let line = format!("[{ts}] {prefix}<me> {body}");
-                let buf_idx = self.buffers.get_or_create_chat(&peer.to_bare().to_string());
+                let key = conversation_key(&self.buffers, &peer);
+                let buf_idx = self.buffers.get_or_create_chat(&key);
                 self.buffers.push_message(buf_idx, line);
                 // Нотификация не нужна: это собственная реплика.
             }
@@ -2139,6 +2142,26 @@ fn same_conversation(key: &str, jid: &str) -> bool {
     key == jid || canonical_bare_jid(key).is_ok_and(|bare| bare == jid)
 }
 
+/// Ключ разговора для адреса станции: по нему буфер находят и на приёме, и на
+/// локальном эхе — одна дорога, одно правило. Личное сообщение участнику
+/// комнаты (XEP-0045 §8.3, `room@conf/nick`) живёт под полным JID: срез до
+/// голого клада личную реплику в общий transcript комнаты, а эхо ответа
+/// рисовало её там же, хотя по сети она шла одному человеку. Ресурс обычного
+/// контакта — наоборот, чужое устройство, и `alice/телефон` с `alice/ноутбук`
+/// обязаны остаться одним разговором. Различает эти два ресурса только одно:
+/// голый JID уже известен как комната.
+fn conversation_key(buffers: &BufferManager, jid: &Jid) -> String {
+    let is_occupant = jid.resource().is_some()
+        && buffers
+            .find_by_jid(&jid.to_bare().to_string())
+            .is_some_and(|idx| buffers.buffers[idx].kind == BufferKind::Muc);
+    if is_occupant {
+        jid.to_string()
+    } else {
+        jid.to_bare().to_string()
+    }
+}
+
 /// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
 /// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
 /// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
@@ -2168,7 +2191,8 @@ fn send_to_target(
             // выключены. Дубля не будет: станза уходит со своим `@id`, carbon
             // пересылает её как есть — с тем же `@id`, — и дедуп по
             // `message_ids` гасит вторую дорогу (см. `XmppEvent::OwnMessage`).
-            let buf_idx = app.buffers.get_or_create_chat(&to.to_bare().to_string());
+            let key = conversation_key(&app.buffers, &to);
+            let buf_idx = app.buffers.get_or_create_chat(&key);
             let ts = now();
             app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
             true
@@ -6548,6 +6572,133 @@ mod tests {
         assert!(
             text.contains('✎'),
             "печать участника не доехала до заголовка комнаты: {text}"
+        );
+    }
+
+    // -------------------------------------------------------------------
+    // XEP-0045 §8.3: личное сообщение участника комнаты
+    // -------------------------------------------------------------------
+
+    /// Реплика от `room@conf/nick` с `type='chat'` — это не голос комнаты, а
+    /// личный разговор с одним участником. Срез до голого JID клал её в общий
+    /// transcript: личное сообщение читал всякий, кто открывает вкладку комнаты
+    /// в этом клиенте, а ответ из этой вкладки уезжал бы всему составу
+    /// (`current_target` — голый JID комнаты, то есть `groupchat`).
+    #[test]
+    fn test_a_private_message_from_an_occupant_gets_its_own_buffer() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(make_msg_event("секрет", "room@conf.example/alfa"));
+        let priv_idx = app
+            .buffers
+            .find_by_jid("room@conf.example/alfa")
+            .expect("приват обязан завести собственный буфер");
+        assert_ne!(priv_idx, room, "приват не должен жить в буфере комнаты");
+        assert!(
+            app.buffers.buffers[priv_idx]
+                .messages
+                .iter()
+                .any(|l| l.contains("секрет")),
+            "реплика обязана быть в приватном буфере"
+        );
+        assert!(
+            !app.buffers.buffers[room]
+                .messages
+                .iter()
+                .any(|l| l.contains("секрет")),
+            "личное не должно появляться в общем transcript комнаты"
+        );
+    }
+
+    /// Станза участнику уходит по полному JID без `groupchat` — это
+    /// `conversation_is_a_room` уже умеет. Но локальное эхо резалось до голого
+    /// JID и рисовалось в комнате: мой приват выглядел сказанным всем, пока по
+    /// сети он шёл одному человеку.
+    #[test]
+    fn test_the_echo_of_a_private_reply_stays_out_of_the_room() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        assert!(
+            send_to_target(&mut app, &cmd_tx, "room@conf.example/alfa", "личное".into()),
+            "станза обязана уйти"
+        );
+        match cmd_rx.try_recv().expect("команда в XMPP-задачу") {
+            XmppCommand::SendMessage { to, groupchat, .. } => {
+                assert_eq!(to.to_string(), "room@conf.example/alfa");
+                assert!(!groupchat, "адрес с ником — не комната (§8.3)");
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+        let priv_idx = app
+            .buffers
+            .find_by_jid("room@conf.example/alfa")
+            .expect("эхо привата обязано лежать в приватном буфере");
+        assert!(
+            app.buffers.buffers[priv_idx]
+                .messages
+                .iter()
+                .any(|l| l.contains("личное")),
+            "эхо обязано быть видно в том же разговоре, куда придёт ответ"
+        );
+        assert!(
+            !app.buffers.buffers[room]
+                .messages
+                .iter()
+                .any(|l| l.contains("личное")),
+            "иначе приват выглядит произнесённым всей комнатой"
+        );
+    }
+
+    /// Собственный приват, вернувшийся carbon'ом (`<sent/>`), обязан попасть
+    /// туда же, куда локальное эхо. Иначе дедуп по `@id` молчит (у привата нет
+    /// вкладки, куда его класть), а carbon кладёт реплику в комнату — и
+    /// однажды сказанное лично всё-таки всплывает в общем transcript.
+    #[test]
+    fn test_a_carbon_of_a_private_reply_lands_in_the_private_buffer() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: "room@conf.example/alfa".parse().unwrap(),
+            body: "эхо из carbon".into(),
+            stamp: None,
+        });
+        let priv_idx = app
+            .buffers
+            .find_by_jid("room@conf.example/alfa")
+            .expect("carbon привата обязан попасть в приватный буфер");
+        assert!(
+            app.buffers.buffers[priv_idx]
+                .messages
+                .iter()
+                .any(|l| l.contains("эхо из carbon"))
+        );
+        assert!(
+            !app.buffers.buffers[room]
+                .messages
+                .iter()
+                .any(|l| l.contains("эхо из carbon")),
+            "carbon не должен возвращать личное в комнату"
+        );
+    }
+
+    /// Обратная сторона: ресурс обычного контакта — чужое устройство, а не
+    /// новый разговор. Приват отличаем от него только тем, что голый JID уже
+    /// известен как комната; если правило станет «есть ресурс — новая вкладка»,
+    /// каждый девайс контакта заведёт свою ветку.
+    #[test]
+    fn test_a_contacts_resource_still_shares_one_conversation() {
+        let mut app = make_app();
+        app.handle_xmpp_event(make_msg_event("с телефона", "alice@example.org/mobile"));
+        assert!(
+            app.buffers.find_by_jid("alice@example.org").is_some(),
+            "разговор — под голым JID"
+        );
+        assert!(
+            app.buffers
+                .find_by_jid("alice@example.org/mobile")
+                .is_none(),
+            "ресурс контакта не обязан заводить вкладку"
         );
     }
 }
