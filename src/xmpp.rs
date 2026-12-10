@@ -1046,12 +1046,30 @@ async fn handle_event(
                         // не срабатывала никогда.
                         other => {
                             // MAM fin (не потребляет other)
-                            if let Iq::Result { payload: Some(el), .. } = &other {
+                            if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(status) = mam_fin_status(el) {
-                                    tracing::debug!("MAM archive replay finished");
+                                    tracing::debug!("MAM archive replay finished ({id})");
                                     let _ = event_tx.send(XmppEvent::SearchResult {
                                         query: None,
                                         results: vec![status.into()],
+                                    });
+                                }
+                            }
+
+                            // MAM ошибка: показываем в статус-буфере
+                            if let Iq::Error { id, payload: Some(el), .. } = &other {
+                                if id.starts_with("mam-") {
+                                    let error_text = el.text();
+                                    let clean = error_text.trim();
+                                    let msg = if clean.is_empty() {
+                                        format!("⚠ MAM error ({id})")
+                                    } else {
+                                        format!("⚠ MAM error ({id}): {clean}")
+                                    };
+                                    tracing::warn!("{msg}");
+                                    let _ = event_tx.send(XmppEvent::SearchResult {
+                                        query: None,
+                                        results: vec![msg],
                                     });
                                 }
                             }
@@ -1743,8 +1761,10 @@ struct Archived {
 /// оригинальный timestamp из `<delay xmlns='urn:xmpp:delay' stamp='...'/>`
 /// и идентификаторы станции (XEP-0359) для дедупликации.
 fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
+    tracing::trace!("extract_mam_forwarded: {} payloads", msg.payloads.len());
     for el in &msg.payloads {
         if el.is("result", "urn:xmpp:mam:2") {
+            tracing::trace!("  found <result xmlns='urn:xmpp:mam:2'>");
             for child in el.children() {
                 if child.is("forwarded", "urn:xmpp:forward:0") {
                     // Извлекаем delay timestamp (XEP-0203) до внутреннего сообщения
@@ -1796,12 +1816,14 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
                                 }
                             }
                         }
+                        tracing::debug!("MAM extracted: from={from} type={msg_type:?} body_len={} ids={}", body.len(), ids.len());
                         return Some(Archived { from, type_: msg_type, to, body, ids, stamp });
                     }
                 }
             }
         }
     }
+    tracing::trace!("  no MAM payload found");
     None
 }
 
