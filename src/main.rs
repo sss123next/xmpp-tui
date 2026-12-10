@@ -1,6 +1,6 @@
 //! xmpp-tui — терминальный XMPP-клиент на Rust.
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 use xmpp_tui::{config, history, secret, spell, tui, xmpp};
@@ -8,12 +8,37 @@ use xmpp_tui::{config, history, secret, spell, tui, xmpp};
 #[derive(Parser)]
 #[command(name = "xmpp-tui", version, about = "Terminal XMPP client")]
 struct Cli {
-    #[arg(short, long)]
+    /// Путь к config.toml (без флага — поиск по XDG)
+    ///
+    /// `global`: подкоманды обязаны брать тот же конфиг, что и клиент, — иначе
+    /// `secret set` писал бы в один `secrets.enc`, а читал бы из другого.
+    #[arg(short, long, global = true)]
     config: Option<String>,
     /// Фильтр журнала (синтаксис env-filter). Без флага берётся RUST_LOG,
     /// иначе — "info".
-    #[arg(long)]
+    #[arg(long, global = true)]
     log_level: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// Разовое действие вместо запуска клиента.
+#[derive(Subcommand)]
+enum Command {
+    /// Записать секрет, не поднимая клиента
+    #[command(subcommand)]
+    Secret(SecretAction),
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Прочитать значение из stdin и положить его в хранилище из конфига.
+    /// Значение не принимается аргументом: argv виден всему `ps`.
+    Set {
+        /// Ключ — тем же синтаксисом, каким его ждёт
+        /// `password_command = ["@builtin:<ключ>"]`.
+        key: String,
+    },
 }
 
 /// Уровень журнала по умолчанию.
@@ -93,6 +118,57 @@ async fn resolve_password(
     Ok(secret.as_str().to_string())
 }
 
+/// Значение секрета из прочитанного stdin: снимается ровно один перевод строки.
+///
+/// `echo pw | …` обязан сохранить `pw`, а не `pw\n` — и при этом не съесть
+/// завершающий пробельный символ самого пароля, как это сделал бы `trim_end()`.
+fn secret_value(raw: &str) -> Result<&str, &'static str> {
+    let value = raw
+        .strip_suffix('\n')
+        .map(|s| s.strip_suffix('\r').unwrap_or(s))
+        .unwrap_or(raw);
+    if value.is_empty() {
+        return Err("nothing on stdin: pipe the secret in — it must not appear in argv");
+    }
+    Ok(value)
+}
+
+/// Положить секрет в то самое хранилище, из которого клиент станет читать.
+///
+/// Вид хранилища берётся из конфига, а не фиксируется на `builtin`: при
+/// `store = "dbus"` builtin-слот пуст, и запись в файл, который при этом
+/// конфиге не откроет никто, выглядела бы успехом. `Secrets::open` решает ровно
+/// ту же задачу, что и на старте клиента, — политика одна, две копии разъехались
+/// бы в первый же день.
+///
+/// `base_dir` — тот же тестовый зазор, что у [`secret::Secrets::open_at`];
+/// настоящее обращение передаёт `None`.
+async fn store_secret(
+    cfg: &config::Config,
+    base_dir: Option<&std::path::Path>,
+    key: &str,
+    value: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut secrets =
+        secret::Secrets::open_at(&cfg.secrets.store, &cfg.secrets.builtin_master_command, base_dir)
+            .await?;
+    secrets.builtin_set(key, value)
+}
+
+/// Подкоманда `xmpp-tui secret set <ключ>`.
+async fn store_secret_from_stdin(cfg: &config::Config, key: &str) -> color_eyre::Result<()> {
+    use std::io::Read;
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let value = secret_value(&raw).map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+    store_secret(cfg, None, key, value)
+        .await
+        .map_err(|e| color_eyre::eyre::eyre!("cannot store secret \"{key}\": {e}"))?;
+    println!("secret stored under \"{key}\"");
+    println!("point the config at it: password_command = [\"@builtin:{key}\"]");
+    Ok(())
+}
+
 // Multi-thread: цикл TUI крутит блокирующие crossterm::event::poll/read прямо
 // внутри async-цикла (tui.rs), и на одиночном потоке это останавливает весь
 // XMPP I/O вместе с таймерами SM/ping. Секреты multi-thread уже не требуют —
@@ -160,6 +236,14 @@ async fn main() -> color_eyre::Result<()> {
     };
 
     tracing::info!("Loaded {} account(s)", cfg.account.len());
+
+    // Подкоманда обслуживает хранилище и уходит, не касаясь аккаунта, истории и
+    // сокета: `secret set` обязан работать, даже когда ни один из этих путей
+    // недоступен (нет history-директории, сокет занят другим клиентом, JID не
+    // выбран). Отсюда и возврат отсюда же, а не fallthrough в TUI.
+    if let Some(Command::Secret(SecretAction::Set { key })) = cli.command {
+        return store_secret_from_stdin(&cfg, &key).await;
+    }
 
     let (account, ox_enabled) = select_account(cfg.account)?;
 
@@ -424,5 +508,104 @@ mod tests {
             err.contains("XDG_STATE_HOME"),
             "обязан отказывать внятно, а не писать журнал в CWD: {err}"
         );
+    }
+
+    /// Единственный способ положить секрет в `secrets.enc` — подкоманда
+    /// `xmpp-tui secret set <ключ>`. Без неё `secrets.store = "builtin"` и
+    /// `password_command = ["@builtin:…"]` было чем читать и нечем создавать:
+    /// `Secrets::builtin_set` не зовётся из клиента ниоткуда.
+    #[test]
+    fn test_secret_set_is_a_real_subcommand() {
+        let cli = Cli::try_parse_from(["xmpp-tui", "secret", "set", "xmpp/password"])
+            .expect("подкоманда secret set обязана разбираться");
+        assert!(cli.config.is_none(), "без --config путь остаётся None");
+    }
+
+    /// Путь конфига обязан доходить и после подкоманды: `secrets.enc` выбирают
+    /// вместе с конкретным конфигом, а не по `$XDG_CONFIG_HOME` вслепую.
+    #[test]
+    fn test_config_flag_reaches_a_subcommand() {
+        let cli = Cli::try_parse_from([
+            "xmpp-tui",
+            "secret",
+            "set",
+            "xmpp/password",
+            "--config",
+            "/tmp/another.toml",
+        ])
+        .expect("--config обязан действовать и после подкоманды");
+        assert_eq!(cli.config.as_deref(), Some("/tmp/another.toml"));
+    }
+
+    /// Конфиг, где хранилище смотрит в песочницу: `[secrets]` плюс один
+    /// dummy-аккаунт — `store_secret` обязан читать ровно те поля, что читает
+    /// клиент, а не свои.
+    fn builtin_cfg() -> config::Config {
+        toml::from_str(
+            "[[account]]\njid = \"user@example.org\"\npassword_command = [\"true\"]\n\n[secrets]\nstore = \"builtin\"\nbuiltin_master_command = [\"echo\", \"test-master\"]\n",
+        )
+        .expect("секция secrets парсится")
+    }
+
+    /// Свежий дескриптор поверх того же каталога — так клиент открыл бы хранилище
+    /// при следующем запуске.
+    async fn open_builtin(dir: &std::path::Path) -> secret::Secrets {
+        secret::Secrets::open_at("builtin", &["echo".into(), "test-master".into()], Some(dir))
+            .await
+            .expect("builtin-хранилище открывается")
+    }
+
+    /// Записанное обязано увидеть ДРУГОЕ открытие того же каталога, иначе
+    /// «сохранено» означает «живёт в памяти до выхода процесса».
+    #[tokio::test]
+    async fn test_builtin_secret_survives_a_fresh_handle() {
+        let (mut secrets, dir) = test_secrets().await;
+        secrets
+            .builtin_set("xmpp/password", "hunter2")
+            .expect("запись в builtin-хранилище");
+        let password = resolve_password(
+            &["@builtin:xmpp/password".into()],
+            &open_builtin(dir.path()).await,
+        )
+        .await
+        .expect("@builtin обязан разрешиться в пароль");
+        assert_eq!(password, "hunter2");
+    }
+
+    /// Вся логика подкоманды ниже уровня stdin: хранилище берётся из конфига, а
+    /// не фиксируется на builtin вслепую. Молча написать файл, который при этом
+    /// конфиге не откроет никто, — обещание, подкреплённое нулём прочтений.
+    #[tokio::test]
+    async fn test_store_secret_targets_the_configured_store() {
+        let dir = TempDir::with_prefix("xmpp-tui-secret-set-").unwrap();
+        let cfg = builtin_cfg();
+        store_secret(&cfg, Some(dir.path()), "xmpp/password", "s3cret")
+            .await
+            .expect("запись в то хранилище, которое указывает конфиг");
+        assert!(
+            dir.path().join("secrets.enc").exists(),
+            "контейнер создаётся по пути конфига"
+        );
+        let password = resolve_password(
+            &["@builtin:xmpp/password".into()],
+            &open_builtin(dir.path()).await,
+        )
+        .await
+        .expect("свежий дескриптор видит запись");
+        assert_eq!(password, "s3cret");
+    }
+
+    /// Из stdin снимается ровно один перевод строки: `echo pw | …` обязан
+    /// сохранить `pw`, а `trim_end()` съел бы и значимый завершающий пробел.
+    #[test]
+    fn test_secret_value_strips_only_the_line_ending() {
+        assert_eq!(secret_value("hunter2\n").unwrap(), "hunter2");
+        assert_eq!(secret_value("hunter2\r\n").unwrap(), "hunter2");
+        assert_eq!(secret_value("hunter2").unwrap(), "hunter2");
+        assert_eq!(secret_value("hunter 2 \n").unwrap(), "hunter 2 ");
+        assert_eq!(secret_value("   \n").unwrap(), "   ", "пробелы — это пароль, а не пустота");
+        let err = secret_value("\n").expect_err("пустой stdin — не пустой пароль");
+        assert!(err.contains("nothing on stdin"), "текст ошибки: {err}");
+        assert!(secret_value("").is_err(), "пустой stdin — не пустой пароль");
     }
 }

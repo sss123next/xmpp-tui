@@ -128,6 +128,8 @@ MAM, SM, Carbons, OMEMO, PubSub, HTTP Upload, Push, Reactions. Не надо с�
 
 D-Bus Keyring (GNOME/KDE/KeePassXC) — приоритет. Builtin AES-256-GCM + Argon2id —
 fallback для headless/WSL/tmux. Мастер-пароль только в памяти, zeroize при выходе.
+Ключи раскладывает по нему `xmpp-tui secret set <ключ>` — значение берётся из
+stdin.
 
 *Оговорка:* из двух известных дефектов этого раздела (§4а
 [`CLIENT.md`](docs/design/CLIENT.md)) не осталось ни одного. Первый —
@@ -259,7 +261,11 @@ nick             = "sss"
 ```
 
 Этого достаточно для запуска. Флагов два: `--config/-c <PATH>` и
-`--log-level <FILTER>` (полный синтаксис env-filter). Уровень берётся из
+`--log-level <FILTER>` (полный синтаксис env-filter); оба действуют и после
+подкоманды. Подкоманда одна — `xmpp-tui secret set <ключ>`: читает значение из
+stdin и кладёт его в хранилище, описанное в `[secrets]` (ключ тот же, что ждёт
+`password_command = ["@builtin:…"]`); значение argv-аргументом не принимается —
+его видно в `ps`. Уровень берётся из
 `--log-level`, иначе из `RUST_LOG`, иначе `info`; невалидное значение не роняет
 клиент, а уходит в журнал предупреждением и откатывается к `info`. Журнал —
 `$XDG_STATE_HOME/xmpp-tui/xmpp-tui.log`, **дописывается поверх прошлых запусков**
