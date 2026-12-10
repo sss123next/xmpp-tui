@@ -532,6 +532,10 @@ impl App {
                     return;
                 };
                 let body = body.as_str();
+                if body.is_empty() {
+                    tracing::debug!("Сообщение от {from} с пустым телом — показываем нечего");
+                    return;
+                }
                 let ts = stamp
                     .map(format_ts_unix)
                     .unwrap_or_else(now);
@@ -560,6 +564,10 @@ impl App {
                 // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
                 // в окно доставки могло не попасть — кладём в тот же буфер.
                 let ts = stamp.map(format_ts_unix).unwrap_or_else(now);
+                if body.is_empty() {
+                    tracing::debug!("Carbon/MAM с пустым телом — показываем нечего");
+                    return;
+                }
                 let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
                 let line = format!("[{ts}] {prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
@@ -667,6 +675,10 @@ impl App {
             }
             XmppEvent::RoomMessage { room, nick, body } => {
                 let ts = now();
+                if body.is_empty() {
+                    tracing::debug!("Комнатное сообщение с пустым телом — показываем нечего");
+                    return;
+                }
                 let line = format!("[{ts}] [{room}] <{nick}> {body}");
                 // groupchat-сообщение бывает только из комнаты: буфер обязан
                 // быть Muc, иначе `/occupants` не узнает её от 1-на-1 чата.
@@ -2926,16 +2938,15 @@ mod tests {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("test@example.org")
             .map(Jid::from).unwrap();
-        // Фикстура называлась «empty body», но строила станцию вовсе без
-        // `<body/>` — то есть закрепляла как ожидаемое поведение фантомную
-        // вкладку. Пустое тело здесь теперь действительно пустое тело;
-        // станция без тела разбирается в test_a_stanza_without_a_body_says_nothing.
+        // Пустое <body/> — не ошибка, но рисовать нечего: ни реплики, ни
+        // уведомления, ни вкладки. Станция без <body/> разбирается в
+        // test_a_stanza_without_a_body_says_nothing.
         let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
         msg.bodies.insert(xmpp_parsers::message::Lang::default(), String::new());
         app.handle_xmpp_event(XmppEvent::Message(msg, from, None));
-        // Буфер для отправителя должен быть создан
-        assert!(app.buffers.find_by_jid("test@example.org").is_some(),
-                "buffer for sender should exist");
+        // Буфер для отправителя не создаётся: пустое тело — не реплика
+        assert!(app.buffers.find_by_jid("test@example.org").is_none(),
+                "empty body should not create a buffer");
         // current_target не меняется
         assert!(app.current_target.is_none(), "current_target should remain unchanged");
     }
@@ -6101,27 +6112,6 @@ mod tests {
         );
     }
 
-    /// Пустое `<body></body>` — наоборот, реплика: текст станция принесла,
-    /// он просто пустой. Граница «тела нет» / «тело пустое» проходит здесь, и
-    /// молчать на законное пустое сообщение значило бы потерять его.
-    #[test]
-    fn test_an_empty_body_is_still_a_message() {
-        let mut app = make_app();
-        app.handle_xmpp_event(make_msg_event("", "alice@example.org"));
-        let buf = app
-            .buffers
-            .buffers
-            .iter()
-            .find(|b| b.jid.as_deref() == Some("alice@example.org"))
-            .expect("пустое тело — всё ещё сообщение");
-        assert_eq!(buf.messages.len(), 1, "{:?}", buf.messages);
-        assert!(
-            buf.messages[0].ends_with("<alice@example.org> "),
-            "пустое тело не должно ничего придумывать: {:?}",
-            buf.messages[0]
-        );
-    }
-
     /// Тело из одних пробелов — не сообщение. Станция с `<body>   </body>`
     /// выглядит у собеседника пустым пузырём, а в комнате — спамом; локальное
     /// эхо при этом рисует реплику, которой по сути нет.
@@ -6699,6 +6689,35 @@ mod tests {
                 .find_by_jid("alice@example.org/mobile")
                 .is_none(),
             "ресурс контакта не обязан заводить вкладку"
+        );
+    }
+
+    #[test]
+    fn test_own_message_with_empty_body_does_not_add_line() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: "room@conf.example/alfa".parse().unwrap(),
+            body: String::new(),
+            stamp: None,
+        });
+        assert!(
+            app.buffers.find_by_jid("room@conf.example/alfa").is_none(),
+            "empty carbon body should not create a buffer"
+        );
+    }
+
+    #[test]
+    fn test_room_message_with_empty_body_does_not_add_line() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.example".into(),
+            nick: "alfa".into(),
+            body: String::new(),
+        });
+        assert!(
+            app.buffers.buffers[room].messages.is_empty(),
+            "empty body should not add a line to the room"
         );
     }
 }
