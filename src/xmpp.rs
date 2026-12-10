@@ -1982,7 +1982,6 @@ mod tests {
     }
 
     // Проверка Send (compile-time)
-    #[allow(dead_code)]
     fn assert_send<T: Send>() {}
     #[test]
     fn test_xmpp_event_is_send() {
