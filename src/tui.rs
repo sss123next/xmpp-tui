@@ -789,6 +789,10 @@ impl App {
                 } else {
                     self.buffers.push_message(buf_idx, line);
                 }
+                // --- diagnostic MAM stamp update (начало) ---
+                if stamp.is_some() {
+                    tracing::debug!("MAM msg: key='{key}' buf={buf_idx} from='{from}' body='{body}' stamp={stamp:?}");
+                }
                 if let Some(ts_i) = stamp {
                     let buf = &mut self.buffers.buffers[buf_idx];
                     if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
@@ -2909,6 +2913,8 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             } else {
                 None
             };
+            tracing::debug!("/history: target={target_str:?} end={end:?} buffer_jid={:?}",
+                app.buffers.active().jid);
             match target_str.and_then(|s| s.parse::<Jid>().ok()) {
                 Some(jid) => {
                     let groupchat = conversation_is_a_room(app, &jid);
