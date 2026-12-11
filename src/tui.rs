@@ -3317,20 +3317,6 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let roster_to = (roster_from + roster_height).min(roster_total);
     let roster_below = roster_total.saturating_sub(roster_to);
 
-    // Диагностика: первые 30 строк в grouped (каждый ListItem)
-    for i in 0..30usize.min(grouped.len()) {
-        // Форматируем строку через format!("{}") — Debug у ListItem может
-        // не нести текста, зато Display текстового содержимого — то, что
-        // нужно.
-        let text = format!("{:?}", grouped[i]);
-        let line = text.lines().next().unwrap_or(&text);
-        tracing::debug!("RENDER_ITEM[{i}]: {line}");
-    }
-    tracing::debug!(
-        "RENDER_ROSTER: total={} from={} to={} offset={} height={} below={}",
-        roster_total, roster_from, roster_to, app.roster_offset, roster_height, roster_below,
-    );
-
     let roster_items: Vec<ListItem> = grouped[roster_from..roster_to]
         .to_vec();
 
@@ -3347,25 +3333,6 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title_style(Style::default().fg(app.theme.roster_title));
     let roster = List::new(roster_items).block(roster_block);
     frame.render_widget(roster, screen.roster);
-
-    // Дамп ростера каждые 100 кадров для отладки
-    {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static ROSTER_DUMP_CTR: AtomicU32 = AtomicU32::new(0);
-        let ctr = ROSTER_DUMP_CTR.fetch_add(1, Ordering::Relaxed);
-        if ctr % 100 == 0 {
-            let mut dump = String::from("=== ROSTER DUMP ===\n");
-            let mut entries: Vec<(&String, &RosterEntry)> = app.roster.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            for (key, e) in &entries {
-                use std::fmt::Write;
-                let _ = write!(dump, "  key={:<30} presence={:<7} display='{}' roster_name={:?}\n",
-                    key, format!("{:?}", e.presence), e.display, e.roster_name);
-            }
-            dump.push_str("===================\n");
-            tracing::debug!("{dump}");
-        }
-    }
 
     // --- Чат (используем активный буфер) ---
     let messages = &app.buffers.active().messages;
@@ -3469,6 +3436,7 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use std::str::FromStr;
+    use tempfile::TempDir;
     use xmpp_parsers::jid::Jid;
     use xmpp_parsers::jid::BareJid;
 
@@ -7649,5 +7617,823 @@ mod tests {
             app.buffers.buffers[room].messages.is_empty(),
             "empty body should not add a line to the room"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Ростер: JID нормализация, parse_roster_query, build_grouped_roster
+    // -----------------------------------------------------------------------
+
+    /// parse_roster_query нормализует JID (RFC 7622 §3.1, stringprep).
+    #[test]
+    fn test_parse_roster_query_normalizes_jid() {
+        let xml: minidom::Element = "<query xmlns='jabber:iq:roster'>
+                <item jid='RIM@netlab.dhis.org' name='Иван'/>
+                <item jid='alice@Example.ORG' name='Alice'/>
+                <item jid='bob@example.org'/>
+                <item jid='pozitron\\40jabber.ru@xmpp2.dark-alexandr.net' name='Pozitron'/>
+            </query>"
+        .parse().unwrap();
+        let items = crate::xmpp::parse_roster_query(&xml);
+        assert_eq!(items.len(), 4);
+
+        // Все JID должны быть lowercase (stringprep нормализация)
+        assert_eq!(items[0].jid, "rim@netlab.dhis.org", "RIM→rim");
+        assert_eq!(items[1].jid, "alice@example.org", "Example→example");
+        assert_eq!(items[2].jid, "bob@example.org", "bob unchanged");
+        assert_eq!(items[3].jid, "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            "escaped JID preserved");
+
+        // Имена сохраняются как есть
+        assert_eq!(items[0].name, Some("Иван".into()));
+        assert_eq!(items[1].name, Some("Alice".into()));
+        assert_eq!(items[2].name, None);
+        assert_eq!(items[3].name, Some("Pozitron".into()));
+    }
+
+    /// roster_key на already-нормализованном JID — no-op.
+    #[test]
+    fn test_roster_key_is_lowercase() {
+        let cases = [
+            ("rim@netlab.dhis.org", "rim@netlab.dhis.org"),
+            ("RIM@netlab.dhis.org", "rim@netlab.dhis.org"),
+            ("alice@Example.ORG", "alice@example.org"),
+            ("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+             "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(roster_key(input), expected, "roster_key('{input}')");
+        }
+    }
+
+    /// Roster IQ c нормализованными JID + presence → все Online.
+    /// Реалистичный сценарий: сперва приходит presence (создаёт записи),
+    /// потом Roster IQ (обновляет имена и группы), потом ещё presence.
+    #[test]
+    fn test_presence_before_roster_iq_then_presence_again() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // 1. Presences приходят до ростера
+        let from_rim = Jid::from_str("rim@netlab.dhis.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(
+                xmpp_parsers::presence::Type::None,
+            ),
+            from_rim,
+        ));
+        assert_eq!(app.roster.len(), 1);
+        assert_eq!(
+            app.roster.get("rim@netlab.dhis.org").map(|e| e.presence),
+            Some(RosterPresence::Online),
+            "после presence: Online",
+        );
+
+        // 2. Roster IQ с разными регистрами — должен найти существующие записи
+        let items = vec![
+            RosterItem {
+                jid: "RIM@netlab.dhis.org".into(),
+                name: Some("Иван".into()),
+                groups: vec!["Work".into()],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+        assert_eq!(app.roster.len(), 1, "дубли после ростера");
+
+        let entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        assert_eq!(entry.presence, RosterPresence::Online,
+            "presence не должен затереться Offline");
+        assert_eq!(entry.roster_name, Some("Иван".into()),
+            "ростерное имя проставлено");
+        assert!(entry.display.starts_with("●"),
+            "иконка Online: {}", entry.display);
+        assert!(entry.display.contains("Иван"),
+            "display содержит имя: {}", entry.display);
+        assert_eq!(entry.groups, vec!["Work"], "группа проставлена");
+
+        // 3. Ещё presence — не должен сбросить имя
+        let from_rim2 = Jid::from_str("rim@netlab.dhis.org/phone").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from_rim2));
+        assert_eq!(app.roster.len(), 1);
+
+        let entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        assert_eq!(entry.presence, RosterPresence::Away,
+            "presence=Away");
+        assert!(entry.display.starts_with("○"),
+            "иконка Away: {}", entry.display);
+        assert!(entry.display.contains("Иван"),
+            "имя сохранилось: {}", entry.display);
+        assert_eq!(entry.roster_name, Some("Иван".into()),
+            "имя не затерто presence");
+        assert_eq!(entry.groups, vec!["Work"],
+            "группы не затерты presence");
+    }
+
+    /// Roster IQ с контактами в группах → build_grouped_roster выдаёт
+    /// правильный порядок и количество элементов.
+    #[test]
+    fn test_build_grouped_roster_groups_and_order() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+        let items = vec![
+            RosterItem { jid: "alice@example.org".into(), name: Some("Alice".into()), groups: vec!["Friends".into()] },
+            RosterItem { jid: "bob@example.org".into(), name: None, groups: vec![] },
+            RosterItem { jid: "rim@netlab.dhis.org".into(), name: Some("Иван".into()), groups: vec!["Work".into()] },
+            RosterItem { jid: "carol@example.org".into(), name: Some("Carol".into()), groups: vec!["Friends".into()] },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        // item'ы = заголовки + контакты: General заголовок + bob + Friends заголовок + alice + carol + Work заголовок + rim
+        assert_eq!(list_items.len(), 7, "3 группы + 4 контакта = 7 item'ов");
+        assert_eq!(roster_idx.len(), 7);
+
+        // Порядок: General, bob, Friends, alice, carol, Work, rim
+        // rosters_idx[i] = None для заголовков, Some(jid) для контактов
+        assert_eq!(roster_idx[0], None, "General заголовок");
+        assert_eq!(roster_idx[1].as_deref(), Some("bob@example.org"));
+        assert_eq!(roster_idx[2], None, "Friends заголовок");
+        assert_eq!(roster_idx[3].as_deref(), Some("alice@example.org"));
+        assert_eq!(roster_idx[4].as_deref(), Some("carol@example.org"));
+        assert_eq!(roster_idx[5], None, "Work заголовок");
+        assert_eq!(roster_idx[6].as_deref(), Some("rim@netlab.dhis.org"));
+    }
+
+    /// build_grouped_roster с пустым списком.
+    #[test]
+    fn test_build_grouped_roster_empty() {
+        let app = make_app();
+        let (items, idx) = build_grouped_roster(&app);
+        assert!(items.is_empty());
+        assert!(idx.is_empty());
+    }
+
+    /// build_grouped_roster: все контакты без групп — плоский список.
+    #[test]
+    fn test_build_grouped_roster_all_no_group() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+        let items = vec![
+            RosterItem { jid: "bob@example.org".into(), name: None, groups: vec![] },
+            RosterItem { jid: "alice@example.org".into(), name: None, groups: vec![] },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        // General заголовок + 2 контакта
+        assert_eq!(list_items.len(), 3);
+        assert_eq!(roster_idx[0], None, "General");
+        assert_eq!(roster_idx[1].as_deref(), Some("alice@example.org"),
+            "alice раньше по алфавиту");
+        assert_eq!(roster_idx[2].as_deref(), Some("bob@example.org"));
+    }
+
+    /// build_grouped_roster: \40 escaped JID как ключ.
+    #[test]
+    fn test_build_grouped_roster_escaped_jid() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+        let items = vec![
+            RosterItem {
+                jid: "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into(),
+                name: Some("Pozitron".into()),
+                groups: vec!["Friends".into()],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+        assert_eq!(app.roster.len(), 1);
+
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        // Friends заголовок + контакт
+        assert_eq!(list_items.len(), 2);
+        assert_eq!(roster_idx[1].as_deref(),
+            Some("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"));
+    }
+
+    /// build_grouped_roster: контакт с одним presence (без ростера).
+    #[test]
+    fn test_build_grouped_roster_presence_only() {
+        let mut app = make_app();
+        let from = Jid::from_str("rim@netlab.dhis.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(
+                xmpp_parsers::presence::Type::None,
+            ),
+            from,
+        ));
+
+        let (items, roster_idx) = build_grouped_roster(&app);
+        // General заголовок + контакт
+        assert_eq!(items.len(), 2);
+        assert_eq!(roster_idx[1].as_deref(), Some("rim@netlab.dhis.org"));
+        // Контакт без ростера — display = ● rim
+        assert_eq!(app.roster.get("rim@netlab.dhis.org").unwrap().display,
+            "● rim");
+    }
+
+    /// Полный end-to-end через parse_roster_query: реальный XML с сервера.
+    #[test]
+    fn test_end_to_end_via_parse_roster_query() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // XML, который приходит от сервера в IQ-result
+        let roster_xml: minidom::Element = "<query xmlns='jabber:iq:roster'>
+                <item jid='RIM@netlab.dhis.org' name='Иван' subscription='both'>
+                    <group>Work</group>
+                </item>
+                <item jid='alice@Example.ORG' name='Alice' subscription='both'>
+                    <group>Friends</group>
+                </item>
+                <item jid='bob@example.org' subscription='none'/>
+                <item jid='pozitron\\40jabber.ru@xmpp2.dark-alexandr.net' name='Pozitron'>
+                    <group>Friends</group>
+                </item>
+            </query>"
+        .parse().unwrap();
+
+        let items = crate::xmpp::parse_roster_query(&roster_xml);
+        assert_eq!(items.len(), 4);
+
+        // Отправляем в TUI
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        // Проверяем ключи в HashMap
+        assert!(app.roster.contains_key("rim@netlab.dhis.org"),
+            "RIM нормализован в rim");
+        assert!(app.roster.contains_key("alice@example.org"));
+        assert!(app.roster.contains_key("bob@example.org"));
+        assert!(app.roster.contains_key(
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"));
+
+        // Все Offline — presence ещё не было
+        for entry in app.roster.values() {
+            assert_eq!(entry.presence, RosterPresence::Offline);
+        }
+
+        // Приходят presences
+        let rim = Jid::from_str("RIM@netlab.dhis.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(
+                xmpp_parsers::presence::Type::None,
+            ),
+            rim,
+        ));
+
+        let poz = Jid::from_str(
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net/phone").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(
+                xmpp_parsers::presence::Type::None,
+            ),
+            poz,
+        ));
+
+        // Проверяем после presence
+        let rim_entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        assert_eq!(rim_entry.presence, RosterPresence::Online,
+            "rim Online после presence");
+        assert!(rim_entry.display.starts_with("●"),
+            "rim иконка Online: {}", rim_entry.display);
+        assert!(rim_entry.display.contains("Иван"),
+            "rim display c именем: {}", rim_entry.display);
+        assert_eq!(rim_entry.roster_name, Some("Иван".into()));
+        assert_eq!(rim_entry.groups, vec!["Work"]);
+
+        let poz_entry = app.roster.get(
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net").unwrap();
+        assert_eq!(poz_entry.presence, RosterPresence::Online,
+            "Pozitron Online после presence");
+        assert!(poz_entry.display.contains("Pozitron"),
+            "Pozitron display: {}", poz_entry.display);
+
+        // build_grouped_roster после всего
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        assert!(list_items.len() >= 4,
+            "как минимум 2 заголовка + 2 контакта");
+
+        // Все 4 контакта есть в roster_idx
+        let keys: Vec<Option<String>> = roster_idx;
+        assert!(keys.contains(&Some("rim@netlab.dhis.org".into())));
+        assert!(keys.contains(&Some("alice@example.org".into())));
+        assert!(keys.contains(&Some("bob@example.org".into())));
+        assert!(keys.contains(&Some(
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into())));
+    }
+
+    // -----------------------------------------------------------------------
+    // MamFinished handler — все пути
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_mam_finished_complete_resets_expansion() {
+        let mut app = make_app();
+        app.mam_expanding = Some((app.buffers.active, 3));
+        app.mam_min_messages = 20;
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: None,
+        });
+        assert!(
+            app.mam_expanding.is_none(),
+            "complete=true → expansion сброшен"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_with_min_messages_zero() {
+        let mut app = make_app();
+        app.mam_expanding = Some((app.buffers.active, 1));
+        app.mam_min_messages = 0;
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+        assert!(
+            app.mam_expanding.is_none(),
+            "mam_min_messages=0 → расширение отключено"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_without_expansion() {
+        let mut app = make_app();
+        app.mam_min_messages = 20;
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+        assert!(
+            app.mam_expanding.is_none(),
+            "нет активного расширения → ничего не делаем"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_rounds_exhausted() {
+        let mut app = make_app();
+        app.mam_expanding = Some((app.buffers.active, 5));
+        app.mam_min_messages = 20;
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+        assert!(
+            app.mam_expanding.is_none(),
+            "5 раундов → лимит исчерпан"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_enough_messages() {
+        let mut app = make_app();
+        let idx = app.buffers.active;
+        for i in 0..20 {
+            app.buffers.push_message(idx, format!("msg {i}"));
+        }
+        app.mam_expanding = Some((idx, 2));
+        app.mam_min_messages = 20;
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+        assert!(
+            app.mam_expanding.is_none(),
+            "сообщений >= threshold → хватит"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_below_threshold() {
+        let mut app = make_app();
+        let idx = app.buffers.active;
+        for i in 0..5 {
+            app.buffers.push_message(idx, format!("msg {i}"));
+        }
+        app.mam_expanding = Some((idx, 2));
+        app.mam_min_messages = 20;
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+        // Нет cmd_tx и jid у статус-буфера → rounds инкрементирован
+        assert_eq!(
+            app.mam_expanding,
+            Some((idx, 3)),
+            "раунд инкрементирован, expansion активен"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_sends_next_request() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        app.buffers.push_message(idx, "only one".into());
+        app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
+        app.mam_expanding = Some((idx, 1));
+        app.mam_min_messages = 20;
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+
+        assert_eq!(app.mam_expanding, Some((idx, 2)), "раунд инкрементирован");
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "должен отправить RequestMam: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_muc_groupchat() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.buffers.push_message(idx, "only one".into());
+        app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
+        app.mam_expanding = Some((idx, 0));
+        app.mam_min_messages = 10;
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+
+        let cmds = drain_commands(&mut cmd_rx);
+        let mam_cmd = cmds.iter().find_map(|c| match c {
+            XmppCommand::RequestMam {
+                to,
+                max,
+                end,
+                groupchat,
+            } => Some((to.to_string(), *max, *end, *groupchat)),
+            _ => None,
+        });
+        assert_eq!(
+            mam_cmd,
+            Some(("room@conf.test".into(), 50, Some(1_000_000), true)),
+            "MUC → groupchat=true: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_no_jid_keeps_expansion() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        // Status buffer — без jid
+        let idx = app.buffers.active;
+        app.buffers.push_message(idx, "only one".into());
+        app.mam_expanding = Some((idx, 1));
+        app.mam_min_messages = 20;
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+
+        assert_eq!(
+            app.mam_expanding,
+            Some((idx, 2)),
+            "нет jid → раунд всё равно инкрементирован"
+        );
+    }
+
+    #[test]
+    fn test_mam_finished_incomplete_returns_early_does_not_reset() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        app.buffers.push_message(idx, "only one".into());
+        app.mam_expanding = Some((idx, 0));
+        app.mam_min_messages = 20;
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+        });
+
+        // Должен ИНКРЕМЕНТИРОВАТЬ, а не сбросить — потому что return;
+        assert_eq!(
+            app.mam_expanding,
+            Some((idx, 1)),
+            "expansion не сброшен, раунд инкрементирован"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // try_auto_load_more (scroll-triggered MAM expansion)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_try_auto_load_more_not_near_top() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        for i in 0..20 {
+            app.buffers.push_message(idx, format!("msg {i}"));
+        }
+        // scroll далеко от верха
+        app.buffers.buffers[idx].scroll = 10;
+        app.try_auto_load_more();
+        assert!(
+            app.mam_expanding.is_none(),
+            "скролл далеко от верха → без действия"
+        );
+    }
+
+    #[test]
+    fn test_try_auto_load_more_no_jid() {
+        let mut app = make_app();
+        let idx = app.buffers.active; // Status — без jid
+        app.buffers.push_message(idx, "msg".into());
+        app.buffers.buffers[idx].scroll = 0;
+        app.try_auto_load_more();
+        assert!(
+            app.mam_expanding.is_none(),
+            "без jid → MAM не запрашиваем"
+        );
+    }
+
+    #[test]
+    fn test_try_auto_load_more_starts_expansion() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        app.buffers.push_message(idx, "only one".into());
+        // scroll = 0 (у верха), msg_len = 1, max_scroll = 0
+        // scroll + 3 = 3 >= 0 → пройдёт проверку
+
+        app.try_auto_load_more();
+
+        assert_eq!(app.mam_expanding, Some((idx, 0)), "MAM-расширение запущено");
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "должен отправить MAM-запрос: {cmds:?}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Buffer activation + history auto-load
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_activate_buffer_loads_history() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-activate-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // Вставляем тестовые сообщения
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "hello from history",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("hist-1", IdKind::Origin)],
+            )
+            .expect("insert OK");
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "second message",
+                history::Direction::Incoming,
+                1_000_001,
+                &[MessageId::new("hist-2", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        // Выключаем tab_bar для тестов
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        assert!(app.buffers.buffers[idx].messages.is_empty(), "буфер пока пуст");
+
+        app.activate_buffer(idx);
+
+        // После активации сообщения из истории должны быть загружены
+        assert!(!app.buffers.buffers[idx].messages.is_empty(), "история загружена в буфер");
+        let msgs = &app.buffers.buffers[idx].messages;
+        assert!(
+            msgs.iter().any(|m| m.contains("hello from history")),
+            "первое сообщение истории: {msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("second message")),
+            "второе сообщение истории: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn test_activate_buffer_requests_mam_if_still_empty() {
+        use crate::history::History;
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-mam-empty-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+        // Пустая история — нет сообщений для friend@example.org
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "пустой буфер после истории → запрос MAM: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_activate_buffer_non_empty_does_not_load_history() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-nonempty-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // Вставляем сообщение в историю
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "should not load",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("no-load", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        // Заранее наполняем буфер — история подгружаться НЕ должна
+        app.buffers.push_message(idx, "existing message".into());
+        app.activate_buffer(idx);
+
+        let msgs = &app.buffers.buffers[idx].messages;
+        assert_eq!(msgs.len(), 1, "сообщение из истории НЕ добавлено");
+        assert!(
+            msgs[0].contains("existing message"),
+            "оригинальное сообщение сохранено: {:?}",
+            msgs
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // load_history_if_empty
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_load_history_if_empty_loads_messages() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-load-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "loaded message",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("load-1", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        assert!(app.buffers.buffers[idx].messages.is_empty());
+
+        app.load_history_if_empty(idx);
+        assert!(!app.buffers.buffers[idx].messages.is_empty(), "история загружена");
+        assert!(
+            app.buffers.buffers[idx]
+                .messages
+                .iter()
+                .any(|m| m.contains("loaded message")),
+            "сообщение из истории: {:?}",
+            app.buffers.buffers[idx].messages
+        );
+    }
+
+    #[test]
+    fn test_load_history_if_empty_skips_non_empty_buffer() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-skip-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "should be skipped",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("skip-1", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.push_message(idx, "already here".into());
+
+        app.load_history_if_empty(idx);
+        assert_eq!(
+            app.buffers.buffers[idx].messages.len(),
+            1,
+            "непустой буфер не трогаем"
+        );
+        assert!(app.buffers.buffers[idx].messages[0].contains("already here"));
     }
 }

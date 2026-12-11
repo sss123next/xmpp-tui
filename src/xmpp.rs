@@ -1917,7 +1917,7 @@ fn format_rfc3339(ts: i64) -> Option<String> {
 }
 
 /// Разобрать `<query xmlns='jabber:iq:roster'>` из IQ-ответа или push.
-fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
+pub(crate) fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
     use xmpp_parsers::jid::BareJid;
     let mut items = Vec::new();
     for item_el in el.children() {
@@ -3861,5 +3861,226 @@ mod tests {
             "комната отбрасывает станцию без groupchat — уведомление не доходит"
         );
         assert!(has_chat_state(&msg, "paused"), "состояние в нагрузке");
+    }
+
+    // ------------------------------------------------------------------
+    // MAM fin: полный охват
+    // ------------------------------------------------------------------
+
+    /// fin без complete — реплей не завершён (страница обрезана по лимиту).
+    #[test]
+    fn test_mam_fin_no_complete_is_incomplete() {
+        let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2'/>".parse().unwrap();
+        assert_eq!(
+            mam_fin_status(&el),
+            Some("MAM: archive replay incomplete (page limit, no RSM paging)"),
+        );
+    }
+
+    /// fin с complete='false' — тоже не завершён.
+    #[test]
+    fn test_mam_fin_false_is_incomplete() {
+        let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2' complete='false'/>"
+            .parse().unwrap();
+        assert_eq!(
+            mam_fin_status(&el),
+            Some("MAM: archive replay incomplete (page limit, no RSM paging)"),
+        );
+    }
+
+    /// fin с complete='true' — реплей завершён.
+    #[test]
+    fn test_mam_fin_true_is_complete() {
+        let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2' complete='true'/>"
+            .parse().unwrap();
+        assert_eq!(mam_fin_status(&el), Some("MAM: archive replay complete"));
+    }
+
+    /// Не-fin элемент (result) не возвращает статус.
+    #[test]
+    fn test_mam_not_a_fin() {
+        let el: minidom::Element = "<result xmlns='urn:xmpp:mam:2' id='r1'/>"
+            .parse().unwrap();
+        assert_eq!(mam_fin_status(&el), None);
+    }
+
+    /// Элемент не в неймспейсе MAM — не fin, даже если имя fin.
+    #[test]
+    fn test_mam_fin_wrong_ns_is_not_a_fin() {
+        let el: minidom::Element = "<fin xmlns='urn:xmpp:ping'/>"
+            .parse().unwrap();
+        assert_eq!(mam_fin_status(&el), None);
+    }
+
+    /// fin с лишними атрибутами — всё ещё fin.
+    #[test]
+    fn test_mam_fin_with_extra_attrs_still_detected() {
+        let el: minidom::Element =
+            "<fin xmlns='urn:xmpp:mam:2' complete='true' by='alice@example.org'/>"
+                .parse().unwrap();
+        assert_eq!(mam_fin_status(&el), Some("MAM: archive replay complete"));
+    }
+
+    /// fin в другом регистре атрибута complete (теоретически XML должен быть
+    /// lowercase, но на практике могут прислать Complete='true' — XML-атрибуты
+    /// регистрозависимы, и это не сработает. Документируем поведение.)
+    #[test]
+    fn test_mam_fin_complete_case_sensitive() {
+        let el: minidom::Element =
+            "<fin xmlns='urn:xmpp:mam:2' Complete='true'/>".parse().unwrap();
+        // XML-атрибуты case-sensitive: minidom не найдёт 'complete'
+        assert_eq!(
+            mam_fin_status(&el),
+            Some("MAM: archive replay incomplete (page limit, no RSM paging)"),
+            "Complete='true' (с заглавной) не распознаётся как complete — \
+             так и должно быть по XML spec",
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // MAM forwarded (extract_mam_forwarded): крайние случаи
+    // ------------------------------------------------------------------
+
+    /// MAM-сообщение без delay — stamp = None.
+    #[test]
+    fn test_extract_mam_forwarded_without_delay() {
+        let xml = r#"<message xmlns='jabber:client' from='server@example' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='m1'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <message xmlns='jabber:client' from='alice@example.org' type='chat'>
+        <body>no delay</body>
+      </message>
+    </forwarded>
+  </result>
+</message>"#;
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        let result = extract_mam_forwarded(&msg).expect("should extract");
+        let Archived { stamp, .. } = result;
+        assert_eq!(stamp, None, "без delay stamp = None");
+    }
+
+    /// MAM-сообщение с внутренним <body/> — извлекается.
+    #[test]
+    fn test_extract_mam_forwarded_multiline_body() {
+        let xml = r#"<message xmlns='jabber:client' from='server@example' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='m1'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <delay xmlns='urn:xmpp:delay' stamp='2020-06-15T10:00:00Z'/>
+      <message xmlns='jabber:client' from='bob@example.org' type='chat'>
+        <body>line 1
+line 2
+line 3</body>
+      </message>
+    </forwarded>
+  </result>
+</message>"#;
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        let result = extract_mam_forwarded(&msg).expect("should extract multiline");
+        assert_eq!(result.body, "line 1\nline 2\nline 3");
+    }
+
+    /// <result/> без forwarded — не паника, а None.
+    #[test]
+    fn test_extract_mam_forwarded_result_without_forwarded_is_not_parsed() {
+        let xml = r#"<message xmlns='jabber:client' from='server@example' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='empty'/>
+</message>"#;
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert!(extract_mam_forwarded(&msg).is_none(),
+            "result без forwarded -> None");
+    }
+
+    /// Сообщение не MAM — не паника, а None.
+    #[test]
+    fn test_extract_mam_forwarded_not_a_mam_message() {
+        let xml = r#"<message xmlns='jabber:client' from='alice@example.org' type='chat'>
+  <body>hello</body>
+</message>"#;
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert!(extract_mam_forwarded(&msg).is_none(),
+            "обычное сообщение не MAM -> None");
+    }
+
+    // ------------------------------------------------------------------
+    // MAM start: граничные случаи и крайние значения
+    // ------------------------------------------------------------------
+
+    /// MAM start с last_seed = None даёт ~24-часовое окно.
+    #[test]
+    fn test_mam_start_first_run_window() {
+        let cfg = MamConfig::default();
+        let now = 1700000000; // фиксированное «сейчас»
+        let result = mam_start(&cfg, None, now);
+        assert!(result.is_some(), "first run должен дать дату");
+        if let Some(start_str) = result {
+            let ts = parse_xep0082_stamp(&start_str).unwrap();
+            assert!(now - ts <= MAM_FIRST_RUN_WINDOW_SECS + 3600,
+                "окно должно быть около суток: start={start_str}, now={now}");
+            assert!(ts >= now - MAM_FIRST_RUN_WINDOW_SECS - 3600,
+                "start не может быть раньше {}-часов", MAM_FIRST_RUN_WINDOW_SECS / 3600);
+        }
+    }
+
+    /// MAM start с last_seed даёт окно с overlap.
+    #[test]
+    fn test_mam_start_with_last_seen_and_overlap() {
+        let mut cfg = MamConfig::default();
+        cfg.overlap_minutes = 60;
+        let last_seen = 1700000000i64;
+        let now = last_seen + 7200; // 2 часа спустя
+        let result = mam_start(&cfg, Some(last_seen), now);
+        assert!(result.is_some());
+        if let Some(start_str) = result {
+            let ts = parse_xep0082_stamp(&start_str).unwrap();
+            // ts = last_seen - overlap = last_seen - 3600
+            assert_eq!(ts, last_seen - 3600,
+                "start = last_seen - overlap_minutes: got {ts}, expected {}", last_seen - 3600);
+        }
+    }
+
+    /// MAM start с since (конфиг) переопределяет расчёт.
+    #[test]
+    fn test_mam_start_since_overrides() {
+        let mut cfg = MamConfig::default();
+        cfg.since = Some("2023-01-15T12:00:00Z".into());
+        let result = mam_start(&cfg, Some(9999999999i64), 9999999999i64);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap(), "2023-01-15T12:00:00Z");
+    }
+
+    /// MAM start с since, который не разобрался — падает на расчёт.
+    #[test]
+    fn test_mam_start_invalid_since_falls_back() {
+        let mut cfg = MamConfig::default();
+        cfg.since = Some("not-a-date".into());
+        // Должен тихо упасть на расчёт, не паниковать
+        let result = mam_start(&cfg, None, 1700000000);
+        assert!(result.is_some(), "невалидный since = fallback");
+    }
+
+    /// MAM start не паникует при now < MAM_QUERY_FLOOR_TS (часы в прошлом).
+    #[test]
+    fn test_mam_start_historic_clock_does_not_panic() {
+        let cfg = MamConfig::default();
+        // «сейчас» = год 1970
+        let result = mam_start(&cfg, None, 1000);
+        assert!(result.is_some(), "должен пережить часы в 1970");
+    }
+
+    /// MAM start с last_seed в далёком будущем — не паника.
+    #[test]
+    fn test_mam_start_future_last_seen_does_not_panic() {
+        let cfg = MamConfig::default();
+        let far_future = 999999999999i64;
+        let result = mam_start(&cfg, Some(far_future), far_future);
+        assert!(result.is_none(), "далёкое будущее — start=None (безопасно)");
     }
 }
