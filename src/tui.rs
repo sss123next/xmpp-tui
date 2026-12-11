@@ -3317,6 +3317,20 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let roster_to = (roster_from + roster_height).min(roster_total);
     let roster_below = roster_total.saturating_sub(roster_to);
 
+    // Диагностика: первые 30 строк в grouped (каждый ListItem)
+    for i in 0..30usize.min(grouped.len()) {
+        // Форматируем строку через format!("{}") — Debug у ListItem может
+        // не нести текста, зато Display текстового содержимого — то, что
+        // нужно.
+        let text = format!("{:?}", grouped[i]);
+        let line = text.lines().next().unwrap_or(&text);
+        tracing::debug!("RENDER_ITEM[{i}]: {line}");
+    }
+    tracing::debug!(
+        "RENDER_ROSTER: total={} from={} to={} offset={} height={} below={}",
+        roster_total, roster_from, roster_to, app.roster_offset, roster_height, roster_below,
+    );
+
     let roster_items: Vec<ListItem> = grouped[roster_from..roster_to]
         .to_vec();
 
@@ -3460,17 +3474,25 @@ mod tests {
 
     /// Проверяет, что Jid::to_bare().to_string() и BareJid::from_str().to_string()
     /// дают одинаковый результат — иначе HashMap ключи разойдутся.
+    /// Jid::to_bare().to_string() и BareJid::from_str(raw).to_string()
+    /// дают одинаковый результат — даже с XEP-0106 escaping (\40 для @).
+    /// И roster_key на них обоих делает to_lowercase, который на уже
+    /// нормализованном JID — no-op.
     #[test]
     fn test_jid_normalization_consistency() {
-        let cases = [
+        let cases: [&str; 6] = [
             "RIM@netlab.dhis.org",
             "rim@Netlab.DHIS.org",
             "Alice@EXAMPLE.ORG",
             "bob@example.org",
+            // XEP-0106: @ в localpart эскейпится как \40 — транспорты
+            // (dark-alexandr.net) используют такие JID для bridged-контактов.
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            "b0ris\\40jabber.ru@xmpp2.dark-alexandr.net",
         ];
         for raw in cases {
-            let from_jid = Jid::from_str(raw).unwrap();
-            let from_bare = BareJid::from_str(raw).unwrap();
+            let from_jid = Jid::from_str(raw).unwrap_or_else(|e| panic!("Jid::from_str({raw}): {e}"));
+            let from_bare = BareJid::from_str(raw).unwrap_or_else(|e| panic!("BareJid::from_str({raw}): {e}"));
             let via_jid = from_jid.to_bare().to_string();
             let via_bare = from_bare.to_string();
             assert_eq!(
@@ -3480,6 +3502,12 @@ mod tests {
             // Оба должны быть lowercase
             assert_eq!(via_jid, via_jid.to_lowercase(),
                 "Jid→'{via_jid}' не в нижнем регистре");
+
+            // roster_key на обоих путях даёт одинаковый ключ
+            let key_jid = roster_key(&via_jid);
+            let key_bare = roster_key(&via_bare);
+            assert_eq!(key_jid, key_bare,
+                "roster_key mismatch for '{raw}': Jid→'{key_jid}' vs BareJid→'{key_bare}'");
         }
     }
 
