@@ -468,6 +468,48 @@ impl History {
         Ok(results)
     }
 
+    /// Сообщения с указанным контактом от `since` (Unix timestamp) до
+    /// новейшего, максимум `limit` штук. Используется для автоподгрузки
+    /// истории при активации буфера (history_auto_load_minutes).
+    pub fn recent_since(
+        &self,
+        jid_remote: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        let limit = limit as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, jid_local, jid_remote, body, direction,
+                    timestamp, stanza_id, mam_id
+             FROM messages
+             WHERE jid_remote = ?1 AND timestamp >= ?2
+             ORDER BY timestamp DESC
+             LIMIT ?3"
+        )?;
+
+        let rows = stmt.query_map(params![jid_remote, since, limit], |row| {
+            Ok(HistoryMessage {
+                id: row.get(0)?,
+                jid_local: row.get(1)?,
+                jid_remote: row.get(2)?,
+                body: row.get(3)?,
+                direction: match row.get::<_, String>(4)?.as_str() {
+                    "out" => Direction::Outgoing,
+                    _ => Direction::Incoming,
+                },
+                timestamp: row.get(5)?,
+                stanza_id: row.get(6)?,
+                mam_id: row.get(7)?,
+            })
+        })?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
     /// Получить сообщение по ID. Точечных обращений у клиента нет: TUI читает
     /// историю срезами — `recent` и `search`.
     pub fn get_by_id(&self, id: i64) -> Result<Option<HistoryMessage>, Box<dyn std::error::Error>> {

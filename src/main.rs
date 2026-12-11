@@ -114,8 +114,16 @@ async fn resolve_password(
     };
 
     let secret = secrets.resolve(&secret_ref).await
-        .map_err(|e| color_eyre::eyre::eyre!("Password resolution failed: {e}"))?
-        .ok_or_else(|| color_eyre::eyre::eyre!("Password resolved to empty value"))?;
+        .map_err(|e| {
+            let hint = match &secret_ref {
+                secret::SecretRef::Command(args) if !args.is_empty() => {
+                    format!("\n  Command: {}", args.join(" "))
+                }
+                _ => String::new(),
+            };
+            color_eyre::eyre::eyre!("Password resolution failed{hint}\n  Reason: {e}")
+        })?
+        .ok_or_else(|| color_eyre::eyre::eyre!("Password command produced no output"))?;
 
     Ok(secret.as_str().to_string())
 }
@@ -272,7 +280,22 @@ async fn main() -> color_eyre::Result<()> {
         .map_err(|e| color_eyre::eyre::eyre!("Failed to open secret store: {e}"))?;
     tracing::info!("Secret store opened (available={})", secrets.is_any_available());
 
-    let password = resolve_password(&account.password_command, &secrets).await?;
+    let password = match resolve_password(&account.password_command, &secrets).await {
+        Ok(pwd) => pwd,
+        Err(e) => {
+            eprintln!("Password error for account {}:", account.jid);
+            for (i, cause) in e.to_string().lines().enumerate() {
+                let prefix = if i == 0 { "  " } else { "    " };
+                eprintln!("{prefix}{cause}");
+            }
+            eprintln!("  ─────────────────────────────────────────────");
+            eprintln!("  Check that your password_command is correct and the secret exists.");
+            eprintln!("  Tip: run `xmpp-tui secret set <key>` to store a password in the builtin store.");
+            std::process::exit(1);
+        }
+    };
+
+    let mam_min_messages = account.mam.min_messages;
 
     // Запуск XMPP-клиента (в отдельной задаче)
     let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, password, history);
@@ -337,7 +360,7 @@ async fn main() -> color_eyre::Result<()> {
     let res = tui::run_tui(
         jid, &mut xmpp_event_rx, xmpp_client.cmd_tx,
         spell_checker, cfg.ui, theme, ox_enabled,
-        Some(history_for_tui),
+        Some(history_for_tui), mam_min_messages,
     ).await;
 
     // Даём XMPP-задаче время корректно закрыться
@@ -633,7 +656,7 @@ mod tests {
         let err = resolve_password(&["true".into()], &secrets)
             .await
             .expect_err("пустой вывод команды — это отказ, а не пароль");
-        assert!(err.to_string().contains("empty"), "текст ошибки: {err}");
+        assert!(err.to_string().contains("no output"), "текст ошибки: {err}");
     }
 
     /// Пустой argv и пустой вывод обязаны звучать одинаково: пользователь
@@ -654,16 +677,19 @@ mod tests {
         );
     }
 
-    /// Ненулевой код возврата команды обязан дойти до старта текстом с кодом —
-    /// это ровно то, что делает `secret-tool lookup` на заблокированном
-    /// keyring'е.
+    /// Ненулевой код возврата команды обязан дойти до старта сообщением
+    /// с кодом и подсказкой — это ровно то, что делает `secret-tool lookup`
+    /// при отмене или на пустой записи.
     #[tokio::test]
     async fn test_a_failing_password_command_reports_the_exit_status() {
         let (secrets, _dir) = test_secrets().await;
         let err = resolve_password(&["false".into()], &secrets)
             .await
             .expect_err("код возврата 1 — не пароль");
-        assert!(err.to_string().contains("exited with"), "текст ошибки: {err}");
+        let msg = err.to_string();
+        assert!(msg.contains("exited with code 1"), "должен быть код 1: {msg}");
+        assert!(msg.contains("cancelled"), "должна быть подсказка: {msg}");
+        assert!(msg.contains("Command: false"), "должна быть команда: {msg}");
     }
 
     /// Срезается только хвостовой перевод строки: многострочный вывод команды

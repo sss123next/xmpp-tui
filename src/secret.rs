@@ -14,6 +14,7 @@
 //!   [ciphertext: serde_json of HashMap<String, String>]
 
 use std::collections::HashMap;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
@@ -536,7 +537,13 @@ fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box
         .args(&args[1..])
         .output()?;
     if !out.status.success() {
-        return Err(format!("password_command exited with {}", out.status).into());
+        let detail = match (out.status.code(), out.status.signal()) {
+            (Some(1), _) => "exited with code 1 — probably cancelled by the user or secret not found".into(),
+            (Some(code), _) => format!("exited with code {code}"),
+            (None, Some(sig)) => format!("terminated by signal {sig}"),
+            (None, None) => "exited abnormally".into(),
+        };
+        return Err(format!("password_command {detail}").into());
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() {

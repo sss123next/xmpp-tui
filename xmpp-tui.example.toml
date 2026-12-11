@@ -49,6 +49,8 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   overlap_minutes = 30
   # Log MUC messages to the local history database (off by default).
   log_muc = false
+  # Minimum messages to fetch when scrolling up (0 = single batch).
+  min_messages = 0
 
   [account.openpgp]
   # Enable OpenPGP for XMPP (XEP-0373) — sign outgoing messages, verify incoming.
@@ -94,6 +96,17 @@ send_mood = false
   custom_dict = true
   # Check command lines (starting with /) for spelling too.
   check_commands = false
+
+  [ui.dates]
+  # Show dates in message timestamps.
+  show = true
+  # Format: "time" (HH:MM), "datetime" (YYYY-MM-DD HH:MM),
+  #         "date" (YYYY-MM-DD), "iso" (RFC 3339), "relative" (Today/Yesterday/…).
+  format = "time"
+
+  [ui.history]
+  # Auto-load messages within this many minutes on buffer activation (0 = off).
+  auto_load_minutes = 0
 
 # ── Control socket ──────────────────────────────────────────────────────────
 [control]

@@ -35,6 +35,16 @@ pub struct UiConfig {
     /// Отправка настроения (XEP-0107). По умолчанию выключено — только приём.
     #[serde(default)]
     pub send_mood: bool,
+    /// Показывать дату в временных метках сообщений.
+    #[serde(default = "default_show_dates")]
+    pub show_dates: bool,
+    /// Формат даты: "time" (HH:MM), "datetime" (YYYY-MM-DD HH:MM),
+    /// "date" (YYYY-MM-DD), "iso" (RFC 3339), "relative" (Today/Yesterday/…).
+    #[serde(default = "default_date_format")]
+    pub date_format: String,
+    /// Автоподгрузка истории при активации буфера (минут; 0 = отключено).
+    #[serde(default = "default_history_auto_load")]
+    pub history_auto_load_minutes: u64,
 }
 
 impl Default for UiConfig {
@@ -46,9 +56,16 @@ impl Default for UiConfig {
             spelling: SpellingConfig::default(),
             theme: default_theme(),
             send_mood: false,
+            show_dates: default_show_dates(),
+            date_format: default_date_format(),
+            history_auto_load_minutes: default_history_auto_load(),
         }
     }
 }
+
+fn default_show_dates() -> bool { true }
+fn default_date_format() -> String { "time".into() }
+fn default_history_auto_load() -> u64 { 0 }
 
 fn default_theme() -> String { "edge".into() }
 
@@ -252,6 +269,10 @@ pub struct MamConfig {
     /// разговору. Отключённый флаг не влияет на показ — только на запись в БД.
     #[serde(default = "default_mam_log_muc")]
     pub log_muc: bool,
+    /// Минимальное количество сообщений, которое надо загрузить через MAM
+    /// при скроллинге вверх (расширение окна). 0 = отключено (одна пачка).
+    #[serde(default)]
+    pub min_messages: u32,
 }
 
 impl Default for MamConfig {
@@ -262,6 +283,7 @@ impl Default for MamConfig {
             since: None,
             overlap_minutes: default_mam_overlap(),
             log_muc: default_mam_log_muc(),
+            min_messages: 0,
         }
     }
 }

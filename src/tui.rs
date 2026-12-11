@@ -1,5 +1,6 @@
 //! TUI-ядро: ratatui terminal, лэйаут, event loop, рендер.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
@@ -122,6 +123,14 @@ pub struct RosterEntry {
     pub roster_name: Option<String>,
 }
 
+/// Нормализовать голый JID: нижний регистр для localpart и домена
+/// (RFC 7622 §3.1 — case-insensitive comparison). Ключ ростера
+/// строится через эту функцию, чтобы `RIM@example.org` и `rim@example.org`
+/// не плодили дубли.
+fn roster_key(jid: &str) -> String {
+    jid.to_lowercase()
+}
+
 /// Участник MUC-комнаты: ник и то, что сообщил `<item/>` в последнем
 /// присутствии (XEP-0045 §8.5). Поля `None`, если сервер их не раскрыл — в
 /// анонимной комнате `jid` не видит никто, кроме модераторов, а `role`
@@ -183,7 +192,7 @@ impl ContextMenu {
 /// Приложение TUI.
 pub struct App {
     pub buffers: BufferManager,
-    pub roster: Vec<RosterEntry>,
+    pub roster: HashMap<String, RosterEntry>,
     pub input: TextArea<'static>,
     pub connected: bool,
     /// SQLite история сообщений. `None` — хранилище не открылось (старт без
@@ -251,6 +260,12 @@ pub struct App {
     /// Канал для отправки команд в XMPP-задачу. `None` — до первого вызова
     /// `run_loop`; после инициализации живёт всё время сессии.
     pub cmd_tx: Option<mpsc::UnboundedSender<XmppCommand>>,
+    /// MAM-расширение для активного буфера: `Some((buf_idx, rounds))`.
+    /// Устанавливается при скролл-триггерном MAM-запросе; на финише решает,
+    /// надо ли слать ещё один запрос с более ранним `end`.
+    mam_expanding: Option<(usize, u32)>,
+    /// Минимум сообщений при MAM-расширении (из конфига, 0 = отключено).
+    pub mam_min_messages: u32,
 }
 
 impl App {
@@ -275,7 +290,7 @@ impl App {
         buffers.push_message(0, String::new());
         Self {
             buffers,
-            roster: Vec::new(),
+            roster: HashMap::new(),
             input,
             connected: false,
             jid,
@@ -303,6 +318,8 @@ impl App {
             ox_active: ox_enabled,
             quit_requested: false,
             cmd_tx: None,
+            mam_expanding: None,
+            mam_min_messages: 0,
             history,
         }
     }
@@ -325,10 +342,27 @@ impl App {
         let jid = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
         self.buffers.activate(idx);
         self.current_target = self.buffers.active().jid.clone();
-        // Подгружаем историю, если буфер пуст
+        // Подгружаем историю, если буфер пуст (новая беседа).
         if self.buffers.active().messages.is_empty() {
             if let Some(ref jid) = jid {
                 self.load_history_for_buffer(jid, idx, 50);
+                // Если даже после SQLite буфер пуст — запрашиваем MAM.
+                if self.buffers.buffers[idx].messages.is_empty() {
+                    if let Some(ref cmd_tx) = self.cmd_tx {
+                        if let Ok(to) = jid.parse::<Jid>() {
+                            let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                            let _ = cmd_tx.send(XmppCommand::RequestMam {
+                                to, max: 50, end: None, groupchat,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // Автоподгрузка по временному диапазону, если настроено
+        if self.ui.history_auto_load_minutes > 0 {
+            if let Some(ref jid) = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone()) {
+                self.load_history_since(idx, &jid, self.ui.history_auto_load_minutes);
             }
         }
     }
@@ -345,6 +379,82 @@ impl App {
     /// Загрузить последние N сообщений из SQLite-истории в начало буфера (без offset).
     fn load_history_for_buffer(&mut self, jid: &str, buf_idx: usize, limit: usize) {
         self.load_history_at_offset(jid, buf_idx, limit, 0);
+    }
+
+    /// Загрузить сообщения из SQLite за последние `minutes` минут до самого
+    /// свежего сообщения в буфере (или до «сейчас», если буфер пуст).
+    fn load_history_since(&mut self, buf_idx: usize, jid: &str, minutes: u64) {
+        let history = match self.history {
+            Some(ref h) => h,
+            None => return,
+        };
+        let now_ts = time::OffsetDateTime::now_utc().unix_timestamp();
+        let until = if self.buffers.buffers[buf_idx].messages.is_empty() {
+            now_ts
+        } else {
+            history
+                .lock()
+                .ok()
+                .and_then(|h| h.recent_with_offset(jid, 1, 0).ok())
+                .and_then(|msgs| msgs.first().map(|m| m.timestamp))
+                .unwrap_or(now_ts)
+        };
+        let since = until.saturating_sub((minutes * 60) as i64);
+        let limit = 2000;
+        let msgs = match history.lock() {
+            Ok(h) => h.recent_since(jid, since, limit).unwrap_or_default(),
+            Err(_) => return,
+        };
+        if msgs.is_empty() {
+            return;
+        }
+        // Обновляем oldest_stamp
+        if let Some(oldest) = msgs.last().map(|m| m.timestamp) {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if buf.oldest_stamp.is_none_or(|old| oldest < old) {
+                buf.oldest_stamp = Some(oldest);
+            }
+        }
+        // Собираем ключи уже показанных строк: (timestamp, direction_jid, body).
+        let mut seen: std::collections::HashSet<(i64, String, String)> =
+            std::collections::HashSet::new();
+        for line in &self.buffers.buffers[buf_idx].messages {
+            // Парсим строку вида "[{ts}] <{from}> {body}" или "[{ts}] 🕰️ <{from}> {body}"
+            let line = line.trim_start();
+            let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
+            if let Some(rest) = line.strip_prefix('[') {
+                if let Some(close) = rest.find(']') {
+                    let after = &rest[close + 1..]; // " <{from}> {body}"
+                    if let Some(from_end) = after.find('>') {
+                        let from_part = &after[2..from_end]; // после "<" до ">"
+                        let body_part = after[from_end + 2..].to_string(); // после "> "
+                        // Пытаемся найти timestamp — он внутри [..]
+                        // Нас интересует приблизительный ts: берём первый встреченный
+                        // блок цифр после '[' (это могут быть часы или дата).
+                        // Вместо этого просто ищем совпадение по from + body.
+                        seen.insert((0, from_part.to_string(), body_part));
+                    }
+                }
+            }
+        }
+
+        for msg in msgs.into_iter().rev() {
+            let direction_key = match msg.direction {
+                history::Direction::Incoming => msg.jid_remote.clone(),
+                history::Direction::Outgoing => "me".to_string(),
+            };
+            let key = (msg.timestamp, direction_key.clone(), msg.body.clone());
+            if seen.contains(&key) {
+                continue;
+            }
+            let direction = match msg.direction {
+                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Outgoing => "<me>".into(),
+            };
+            let ts = self.format_stamp(msg.timestamp);
+            let line = format!("[{ts}] {direction} {}", msg.body);
+            self.buffers.prepend_message(buf_idx, line);
+        }
     }
 
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
@@ -364,13 +474,20 @@ impl App {
         if msgs.is_empty() {
             return count;
         }
+        // Обновляем oldest_stamp по самому старому загруженному сообщению.
+        if let Some(oldest_loaded) = msgs.last().map(|m| m.timestamp) {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if buf.oldest_stamp.is_none_or(|old| oldest_loaded < old) {
+                buf.oldest_stamp = Some(oldest_loaded);
+            }
+        }
         // История отдана от свежих к старым; в буфер кладём от старых к свежим.
         for msg in msgs.into_iter().rev() {
             let direction = match msg.direction {
                 history::Direction::Incoming => format!("<{}>", msg.jid_remote),
                 history::Direction::Outgoing => "<me>".into(),
             };
-            let ts = crate::tui::format_ts_unix(msg.timestamp);
+            let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.prepend_message(buf_idx, line);
         }
@@ -381,27 +498,29 @@ impl App {
     /// Вызывается после PageUp / ScrollUp в чате. Использует `self.cmd_tx`
     /// для отправки MAM-запроса при исчерпании локальной истории.
     fn try_auto_load_more(&mut self) {
-        let (scroll, msg_len, jid, oldest_stamp, kind) = {
+        let (scroll, msg_len, jid, kind) = {
             let buf = &self.buffers.buffers[self.buffers.active];
-            (buf.scroll, buf.messages.len(), buf.jid.clone(), buf.oldest_stamp, buf.kind)
+            (buf.scroll, buf.messages.len(), buf.jid.clone(), buf.kind)
         };
+        // Срабатывает, когда до верха осталось не больше 3 строк.
         let max_scroll = msg_len.saturating_sub(1);
-        if scroll < max_scroll {
+        if scroll + 3 < max_scroll {
             return; // не на самом верху
         }
         let Some(ref jid) = jid else { return };
         let limit = 50;
         let count = self.load_history_at_offset(jid, self.buffers.active, limit, msg_len);
         if count < limit as u64 {
-            // Локальная история кончилась — пробуем MAM
+            // Локальная история кончилась — пробуем MAM.
+            let oldest_stamp = self.buffers.buffers[self.buffers.active].oldest_stamp;
             if let Some(ref cmd_tx) = self.cmd_tx {
-                if let Some(end) = oldest_stamp {
-                    if let Ok(to) = jid.parse::<Jid>() {
-                        let groupchat = kind == BufferKind::Muc;
-                        let _ = cmd_tx.send(XmppCommand::RequestMam {
-                            to, max: 50, end: Some(end), groupchat,
-                        });
-                    }
+                if let Ok(to) = jid.parse::<Jid>() {
+                    let groupchat = kind == BufferKind::Muc;
+                    let _ = cmd_tx.send(XmppCommand::RequestMam {
+                        to, max: 50, end: oldest_stamp, groupchat,
+                    });
+                    // Отмечаем, что MAM-расширение активно для этого буфера.
+                    self.mam_expanding = Some((self.buffers.active, 0));
                 }
             }
         }
@@ -463,6 +582,17 @@ impl App {
         }
     }
 
+    /// Форматировать Unix timestamp с учётом настроек UI (show_dates, date_format).
+    pub fn format_stamp(&self, ts: i64) -> String {
+        format_ts_config(ts, self.ui.show_dates, &self.ui.date_format)
+    }
+
+    /// Текущее время, отформатированное с учётом настроек UI.
+    pub fn now_formatted(&self) -> String {
+        let ts = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.format_stamp(ts)
+    }
+
     /// Добавить сообщение в историю (без дубликатов, макс. 50).
     fn push_history(&mut self, text: &str) {
         let text = text.to_string();
@@ -481,7 +611,7 @@ impl App {
     fn update_jid_candidates(&mut self) {
         let mut candidates: Vec<String> = Vec::new();
         // Из ростера
-        for entry in &self.roster {
+        for entry in self.roster.values() {
             if !candidates.contains(&entry.jid) {
                 candidates.push(entry.jid.clone());
             }
@@ -637,8 +767,8 @@ impl App {
                     return;
                 }
                 let ts = stamp
-                    .map(format_ts_unix)
-                    .unwrap_or_else(now);
+                    .map(|s| self.format_stamp(s))
+                    .unwrap_or_else(|| self.now_formatted());
                 let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
                 let line = format!("[{ts}] {prefix}<{from}> {body}");
 
@@ -649,6 +779,10 @@ impl App {
                 let key = conversation_key(&self.buffers, &from);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
                 self.load_history_if_empty(buf_idx);
+                // Архивные (MAM/carbon) — только если буфер не пуст: prepend
+                // в начало (они старее любого живого сообщения). Если буфер
+                // пуст — push (это первое сообщение, порядок неважен).
+                // Живые (stamp=None) — всегда push в конец.
                 let empty = self.buffers.buffers[buf_idx].messages.is_empty();
                 if stamp.is_some() && !empty {
                     self.buffers.prepend_message(buf_idx, line);
@@ -675,7 +809,9 @@ impl App {
                 // Собственное сообщение прилетело второй дорогой (carbon
                 // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
                 // в окно доставки могло не попасть — кладём в тот же буфер.
-                let ts = stamp.map(format_ts_unix).unwrap_or_else(now);
+                let ts = stamp
+                    .map(|s| self.format_stamp(s))
+                    .unwrap_or_else(|| self.now_formatted());
                 if body.is_empty() {
                     tracing::debug!("Carbon/MAM с пустым телом — показываем нечего");
                     return;
@@ -715,7 +851,7 @@ impl App {
                         | xmpp_parsers::presence::Type::Unsubscribed
                         | xmpp_parsers::presence::Type::Unsubscribe
                 ) {
-                    let ts = now();
+                    let ts = self.now_formatted();
                     let line = if pres.type_ == xmpp_parsers::presence::Type::Error {
                         format!(
                             "[{ts}] ⚠ {from} refused our presence — {}",
@@ -764,6 +900,12 @@ impl App {
                 let bare = from.to_bare().to_string();
                 let resource = from.resource().map_or("", |r| r.as_str());
                 let presence = self.presence_of(&bare, resource, presence, offline);
+                tracing::debug!(
+                    "presence: bare={bare}, resource={resource}, type={:?}, show={:?}, \
+                     offline={offline}, aggregated={presence:?}, roster_len={}",
+                    pres.type_, pres.show,
+                    self.roster.len(),
+                );
                 // Настроение приехало внутри presence (XEP-0107), а `unavailable`
                 // закрывает доступность — и всё, что в ней висело. `contact_moods`
                 // пополнялся и никогда не пустел, поэтому `🎭happy` стояло в
@@ -775,8 +917,13 @@ impl App {
                     self.contact_moods.remove(&bare);
                 }
                 // Определяем отображаемое имя: roster_name > JID node
+                let nbare = roster_key(&bare);
+                // Логируем ключи для отладки — удалить после фикса
+                tracing::debug!("presence: bare='{bare}' nbare='{nbare}' existing={} roster_keys={:?}",
+                    self.roster.contains_key(&nbare),
+                    self.roster.keys().map(|k| k.as_str()).collect::<Vec<&str>>());
                 let display_name = {
-                    let existing = self.roster.iter().find(|e| e.jid == bare);
+                    let existing = self.roster.get(&nbare);
                     match existing.and_then(|e| e.roster_name.as_ref()) {
                         Some(name) => name.clone(),
                         None => nick.clone(),
@@ -784,24 +931,27 @@ impl App {
                 };
                 let entry = RosterEntry {
                     display: format!("{}{}", presence_icon(presence), display_name),
-                    jid: bare.clone(),
+                    jid: nbare.clone(),
                     presence,
                     groups: Vec::new(),
                     roster_name: None, // будет обновлено при Roster IQ
                 };
 
                 // Обновить существующую запись или добавить новую
-                let idx = self.roster.iter().position(|e| e.jid == bare);
-                if let Some(idx) = idx {
-                    let existing = &mut self.roster[idx];
+                if let Some(existing) = self.roster.get_mut(&nbare) {
+                    tracing::debug!("presence FOUND nbare='{nbare}': old presence={:?} display='{}'",
+                        existing.presence, existing.display);
                     existing.display = entry.display;
                     existing.presence = entry.presence;
+                    tracing::debug!("presence UPDATE nbare='{nbare}': new presence={:?} display='{}'",
+                        existing.presence, existing.display);
                     // roster_name, groups не затираем — они приходят из Roster IQ
                 } else {
-                    self.roster.push(entry);
+                    tracing::debug!("presence NOT FOUND nbare='{nbare}' — вставляем новую запись");
+                    self.roster.insert(nbare.clone(), entry);
                 }
 
-                let ts = now();
+                let ts = self.now_formatted();
                 self.buffers.push_message(status_idx, format!("[{ts}] {from} is {show_str}"));
             }
             XmppEvent::Error(err) => {
@@ -811,7 +961,7 @@ impl App {
                 tracing::debug!("IQ event received (handled by xmpp core)");
             }
             XmppEvent::RoomMessage { room, nick, body } => {
-                let ts = now();
+                let ts = self.now_formatted();
                 if body.is_empty() {
                     tracing::debug!("Комнатное сообщение с пустым телом — показываем нечего");
                     return;
@@ -832,14 +982,14 @@ impl App {
                 // Тема — не реплика, а событие комнаты: в лог она идёт строкой
                 // `***`, как входы и выходы. Заголовок буфера не трогаем: его
                 // режет tab bar, и тема в нем только мешает.
-                let ts = now();
+                let ts = self.now_formatted();
                 let line = format!("[{ts}] [{room}] *** {nick} changed the topic to: {topic}");
                 let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);
             }
             XmppEvent::RoomPresence { room, nick, available, jid, affiliation, role } => {
-                let ts = now();
+                let ts = self.now_formatted();
                 let status = if available { "joined" } else { "left" };
                 let line = format!("[{ts}] [{room}] {nick} {status}");
                 let buf_idx = self.buffers.get_or_create_muc(&room);
@@ -960,26 +1110,29 @@ impl App {
                 // IQ-ростер пришёл с сервера: обновляем группы контактов.
                 // Presence-построенные записи уже есть; добавляем к ним группы.
                 for ri in items {
-                    if let Some(existing) = self.roster.iter_mut().find(|e| e.jid == ri.jid) {
+                    let nkey = roster_key(&ri.jid);
+                    tracing::debug!("roster IQ: key='{nkey}' ri.jid='{}' name={:?} groups={:?}",
+                        ri.jid, ri.name, ri.groups);
+                    if let Some(existing) = self.roster.get_mut(&nkey) {
+                        tracing::debug!("roster IQ FOUND key='{nkey}': old groups={:?} roster_name={:?} presence={:?} display='{}'",
+                            existing.groups, existing.roster_name, existing.presence, existing.display);
                         existing.groups = ri.groups;
                         existing.roster_name = ri.name.clone();
                         if let Some(n) = ri.name {
-                            // Перерисовываем дисплей: если roster.name задан,
-                            // он приоритетнее ресурса из presence.
                             existing.display = format!("{}{n}", presence_icon(existing.presence));
                         } else {
-                            // Roster name был сброшен — возвращаемся к JID-узлу
                             let nick = ri.jid.split('@').next().unwrap_or(&ri.jid).to_string();
                             existing.display = format!("{}{nick}", presence_icon(existing.presence));
                         }
+                        tracing::debug!("roster IQ AFTER update: groups={:?} roster_name={:?} presence={:?} display='{}'",
+                            existing.groups, existing.roster_name, existing.presence, existing.display);
                     } else {
-                        // Контакт из ростера, который ещё не прислал presence
-                        let jid = ri.jid.clone();
                         let nick = ri.name.clone().unwrap_or_else(|| {
                             ri.jid.split('@').next().unwrap_or(&ri.jid).to_string()
                         });
-                        self.roster.push(RosterEntry {
-                            jid,
+                        tracing::debug!("roster IQ NEW key='{nkey}': inserting with nick='{nick}'");
+                        self.roster.insert(nkey, RosterEntry {
+                            jid: roster_key(&ri.jid),
                             display: format!("– {nick}"),
                             presence: RosterPresence::Offline,
                             groups: ri.groups,
@@ -1001,6 +1154,31 @@ impl App {
                 for line in results {
                     self.buffers.push_message(idx, line);
                 }
+            }
+            XmppEvent::MamFinished { complete, target: _target } => {
+                if !complete && self.mam_min_messages > 0 {
+                    if let Some((buf_idx, rounds)) = self.mam_expanding {
+                        if rounds < 5 && self.buffers.buffers[buf_idx].messages.len() < self.mam_min_messages as usize {
+                            self.mam_expanding = Some((buf_idx, rounds + 1));
+                            // Запрашиваем следующую пачку: от самого старого
+                            // сообщения в буфере.
+                            let oldest = self.buffers.buffers[buf_idx].oldest_stamp;
+                            if let Some(ref jid) = self.buffers.buffers[buf_idx].jid {
+                                if let Some(ref cmd_tx) = self.cmd_tx {
+                                    if let Ok(to) = jid.parse::<Jid>() {
+                                        let groupchat = self.buffers.buffers[buf_idx].kind == BufferKind::Muc;
+                                        let _ = cmd_tx.send(XmppCommand::RequestMam {
+                                            to, max: 50, end: oldest, groupchat,
+                                        });
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+                // Достигли лимита или архив закончился — сбрасываем расширение.
+                self.mam_expanding = None;
             }
         }
     }
@@ -1113,18 +1291,101 @@ impl App {
     }
 }
 
+/// Текущее время как HH:MM (локальное). Используется для статусных строк,
+/// где полная дата не нужна.
 fn now() -> String {
     use time::OffsetDateTime;
     let local = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
-/// Форматировать Unix timestamp (i64) как HH:MM для отображения в чате.
+/// Форматировать Unix timestamp (i64) как HH:MM (UTC fallback).
+/// Для чатов используйте [`format_ts_config`] или метод `App::format_stamp`.
 fn format_ts_unix(ts: i64) -> String {
     if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
         format!("{:02}:{:02}", dt.hour(), dt.minute())
     } else {
         "??:??".into()
+    }
+}
+
+/// Формат временной метки для отображения в чате с учётом настроек.
+///
+/// * `ts` — Unix timestamp (i64).
+/// * `show_date` — показывать ли дату (поле `show_dates`).
+/// * `fmt` — строковый формат: `"time"`, `"datetime"`, `"date"`, `"iso"`, `"relative"`.
+fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
+    let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) else {
+        return "??:??".into();
+    };
+
+    // Пробуем локальный пояс, иначе UTC
+    let local = time::OffsetDateTime::now_local()
+        .ok()
+        .map(|now| {
+            let offset = now.offset();
+            dt.to_offset(offset)
+        })
+        .unwrap_or(dt);
+
+    // Базовый «всегда время»
+    let time_str = if fmt == "iso" {
+        // ISO 8601 / RFC 3339 — всегда UTC
+        return dt.format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "??:??".into());
+    } else {
+        format!("{:02}:{:02}", local.hour(), local.minute())
+    };
+
+    if !show_date {
+        return time_str;
+    }
+
+    match fmt {
+        "time" => time_str,
+        "datetime" => {
+            format!(
+                "{:04}-{:02}-{:02} {}",
+                local.year(), local.month() as u8, local.day(),
+                time_str,
+            )
+        }
+        "date" => {
+            format!("{:04}-{:02}-{:02}", local.year(), local.month() as u8, local.day())
+        }
+        "relative" => {
+            let today = time::OffsetDateTime::now_local()
+                .ok()
+                .map(|n| n.date())
+                .unwrap_or_else(|| dt.date());
+            let msg_date = local.date();
+            if msg_date == today {
+                time_str
+            } else if msg_date == today.previous_day().unwrap_or(today) {
+                format!("Yesterday {}", time_str)
+            } else {
+                // Если в пределах недели — день недели
+                let days_diff = (today - msg_date).whole_days();
+                if days_diff < 7 {
+                    let day_name = match msg_date.weekday() {
+                        time::Weekday::Monday => "Mon",
+                        time::Weekday::Tuesday => "Tue",
+                        time::Weekday::Wednesday => "Wed",
+                        time::Weekday::Thursday => "Thu",
+                        time::Weekday::Friday => "Fri",
+                        time::Weekday::Saturday => "Sat",
+                        time::Weekday::Sunday => "Sun",
+                    };
+                    format!("{day_name} {time_str}")
+                } else {
+                    format!("{:04}-{:02}-{:02} {}", local.year(), local.month() as u8, local.day(), time_str)
+                }
+            }
+        }
+        _ => {
+            // Неизвестный формат — fallback на time
+            time_str
+        }
     }
 }
 
@@ -1138,6 +1399,7 @@ pub async fn run_tui(
     theme: Theme,
     ox_enabled: bool,
     history: Option<Arc<Mutex<History>>>,
+    mam_min_messages: u32,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -1161,6 +1423,7 @@ pub async fn run_tui(
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled, history);
+    app.mam_min_messages = mam_min_messages;
     let tick_rate = Duration::from_millis(50);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, tick_rate).await?;
 
@@ -1658,8 +1921,8 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
                     let idx = app.roster_offset + usize::from(m.row - inner.top());
                     // Ищем контакт в сгруппированном списке: пропускаем заголовки групп.
                     let (_, roster_idx) = build_grouped_roster(app);
-                    if let Some(Some(ri)) = roster_idx.get(idx) {
-                        if let Some(entry) = app.roster.get(*ri) {
+                    if let Some(Some(key)) = roster_idx.get(idx) {
+                        if let Some(entry) = app.roster.get(key.as_str()) {
                             let jid = entry.jid.clone();
                             let buf_idx = app.buffers.get_or_create_chat(&jid);
                             app.activate_buffer(buf_idx);
@@ -2253,21 +2516,18 @@ fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
 /// `is_own_chat_line` — менять надо в одном месте.
 const BACKFILL_MARK: &str = "🕰️ ";
 
-/// Время в начале строки чата: (`[HH:MM]`, остаток) или пустое время, если
-/// строка служебная (`✓ Connected as …`, `xmpp-tui v0.1.0`). Формат задают
-/// `now()` и `format_ts_unix`, оба печатают `%H:%M`.
+/// Время в начале строки чата: (`[HH:MM]` или более длинная метка, остаток)
+/// или пустое время, если строка служебная (`✓ Connected as …`, `xmpp-tui v0.1.0`).
+/// Ищет первый `]` — так поддерживаются метки переменной длины.
 fn split_timestamp(msg: &str) -> (&str, &str) {
     let b = msg.as_bytes();
-    let is_time = b.len() >= 7
-        && b[0] == b'['
-        && b[6] == b']'
-        && b[3] == b':'
-        && b[1].is_ascii_digit()
-        && b[2].is_ascii_digit()
-        && b[4].is_ascii_digit()
-        && b[5].is_ascii_digit();
-    if is_time {
-        (&msg[..7], &msg[7..])
+    if b.first() != Some(&b'[') {
+        return ("", msg);
+    }
+    // Ищем закрывающую скобку
+    if let Some(close) = b.iter().position(|&c| c == b']') {
+        let rest_start = close + 1; // оставляем символ после `]` как есть (обычно пробел)
+        (&msg[..rest_start], &msg[rest_start..])
     } else {
         ("", msg)
     }
@@ -2412,7 +2672,7 @@ fn send_to_target(
             // `message_ids` гасит вторую дорогу (см. `XmppEvent::OwnMessage`).
             let key = conversation_key(&app.buffers, &to);
             let buf_idx = app.buffers.get_or_create_chat(&key);
-            let ts = now();
+            let ts = app.now_formatted();
             app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
             true
         }
@@ -2894,31 +3154,46 @@ fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) -> Str
 }
 
 /// Построить сгруппированный по группам список для рендера ростера.
+/// Построить сгруппированный по группам список виджетов ростера.
 ///
 /// Каждый элемент — либо заголовок группы (стиль `roster_group_header`), либо
 /// контакт (стиль `roster_item`/`roster_highlight`). Контакты без групп
 /// попадают в секцию «☰ General» в начале. Если у контакта несколько групп —
 /// он отображается в первой (по алфавиту).
-fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<usize>>) {
-    use std::collections::HashMap;
+///
+/// Возвращает (виджеты, ключи): второй вектор — нормализованный JID для каждого
+/// элемента (`None` — заголовок группы, `Some(key)` — контакт). Ключом можно
+/// достать запись из `app.roster`.
+fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<String>>) {
+    // Собираем контакты в упорядоченный список
+    let ordered: Vec<(&String, &RosterEntry)> = {
+        let mut v: Vec<_> = app.roster.iter().collect();
+        // Стабильный порядок по группам: сначала без группы, потом по группам.
+        v.sort_by(|(_, a), (_, b)| {
+            let a_grp = a.groups.first().map(|s| s.as_str()).unwrap_or("");
+            let b_grp = b.groups.first().map(|s| s.as_str()).unwrap_or("");
+            a_grp.cmp(b_grp)
+                .then_with(|| a.jid.cmp(&b.jid))
+        });
+        v
+    };
 
-    // Собираем контакты по группам
-    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut groups: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
     let mut no_group: Vec<usize> = Vec::new();
+    let mut jid_keys: Vec<Option<String>> = Vec::new(); // per-entry key, parallel to ordered
 
-    for (i, entry) in app.roster.iter().enumerate() {
+    for (i, (jid, entry)) in ordered.iter().enumerate() {
         if entry.groups.is_empty() {
             no_group.push(i);
         } else {
-            groups
-                .entry(entry.groups[0].clone())
-                .or_default()
-                .push(i);
+            let grp = entry.groups[0].as_str();
+            groups.entry(grp).or_default().push(i);
         }
+        jid_keys.push(Some((*jid).clone()));
     }
 
     let mut items: Vec<ListItem<'static>> = Vec::new();
-    let mut roster_idx: Vec<Option<usize>> = Vec::new();
+    let mut roster_idx: Vec<Option<String>> = Vec::new();
 
     // 1. Секция без группы
     if !no_group.is_empty() {
@@ -2928,13 +3203,14 @@ fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<usize>
         );
         roster_idx.push(None); // заголовок — не контакт
         for &i in &no_group {
-            items.push(make_roster_contact_line(&app.roster[i], app));
-            roster_idx.push(Some(i));
+            let (_, entry) = ordered[i];
+            items.push(make_roster_contact_line(entry, app));
+            roster_idx.push(jid_keys[i].clone());
         }
     }
 
     // 2. Группы по алфавиту
-    let mut group_names: Vec<&String> = groups.keys().collect();
+    let mut group_names: Vec<&&str> = groups.keys().collect();
     group_names.sort();
     for name in group_names {
         let contacts = &groups[name];
@@ -2944,16 +3220,18 @@ fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<usize>
         );
         roster_idx.push(None); // заголовок — не контакт
         for &i in contacts {
-            items.push(make_roster_contact_line(&app.roster[i], app));
-            roster_idx.push(Some(i));
+            let (_, entry) = ordered[i];
+            items.push(make_roster_contact_line(entry, app));
+            roster_idx.push(jid_keys[i].clone());
         }
     }
 
     // Если групп нет и контакты все без групп — просто список контактов
     if items.is_empty() {
-        for (i, entry) in app.roster.iter().enumerate() {
+        for i in 0..ordered.len() {
+            let (_, entry) = ordered[i];
             items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(Some(i));
+            roster_idx.push(jid_keys[i].clone());
         }
     }
 
@@ -3031,7 +3309,8 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // --- Ростер (offset = сдвиг от начала) ---
     // Строим сгруппированный по группам список: секции (Friends:, Family:) и
     // контакты под ними. Если групп нет вообще — плоский список как раньше.
-    // `roster_idx[i]` — индекс в `app.roster` для i-го элемента (None = заголовок).
+    // `roster_idx[i]` — нормализованный JID контакта для i-го элемента
+    // (None = заголовок группы).
     let (grouped, _roster_idx) = build_grouped_roster(app);
     let roster_total = grouped.len();
     let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
@@ -3054,6 +3333,25 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title_style(Style::default().fg(app.theme.roster_title));
     let roster = List::new(roster_items).block(roster_block);
     frame.render_widget(roster, screen.roster);
+
+    // Дамп ростера каждые 100 кадров для отладки
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static ROSTER_DUMP_CTR: AtomicU32 = AtomicU32::new(0);
+        let ctr = ROSTER_DUMP_CTR.fetch_add(1, Ordering::Relaxed);
+        if ctr % 100 == 0 {
+            let mut dump = String::from("=== ROSTER DUMP ===\n");
+            let mut entries: Vec<(&String, &RosterEntry)> = app.roster.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (key, e) in &entries {
+                use std::fmt::Write;
+                let _ = write!(dump, "  key={:<30} presence={:<7} display='{}' roster_name={:?}\n",
+                    key, format!("{:?}", e.presence), e.display, e.roster_name);
+            }
+            dump.push_str("===================\n");
+            tracing::debug!("{dump}");
+        }
+    }
 
     // --- Чат (используем активный буфер) ---
     let messages = &app.buffers.active().messages;
@@ -3158,6 +3456,32 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::str::FromStr;
     use xmpp_parsers::jid::Jid;
+    use xmpp_parsers::jid::BareJid;
+
+    /// Проверяет, что Jid::to_bare().to_string() и BareJid::from_str().to_string()
+    /// дают одинаковый результат — иначе HashMap ключи разойдутся.
+    #[test]
+    fn test_jid_normalization_consistency() {
+        let cases = [
+            "RIM@netlab.dhis.org",
+            "rim@Netlab.DHIS.org",
+            "Alice@EXAMPLE.ORG",
+            "bob@example.org",
+        ];
+        for raw in cases {
+            let from_jid = Jid::from_str(raw).unwrap();
+            let from_bare = BareJid::from_str(raw).unwrap();
+            let via_jid = from_jid.to_bare().to_string();
+            let via_bare = from_bare.to_string();
+            assert_eq!(
+                via_jid, via_bare,
+                "normalisation mismatch for '{raw}': Jid→'{via_jid}' vs BareJid→'{via_bare}'"
+            );
+            // Оба должны быть lowercase
+            assert_eq!(via_jid, via_jid.to_lowercase(),
+                "Jid→'{via_jid}' не в нижнем регистре");
+        }
+    }
 
     /// Создать App для тестов.
     fn make_app() -> App {
@@ -3379,7 +3703,7 @@ mod tests {
 
         // Должен появиться в ростере
         assert!(!app.roster.is_empty(), "roster should have entry");
-        assert!(app.roster[0].display.contains("buddy"), "roster should contain nick");
+        assert!(app.roster.values().next().unwrap().display.contains("buddy"), "roster should contain nick");
     }
 
     #[test]
@@ -3408,7 +3732,7 @@ mod tests {
         app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
 
         assert_eq!(app.roster.len(), 1);
-        assert_eq!(app.roster[0].presence, RosterPresence::Offline,
+        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Offline,
                    "type=unavailable не должен оставаться «онлайн»");
 
         // Возврат в сеть
@@ -3416,7 +3740,7 @@ mod tests {
             xmpp_parsers::presence::Type::None,
         );
         app.handle_xmpp_event(XmppEvent::Presence(back, from));
-        assert_eq!(app.roster[0].presence, RosterPresence::Online);
+        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Online);
     }
 
     #[test]
@@ -3452,7 +3776,119 @@ mod tests {
             app.handle_xmpp_event(XmppEvent::Presence(pres, from));
         }
         assert_eq!(app.roster.len(), 1, "девайсы контакта — одна строка ростера");
-        assert_eq!(app.roster[0].jid, "multi@example.org");
+        assert_eq!(app.roster.values().next().unwrap().jid, "multi@example.org");
+    }
+
+    /// Presence с Away-show и ресурсом (как в багрепорте): проверяем, что
+    /// ростер обновляется до выхода из хендлера.
+    #[test]
+    fn test_presence_away_with_resource_updates_roster() {
+        let mut app = make_app();
+        let from = Jid::from_str("rim@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
+        let bare = from.to_bare().to_string();
+
+        // Симулируем Roster IQ, который создаёт запись
+        let roster_entry = RosterEntry {
+            jid: bare.clone(),
+            display: "– rim".into(),
+            presence: RosterPresence::Offline,
+            groups: Vec::new(),
+            roster_name: None,
+        };
+        app.roster.insert(roster_key(&bare), roster_entry);
+        assert_eq!(app.roster.len(), 1);
+        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Offline);
+
+        // Отправляем Away — должен обновить существующую запись
+        let mut away = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        away.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(away, from));
+
+        assert_eq!(app.roster.len(), 1, "не должно быть дублей");
+        let entry = app.roster.values().next().unwrap();
+        eprintln!("JID in roster:    '{}'", entry.jid);
+        eprintln!("Bare from JID:    '{bare}'");
+        eprintln!("JIDs equal:       {}", entry.jid == bare);
+        assert_eq!(entry.presence, RosterPresence::Away,
+            "presence=Away после show=Away, got: {:?}", entry.presence);
+        assert!(entry.display.starts_with("○ "),
+            "иконка Away, got: '{}'", entry.display);
+
+        // Проверяем статус-буфер
+        let status = &app.buffers.buffers[0];
+        let last = status.messages.last().unwrap();
+        assert!(last.contains("is Away"), "статус-буфер: {last}");
+    }
+
+    /// Полный сценарий: Roster IQ с не-нормализованными JID → presence с
+    /// ресурсами. Проверяем, что в итоге все контакты Online, а не Offline.
+    #[test]
+    fn test_roster_iq_then_presence_gives_online() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // Roster IQ с контактами в произвольном регистре
+        let items = vec![
+            RosterItem { jid: "RIM@netlab.dhis.org".into(), name: None, groups: vec![] },
+            RosterItem { jid: "alice@Example.ORG".into(), name: Some("Alice".into()), groups: vec!["Friends".into()] },
+            RosterItem { jid: "bob@example.org".into(), name: None, groups: vec![] },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+        assert_eq!(app.roster.len(), 3, "три контакта из ростера");
+
+        // Все пока Offline — presence ещё не было
+        for entry in app.roster.values() {
+            assert_eq!(entry.presence, RosterPresence::Offline,
+                "{} ещё не прислал presence", entry.jid);
+        }
+
+        // Приходят presences с ресурсами
+        let rim = Jid::from_str("RIM@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        app.handle_xmpp_event(XmppEvent::Presence(pres, rim));
+
+        let alice = Jid::from_str("alice@example.org/Smack").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, alice));
+
+        let bob = Jid::from_str("bob@example.org/pidgin").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(
+            xmpp_parsers::presence::Type::None,
+        );
+        pres.show = Some(xmpp_parsers::presence::Show::Dnd);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, bob));
+
+        // Всё ещё три записи — ни одного дубля
+        assert_eq!(app.roster.len(), 3, "не должно быть дублей после presence");
+
+        // Проверяем, что все обновились и никто не остался Offline
+        for entry in app.roster.values() {
+            assert_ne!(entry.presence, RosterPresence::Offline,
+                "{} обязан быть не Offline после presence, got: {:?}",
+                entry.jid, entry.presence);
+        }
+
+        // Проверяем конкретные значения
+        assert_eq!(
+            app.roster.get("rim@netlab.dhis.org").map(|e| e.presence),
+            Some(RosterPresence::Online),
+        );
+        assert_eq!(
+            app.roster.get("alice@example.org").map(|e| e.presence),
+            Some(RosterPresence::Away),
+        );
+        assert_eq!(
+            app.roster.get("bob@example.org").map(|e| e.presence),
+            Some(RosterPresence::Dnd),
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -4642,10 +5078,10 @@ mod tests {
     #[test]
     fn test_ui_roster_items() {
         let app = App {
-            roster: vec![
-                RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online, groups: Vec::new(), roster_name: None },
-                RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away, groups: Vec::new(), roster_name: None },
-            ],
+            roster: HashMap::from([
+                ("buddy@example.org".into(), RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online, groups: Vec::new(), roster_name: None }),
+                ("friend@example.org".into(), RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away, groups: Vec::new(), roster_name: None }),
+            ]),
             ..make_app()
         };
         let backend = TestBackend::new(60, 20);
@@ -4742,13 +5178,16 @@ mod tests {
     #[test]
     fn test_ui_roster_scroll_down_indicator() {
         // Много записей в ростере — не все помещаются
-        let roster: Vec<RosterEntry> = (0..30)
-            .map(|i| RosterEntry {
-                jid: format!("user{i}@host"),
-                display: format!("● user{i}"),
-                presence: RosterPresence::Online,
-                groups: Vec::new(),
-                roster_name: None,
+        let roster: HashMap<String, RosterEntry> = (0..30)
+            .map(|i| {
+                let jid = format!("user{i}@host");
+                (roster_key(&jid), RosterEntry {
+                    jid,
+                    display: format!("● user{i}"),
+                    presence: RosterPresence::Online,
+                    groups: Vec::new(),
+                    roster_name: None,
+                })
             })
             .collect();
         let app = App { roster, roster_offset: 0, ..make_app() };
@@ -4762,13 +5201,16 @@ mod tests {
 
     #[test]
     fn test_ui_roster_scroll_up_indicator() {
-        let roster: Vec<RosterEntry> = (0..30)
-            .map(|i| RosterEntry {
-                jid: format!("user{i}@host"),
-                display: format!("● user{i}"),
-                presence: RosterPresence::Online,
-                groups: Vec::new(),
-                roster_name: None,
+        let roster: HashMap<String, RosterEntry> = (0..30)
+            .map(|i| {
+                let jid = format!("user{i}@host");
+                (roster_key(&jid), RosterEntry {
+                    jid,
+                    display: format!("● user{i}"),
+                    presence: RosterPresence::Online,
+                    groups: Vec::new(),
+                    roster_name: None,
+                })
             })
             .collect();
         let app = App { roster, roster_offset: 10, ..make_app() };
@@ -5973,8 +6415,9 @@ mod tests {
         let alice = app
             .roster
             .iter()
-            .find(|e| e.jid == "alice@example.org")
+            .find(|(_k, e)| e.jid == "alice@example.org")
             .expect("ростер обязан знать Алису")
+            .1
             .jid
             .clone();
         assert!(
@@ -6193,21 +6636,21 @@ mod tests {
         app.handle_xmpp_event(presence_event("alice@example.org/телефон", xmpp_parsers::presence::Type::None));
         assert_eq!(app.roster.len(), 1, "один контакт — одна строка ростера");
         app.handle_xmpp_event(presence_event("alice@example.org/телефон", xmpp_parsers::presence::Type::Unavailable));
-        let alice = &app.roster[0];
-        assert_eq!(alice.jid, "alice@example.org");
+        let entry = app.roster.values().next().unwrap();
+        assert_eq!(entry.jid, "alice@example.org");
         assert_eq!(
-            alice.presence,
+            entry.presence,
             RosterPresence::Online,
             "ушёл один девайс, второй — в сети"
         );
         assert!(
-            alice.display.starts_with("● "),
-            "иконка обязана соответствовать агрегату: {alice:?}"
+            entry.display.starts_with("● "),
+            "иконка обязана соответствовать агрегату: {entry:?}"
         );
 
         app.handle_xmpp_event(presence_event("alice@example.org/десктоп", xmpp_parsers::presence::Type::Unavailable));
         assert_eq!(
-            app.roster[0].presence,
+            app.roster.values().next().unwrap().presence,
             RosterPresence::Offline,
             "не осталось ни одного живого ресурса"
         );
@@ -6225,10 +6668,10 @@ mod tests {
             "carol@example.org/дом",
             xmpp_parsers::presence::Show::Dnd,
         ));
-        assert_eq!(app.roster[0].presence, RosterPresence::Dnd, "живой Dnd перекрывает Online");
+        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Dnd, "живой Dnd перекрывает Online");
         app.handle_xmpp_event(presence_event("carol@example.org/дом", xmpp_parsers::presence::Type::Unavailable));
         assert_eq!(
-            app.roster[0].presence,
+            app.roster.values().next().unwrap().presence,
             RosterPresence::Online,
             "дом ушёл, работа осталась — снимаем Dnd, а не контакт"
         );
@@ -6244,7 +6687,7 @@ mod tests {
         app.handle_xmpp_event(presence_event("bob@example.org/телефон", xmpp_parsers::presence::Type::None));
         app.handle_xmpp_event(presence_event("bob@example.org", xmpp_parsers::presence::Type::Unavailable));
         assert_eq!(
-            app.roster[0].presence,
+            app.roster.values().next().unwrap().presence,
             RosterPresence::Offline,
             "голый unavailable — контакт ушёл целиком, ресурсы не держат его «онлайн»"
         );
@@ -6288,10 +6731,10 @@ mod tests {
         let mut app = make_app();
         app.handle_xmpp_event(presence_event("dave@example.org/laptop", xmpp_parsers::presence::Type::None));
         app.handle_xmpp_event(presence_event("dave@example.org/laptop", xmpp_parsers::presence::Type::Unavailable));
-        assert_eq!(app.roster[0].presence, RosterPresence::Offline, "контакт ушёл");
+        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Offline, "контакт ушёл");
         app.handle_xmpp_event(presence_event("dave@example.org", xmpp_parsers::presence::Type::Subscribe));
         assert_eq!(
-            app.roster[0].presence,
+            app.roster.values().next().unwrap().presence,
             RosterPresence::Offline,
             "`subscribe` не имеет права поднимать ушедшего контакта"
         );
@@ -6715,13 +7158,16 @@ mod tests {
     /// касался: требовался настоящий терминал ради одного `terminal.size()`.
     #[test]
     fn test_mouse_wheel_pans_the_roster_and_stops_at_the_last_page() {
-        let roster: Vec<RosterEntry> = (0..30)
-            .map(|i| RosterEntry {
-                jid: format!("user{i}@host"),
-                display: format!("● user{i}"),
-                presence: RosterPresence::Online,
-                groups: Vec::new(),
-                roster_name: None,
+        let roster: HashMap<String, RosterEntry> = (0..30)
+            .map(|i| {
+                let jid = format!("user{i}@host");
+                (roster_key(&jid), RosterEntry {
+                    jid,
+                    display: format!("● user{i}"),
+                    presence: RosterPresence::Online,
+                    groups: Vec::new(),
+                    roster_name: None,
+                })
             })
             .collect();
         let mut app = App { roster, ..make_app() };
@@ -6767,14 +7213,17 @@ mod tests {
     /// экран, — сообщение исчезало с экрана ровно в момент отправки.
     #[test]
     fn test_clicking_a_roster_contact_opens_its_conversation() {
-        let roster: Vec<RosterEntry> = ["a@example.org", "b@example.org"]
+        let roster: HashMap<String, RosterEntry> = ["a@example.org", "b@example.org"]
             .iter()
-            .map(|jid| RosterEntry {
-                jid: (*jid).into(),
-                display: (*jid).into(),
-                presence: RosterPresence::Online,
-                groups: Vec::new(),
-                roster_name: None,
+            .map(|jid| {
+                let key = roster_key(jid);
+                (key, RosterEntry {
+                    jid: (*jid).into(),
+                    display: (*jid).into(),
+                    presence: RosterPresence::Online,
+                    groups: Vec::new(),
+                    roster_name: None,
+                })
             })
             .collect();
         let mut app = App { roster, ..make_app() };

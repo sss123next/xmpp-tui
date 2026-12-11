@@ -81,6 +81,10 @@ pub enum XmppEvent {
     /// строка, к поиску не относящаяся (например, завершение MAM-проигрывания);
     /// ей место в статус-буфере.
     SearchResult { query: Option<String>, results: Vec<String> },
+    /// MAM-выгрузка завершена (финишный IQ).
+    /// `complete` — полный ли архив отдан; `target` — JID, для которого
+    /// запрашивалась история (если известен).
+    MamFinished { complete: bool, target: Option<Jid> },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
@@ -371,6 +375,9 @@ async fn run(
         // Комнаты, в которые входили в этой сессии. Запасной опознователь
         // MUC-присутствия на случай сервера, который не приложил `muc#user`.
         let mut joined_rooms: HashSet<BareJid> = HashSet::new();
+        // Сопоставление MAM-запроса (IQ id) → целевой JID, чтобы в финише
+        // знать, для кого запрашивалась история.
+        let mut mam_targets: std::collections::HashMap<String, Jid> = std::collections::HashMap::new();
 
         'connection: loop {
             tokio::select! {
@@ -382,7 +389,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, ox_manager.as_ref(), &mut ox_key_cache, &joined_rooms).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, ox_manager.as_ref(), &mut ox_key_cache, &joined_rooms, &mut mam_targets).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -469,7 +476,7 @@ async fn run(
                             let server = account.jid.parse::<BareJid>()
                                 .expect("account JID must be a valid bare JID for MAM routing");
                             if let Err(e) = request_mam_for_jid(
-                                &mut client, &to, start.as_deref(), max, end, groupchat, &server,
+                                &mut client, &to, start.as_deref(), max, end, groupchat, &server, &mut mam_targets,
                             ).await {
                                 tracing::warn!("MAM request for {to} failed: {e}");
                             }
@@ -635,6 +642,7 @@ async fn handle_event(
     ox_manager: Option<&OxManager>,
     ox_key_cache: &mut OxKeyCache,
     joined_rooms: &HashSet<BareJid>,
+    mam_targets: &mut std::collections::HashMap<String, Jid>,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
@@ -686,7 +694,7 @@ async fn handle_event(
                                 for room in joined_rooms.iter() {
                                     if let Err(e) = request_mam_for_jid(
                                         client, &room.clone().into(), Some(&start),
-                                        mam_config.max_stanzas, None, true, &bare,
+                                        mam_config.max_stanzas, None, true, &bare, mam_targets,
                                     ).await {
                                         tracing::warn!("MAM request for room {room} failed: {e}");
                                     }
@@ -1050,10 +1058,12 @@ async fn handle_event(
                             // MAM fin (не потребляет other)
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(status) = mam_fin_status(el) {
-                                    tracing::debug!("MAM archive replay finished ({id})");
-                                    let _ = event_tx.send(XmppEvent::SearchResult {
-                                        query: None,
-                                        results: vec![status.into()],
+                                    let complete = el.attr("complete") == Some("true");
+                                    tracing::debug!("MAM archive replay finished ({id}): {status}");
+                                    let target = mam_targets.remove(id.as_str());
+                                    let _ = event_tx.send(XmppEvent::MamFinished {
+                                        complete,
+                                        target,
                                     });
                                 }
                             }
@@ -1077,6 +1087,7 @@ async fn handle_event(
                             }
 
                             // Ростер: ответ на наш запрос или push-обновление
+
                             let roster_items = match &other {
                                 Iq::Result { payload: Some(el), .. }
                                     if el.is("query", ns::ROSTER) =>
@@ -1510,6 +1521,7 @@ async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_
 /// `start` — нижняя граница даты (RFC 3339); `None` — без нижней границы.
 /// `end` — Unix-метка верхней границы; `None` — до «сейчас».
 /// `max` — RSM paging, 0 = без лимита.
+/// `mam_targets` — карта IQ id → целевой JID для корреляции финиша.
 async fn request_mam_for_jid(
     client: &mut Client,
     target: &Jid,
@@ -1518,6 +1530,7 @@ async fn request_mam_for_jid(
     end: Option<i64>,
     groupchat: bool,
     server: &BareJid,
+    mam_targets: &mut std::collections::HashMap<String, Jid>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut query_xml = r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
@@ -1557,6 +1570,7 @@ async fn request_mam_for_jid(
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
     let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    mam_targets.insert(id.clone(), target.clone());
     // MUC MAM → IQ на комнату; личный архив → IQ на свой сервер
     let to = if groupchat { target.clone() } else { server.clone().into() };
     let header = IqHeader {
@@ -1904,10 +1918,17 @@ fn format_rfc3339(ts: i64) -> Option<String> {
 
 /// Разобрать `<query xmlns='jabber:iq:roster'>` из IQ-ответа или push.
 fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
+    use xmpp_parsers::jid::BareJid;
     let mut items = Vec::new();
     for item_el in el.children() {
         if item_el.is("item", ns::ROSTER) {
-            let jid = item_el.attr("jid").unwrap_or("").to_string();
+            // Нормализуем JID через BareJid: сервер может прислать любую
+            // раскладку регистра, а `from.to_bare()` в presence-хендлере
+            // даёт нижний регистр — несовпадение раздвоит контакт в ростере.
+            let raw_jid = item_el.attr("jid").unwrap_or("");
+            let jid = BareJid::from_str(raw_jid)
+                .map(|b| b.to_string())
+                .unwrap_or_else(|_| raw_jid.to_string());
             let name = item_el.attr("name").map(|s| s.to_string());
             let groups: Vec<String> = item_el
                 .children()
