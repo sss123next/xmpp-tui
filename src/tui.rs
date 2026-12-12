@@ -274,9 +274,12 @@ pub struct App {
     /// Forward-fill (догрузка пробела): `Some((buf_idx, 0))`.
     /// Активный gap-fill: `(buf_idx, 0)` — флаг, что запрос в полёте.
     pub mam_fill_gap: Option<(usize, i64)>,
-    /// Количество сообщений в буфере до начала forward-fill.
-    /// Если после MamFinished оно не изменилось — догрузка ничего не нашла.
-    pub mam_fill_msgs_before: usize,
+    /// Множество буферов, для которых в процессе forward-fill пришло хотя бы
+    /// одно сообщение. Если в MamFinished сет не пуст для этого буфера —
+    /// считаем, что дыра нашлась, и сбрасываем оставшиеся чанки.
+    /// Используется вместо сравнения длины буфера (которая могла вырасти
+    /// от живых сообщений, ломая guard).
+    mam_fill_got_msgs: HashSet<usize>,
     /// Очередь дневных чанков MAM-запроса.
     /// Когда очередной MamFinished приходит, отправляется следующий чанк.
     /// `(buf_idx, start, end, no_with_filter)`
@@ -346,7 +349,7 @@ impl App {
             mam_exhausted: HashSet::new(),
             mam_min_messages: 0,
             mam_fill_gap: None,
-            mam_fill_msgs_before: 0,
+            mam_fill_got_msgs: HashSet::new(),
             mam_chunks_remaining: Vec::new(),
             mam_prepend_offset: HashMap::new(),
             history,
@@ -411,7 +414,7 @@ impl App {
             cur = seg_start;
             count += 1;
         }
-        self.mam_fill_msgs_before = self.buffers.buffers[buf_idx].messages.len();
+        self.mam_fill_got_msgs.remove(&buf_idx);
         first
     }
 
@@ -996,6 +999,11 @@ impl App {
                 let empty = self.buffers.buffers[buf_idx].messages.is_empty();
                 let is_forward_fill = stamp.is_some()
                     && self.mam_fill_gap.is_some_and(|(fb_idx, _)| fb_idx == buf_idx);
+                // Если хоть одно forward-fill сообщение пришло в буфер —
+                // отмечаем, чтобы MamFinished мог принять решение о догрузке.
+                if is_forward_fill {
+                    self.mam_fill_got_msgs.insert(buf_idx);
+                }
                 if stamp.is_some() && !empty && !is_forward_fill {
                     // MAM/carbon: сервер шлёт oldest-first. Вставляем каждое на
                     // позицию `mam_prepend_offset`, увеличивая счётчик, чтобы
@@ -1052,6 +1060,10 @@ impl App {
                 let empty = self.buffers.buffers[buf_idx].messages.is_empty();
                 let is_forward_fill = stamp.is_some()
                     && self.mam_fill_gap.is_some_and(|(fb_idx, _)| fb_idx == buf_idx);
+                // Отмечаем получение forward-fill сообщения.
+                if is_forward_fill {
+                    self.mam_fill_got_msgs.insert(buf_idx);
+                }
                 if stamp.is_some() && !empty && !is_forward_fill {
                     // MAM/carbon: сервер шлёт oldest-first. Вставляем каждое на
                     // позицию `mam_prepend_offset`, увеличивая счётчик, чтобы
@@ -1400,15 +1412,15 @@ impl App {
                 // --- Chunked MAM: если есть ещё чанки для этого буфера, отправляем следующий ---
                 if let Some(target) = &target {
                     if let Some(buf_idx) = self.buffers.find_by_jid(&target.to_bare().to_string()) {
-                        // Forward-fill: если сообщения уже пришли — очищаем очередь и
-                        // выпадаем в нормальный финиш (guard'ы снимаются).
+                        // Forward-fill: если хоть одно сообщение пришло для этого
+                        // буфера — очищаем очередь и выпадаем в нормальный финиш
+                        // (guard'ы снимаются). Не сравниваем `messages.len()`,
+                        // чтобы живые сообщения не обрывали догрузку раньше времени.
                         if self.mam_fill_gap.is_some_and(|(b, _)| b == buf_idx) {
-                            let current = self.buffers.buffers[buf_idx].messages.len();
-                            if current > self.mam_fill_msgs_before {
+                            if self.mam_fill_got_msgs.contains(&buf_idx) {
                                 self.mam_chunks_remaining.retain(|(b,_,_,_)| *b != buf_idx);
                                 tracing::info!(
-                                    "FWD_FILL GOT MSGS: buf={buf_idx} msgs={}→{}",
-                                    self.mam_fill_msgs_before, current,
+                                    "FWD_FILL GOT MSGS: buf={buf_idx} (stop early)",
                                 );
                                 // Выпадаем в нормальный финиш — очистка state'ов.
                             }
@@ -1480,6 +1492,7 @@ impl App {
                 let gap_buf = self.mam_fill_gap.take().map(|(b, _)| b);
                 if let Some(buf_idx) = gap_buf {
                     self.mam_prepend_offset.remove(&buf_idx);
+                    self.mam_fill_got_msgs.remove(&buf_idx);
                 }
             }
         }
@@ -3316,7 +3329,7 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                             // Нет oldest_stamp (пустой буфер) — RSM <before/>
                             let groupchat = conversation_is_a_room(app, &to);
                             app.mam_fill_gap = Some((buf_idx, 0));
-                            app.mam_fill_msgs_before = app.buffers.buffers[buf_idx].messages.len();
+                            app.mam_fill_got_msgs.remove(&buf_idx);
                             let _ = cmd_tx.send(XmppCommand::RequestMam {
                                 to, max: 50,
                                 start: None, end: None,
