@@ -32,9 +32,10 @@
           pkg-config
         ];
 
-        # Runtime dependencies
+        # Runtime dependencies (incl. system AWS-LC для aws-lc-sys, см. cargo-setup-hook)
         buildInputs = with pkgs; [
           sqlite
+          aws-lc
         ];
 
         # Shell inputs: dev tools + build deps
@@ -65,11 +66,9 @@
           # Debug: find where cargo put the build artifacts
           inherit nativeBuildInputs buildInputs;
 
-          # aws-lc-sys: не пытаться скачать Go, не падать на тестах,
-          # строить из исходов (системный AWS-LC не найден).
+          # aws-lc-sys: cargo-setup-hook ставит USE_SYSTEM=1; aws-lc в buildInputs.
           AWS_LC_SYS_NO_ASM = "1";
           AWS_LC_SYS_NO_PREFIX = "1";
-          AWS_LC_SYS_USE_SYSTEM = "0";
 
           # Проверки
           doCheck = false; # пока нет тестов, отключено
