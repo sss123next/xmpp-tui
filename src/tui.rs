@@ -3422,15 +3422,28 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
         }
         "/remove" => {
             let jid = match args.split_whitespace().next() {
-                Some(j) => j.trim().to_string(),
-                None => {
-                    active_chat_log_mut(app).push("ℹ Usage: /remove <jid>".into());
-                    return;
+                Some(j) if !j.is_empty() => j.trim().to_string(),
+                _ => {
+                    // Без аргумента — удаляем текущий буфер
+                    match app.buffers.active().jid.clone() {
+                        Some(j) => j,
+                        None => {
+                            active_chat_log_mut(app)
+                                .push("ℹ No JID for current buffer — cannot remove.".into());
+                            return;
+                        }
+                    }
                 }
             };
-            if jid.is_empty() {
-                active_chat_log_mut(app).push("ℹ Usage: /remove <jid>".into());
-                return;
+            // Не даём удалить системные буферы через /remove без JID
+            // (с JID они не будут найдены, так что до сюда не дойдут)
+            if let Some(idx) = app.buffers.find_by_jid(&jid) {
+                let kind = app.buffers.buffers[idx].kind;
+                if matches!(kind, BufferKind::Status | BufferKind::Roster | BufferKind::Debug) {
+                    active_chat_log_mut(app)
+                        .push("ℹ Cannot remove system buffer.".into());
+                    return;
+                }
             }
             // Закрываем буфер, если он открыт
             if let Some(idx) = app.buffers.find_by_jid(&jid) {
