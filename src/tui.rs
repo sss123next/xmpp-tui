@@ -365,8 +365,16 @@ impl App {
                     if let Some(ref cmd_tx) = self.cmd_tx {
                         if let Ok(to) = jid.parse::<Jid>() {
                             let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                            // Грузим последние gap_fill_days (а не RSM <before/> —
+                            // сервер может его не поддерживать).
+                            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                            let window_size = (self.history_gap_fill_days.max(1) as i64) * 86400;
+                            let window_start = now.saturating_sub(window_size);
                             let _ = cmd_tx.send(XmppCommand::RequestMam {
-                                to, max: 50, start: None, end: None, groupchat, no_with_filter: false, rsm_before: true,
+                                to, max: 50,
+                                start: Some(window_start),
+                                end: Some(now.saturating_sub(1)),
+                                groupchat, no_with_filter: false, rsm_before: false,
                             });
                         }
                     }
@@ -3125,15 +3133,18 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                                 .push(format!("→ Запрашиваю пропущенные сообщения…"));
                         }
                         (Some(to), None) => {
-                            // Нет oldest_stamp (пустой буфер) — запрос без дат
+                            // Нет oldest_stamp (пустой буфер) — окно за gap_fill_days
                             let groupchat = conversation_is_a_room(app, &to);
+                            let now = time::OffsetDateTime::now_utc().unix_timestamp().saturating_sub(1);
+                            let window_size = (gap_fill_days as i64) * 86400;
+                            let window_start = now.saturating_sub(window_size);
                             let _ = cmd_tx.send(XmppCommand::RequestMam {
                                 to, max: 50,
-                                start: None,
-                                end: None,
+                                start: Some(window_start),
+                                end: Some(now),
                                 groupchat,
                                 no_with_filter: false,
-                                rsm_before: true,
+                                rsm_before: false,
                             });
                             active_chat_log_mut(app)
                                 .push("→ Запрашиваю последние сообщения…".into());
