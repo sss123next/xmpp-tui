@@ -317,6 +317,25 @@ impl BufferManager {
         }
     }
 
+    /// Вставить сообщение на указанную позицию от начала буфера (MAM-пагинация).
+    /// Позиция считается от начала буфера; `0` — перед всеми существующими.
+    /// Используется для поддержания хронологического порядка при вставке
+    /// архивированных сообщений, которые приходят oldest-first по одному:
+    /// каждое следующее ставится следом за предыдущим.
+    pub fn prepend_message_at(&mut self, idx: usize, line: String, pos: usize) {
+        if let Some(buf) = self.buffers.get_mut(idx) {
+            if pos >= buf.messages.len() {
+                buf.push(line);
+            } else {
+                buf.messages.insert(pos, line);
+            }
+            if buf.messages.len() > MAX_BUFFER_LINES {
+                let excess = buf.messages.len() - MAX_BUFFER_LINES;
+                buf.messages.drain(..excess);
+            }
+        }
+    }
+
     /// Итератор по буферам для отрисовки tab bar.
     pub fn tab_items(&self) -> impl Iterator<Item = &Buffer> {
         self.buffers.iter()
