@@ -2128,6 +2128,37 @@ async fn run_loop(
                                     }
                                 }
                             }
+                            // Переключение буферов (Ctrl+Tab / Ctrl+PgUp-Dn / Alt+N/P)
+                            // ДО скролла — Ctrl+PageUp/PageDown должны
+                            // переключать буферы, а не скроллить чат.
+                            KeyCode::Tab if key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                app.buffers.next(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::BackTab if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::Tab if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::PageDown if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.buffers.next(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::PageUp if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.buffers.next(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
                             // Скролл
                             KeyCode::PageUp => {
                                 let chat_height = if let Some(screen) = app_screen(terminal, app) {
@@ -2142,15 +2173,6 @@ async fn run_loop(
                                 if let Some(screen) = app_screen(terminal, app) {
                                     scroll_chat(app, &screen, -10);
                                 }
-                            }
-                            // Переключение буферов (Alt+N / Alt+P)
-                            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
-                                app.buffers.next(false);
-                                app.current_target = app.buffers.active().jid.clone();
-                            }
-                            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
-                                app.buffers.prev(false);
-                                app.current_target = app.buffers.active().jid.clone();
                             }
                             // Навигация по истории ввода
                             KeyCode::Up => {
