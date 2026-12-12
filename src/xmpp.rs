@@ -278,8 +278,15 @@ fn connection_jid(bare: &BareJid, resource: Option<&str>) -> Result<Jid, String>
 ///
 /// Если `network.tls_pins` непуст, используется
 /// [`PinnedStartTlsConnector`](crate::tls_pin::PinnedStartTlsConnector)
-/// вместо стандартного `StartTlsServerConnector`.
-fn build_client(account: &AccountConfig, jid: Jid, password: &str) -> Client {
+/// вместо стандартного `StartTlsServerConnector`. Если `network.tls_tofu`
+/// включён и `tls_pins` пуст, используется
+/// [`TofuStartTlsConnector`](crate::tls_pin::TofuStartTlsConnector).
+fn build_client(
+    account: &AccountConfig,
+    jid: Jid,
+    password: &str,
+    history: Arc<Mutex<History>>,
+) -> Client {
     let dns = dns_config(&account.network, jid.domain().as_ref());
     let timeouts = Timeouts::default();
 
@@ -288,6 +295,15 @@ fn build_client(account: &AccountConfig, jid: Jid, password: &str) -> Client {
         && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic)
     {
         let connector = crate::tls_pin::PinnedStartTlsConnector::new(dns, account.network.tls_pins.clone());
+        return Client::new_with_connector(jid, password, connector, timeouts);
+    }
+
+    // TOFU: trust on first use, без явных отпечатков.
+    if account.network.tls_tofu
+        && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic)
+    {
+        let host = jid.domain().as_str().to_owned();
+        let connector = crate::tls_pin::TofuStartTlsConnector::new(dns, host, history);
         return Client::new_with_connector(jid, password, connector, timeouts);
     }
 
@@ -377,7 +393,7 @@ async fn run(
     loop {
         // Клиент собирается на каждой попытке: сам он одноразовый, а DNS (happy
         // eyeballs), TLS, SASL, bind и SM настраиваются из account.network.
-        let mut client = build_client(&account, connect_jid.clone(), &password);
+        let mut client = build_client(&account, connect_jid.clone(), &password, history.clone());
 
         // Полным JID с ресурсом: иначе по логу не проверить, подхватился ли
         // `account.resource` — а в <bind/> уходит именно он.
@@ -3141,7 +3157,7 @@ mod tests {
 
     #[test]
     fn test_dns_config_port_only_changes_srv_fallback() {
-        let net = NetworkConfig { server: None, port: Some(6222), tls: TlsPolicy::Required, tls_pins: Vec::new() };
+        let net = NetworkConfig { server: None, port: Some(6222), tls: TlsPolicy::Required, tls_pins: Vec::new(), tls_tofu: false };
         let dbg = format!("{:?}", dns_config(&net, "example.org"));
         assert!(dbg.contains("UseSrv"), "{dbg}");
         assert!(dbg.contains("6222"), "{dbg}");
@@ -3154,6 +3170,7 @@ mod tests {
             port: Some(5280),
             tls: TlsPolicy::Required,
             tls_pins: Vec::new(),
+            tls_tofu: false,
         };
         let d = dns_config(&net, "example.org");
         let dbg = format!("{d:?}");
@@ -3168,6 +3185,7 @@ mod tests {
             port: None,
             tls: TlsPolicy::Required,
             tls_pins: Vec::new(),
+            tls_tofu: false,
         };
         assert_eq!(dns_config(&net, "example.org").to_string(), "im.example.org:5222");
     }

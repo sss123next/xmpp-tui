@@ -39,6 +39,8 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # Certificate pinning: SHA-256 fingerprints of the server certificate.
   # Format: "sha256:<base64>". If non-empty, only these certificates are accepted.
   # tls_pins = ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+  # Trust On First Use: automatically learn and verify certificate fingerprints.
+  # tls_tofu = true
 
   [account.mam]
   # Enable Message Archive Management (XEP-0313) on connect.

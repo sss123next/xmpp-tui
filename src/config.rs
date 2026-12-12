@@ -234,11 +234,15 @@ pub struct NetworkConfig {
     /// `/tls-pin` или посмотрите предупреждение в статус-буфере.
     #[serde(default)]
     pub tls_pins: Vec<String>,
+    /// TOFU (Trust On First Use): автоматически запоминать отпечаток
+    /// сертификата при первом подключении и проверять при последующих.
+    #[serde(default)]
+    pub tls_tofu: bool,
 }
 
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self { server: None, port: None, tls: default_tls(), tls_pins: Vec::new() }
+        Self { server: None, port: None, tls: default_tls(), tls_pins: Vec::new(), tls_tofu: false }
     }
 }
 

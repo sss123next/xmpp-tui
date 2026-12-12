@@ -200,6 +200,14 @@ impl History {
                 acked_to   INTEGER NOT NULL DEFAULT 0,
                 resumed    INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL
+            );
+
+            -- TLS certificate pinning (TOFU). Хранит отпечатки сертификатов
+            -- серверов, запомненные при первом подключении.
+            CREATE TABLE IF NOT EXISTS tls_pins (
+                host        TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                updated_at  INTEGER NOT NULL
             );"
         )?;
 
@@ -614,6 +622,31 @@ impl History {
         tracing::info!("Deleted history for {jid_remote}");
         Ok(())
     }
+
+    /// Получить сохранённый отпечаток TLS-сертификата для хоста (TOFU).
+    pub fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fingerprint FROM tls_pins WHERE host = ?1"
+        )?;
+        match stmt.query_row(params![host], |row| row.get(0)) {
+            Ok(pin) => Ok(Some(pin)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Сохранить отпечаток TLS-сертификата для хоста (TOFU).
+    /// Если отпечаток уже есть — обновляет.
+    pub fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        self.conn.execute(
+            "INSERT INTO tls_pins (host, fingerprint, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(host) DO UPDATE SET fingerprint = ?2, updated_at = ?3",
+            params![host, fingerprint, now],
+        )?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +656,7 @@ impl History {
 /// Версия схемы в `PRAGMA user_version`. Ноль значится и за старыми базами
 /// (с данными), и за свежесозданными (без данных): ни одна версия программы
 /// отметку не выставляла. Различает их число строк.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Разовая правка схемы поверх баз, написанных до дедупликации.
 ///
