@@ -292,6 +292,12 @@ pub struct App {
     /// хронологический порядок (сервер шлёт oldest-first, а prepend без смещения
     /// переворачивал порядок).
     mam_prepend_offset: HashMap<usize, usize>,
+    /// Количество сообщений в буфере на момент запуска forward-fill.
+    /// Используется как базовая позиция для вставки forward-fill сообщений:
+    /// каждое сообщение очередного сегмента вставляется на позицию
+    /// `mam_fill_base_len[buf_idx] + смещение_внутри_сегмента`,
+    /// что сохраняет хронологический порядок при обходе от newest к oldest.
+    mam_fill_base_len: HashMap<usize, usize>,
 }
 
 impl App {
@@ -352,6 +358,7 @@ impl App {
             mam_fill_got_msgs: HashSet::new(),
             mam_chunks_remaining: Vec::new(),
             mam_prepend_offset: HashMap::new(),
+            mam_fill_base_len: HashMap::new(),
             history,
         }
     }
@@ -415,6 +422,10 @@ impl App {
             count += 1;
         }
         self.mam_fill_got_msgs.remove(&buf_idx);
+        // Фиксируем длину буфера — базовая позиция для вставки сообщений
+        // forward-fill (все сегменты вставляются начиная с этой позиции,
+        // что сохраняет хронологический порядок при обходе newest→oldest).
+        self.mam_fill_base_len.insert(buf_idx, self.buffers.buffers[buf_idx].messages.len());
         first
     }
 
@@ -1003,18 +1014,23 @@ impl App {
                 // отмечаем, чтобы MamFinished мог принять решение о догрузке.
                 if is_forward_fill {
                     self.mam_fill_got_msgs.insert(buf_idx);
-                }
-                if stamp.is_some() && !empty && !is_forward_fill {
+                    // Forward-fill: сегменты идут от newest к oldest.
+                    // Каждый сегмент вставляет сообщения начиная с базовой
+                    // позиции (mam_fill_base_len), более старые сегменты
+                    // сдвигают более новые вправо — хронология сохранена.
+                    let base = self.mam_fill_base_len.get(&buf_idx).copied().unwrap_or(0);
+                    let off = self.mam_prepend_offset.entry(buf_idx).or_insert(base);
+                    self.buffers.prepend_message_at(buf_idx, line, *off);
+                    *off += 1;
+                } else if stamp.is_some() && !empty {
                     // MAM/carbon: сервер шлёт oldest-first. Вставляем каждое на
                     // позицию `mam_prepend_offset`, увеличивая счётчик, чтобы
-                    // хронологический порядок сохранялся, а не переворачивался
-                    // (prepend-at-0 для каждого переворачивал batch).
+                    // хронологический порядок сохранялся.
                     let off = self.mam_prepend_offset.entry(buf_idx).or_insert(0);
                     self.buffers.prepend_message_at(buf_idx, line, *off);
                     *off += 1;
                 } else {
-                    // Push или forward-fill: сбрасываем prepend-offset для буфера,
-                    // так как следующая пачка начнёт новую серию prepend'ов.
+                    // Живое сообщение: push, сброс prepend-offset.
                     self.mam_prepend_offset.remove(&buf_idx);
                     self.buffers.push_message(buf_idx, line);
                 }
@@ -1063,18 +1079,23 @@ impl App {
                 // Отмечаем получение forward-fill сообщения.
                 if is_forward_fill {
                     self.mam_fill_got_msgs.insert(buf_idx);
-                }
-                if stamp.is_some() && !empty && !is_forward_fill {
+                    // Forward-fill: сегменты идут от newest к oldest.
+                    // Каждый сегмент вставляет сообщения начиная с базовой
+                    // позиции (mam_fill_base_len), более старые сегменты
+                    // сдвигают более новые вправо — хронология сохранена.
+                    let base = self.mam_fill_base_len.get(&buf_idx).copied().unwrap_or(0);
+                    let off = self.mam_prepend_offset.entry(buf_idx).or_insert(base);
+                    self.buffers.prepend_message_at(buf_idx, line, *off);
+                    *off += 1;
+                } else if stamp.is_some() && !empty {
                     // MAM/carbon: сервер шлёт oldest-first. Вставляем каждое на
                     // позицию `mam_prepend_offset`, увеличивая счётчик, чтобы
-                    // хронологический порядок сохранялся, а не переворачивался
-                    // (prepend-at-0 для каждого переворачивал batch).
+                    // хронологический порядок сохранялся.
                     let off = self.mam_prepend_offset.entry(buf_idx).or_insert(0);
                     self.buffers.prepend_message_at(buf_idx, line, *off);
                     *off += 1;
                 } else {
-                    // Push или forward-fill: сбрасываем prepend-offset для буфера,
-                    // так как следующая пачка начнёт новую серию prepend'ов.
+                    // Живое сообщение: push, сброс prepend-offset.
                     self.mam_prepend_offset.remove(&buf_idx);
                     self.buffers.push_message(buf_idx, line);
                 }
@@ -1435,6 +1456,12 @@ impl App {
                                 if let Some(ref cmd_tx) = self.cmd_tx {
                                     if let Ok(to) = jid.parse::<Jid>() {
                                         let groupchat = self.buffers.buffers[buf_idx].kind == BufferKind::Muc;
+                                        // Сброс prepend-offset для нового сегмента:
+                                        // следующий сегмент начинает вставку с базовой позиции,
+                                        // сдвигая сообщения предыдущего сегмента вправо.
+                                        if let Some(base) = self.mam_fill_base_len.get(&buf_idx) {
+                                            self.mam_prepend_offset.insert(buf_idx, *base);
+                                        }
                                         let _ = cmd_tx.send(XmppCommand::RequestMam {
                                             to, max: 50,
                                             start: Some(start), end: Some(end),
@@ -1497,6 +1524,7 @@ impl App {
                 if let Some(buf_idx) = gap_buf {
                     self.mam_prepend_offset.remove(&buf_idx);
                     self.mam_fill_got_msgs.remove(&buf_idx);
+                    self.mam_fill_base_len.remove(&buf_idx);
                 }
             }
         }
