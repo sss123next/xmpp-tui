@@ -107,6 +107,10 @@ send_mood = false
   [ui.history]
   # Auto-load messages within this many minutes on buffer activation (0 = off).
   auto_load_minutes = 0
+  # Auto-fill time gaps in message history (days; 0 = off).
+  # When the oldest known message is older than this threshold, a forward MAM
+  # request is sent to load messages that lie between known date boundaries.
+  gap_fill_days = 7
 
 # ── Control socket ──────────────────────────────────────────────────────────
 [control]

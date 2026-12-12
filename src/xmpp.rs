@@ -148,10 +148,14 @@ pub enum XmppCommand {
     /// Запросить MAM-архив для заданного адресата: голый JID — 1-на-1,
     /// `room@conf` — комната, `room@conf/nick` — приват участника.
     /// `max` — лимит станз (0 = без лимита, серверный умолчание).
+    /// `start` — Unix-метка, НАчиная с которой запрашивать (forward-fill).
     /// `end` — Unix-метка, до которой запрашивать (пагинация «ещё раньше»).
     /// `groupchat` — запрос к комнате (MUC MAM, XEP-0313 §3.1.4), а не к
     /// серверу с фильтром `with` (личный архив, §3.1.2).
-    RequestMam { to: Jid, max: u32, end: Option<i64>, groupchat: bool },
+    /// `no_with_filter=true` отключает `<field var='with'>` — запрос по
+    /// всему архиву (как логиновый MAM), полезно для gap fill, когда сервер
+    /// не возвращает результаты с фильтром по контакту.
+    RequestMam { to: Jid, max: u32, start: Option<i64>, end: Option<i64>, groupchat: bool, no_with_filter: bool, rsm_before: bool },
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
@@ -464,19 +468,30 @@ async fn run(
                         Some(XmppCommand::SetTopic { room, topic }) => {
                             send_room_topic(&mut client, &room, &topic).await;
                         }
-                        Some(XmppCommand::RequestMam { to, max, end, groupchat }) => {
-                            // Пагинация: только `end`, без `start` — иначе
-                            // граница `now-24h` сдвигает окно назад, а не
-                            // вперёд в глубь архива.
-                            let start = if end.is_some() {
-                                None
-                            } else {
-                                mam_start(&account.mam, None, now_unix())
-                            };
+                        Some(XmppCommand::RequestMam { to, max, start, end, groupchat, no_with_filter, rsm_before }) => {
+                            let start_str = start.and_then(|ts| {
+                                time::OffsetDateTime::from_unix_timestamp(ts).ok()?
+                                    .format(&time::format_description::well_known::Rfc3339).ok()
+                            });
+                            tracing::info!(
+                                "REQUEST_MAM: to={to} max={max} start={start_str:?} end={end:?} end_rfc3339={} groupchat={groupchat}",
+                                end.and_then(|ts| {
+                                    time::OffsetDateTime::from_unix_timestamp(ts).ok()?
+                                        .format(&time::format_description::well_known::Rfc3339).ok()
+                                }).unwrap_or_default()
+                            );
+                            // `/history` без `end` (пустой буфер): не ставим
+                            // `start` — иначе граница совпадёт с начальной
+                            // MAM-выгрузкой (Event::Online), и все станзы
+                            // будут отсеяны дедупликацией по stanza-id.
+                            // Без дат сервер вернёт `max` последних — среди
+                            // них окажутся и те, что вне окна начальной
+                            // выгрузки.
+                            let start: Option<String> = start_str;
                             let server = account.jid.parse::<BareJid>()
                                 .expect("account JID must be a valid bare JID for MAM routing");
                             if let Err(e) = request_mam_for_jid(
-                                &mut client, &to, start.as_deref(), max, end, groupchat, &server, &mut mam_targets,
+                                &mut client, &to, start.as_deref(), max, end, groupchat, &server, &mut mam_targets, no_with_filter, rsm_before,
                             ).await {
                                 tracing::warn!("MAM request for {to} failed: {e}");
                             }
@@ -694,7 +709,7 @@ async fn handle_event(
                                 for room in joined_rooms.iter() {
                                     if let Err(e) = request_mam_for_jid(
                                         client, &room.clone().into(), Some(&start),
-                                        mam_config.max_stanzas, None, true, &bare, mam_targets,
+                                        mam_config.max_stanzas, None, true, &bare, mam_targets, false, false,
                                     ).await {
                                         tracing::warn!("MAM request for room {room} failed: {e}");
                                     }
@@ -1531,6 +1546,8 @@ async fn request_mam_for_jid(
     groupchat: bool,
     server: &BareJid,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
+    no_with_filter: bool,
+    rsm_before: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut query_xml = r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
@@ -1549,8 +1566,10 @@ async fn request_mam_for_jid(
             tracing::warn!("MAM end={end_ts}: не удалось отформатировать как RFC 3339, пропускаем");
         }
     }
-    if !groupchat {
-        // Личный архив §3.1.2: фильтр по собеседнику
+    if !groupchat && !no_with_filter {
+        // Личный архив §3.1.2: фильтр по собеседнику. Отключается через
+        // `no_with_filter` для gap fill — некоторые серверы не возвращают
+        // результаты с фильтром по контакту.
         query_xml.push_str(&format!(
             r#"    <field var='with'><value>{}</value></field>"#,
             target.to_bare(),
@@ -1560,15 +1579,27 @@ async fn request_mam_for_jid(
         r#"  </x>"#
     );
     if max > 0 {
-        query_xml.push_str(&format!(
-            r#"  <set xmlns='http://jabber.org/protocol/rsm'>
+        if rsm_before {
+            query_xml.push_str(&format!(
+                r#"  <set xmlns='http://jabber.org/protocol/rsm'>
+    <max>{max}</max>
+    <before/>
+  </set>"#,
+            ));
+        } else {
+            query_xml.push_str(&format!(
+                r#"  <set xmlns='http://jabber.org/protocol/rsm'>
     <max>{max}</max>
   </set>"#,
-        ));
+            ));
+        }
     }
     query_xml.push_str("</query>");
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
+    if start.is_some() {
+        tracing::info!("MAM forward-fill query XML: {query_xml}");
+    }
     let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     mam_targets.insert(id.clone(), target.clone());
     // MUC MAM → IQ на комнату; личный архив → IQ на свой сервер

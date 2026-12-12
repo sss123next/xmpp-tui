@@ -45,6 +45,12 @@ pub struct UiConfig {
     /// Автоподгрузка истории при активации буфера (минут; 0 = отключено).
     #[serde(default = "default_history_auto_load")]
     pub history_auto_load_minutes: u64,
+    /// Автозаполнение пробелов в истории (дни; 0 = отключено).
+    /// При активации буфера, если `oldest_stamp` старше этого порога,
+    /// запускается forward-fill MAM для догрузки сообщений между известными
+    /// временными границами.
+    #[serde(default = "default_history_gap_fill_days")]
+    pub history_gap_fill_days: u64,
 }
 
 impl Default for UiConfig {
@@ -59,13 +65,15 @@ impl Default for UiConfig {
             show_dates: default_show_dates(),
             date_format: default_date_format(),
             history_auto_load_minutes: default_history_auto_load(),
+            history_gap_fill_days: default_history_gap_fill_days(),
         }
     }
 }
 
 fn default_show_dates() -> bool { true }
-fn default_date_format() -> String { "time".into() }
+fn default_date_format() -> String { "iso".into() }
 fn default_history_auto_load() -> u64 { 0 }
+fn default_history_gap_fill_days() -> u64 { 7 }
 
 fn default_theme() -> String { "edge".into() }
 

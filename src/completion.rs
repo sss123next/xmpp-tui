@@ -17,8 +17,7 @@ const COMMANDS: &[&str] = &[
     "topic",
     "occupants", "who",
     "clear",
-    "history",
-    "more",
+    "mam",
     "theme",
     "mood",
     "config",
@@ -74,14 +73,33 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
     (start, end)
 }
 
+/// Субкоманды `/mam`.
+const MAM_SUBCOMMANDS: &[&str] = &["history", "more", "fillgaps"];
+
 /// Найти кандидаты для дополнения слова.
 ///
 /// - Если слово начинается с `/` — ищем команды.
+/// - Если слово начинается с `/` и `prefix` заканчивается на `/mam ` — ищем
+///   субкоманды MAM.
 /// - Иначе — ищем JID в `jid_candidates`, где JID содержит слово.
 ///   Возвращает `None`, если кандидатов нет.
-pub fn find_candidates(word: &str, jid_candidates: &[String]) -> Option<Vec<String>> {
+pub fn find_candidates(word: &str, jid_candidates: &[String], prefix: Option<&str>) -> Option<Vec<String>> {
     if word.is_empty() {
         return None;
+    }
+
+    // Контекстная подсказка: после `/mam ` дополняем субкоманды
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/mam ") || prefix.ends_with("/mam\t") {
+            let sub_matches: Vec<String> = MAM_SUBCOMMANDS
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !sub_matches.is_empty() {
+                return Some(sub_matches);
+            }
+        }
     }
 
     if let Some(partial) = word.strip_prefix('/') {
@@ -229,9 +247,9 @@ mod tests {
         // `/occupants` и `/who` диспетчер понимает, а в `COMMANDS` их не было —
         // Tab их не дополнял.
         let jids: Vec<String> = vec![];
-        assert_eq!(find_candidates("/occupants", &jids).unwrap(), vec!["/occupants"]);
-        assert_eq!(find_candidates("/who", &jids).unwrap(), vec!["/who"]);
-        assert_eq!(find_candidates("/occ", &jids).unwrap(), vec!["/occupants"]);
+        assert_eq!(find_candidates("/occupants", &jids, None).unwrap(), vec!["/occupants"]);
+        assert_eq!(find_candidates("/who", &jids, None).unwrap(), vec!["/who"]);
+        assert_eq!(find_candidates("/occ", &jids, None).unwrap(), vec!["/occupants"]);
     }
 
     #[test]
@@ -246,7 +264,7 @@ mod tests {
     fn test_find_candidates_commands() {
         let jids: Vec<String> = vec![];
         // /h → help, h
-        let r = find_candidates("/h", &jids).unwrap();
+        let r = find_candidates("/h", &jids, None).unwrap();
         assert!(r.contains(&"/help".to_string()));
         assert!(r.contains(&"/h".to_string()));
     }
@@ -254,27 +272,27 @@ mod tests {
     #[test]
     fn test_find_candidates_command_exact() {
         let jids: Vec<String> = vec![];
-        let r = find_candidates("/msg", &jids).unwrap();
+        let r = find_candidates("/msg", &jids, None).unwrap();
         assert_eq!(r, vec!["/msg"]);
     }
 
     #[test]
     fn test_find_candidates_command_no_match() {
         let jids: Vec<String> = vec![];
-        assert!(find_candidates("/zzz", &jids).is_none());
+        assert!(find_candidates("/zzz", &jids, None).is_none());
     }
 
     #[test]
     fn test_find_candidates_jid() {
         let jids = vec!["friend@example.org".into(), "buddy@xmpp.example".into(), "other@test.org".into()];
-        let r = find_candidates("friend", &jids).unwrap();
+        let r = find_candidates("friend", &jids, None).unwrap();
         assert_eq!(r, vec!["friend@example.org"]);
     }
 
     #[test]
     fn test_find_candidates_jid_partial() {
         let jids = vec!["friend@example.org".into(), "best_friend@test.org".into()];
-        let r = find_candidates("frie", &jids).unwrap();
+        let r = find_candidates("frie", &jids, None).unwrap();
         // Both match: "friend" and "best_friend" both contain "frie"
         assert_eq!(r.len(), 2);
         assert!(r.contains(&"friend@example.org".to_string()));
@@ -284,20 +302,20 @@ mod tests {
     #[test]
     fn test_find_candidates_jid_case_insensitive() {
         let jids = vec!["Friend@Example.Org".into()];
-        let r = find_candidates("friend", &jids).unwrap();
+        let r = find_candidates("friend", &jids, None).unwrap();
         assert_eq!(r, vec!["Friend@Example.Org"]);
     }
 
     #[test]
     fn test_find_candidates_jid_no_match() {
         let jids = vec!["friend@example.org".into()];
-        assert!(find_candidates("unknown", &jids).is_none());
+        assert!(find_candidates("unknown", &jids, None).is_none());
     }
 
     #[test]
     fn test_find_candidates_empty_word() {
         let jids = vec!["a@b".into()];
-        assert!(find_candidates("", &jids).is_none());
+        assert!(find_candidates("", &jids, None).is_none());
     }
 
     #[test]

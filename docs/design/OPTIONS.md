@@ -242,6 +242,7 @@ roster_width = 26                      # ширина ростера в симв
 show_dates = true
 date_format = "time"
 history_auto_load_minutes = 0
+history_gap_fill_days = 7              # автозаполнение пробелов в истории (дни; 0 = отключено)
 
 [ui.tab_bar]
 enabled = true
