@@ -291,6 +291,27 @@ impl BufferManager {
             .sum()
     }
 
+    /// Удалить буфер по индексу. Status, Roster и Debug не удаляются.
+    /// Возвращает true, если буфер был удалён, false если удаление запрещено.
+    pub fn remove(&mut self, idx: usize) -> bool {
+        if idx >= self.buffers.len() {
+            return false;
+        }
+        // Запрещаем удаление системных буферов
+        let kind = self.buffers[idx].kind;
+        if matches!(kind, BufferKind::Status | BufferKind::Roster | BufferKind::Debug) {
+            return false;
+        }
+        self.buffers.remove(idx);
+        // Корректируем active
+        if self.active >= self.buffers.len() {
+            self.active = self.buffers.len().saturating_sub(1);
+        } else if idx < self.active {
+            self.active -= 1;
+        }
+        true
+    }
+
     /// Добавить сообщение в буфер по индексу. Если буфер не активен — увеличивает unread.
     pub fn push_message(&mut self, idx: usize, line: String) {
         if let Some(buf) = self.buffers.get_mut(idx) {

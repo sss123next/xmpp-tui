@@ -3087,6 +3087,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "topic", usage: "/topic <text>", about: "set room topic", requires_args: true },
     CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
+    CommandHelp { name: "close", usage: "/close", about: "close current buffer", requires_args: false },
     CommandHelp { name: "mam", usage: "/mam <history|more|fillgaps>", about: "MAM archive subcommands", requires_args: true },
     CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
     CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
@@ -3378,6 +3379,26 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             // только у неактивного буфера, так что активный звал бы на строки,
             // которых больше нет.
             app.buffers.active_mut().clear_lines();
+        }
+        "/close" => {
+            let idx = app.buffers.active;
+            let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
+            let is_muc = kind == Some(BufferKind::Muc);
+            let room_jid = app.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
+
+            if app.buffers.remove(idx) {
+                // Для MUC — шлём LeaveRoom на сервер
+                if is_muc {
+                    if let Some(room) = room_jid {
+                        let _ = cmd_tx.send(XmppCommand::LeaveRoom { room });
+                    }
+                }
+                active_chat_log_mut(app)
+                    .push("← Buffer closed.".into());
+            } else {
+                active_chat_log_mut(app)
+                    .push("ℹ Cannot close this buffer (system buffer).".into());
+            }
         }
         "/occupants" | "/who" => {
             // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
