@@ -65,9 +65,11 @@
           # Debug: find where cargo put the build artifacts
           inherit nativeBuildInputs buildInputs;
 
-          # aws-lc-sys: не пытаться скачать Go, не падать на тестах
+          # aws-lc-sys: не пытаться скачать Go, не падать на тестах,
+          # строить из исходов (системный AWS-LC не найден).
           AWS_LC_SYS_NO_ASM = "1";
           AWS_LC_SYS_NO_PREFIX = "1";
+          AWS_LC_SYS_USE_SYSTEM = "0";
 
           # Проверки
           doCheck = false; # пока нет тестов, отключено
