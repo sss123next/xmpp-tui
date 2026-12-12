@@ -1412,17 +1412,22 @@ impl App {
                 // --- Chunked MAM: если есть ещё чанки для этого буфера, отправляем следующий ---
                 if let Some(target) = &target {
                     if let Some(buf_idx) = self.buffers.find_by_jid(&target.to_bare().to_string()) {
-                        // Forward-fill: если хоть одно сообщение пришло для этого
-                        // буфера — очищаем очередь и выпадаем в нормальный финиш
-                        // (guard'ы снимаются). Не сравниваем `messages.len()`,
-                        // чтобы живые сообщения не обрывали догрузку раньше времени.
+                        // Forward-fill: идём от now назад к oldest_stamp.
+                        // Если сегмент вернул сообщения — прогресс есть,
+                        // продолжаем следующим сегментом. Если сегмент пуст —
+                        // дошли до границы доступной истории, стоп.
                         if self.mam_fill_gap.is_some_and(|(b, _)| b == buf_idx) {
-                            if self.mam_fill_got_msgs.contains(&buf_idx) {
+                            if !self.mam_fill_got_msgs.contains(&buf_idx) {
+                                // Пустой сегмент — край истории, очищаем очередь.
                                 self.mam_chunks_remaining.retain(|(b,_,_,_)| *b != buf_idx);
                                 tracing::info!(
-                                    "FWD_FILL GOT MSGS: buf={buf_idx} (stop early)",
+                                    "FWD_FILL EMPTY SEGMENT: buf={buf_idx} (stop early)",
                                 );
                                 // Выпадаем в нормальный финиш — очистка state'ов.
+                            } else {
+                                // Сообщения пришли — сбрасываем флаг для
+                                // следующего сегмента и продолжаем.
+                                self.mam_fill_got_msgs.remove(&buf_idx);
                             }
                         }
                         if let Some(pos) = self.mam_chunks_remaining.iter().position(|(b,_,_,_)| *b == buf_idx) {
