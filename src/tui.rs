@@ -1415,6 +1415,25 @@ impl App {
                     }
                 }
             }
+            XmppEvent::RosterRemove { jid } => {
+                // Удаляем контакт из UI-ростера.
+                let key = roster_key(&jid);
+                self.roster.remove(&key);
+                // Закрываем буфер, если открыт (страховка — /remove уже
+                // закрыл его, но мог не найти по JID).
+                if let Some(idx) = self.buffers.find_by_jid(&jid) {
+                    self.buffers.remove(idx);
+                }
+                // Очищаем SQLite-историю.
+                if let Some(h) = &self.history {
+                    if let Ok(history) = h.lock() {
+                        if let Ok(j) = jid.parse::<Jid>() {
+                            let _ = history.delete_thread(&j.to_bare().to_string());
+                        }
+                    }
+                }
+                tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
+            }
             XmppEvent::SearchResult { query, results } => {
                 // Результат едет в буфер того самого запроса: search-буфер
                 // адресуется псевдо-JID `search:<query>`, так что `query` —
@@ -3088,6 +3107,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
     CommandHelp { name: "close", usage: "/close", about: "close current buffer", requires_args: false },
+    CommandHelp { name: "remove", usage: "/remove <jid>", about: "remove contact from roster and archive", requires_args: true },
     CommandHelp { name: "mam", usage: "/mam <history|more|fillgaps>", about: "MAM archive subcommands", requires_args: true },
     CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
     CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
@@ -3398,6 +3418,37 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             } else {
                 active_chat_log_mut(app)
                     .push("ℹ Cannot close this buffer (system buffer).".into());
+            }
+        }
+        "/remove" => {
+            let jid = match args.split_whitespace().next() {
+                Some(j) => j.trim().to_string(),
+                None => {
+                    active_chat_log_mut(app).push("ℹ Usage: /remove <jid>".into());
+                    return;
+                }
+            };
+            if jid.is_empty() {
+                active_chat_log_mut(app).push("ℹ Usage: /remove <jid>".into());
+                return;
+            }
+            // Закрываем буфер, если он открыт
+            if let Some(idx) = app.buffers.find_by_jid(&jid) {
+                let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
+                let is_muc = kind == Some(BufferKind::Muc);
+                app.buffers.remove(idx);
+                if is_muc {
+                    let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: jid.clone() });
+                }
+            }
+            // Удаляем из ростера
+            if let Ok(j) = jid.parse::<Jid>() {
+                let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
+                active_chat_log_mut(app)
+                    .push(format!("→ Removing {jid} from roster and history…"));
+            } else {
+                active_chat_log_mut(app)
+                    .push(format!("ℹ Invalid JID: '{jid}'"));
             }
         }
         "/occupants" | "/who" => {

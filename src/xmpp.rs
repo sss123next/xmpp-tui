@@ -97,6 +97,9 @@ pub enum XmppEvent {
     /// группами. TUI заменяет или дополняет им presence-построенный списов.
     /// При push-обновлении приходит один элемент (добавление/изменение).
     Roster { items: Vec<RosterItem> },
+    /// Контакт удалён из ростера (подтверждение отправки remove-IQ).
+    /// TUI выполняет локальную зачистку: буфер, SQLite-история.
+    RosterRemove { jid: String },
     Error(String),
 }
 
@@ -159,7 +162,8 @@ pub enum XmppCommand {
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
-    /// Опубликовать OX публичный ключ через PEP (XEP-0373 §4).
+    /// Удалить контакт из ростера и архив с сервера.
+    RosterRemove { jid: Jid },
     PublishOxKey,
     Disconnect,
 }
@@ -588,6 +592,29 @@ async fn run(
                                 query: Some(query.clone()),
                                 results: search_history_lines(&history, &query),
                             });
+                        }
+                        Some(XmppCommand::RosterRemove { jid }) => {
+                            // RFC 6121 §2.5: Удаление контакта из ростера.
+                            let iq_id = format!("roster-remove-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                            let query_xml = format!(
+                                r#"<query xmlns='jabber:iq:roster'>
+    <item jid='{jid}' subscription='remove'/>
+  </query>"#,
+                                jid = jid.to_bare(),
+                            );
+                            match query_xml.parse::<minidom::Element>() {
+                                Ok(query_el) => {
+                                    let header = IqHeader { from: None, to: None, id: iq_id };
+                                    let iq = Iq::assemble(header, IqPayload::Set(query_el));
+                                    if let Err(e) = client.send_stanza(iq.into()).await {
+                                        tracing::error!("Roster remove send failed: {e}");
+                                    } else {
+                                        tracing::info!("Roster remove sent for {jid}");
+                                        let _ = event_tx.send(XmppEvent::RosterRemove { jid: jid.to_string() });
+                                    }
+                                }
+                                Err(e) => tracing::error!("Roster remove XML parse error: {e}"),
+                            }
                         }
                         Some(XmppCommand::Disconnect) | None => {
                             client.send_end().await?;

@@ -596,6 +596,24 @@ impl History {
         )?;
         Ok(())
     }
+
+    /// Удалить все сообщения для контакта (jid_remote).
+    /// Вызывается при `/remove <jid>` для зачистки локальной истории.
+    pub fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>> {
+        // FTS триггер `messages_ad` автоматически удаляет строки из fts.
+        self.conn.execute(
+            "DELETE FROM message_ids WHERE message_id IN (
+                SELECT id FROM messages WHERE jid_remote = ?1
+            )",
+            params![jid_remote],
+        )?;
+        self.conn.execute(
+            "DELETE FROM messages WHERE jid_remote = ?1",
+            params![jid_remote],
+        )?;
+        tracing::info!("Deleted history for {jid_remote}");
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
