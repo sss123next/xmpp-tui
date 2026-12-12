@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
+use std::cell::Cell;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
@@ -189,6 +190,13 @@ impl ContextMenu {
     }
 }
 
+/// Куда направлен фокус клавиатуры.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    Roster,
+    Input,
+}
+
 /// Приложение TUI.
 pub struct App {
     pub buffers: BufferManager,
@@ -203,6 +211,12 @@ pub struct App {
     pub jid: String,
     pub current_target: Option<String>,
     pub roster_offset: usize,
+    /// Высота ростера в строках на последнем рендере (для авто-скролла).
+    pub roster_visible_height: Cell<usize>,
+    /// Какой элемент ростера выделен (индекс в сгруппированном списке).
+    pub roster_selected: usize,
+    /// Фокус ввода: ростер или поле ввода.
+    pub focus: FocusTarget,
     pub last_typed: Instant,
     pub composing_sent: bool,
     /// Кто из контактов печатает прямо сейчас (XEP-0085 `composing`) и когда
@@ -328,6 +342,9 @@ impl App {
             jid,
             current_target: None,
             roster_offset: 0,
+            roster_visible_height: Cell::new(5),
+            roster_selected: 0,
+            focus: FocusTarget::Input,
             last_typed: Instant::now(),
             composing_sent: false,
             typing: Vec::new(),
@@ -2023,6 +2040,71 @@ async fn run_loop(
                             continue;
                         }
 
+                        // Фокус на ростере — навигация по списку контактов
+                        if app.focus == FocusTarget::Roster {
+                            match key.code {
+                                KeyCode::Up => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 { continue; }
+                                    let mut sel = app.roster_selected.saturating_sub(1);
+                                    // Пропускаем заголовки групп (None в idx)
+                                    while sel > 0 && idx.get(sel).is_some_and(|inner| inner.is_none()) {
+                                        sel = sel.saturating_sub(1);
+                                    }
+                                    // sel может стать 0, и это может быть заголовок — проверяем
+                                    if idx.get(sel).is_some_and(|inner| inner.is_some()) {
+                                        app.roster_selected = sel;
+                                        // Авто-скролл вверх
+                                        if sel < app.roster_offset {
+                                            app.roster_offset = sel;
+                                        }
+                                    }
+                                }
+                                KeyCode::Down => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 { continue; }
+                                    if app.roster_selected + 1 < total {
+                                        let mut sel = app.roster_selected + 1;
+                                        while sel < total && idx.get(sel).is_some_and(|inner| inner.is_none()) {
+                                            sel += 1;
+                                        }
+                                        if sel < total && idx.get(sel).is_some_and(|inner| inner.is_some()) {
+                                            app.roster_selected = sel;
+                                            // Авто-скролл вниз
+                                            let vis = app.roster_visible_height.get();
+                                            if vis > 0 && sel >= app.roster_offset + vis {
+                                                let new_off = sel.saturating_add(1).saturating_sub(vis);
+                                                app.roster_offset = new_off.min(total.saturating_sub(vis).max(1));
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    let (_, idx) = build_grouped_roster(app);
+                                    if let Some(Some(key)) = idx.get(app.roster_selected) {
+                                        if let Some(entry) = app.roster.get(key.as_str()) {
+                                            let jid = entry.jid.clone();
+                                            let buf_idx = app.buffers.get_or_create_chat(&jid);
+                                            app.activate_buffer(buf_idx);
+                                            active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                                        }
+                                    }
+                                    app.focus = FocusTarget::Input;
+                                }
+                                KeyCode::Esc | KeyCode::Tab => {
+                                    app.focus = FocusTarget::Input;
+                                }
+                                _ => {
+                                    app.focus = FocusTarget::Input;
+                                    app.input.input(key);
+                                    app.on_typed(&xmpp_cmd_tx);
+                                }
+                            }
+                            continue;
+                        }
+
                         match key.code {
                             // Quit (только когда поле ввода пусто)
                             _ if is_quit_key(&key, &app.input) => {
@@ -2076,6 +2158,10 @@ async fn run_loop(
                             }
                             KeyCode::Down => {
                                 app.history_next();
+                            }
+                            // Esc — фокус на ростер
+                            KeyCode::Esc if app.focus == FocusTarget::Input => {
+                                app.focus = FocusTarget::Roster;
                             }
                             // Tab-completion
                             KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -3804,6 +3890,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // Видимые строки внутри блоков — это внутренности из screen_layout, те же,
     // по которым кликает мышь.
     let roster_height = screen.roster_inner.height as usize;
+    app.roster_visible_height.set(roster_height);
     let chat_height = screen.chat_inner.height as usize;
 
     // --- Ростер (offset = сдвиг от начала) ---
@@ -3831,7 +3918,15 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title(roster_title)
         .border_style(Style::default().fg(app.theme.roster_border))
         .title_style(Style::default().fg(app.theme.roster_title));
-    let roster = List::new(roster_items).block(roster_block);
+    let roster_highlight = if app.focus == FocusTarget::Roster {
+        Style::default().fg(app.theme.roster_highlight).add_modifier(Modifier::REVERSED)
+    } else {
+        Style::default().fg(app.theme.roster_highlight)
+    };
+    let roster = List::new(roster_items)
+        .block(roster_block)
+        .highlight_style(roster_highlight)
+        .highlight_symbol("▸ ");
     frame.render_widget(roster, screen.roster);
 
     // --- Чат (используем активный буфер) ---
