@@ -197,6 +197,7 @@ printf 'секрет\n' | xmpp-tui secret set xmpp/password
 | `network.server` | `String?` | `null` | читается: хост вместо SRV-запроса (`DnsConfig::NoSrv`); без него — `_xmpp-client._tcp` домена JID |
 | `network.port` | `u16?` | `null` | читается: с `server` — порт соединения, без `server` — fallback-порт при неудачном SRV; по умолчанию 5222 |
 | `network.tls` | `"required"`\|`"opportunistic"`\|`"disabled"` | `"required"` | читается: `required`/`opportunistic` → `Client::new_starttls`, `disabled` → `Client::new_plaintext` (ради него в `Cargo.toml` включена фича `insecure-tcp`). См. оговорку про `opportunistic` ниже |
+| `network.tls_pins` | `[String]` | `[]` | читается: SHA-256 отпечатки сертификата сервера в формате `sha256:<base64>`. Если непуст, клиент использует `PinnedStartTlsConnector` вместо стандартного `StartTlsServerConnector` — после штатной цепочки доверия TLS-рукопожатие проверяет отпечаток end-entity сертификата. Несовпадение хотя бы с одним отпечатком обрывает соединение |
 | `mam.enabled` | `bool` | `true` | читается |
 | `mam.max_stanzas` | `u32` | `1000` | читается; уходит в RSM `<set><max>` (`request_mam`), `0` = без `<set/>` вовсе. Продолжения по `after` нет — выгрузка обрывается на первой странице (CLIENT.md §3.3) |
 | `mam.since` | `String?` | `null` | читается: дата XEP-0082, **переопределяет** расчётную границу backfill. Пустая/неразобранная — warning и расчёт, а не выключенный MAM. Формат — полный date-time RFC 3339 (`parse_xep0082_stamp`, он же читает `<delay stamp/>` и дату MAM-архива, он же пишет границу): пояс **обязателен** и допускается в обеих формах стандарта — «Z» и числовом смещении (`+03:00`), дробные секунды — любой длины. Голая дата (`2020-01-01`) и время без пояса — `None`, то есть warning и расчёт |
@@ -277,6 +278,7 @@ nick = "sss"
 server = "im.example.org"            # без него — SRV по домену JID
 port = 5222                          # с server — порт соединения; без него — fallback при неудачном SRV
 tls = "required"                     # "opportunistic" == "required", "disabled" = plaintext
+tls_pins = []                        # SHA-256 отпечатки для certificate pinning
 
 [account.mam]
 enabled = true
@@ -404,6 +406,7 @@ $ RUST_LOG='xmpp=[bad' xmpp-tui --config full2.toml
 |---|---|
 | `account.network.server`, `account.network.port` | ✅ **реализованы** — `dns_config()`: `DnsConfig::NoSrv` при заданном хосте, `UseSrv` с собственным `fallback_port` при одном порте, иначе `srv_default_client()` |
 | `account.network.tls` | ✅ **реализован** — `build_client()`: `Client::new_starttls` / `Client::new_plaintext` (отсюда фича `insecure-tcp` в `Cargo.toml`). `disabled` и `opportunistic` объявляют себя строкой в статус-буфере |
+| `account.network.tls_pins` | ✅ **реализован** — `PinnedStartTlsConnector` / `PinnedCertVerifier` (`tls_pin.rs`). Если `tls_pins` непуст и `tls != disabled`, клиент использует кастомный `ServerConnector` с проверкой отпечатков после штатной цепочки доверия |
 | `account.mam.log_muc` | ✅ **реализован** — `stores_in_history()` на обеих точках, где вообще проходит комнатный трафик (живой MUC и MAM-выгрузка); остальное пишется всегда, так что флаг решит ровно то, что обещает. На показ не влияет (с 2026-12-09 показ решает дедуп, `StoreOutcome`) |
 | `account.auth.sasl_mechanisms` | ❌ **удалён из схемы** — клиентский фильтр механизмов невозможен без форка `tokio-xmpp` (§7) |
 | `account.sm.enabled`, `account.sm.max_resume_time` | ❌ **удалены из схемы** — SM торгуется внутри `tokio-xmpp`, `max_resume_time` приходит от сервера |

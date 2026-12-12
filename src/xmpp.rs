@@ -275,9 +275,22 @@ fn connection_jid(bare: &BareJid, resource: Option<&str>) -> Result<Jid, String>
 /// `ProtocolError::NoTls`, если сервер не предложил STARTTLS, и на plaintext
 /// не съезжает. Plaintext-транспорт существует только потому, что подключена
 /// фича `insecure-tcp` — иначе `disabled` было бы невыполнимым обещанием.
+///
+/// Если `network.tls_pins` непуст, используется
+/// [`PinnedStartTlsConnector`](crate::tls_pin::PinnedStartTlsConnector)
+/// вместо стандартного `StartTlsServerConnector`.
 fn build_client(account: &AccountConfig, jid: Jid, password: &str) -> Client {
     let dns = dns_config(&account.network, jid.domain().as_ref());
     let timeouts = Timeouts::default();
+
+    // TLS-пининг активируется наличием хотя бы одного отпечатка.
+    if !account.network.tls_pins.is_empty()
+        && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic)
+    {
+        let connector = crate::tls_pin::PinnedStartTlsConnector::new(dns, account.network.tls_pins.clone());
+        return Client::new_with_connector(jid, password, connector, timeouts);
+    }
+
     match account.network.tls {
         crate::config::TlsPolicy::Required
         | crate::config::TlsPolicy::Opportunistic => Client::new_starttls(jid, password, dns, timeouts),
@@ -3128,7 +3141,7 @@ mod tests {
 
     #[test]
     fn test_dns_config_port_only_changes_srv_fallback() {
-        let net = NetworkConfig { server: None, port: Some(6222), tls: TlsPolicy::Required };
+        let net = NetworkConfig { server: None, port: Some(6222), tls: TlsPolicy::Required, tls_pins: Vec::new() };
         let dbg = format!("{:?}", dns_config(&net, "example.org"));
         assert!(dbg.contains("UseSrv"), "{dbg}");
         assert!(dbg.contains("6222"), "{dbg}");
@@ -3140,6 +3153,7 @@ mod tests {
             server: Some("im.example.org".into()),
             port: Some(5280),
             tls: TlsPolicy::Required,
+            tls_pins: Vec::new(),
         };
         let d = dns_config(&net, "example.org");
         let dbg = format!("{d:?}");
@@ -3153,6 +3167,7 @@ mod tests {
             server: Some("im.example.org".into()),
             port: None,
             tls: TlsPolicy::Required,
+            tls_pins: Vec::new(),
         };
         assert_eq!(dns_config(&net, "example.org").to_string(), "im.example.org:5222");
     }

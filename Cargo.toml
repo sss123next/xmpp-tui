@@ -13,7 +13,10 @@ tokio = { version = "1", features = ["full"] }
 # insecure-tcp — только ради network.tls = "disabled": без него клиент не умеет
 # незашифрованный транспорт и обязан был бы молчать про эту настройку.
 tokio-xmpp = { version = "6", default-features = false, features = ["direct-tls", "starttls", "insecure-tcp", "ring", "rustls-native-certs"] }
+tokio-rustls = "0.26"
+rustls-native-certs = "0.8"
 xmpp-parsers = "0.23"
+sasl = "0.5"
 
 # TUI
 ratatui = "0.30"
@@ -68,6 +71,7 @@ pgp = "0.21"
 smallvec = "1"
 base64 = "0.22"
 hex = "0.4"
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile = "3"

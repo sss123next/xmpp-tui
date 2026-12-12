@@ -36,6 +36,9 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # TLS policy: "required" (default), "opportunistic", or "disabled".
   # "disabled" sends password and messages in plaintext — use only for testing.
   # tls = "required"
+  # Certificate pinning: SHA-256 fingerprints of the server certificate.
+  # Format: "sha256:<base64>". If non-empty, only these certificates are accepted.
+  # tls_pins = ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
 
   [account.mam]
   # Enable Message Archive Management (XEP-0313) on connect.

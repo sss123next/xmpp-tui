@@ -268,7 +268,7 @@ nick             = "sss"
 
 Снаружи: полный аннотированный конфиг лежит в
 [`xmpp-tui.example.toml`](xmpp-tui.example.toml), а детальный разбор
-со всеми 35 ключами — в [`OPTIONS.md`](docs/design/OPTIONS.md).
+со всеми 36 ключами — в [`OPTIONS.md`](docs/design/OPTIONS.md).
 
 Подробное руководство пользователя — [`docs/USAGE.md`](docs/USAGE.md).
 

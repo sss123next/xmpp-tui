@@ -10,6 +10,7 @@ pub mod spell;
 pub mod terminal;
 pub mod theme;
 pub mod tui;
+pub mod tls_pin;
 pub mod xmpp;
 
 use std::path::PathBuf;

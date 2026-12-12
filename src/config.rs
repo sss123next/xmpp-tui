@@ -224,11 +224,21 @@ pub struct NetworkConfig {
     pub port: Option<u16>,
     #[serde(default = "default_tls")]
     pub tls: TlsPolicy,
+    /// SHA-256 отпечатки сертификата (certificate pinning).
+    ///
+    /// Если список непуст, клиент отклоняет TLS-соединение, если сертификат
+    /// сервера не совпадает ни с одним из перечисленных отпечатков.
+    /// Формат: `sha256:<base64>` (стандартный HPKP-формат).
+    ///
+    /// Чтобы узнать отпечаток, подключитесь без пингов и выполните команду
+    /// `/tls-pin` или посмотрите предупреждение в статус-буфере.
+    #[serde(default)]
+    pub tls_pins: Vec<String>,
 }
 
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self { server: None, port: None, tls: default_tls() }
+        Self { server: None, port: None, tls: default_tls(), tls_pins: Vec::new() }
     }
 }
 
