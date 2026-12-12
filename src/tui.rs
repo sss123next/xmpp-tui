@@ -1413,21 +1413,20 @@ impl App {
                 if let Some(target) = &target {
                     if let Some(buf_idx) = self.buffers.find_by_jid(&target.to_bare().to_string()) {
                         // Forward-fill: идём от now назад к oldest_stamp.
-                        // Если сегмент вернул сообщения — прогресс есть,
-                        // продолжаем следующим сегментом. Если сегмент пуст —
-                        // дошли до границы доступной истории, стоп.
+                        // Продолжаем, пока есть чанки; никаких early-stop —
+                        // любое прерывание по наличию/отсутствию сообщений
+                        // ломает догрузку (сегменты = 1 день, текущий день
+                        // может быть пуст, а предыдущие — содержать историю).
                         if self.mam_fill_gap.is_some_and(|(b, _)| b == buf_idx) {
-                            if !self.mam_fill_got_msgs.contains(&buf_idx) {
-                                // Пустой сегмент — край истории, очищаем очередь.
-                                self.mam_chunks_remaining.retain(|(b,_,_,_)| *b != buf_idx);
-                                tracing::info!(
-                                    "FWD_FILL EMPTY SEGMENT: buf={buf_idx} (stop early)",
-                                );
-                                // Выпадаем в нормальный финиш — очистка state'ов.
-                            } else {
-                                // Сообщения пришли — сбрасываем флаг для
-                                // следующего сегмента и продолжаем.
+                            if self.mam_fill_got_msgs.contains(&buf_idx) {
                                 self.mam_fill_got_msgs.remove(&buf_idx);
+                            }
+                            if let Some(pos) = self.mam_chunks_remaining.iter().position(|(b,_,_,_)| *b == buf_idx) {
+                                let chunks_left = self.mam_chunks_remaining.iter().filter(|(b,_,_,_)| *b == buf_idx).count();
+                                tracing::info!(
+                                    "FWD_FILL seg done buf={buf_idx} chunks_left={}",
+                                    chunks_left,
+                                );
                             }
                         }
                         if let Some(pos) = self.mam_chunks_remaining.iter().position(|(b,_,_,_)| *b == buf_idx) {
