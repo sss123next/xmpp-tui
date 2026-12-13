@@ -856,13 +856,10 @@ async fn handle_event(
                     Some(start) => {
                         match local_jid.parse::<BareJid>() {
                             Ok(bare) => {
-                                if let Err(e) = request_mam(client, mam_config, &bare, &start).await {
-                                    tracing::warn!("MAM request failed (server may not support it): {e}");
-                                }
-                                // MAM для каждой уже присоединённой комнаты (MUC MAM,
-                                // XEP-0313 §3.1.4): запрашиваем отдельно, потому что
-                                // серверный архив личных сообщений комнатные станзы
-                                // не включает.
+                                // Личный архив одним общим запросом не
+                                // запрашиваем — он создаёт буферы для всех
+                                // контактов разом. Вместо этого каждый буфер
+                                // запрашивает свой MAM при активации.
                                 for room in joined_rooms.iter() {
                                     if let Err(e) = request_mam_for_jid(
                                         client, &room.clone().into(), Some(&start),
@@ -1645,6 +1642,7 @@ fn mam_start(cfg: &crate::config::MamConfig, last_seen: Option<i64>, now: i64) -
 /// Запросить MAM-архив (XEP-0313) с датой `start_str`.
 ///
 /// Формирует RSM-пагинацию (XEP-0059) если `max_stanzas > 0`.
+#[allow(dead_code)]
 async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_bare: &BareJid, start_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut query_xml = format!(
         r#"<query xmlns='urn:xmpp:mam:2'>

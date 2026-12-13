@@ -474,7 +474,7 @@ impl App {
                             let _ = cmd_tx.send(XmppCommand::RequestMam {
                                 to, max: 50,
                                 start: None, end: None,
-                                groupchat, no_with_filter: true, rsm_before: true,
+                                groupchat, no_with_filter: false, rsm_before: true,
                             });
                         }
                     }
