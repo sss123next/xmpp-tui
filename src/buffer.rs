@@ -88,6 +88,9 @@ impl Buffer {
 
     /// Добавить сообщение с меткой времени (None = живое, Some(ts) = MAM).
     pub fn push_stamped(&mut self, line: String, stamp: Option<i64>) {
+        while self.stamps.len() < self.messages.len() {
+            self.stamps.push(None);
+        }
         self.stamps.push(stamp);
         self.messages.push(line);
         if self.messages.len() > MAX_BUFFER_LINES {
@@ -124,8 +127,15 @@ impl Buffer {
 
     /// Вставить сообщение с меткой на заданную позицию (по индексу сообщения).
     /// Используется для MAM-сообщений, когда точная позиция уже вычислена.
+    /// Если `stamps` короче `messages` (рассинхрон — legacy или тесты),
+    /// подравнивает `stamps` до длины `messages`.
     pub fn insert_at(&mut self, pos: usize, line: String, stamp: Option<i64>) {
         let pos = pos.min(self.messages.len());
+        // Выравниваем stamps, если он отстаёт от messages (старые буферы без
+        // stamp-меток, тесты). Иначе stamps.insert(pos) паникует при pos > len.
+        while self.stamps.len() < self.messages.len() {
+            self.stamps.push(None);
+        }
         self.stamps.insert(pos, stamp);
         self.messages.insert(pos, line);
         if self.messages.len() > MAX_BUFFER_LINES {
@@ -140,16 +150,19 @@ impl Buffer {
     /// старше. Сообщения с `None` (живые) считаются новее любых MAM.
     /// Возвращает индекс, по которому надо вставить (0 = самое старое).
     pub fn find_insert_pos(&self, stamp: i64) -> usize {
-        // Сканируем от начала (самые старые) — нашли first с timestamp > stamp
-        for (i, s) in self.stamps.iter().enumerate() {
-            match s {
+        // Сканируем от начала (самые старые) — нашли first с timestamp > stamp.
+        // Не выходим за границы stamps (может быть короче messages при
+        // рассинхроне — legacy буферы без меток).
+        let limit = self.stamps.len().min(self.messages.len());
+        for i in 0..limit {
+            match self.stamps[i] {
                 // Живое сообщение — оно новее любого MAM, вставляем перед ним.
                 None => return i,
-                Some(ts) if *ts > stamp => return i,
+                Some(ts) if ts > stamp => return i,
                 _ => {}
             }
         }
-        // Все сообщения старше или равны — в конец.
+        // Все сообщения старше или равны — в конец (но не дальше messages.len()).
         self.messages.len()
     }
 
