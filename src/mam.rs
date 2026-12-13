@@ -132,7 +132,11 @@ struct RsmState {
 
 impl RsmState {
     fn new(dir: RsmDir) -> Self {
-        Self { dir, cursor: None }
+        let cursor = match dir {
+            RsmDir::Backward => Some(String::new()),
+            RsmDir::Forward => None,
+        };
+        Self { dir, cursor }
     }
 
     /// Построить `RequestMam` для следующей страницы.
@@ -146,7 +150,7 @@ impl RsmState {
                 rsm_after: self.cursor.clone(),
             },
             RsmDir::Backward => XmppCommand::RequestMam {
-                to: to.clone(), max, start: None, end: None,
+                to: to.clone(), max, start: None, end,
                 groupchat, no_with_filter,
                 rsm_before: self.cursor.clone(),
                 rsm_after: None,
@@ -226,7 +230,7 @@ impl MamEngine {
                 let sess = MamSession {
                     mode: MamMode::Latest { until },
                     groupchat,
-                    rsm: Some(RsmState::new(RsmDir::Forward)),
+                    rsm: Some(RsmState::new(RsmDir::Backward)),
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
@@ -692,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn test_latest_creates_forward_cmd() {
+    fn test_latest_creates_backward_cmd() {
         let mut eng = MamEngine::new(MamConfig::default());
         let jid = make_jid("bob@example.org");
         let result = eng.handle_command(MamUserCmd::Latest {
@@ -705,7 +709,8 @@ mod tests {
             assert_eq!(*max, 50);
             assert!(start.is_none());
             assert!(end.is_none());
-            assert!(rsm_before.is_none());
+            // Backward: rsm_before = "" (последняя страница)
+            assert_eq!(rsm_before.as_deref(), Some(""), "Latest должен быть backward (rsm_before=\"\")");
             assert!(rsm_after.is_none());
         } else {
             panic!("expected RequestMam");
