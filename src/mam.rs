@@ -183,6 +183,8 @@ struct MamSession {
     rsm: Option<RsmState>,
     /// Очередь временных сегментов. При отправке сегмент удаляется из начала.
     pending_segments: Vec<TimeSegment>,
+    /// Сегмент, который сейчас запрашивается (для RSM-продолжения).
+    current_segment: Option<TimeSegment>,
     /// Сколько сегментов уже отправлено (для нумерации в прогресс-сообщении).
     completed_segments: usize,
     /// Счётчик раундов расширения.
@@ -228,6 +230,7 @@ impl MamEngine {
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
+                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -249,6 +252,7 @@ impl MamEngine {
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
+                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -268,6 +272,7 @@ impl MamEngine {
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
+                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -311,6 +316,7 @@ impl MamEngine {
                     pending_segments: all,
                     expand_rounds: 0,
                     completed_segments: 0,
+                    current_segment: Some(first.clone()),
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -329,6 +335,7 @@ impl MamEngine {
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
+                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -363,6 +370,7 @@ impl MamEngine {
                     pending_segments: all,
                     expand_rounds: 0,
                     completed_segments: 0,
+                    current_segment: Some(first.clone()),
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -387,11 +395,13 @@ impl MamEngine {
                             pending_segments: vec![],
                             expand_rounds: 0,
                             completed_segments: 0,
+                            current_segment: None,
                             fill_got_msgs: false,
                             exhausted: false,
                         });
                         sess.expand_rounds += 1;
                         sess.pending_segments.extend(remaining);
+                        sess.current_segment = Some(seg.clone());
                         time_range_cmd(&jid, self.config.page_size, seg.start, seg.end, groupchat, false)
                     }
                     None => return MamResult::with_event(
@@ -417,28 +427,44 @@ impl MamEngine {
             return MamResult::default();
         };
 
-        // Шаг 1: RSM-продолжение
+        // Шаг 1: RSM-продолжение (неполная страница)
         if !complete {
-            // Извлекаем end из режима Latest до borrow rsm
-            let end = match &sess.mode {
-                MamMode::Latest { until } => *until,
-                _ => None,
-            };
-            if let Some(ref mut rsm) = sess.rsm {
-                if let Some(ref cursor) = rsm_after {
+            if let Some(ref cursor) = rsm_after {
+                // A: RsmState (Latest, SyncAll, FillGapsAll)
+                if let Some(ref mut rsm) = sess.rsm {
+                    let end = match &sess.mode {
+                        MamMode::Latest { until } => *until,
+                        _ => None,
+                    };
                     rsm.cursor = Some(cursor.clone());
                     let cmd = rsm.next_cmd(
                         target, self.config.page_size, sess.groupchat, false, end,
                     );
                     return MamResult::with_cmd(cmd);
                 }
+                // B: time-range сегмент (FillGaps, Expand)
+                if let Some(ref seg) = sess.current_segment {
+                    let cmd = XmppCommand::RequestMam {
+                        to: target.clone(),
+                        max: self.config.page_size,
+                        start: Some(seg.start),
+                        end: Some(seg.end),
+                        groupchat: sess.groupchat,
+                        no_with_filter: seg.no_with_filter,
+                        rsm_before: None,
+                        rsm_after: Some(cursor.clone()),
+                    };
+                    return MamResult::with_cmd(cmd);
+                }
             }
+            // complete: false без cursor → fall through
         }
 
-        // Шаг 2: завершился сегмент → отправляем следующий (pop из начала)
-        if !sess.pending_segments.is_empty() {
+        // Шаг 2: сегмент завершён (complete:true) → следующий сегмент
+        if complete && !sess.pending_segments.is_empty() {
             let seg = sess.pending_segments.remove(0);
             sess.completed_segments += 1;
+            sess.current_segment = Some(seg.clone());
             let current = sess.completed_segments;
             let remaining = sess.pending_segments.len();
             let msg = if remaining > 0 {
