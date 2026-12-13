@@ -558,7 +558,6 @@ impl App {
             self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
-        self.buffers.buffers[buf_idx].clamp_scroll();
     }
 
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
@@ -600,7 +599,6 @@ impl App {
             self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
-        self.buffers.buffers[buf_idx].clamp_scroll();
         (count, newest_loaded)
     }
 
