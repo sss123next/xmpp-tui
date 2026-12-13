@@ -772,4 +772,303 @@ mod tests {
         bm.buffers[chat].set_scroll(0);
         assert_eq!(bm.buffers[chat].unread, 0, "окно на новом конце — читать нечего");
     }
+
+    // ===================================================================
+    // find_insert_pos — граничные случаи
+    // ===================================================================
+
+    #[test]
+    fn test_find_insert_pos_duplicate_stamps() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        // stamps: [10, 10, 20, 20]
+        for &ts in &[10i64, 10, 20, 20] {
+            let pos = buf.find_insert_pos(ts);
+            buf.insert_at(pos, format!("msg {ts}"), Some(ts));
+        }
+        assert_eq!(buf.stamps.iter().filter_map(|s| *s).collect::<Vec<_>>(),
+            vec![10, 10, 20, 20]);
+        // Вставка 15 — между последним 10 и первым 20
+        let pos = buf.find_insert_pos(15);
+        assert_eq!(pos, 2, "15 must land at index 2 (after both 10s)");
+        buf.insert_at(pos, "msg 15".into(), Some(15));
+        assert_eq!(buf.stamps.iter().filter_map(|s| *s).collect::<Vec<_>>(),
+            vec![10, 10, 15, 20, 20]);
+    }
+
+    #[test]
+    fn test_find_insert_pos_none_at_front() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        // Живое сообщение без stamp — оно должно быть в конце (самое новое)
+        buf.push("live".into());
+        assert_eq!(buf.stamps, vec![None]);
+        // MAM с любым ts вставляется ПЕРЕД живым
+        assert_eq!(buf.find_insert_pos(99999), 0);
+        assert_eq!(buf.find_insert_pos(0), 0);
+        assert_eq!(buf.find_insert_pos(-99999), 0);
+    }
+
+    #[test]
+    fn test_find_insert_pos_extreme_values() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        // i64::MIN — на место самого старого
+        let pos = buf.find_insert_pos(i64::MIN);
+        buf.insert_at(pos, "min".into(), Some(i64::MIN));
+        assert_eq!(buf.stamps[0], Some(i64::MIN));
+        // i64::MAX — в самый конец среди штампованных
+        let pos = buf.find_insert_pos(i64::MAX);
+        buf.insert_at(pos, "max".into(), Some(i64::MAX));
+        assert_eq!(*buf.stamps.last().unwrap(), Some(i64::MAX));
+    }
+
+    #[test]
+    fn test_find_insert_pos_stamps_shorter_than_messages() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        // Рассинхрон: messages длиннее stamps (старый буфер без меток)
+        buf.messages.push("legacy".into());
+        buf.messages.push("live".into());
+        // stamps = [] (пусто), messages = 2
+        // find_insert_pos не должен паниковать при limit = stamps.len().min(messages.len()) = 0
+        let pos = buf.find_insert_pos(100);
+        assert_eq!(pos, 0, "empty stamps → insert at 0");
+    }
+
+    // ===================================================================
+    // insert_at — границы
+    // ===================================================================
+
+    #[test]
+    fn test_insert_at_boundary_positions() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push("a".into());
+        buf.push("b".into()); // stamps = [None, None]
+        // pos = 0 (перед всеми)
+        buf.insert_at(0, "front".into(), Some(1));
+        assert_eq!(buf.messages[0], "front");
+        assert_eq!(buf.stamps[0], Some(1));
+        // pos = len (в конец)
+        buf.insert_at(buf.messages.len(), "end".into(), Some(2));
+        assert_eq!(*buf.messages.last().unwrap(), "end");
+        assert_eq!(*buf.stamps.last().unwrap(), Some(2));
+        // pos > len — эквивалент push (должен быть len, не паниковать)
+        buf.insert_at(9999, "far".into(), Some(3));
+        assert_eq!(*buf.messages.last().unwrap(), "far");
+    }
+
+    // ===================================================================
+    // prepend_stamped — пачки и порядок
+    // ===================================================================
+
+    #[test]
+    fn test_prepend_stamped_bulk_order() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(100);
+        // prepend 50 сообщений с возрастающими timestamp
+        for i in 0..50 {
+            buf.prepend_stamped(format!("pre {i}"), Some(i));
+        }
+        // После prepend: самое новое (i=49) — на позиции 0
+        assert_eq!(buf.messages[0], "pre 49");
+        assert_eq!(buf.stamps[0], Some(49));
+        assert_eq!(*buf.messages.last().unwrap(), "pre 0");
+        assert_eq!(*buf.stamps.last().unwrap(), Some(0));
+        // Хронология убывающая — prepend кладёт в обратном порядке
+        for i in 1..50 {
+            let prev_ts = buf.stamps[i - 1].unwrap();
+            let curr_ts = buf.stamps[i].unwrap();
+            assert!(prev_ts >= curr_ts,
+                "prepend gives descending order: {} < {} at idx {}", prev_ts, curr_ts, i);
+        }
+    }
+
+    #[test]
+    fn test_prepend_overflow_preserves_newest() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(10);
+        // prepend 25 — должно остаться 10 самых новых (9..=24)
+        for i in 0..25 {
+            buf.prepend_stamped(format!("pre {i}"), Some(i));
+        }
+        assert_eq!(buf.messages.len(), 10);
+        // prepend 24 — последний, на позиции 0; prepend 0 — самый первый, ушёл
+        assert!(buf.messages.iter().any(|m| m.contains("pre 24")),
+            "newest pre 24 must survive");
+        assert!(!buf.messages.iter().any(|m| m.contains("pre 0")),
+            "oldest pre 0 must be truncated");
+        // Первые 5 — pre 24..=20, последние 5 — pre 15..=9
+        // Хвост pre 14..=0 отрезан
+    }
+
+    // ===================================================================
+    // set_max_lines — порезка существующего буфера
+    // ===================================================================
+
+    #[test]
+    fn test_set_max_lines_shrinks_buffer() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..50 {
+            buf.push(format!("line {i}"));
+        }
+        assert_eq!(buf.messages.len(), 50);
+        // Уменьшаем до 10 — должны остаться последние 10
+        buf.set_max_lines(10);
+        assert_eq!(buf.messages.len(), 10);
+        assert_eq!(buf.messages[0], "line 40");
+        assert_eq!(*buf.messages.last().unwrap(), "line 49");
+    }
+
+    #[test]
+    fn test_set_max_lines_expand() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(10);
+        for i in 0..10 {
+            buf.push(format!("line {i}"));
+        }
+        // Расширение не должно резать
+        buf.set_max_lines(100);
+        assert_eq!(buf.messages.len(), 10);
+    }
+
+    // ===================================================================
+    // clear_lines + переиспользование
+    // ===================================================================
+
+    #[test]
+    fn test_clear_lines_reset() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push("a".into());
+        buf.push("b".into());
+        buf.stamps = vec![Some(1), Some(2)];
+        buf.scroll = 3;
+        buf.unread = 5;
+
+        buf.clear_lines();
+        assert!(buf.messages.is_empty());
+        assert!(buf.stamps.is_empty());
+        assert_eq!(buf.scroll, 0);
+        assert_eq!(buf.unread, 0);
+
+        // После clear можно снова использовать
+        buf.push("new".into());
+        assert_eq!(buf.messages.len(), 1);
+        assert_eq!(buf.messages[0], "new");
+    }
+
+    // ===================================================================
+    // Смешанные операции: push + prepend + insert_at
+    // ===================================================================
+
+    #[test]
+    fn test_mixed_push_prepend_insert_at() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(20);
+
+        // 1. Push 5 живых
+        for i in 0..5 {
+            buf.push(format!("live {i}"));
+        }
+        assert_eq!(buf.messages.len(), 5);
+
+        // 2. Prepend 5 MAM-старых
+        for i in 0..5 {
+            buf.prepend_stamped(format!("mam_old {i}"), Some(100 + i));
+        }
+        // После prepend: mam_old 4, mam_old 3, ..., mam_old 0, live 0, live 1, ..., live 4
+        assert_eq!(buf.messages.len(), 10);
+        assert!(buf.messages[0].contains("mam_old 4"), "newest prepend at front");
+        assert!(buf.messages[5].contains("live 0"), "live after all prepends");
+
+        // 3. InsertAt MAM-свежих между mam_old и live
+        // mam_old имеют stamp 100-104, живые — None
+        // find_insert_pos(105) найдёт первую None (live 0) на позиции 5
+        let pos = buf.find_insert_pos(105);
+        assert_eq!(pos, 5);
+        buf.insert_at(pos, "mam_new 0".into(), Some(105));
+        assert_eq!(buf.messages.len(), 11);
+        assert_eq!(buf.messages[5], "mam_new 0");
+
+        // 4. InsertAt ещё одного в начало
+        buf.insert_at(0, "very_old".into(), Some(50));
+        assert_eq!(buf.messages[0], "very_old");
+
+        // 5. Scroll не сломался после всех вставок
+        buf.clamp_scroll();
+        assert!(buf.scroll <= buf.messages.len());
+    }
+
+    // ===================================================================
+    // overflow со смешанными stamp
+    // ===================================================================
+
+    #[test]
+    fn test_max_lines_mixed_overflow() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(10);
+
+        // Push 8 живых (заполняем почти под завязку)
+        for i in 0..8 {
+            buf.push(format!("live {i}"));
+        }
+        assert_eq!(buf.messages.len(), 8);
+
+        // InsertAt 5 MAM с timestamp 100-104.
+        // find_insert_pos идёт с начала, находит None (живые) и вставляет перед ним.
+        // Каждый MAM вставляется в позицию 0..i, перед живыми.
+        // После 5 вставок: messages = [mam_0..4, live_0..7] = 13 > max_lines=10
+        // overflow drain(..3): уносятся первые 3 (mam_0, mam_1, mam_2)
+        // Итого: [mam_3, mam_4, live_0..7] = 10 шт.
+        let mut expected: Vec<String> = (3..5).map(|i| format!("mam {i}")).collect();
+        expected.extend((0..8).map(|i| format!("live {i}")));
+        expected.drain(..3); // overflow отрезает 3 — получаем 10
+
+        for i in 0..5 {
+            let pos = buf.find_insert_pos(100 + i);
+            buf.insert_at(pos, format!("mam {i}"), Some(100 + i));
+        }
+        assert_eq!(buf.messages.len(), 10);
+
+        // Первые 3 MAM (0,1,2) drain'улись — они вставлялись первыми и оказались
+        // в голове вектора. MAM 3,4 и все живые выжили.
+        assert!(!buf.messages.iter().any(|m| m.contains("mam 0")),
+            "mam 0 drained (at front)");
+        assert!(!buf.messages.iter().any(|m| m.contains("mam 1")),
+            "mam 1 drained");
+        assert!(!buf.messages.iter().any(|m| m.contains("mam 2")),
+            "mam 2 drained");
+        assert!(buf.messages.iter().any(|m| m.contains("mam 3")),
+            "mam 3 survives");
+        assert!(buf.messages.iter().any(|m| m.contains("mam 4")),
+            "mam 4 survives");
+        // Все live выжили — они в хвосте, drain режет голову
+        for i in 0..8 {
+            assert!(buf.messages.iter().any(|m| m.contains(&format!("live {i}"))),
+                "live {i} survives (in tail)");
+        }
+    }
+
+    // ===================================================================
+    // Превышение max_lines через prepend_stamped после push
+    // ===================================================================
+
+    #[test]
+    fn test_prepend_after_push_overflow() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(5);
+
+        // Push 3
+        for i in 0..3 {
+            buf.push(format!("live {i}"));
+        }
+        // Prepend 4
+        for i in 0..4 {
+            buf.prepend_stamped(format!("pre {i}"), Some(i));
+        }
+        // Итого: 7 > max_lines=5, после truncate: 5
+        assert_eq!(buf.messages.len(), 5);
+        // После 4 prepend: pre 3, pre 2, pre 1, pre 0, live 0, live 1, live 2
+        // truncate(5): pre 3, pre 2, pre 1, pre 0, live 0 — живые 1,2 ушли
+        assert!(buf.messages.iter().any(|m| m.contains("live 0")),
+            "live 0 survives (last live)");
+        assert!(buf.messages.iter().any(|m| m.contains("pre 3")),
+            "pre 3 survives (newest prepend)");
+    }
 }

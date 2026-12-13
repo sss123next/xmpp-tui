@@ -11188,4 +11188,570 @@ mod tests {
                 "oldest_stamp = -50, got {:?}", b.oldest_stamp);
         }
     }
+
+    // ===================================================================
+    // line_to_message_key — граничные случаи формата
+    // ===================================================================
+
+    #[test]
+    fn test_line_to_message_key_normal() {
+        let line = "[1970-01-01T00:00:10Z] <alice@test> hello world";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "alice@test");
+        assert_eq!(body, "hello world");
+    }
+
+    #[test]
+    fn test_line_to_message_key_with_resource() {
+        let line = "[10] <alice@test/laptop> hello";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "alice@test", "resource must be stripped");
+        assert_eq!(body, "hello");
+    }
+
+    #[test]
+    fn test_line_to_message_key_backfill_mark() {
+        let line = "🕰️ [10] <bob@test> from archive";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "bob@test");
+        assert_eq!(body, "from archive");
+    }
+
+    #[test]
+    fn test_line_to_message_key_backfill_with_leading_spaces() {
+        let line = "  🕰️ [10] <bob@test> spaced";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "bob@test");
+        assert_eq!(body, "spaced");
+    }
+
+    #[test]
+    fn test_line_to_message_key_no_angle_brackets() {
+        // Нет < и > — не может быть разобрано
+        let line = "[10] bob@test hello";
+        assert!(super::line_to_message_key(line).is_none());
+    }
+
+    #[test]
+    fn test_line_to_message_key_missing_close_angle() {
+        let line = "[10] <bob@test hello";
+        assert!(super::line_to_message_key(line).is_none());
+    }
+
+    #[test]
+    fn test_line_to_message_key_no_brackets() {
+        let line = "plain text without timestamp";
+        assert!(super::line_to_message_key(line).is_none());
+    }
+
+    #[test]
+    fn test_line_to_message_key_multiple_angle_pairs() {
+        // Тело содержит <...> — первый открывающий считается sender
+        let line = "[10] <alice> reply <bob> hi";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "alice");
+        assert_eq!(body, "reply <bob> hi");
+    }
+
+    #[test]
+    fn test_line_to_message_key_emoji_in_body() {
+        let line = "[10] <user@test> hello 😀 world ❤️";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "user@test");
+        assert_eq!(body, "hello 😀 world ❤️");
+    }
+
+    #[test]
+    fn test_line_to_message_key_empty_body() {
+        let line = "[10] <user@test> ";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "user@test");
+        assert_eq!(body, "");
+    }
+
+    #[test]
+    fn test_line_to_message_key_own_message() {
+        // Свои сообщения (me): `<me> text`
+        let line = "[10] <me> text";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "me");
+        assert_eq!(body, "text");
+    }
+
+    #[test]
+    fn test_line_to_message_key_uppercase_jid() {
+        // JID в верхнем регистре — bare_key должен нормализовать
+        let line = "[10] <ALICE@TEST> hi";
+        let (bare, body) = super::line_to_message_key(line).unwrap();
+        assert_eq!(bare, "alice@test", "bare_key нормализует регистр");
+        assert_eq!(body, "hi");
+    }
+
+    // ===================================================================
+    // MAM без тела сообщения
+    // ===================================================================
+
+    #[test]
+    fn test_mam_message_without_body_no_crash() {
+        // MAM-сообщение без bodies — не должно паниковать
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let from: Jid = "bob@test/laptop".parse().unwrap();
+        let msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        // msg.bodies пуст по умолчанию
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(1000)));
+        // Сообщение без body не добавляется в буфер (нет текста для отображения)
+        let buf_idx = app.buffers.find_by_jid("bob@test");
+        assert!(buf_idx.is_none() || app.buffers.buffers[buf_idx.unwrap()].messages.is_empty());
+    }
+
+    // ===================================================================
+    // MAM с одинаковыми timestamp — порядок вставки
+    // ===================================================================
+
+    #[test]
+    fn test_mam_identical_timestamps() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("alice@test");
+        let from: Jid = "alice@test/home".parse().unwrap();
+
+        // 5 сообщений с одинаковым timestamp 1000
+        for i in 0..5 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("same ts msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(1000)));
+        }
+
+        // Все 5 — с stamp=1000, хронология сохраняется
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 5);
+        for s in &b.stamps {
+            assert_eq!(*s, Some(1000));
+        }
+        // Порядок: msg 0, 1, 2, 3, 4
+        for i in 0..5 {
+            assert!(b.messages[i].contains(&format!("same ts msg {i}")),
+                "order: msg {i} at idx {i}: {:?}", b.messages[i]);
+        }
+    }
+
+    // ===================================================================
+    // Массовая пачка MAM — 1000 сообщений
+    // ===================================================================
+
+    #[test]
+    fn test_massive_mam_batch_1000() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("mass@test");
+        let from: Jid = "mass@test/bulk".parse().unwrap();
+
+        // 1000 MAM-сообщений с timestamps 0..999
+        for i in 0..1000 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("massive msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(i)));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // max_lines=2000, messages влезают без overflow
+        assert_eq!(b.messages.len(), 1000);
+
+        // Хронология не нарушена
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i - 1] <= stamps[i],
+                "chrono breach: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+        }
+        assert_eq!(stamps[0], 0);
+        assert_eq!(*stamps.last().unwrap(), 999);
+
+        // Каждое сообщение на своём месте
+        for i in 0..1000 {
+            assert!(b.messages[i].contains(&format!("massive msg {i}")),
+                "msg {i} at idx {i}: {:?}", b.messages[i]);
+        }
+    }
+
+    // ===================================================================
+    // Буфер удалён во время MAM-вставки
+    // ===================================================================
+
+    #[test]
+    fn test_buffer_removed_during_mam_insert() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+        app.ui.tab_bar.enabled = false;
+
+        let buf_idx = app.buffers.get_or_create_chat("remove@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "remove@test/device".parse().unwrap();
+
+        // Первое MAM-сообщение
+        let mut msg1 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg1.bodies.insert(xmpp_parsers::message::Lang::default(), "before remove".into());
+        app.handle_xmpp_event(XmppEvent::Message(msg1, from.clone(), Some(100)));
+
+        // Удаляем буфер
+        app.buffers.remove(buf_idx);
+        assert!(app.buffers.find_by_jid("remove@test").is_none(),
+            "buffer must be removed");
+
+        // Второе MAM-сообщение — должно создать новый буфер, не паниковать
+        let mut msg2 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg2.bodies.insert(xmpp_parsers::message::Lang::default(), "after remove".into());
+        app.handle_xmpp_event(XmppEvent::Message(msg2, from.clone(), Some(101)));
+
+        // Новый буфер создан
+        let new_idx = app.buffers.find_by_jid("remove@test");
+        assert!(new_idx.is_some(), "new buffer must be created after remove");
+        if let Some(idx) = new_idx {
+            let msgs = &app.buffers.buffers[idx].messages;
+            // Сообщение "before remove" потеряно (было в старом буфере)
+            // "after remove" — в новом
+            assert!(!msgs.iter().any(|m| m.contains("before remove")),
+                "message from old buffer not in new buffer");
+            assert!(msgs.iter().any(|m| m.contains("after remove")),
+                "message after remove must appear in new buffer");
+        }
+    }
+
+    // ===================================================================
+    // OwnMessage carbon после переоткрытия буфера
+    // ===================================================================
+
+    #[test]
+    fn test_own_message_carbon_after_buffer_reopen() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+
+        let buf_idx = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx);
+
+        // Закрываем буфер
+        app.buffers.remove(buf_idx);
+        assert!(app.buffers.find_by_jid("friend@test").is_none());
+
+        // OwnMessage carbon — буфер пересоздаётся
+        let from: Jid = "friend@test".parse().unwrap();
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: from.clone(),
+            body: "carbon after reopen".into(),
+            stamp: Some(200),
+        });
+
+        let new_idx = app.buffers.find_by_jid("friend@test");
+        assert!(new_idx.is_some(), "buffer must be re-created for OwnMessage");
+        if let Some(idx) = new_idx {
+            let msgs = &app.buffers.buffers[idx].messages;
+            assert!(msgs.iter().any(|m| m.contains("carbon after reopen")),
+                "OwnMessage must appear in new buffer");
+        }
+    }
+
+    // ===================================================================
+    // MAM Latest + Expand для одного JID — перекрытие диапазонов
+    // ===================================================================
+
+    #[test]
+    fn test_mam_latest_expand_overlapping_same_jid() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100); // не триггерить ExpandNext
+
+        let buf_idx = app.buffers.get_or_create_chat("overlap@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "overlap@test/dev".parse().unwrap();
+
+        // Пакет A: сообщения 500-504 (как MAM Latest)
+        for ts in 500i64..=504 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
+                format!("batchA {}", ts - 500));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Пакет B: сообщения 100-199 (как MAM Expand — другой диапазон, без перекрытия)
+        for ts in 100i64..200 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
+                format!("batchB {}", ts - 100));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // Должны быть все: 100..199 + 500..504 = 105 сообщений
+        assert_eq!(b.messages.len(), 105,
+            "all messages from both batches: {}", b.messages.len());
+
+        // Хронология
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i - 1] <= stamps[i],
+                "chrono with overlapping sessions: {} > {} at idx {}",
+                stamps[i-1], stamps[i], i);
+        }
+        assert_eq!(stamps[0], 100);
+        assert_eq!(*stamps.last().unwrap(), 504);
+    }
+
+    // ===================================================================
+    // MAM и живые сообщения вперемешку с одинаковыми timestamp
+    // ===================================================================
+
+    #[test]
+    fn test_mam_live_interleaving_same_timestamp() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("interleave@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "interleave@test/phone".parse().unwrap();
+
+        // 1. Живое сообщение (без timestamp)
+        let mut live = xmpp_parsers::message::Message::new(Some(from.clone()));
+        live.bodies.insert(xmpp_parsers::message::Lang::default(), "live first".into());
+        app.handle_xmpp_event(XmppEvent::Message(live, from.clone(), None));
+
+        // 2. MAM с timestamp 100
+        let mut mam1 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        mam1.bodies.insert(xmpp_parsers::message::Lang::default(), "mam ts 100".into());
+        app.handle_xmpp_event(XmppEvent::Message(mam1, from.clone(), Some(100)));
+
+        // 3. Ещё одно живое
+        let mut live2 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        live2.bodies.insert(xmpp_parsers::message::Lang::default(), "live second".into());
+        app.handle_xmpp_event(XmppEvent::Message(live2, from.clone(), None));
+
+        // 4. MAM с тем же timestamp 100
+        let mut mam2 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        mam2.bodies.insert(xmpp_parsers::message::Lang::default(), "mam ts 100 dup".into());
+        app.handle_xmpp_event(XmppEvent::Message(mam2, from.clone(), Some(100)));
+
+        // Порядок в буфере (от старых к новым):
+        // [mam ts 100 (stamp=100), mam ts 100 dup (stamp=100),
+        //  live first (None), live second (None)]
+        // Живые (None) — после всех штампованных.
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 4);
+        assert!(b.messages[0].contains("mam ts 100"), "0: MAM first");
+        assert!(b.messages[1].contains("mam ts 100 dup"), "1: MAM second");
+        assert!(b.messages[2].contains("live first"), "2: live first");
+        assert!(b.messages[3].contains("live second"), "3: live second");
+    }
+
+    // ===================================================================
+    // OwnMessage carbon с одинаковым телом — dedup
+    // ===================================================================
+
+    #[test]
+    fn test_own_message_carbon_dedup_same_body() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("dedup@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "dedup@test/device".parse().unwrap();
+
+        // 1. OwnMessage carbon (со stamp)
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: from.clone(),
+            body: "dedup body".into(),
+            stamp: Some(100),
+        });
+
+        // 2. Ещё один с тем же телом — должен быть отфильтрован
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: from.clone(),
+            body: "dedup body".into(),
+            stamp: Some(101),
+        });
+
+        // Проверяем dedup (b скапливается до handle_xmpp_event, чтобы не было borrow conflict)
+        let count;
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            count = b.messages.iter().filter(|m| m.contains("dedup body")).count();
+        }
+        assert_eq!(count, 1, "dedup body must appear only once");
+
+        // 3. Другое тело — должно добавиться
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: from.clone(),
+            body: "other body".into(),
+            stamp: Some(102),
+        });
+
+        let len;
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            len = b.messages.len();
+        }
+        assert_eq!(len, 2, "second unique body must appear");
+    }
+
+    // ===================================================================
+    // OwnMessage carbon и Message с одинаковым телом — dedup между типами
+    // ===================================================================
+
+    #[test]
+    fn test_own_message_carbon_and_incoming_same_body() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("cross@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "cross@test/dev".parse().unwrap();
+
+        // 1. Входящее MAM-сообщение (stamp=100) — отфильтровано по jid != "me"
+        let mut msg1 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg1.bodies.insert(xmpp_parsers::message::Lang::default(), "cross body".into());
+        app.handle_xmpp_event(XmppEvent::Message(msg1, from.clone(), Some(100)));
+
+        // 2. OwnMessage carbon с тем же телом — НЕ должно фильтроваться,
+        //    т.к. sender разный (входящий vs "me")
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: from.clone(),
+            body: "cross body".into(),
+            stamp: Some(101),
+        });
+
+        let b = &app.buffers.buffers[buf_idx];
+        let count = b.messages.iter().filter(|m| m.contains("cross body")).count();
+        assert_eq!(count, 2,
+            "incoming and own with same body are different senders — both must appear, got {count}: {:?}",
+            b.messages);
+    }
+
+    // ===================================================================
+    // Статус-сообщения (MamFinished) между MAM-пачками — не ломают хронологию
+    // ===================================================================
+
+    #[test]
+    fn test_mam_finished_between_batches() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100);
+        let buf_idx = app.buffers.get_or_create_chat("batch@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "batch@test/dev".parse().unwrap();
+        let target: Jid = "batch@test".parse().unwrap();
+
+        // Пачка 1: MAM с timestamps 100-104
+        for ts in 100i64..=104 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
+                format!("batch1 {}", ts - 100));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // MamFinished для сессии (даже без Expand — просто проверяем, что
+        // статусное сообщение не ломает хронологию)
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(target.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        // Пачка 2: MAM с timestamps 50-99 (старше первой пачки)
+        for ts in 50i64..100 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
+                format!("batch2 {}", ts - 50));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Ещё один MamFinished
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(target.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        let b = &app.buffers.buffers[buf_idx];
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+
+        // Хронология не нарушена статусными сообщениями (None stamps)
+        for i in 1..stamps.len() {
+            assert!(stamps[i - 1] <= stamps[i],
+                "chrono after MamFinished between batches: {} > {} at idx {}",
+                stamps[i-1], stamps[i], i);
+        }
+        // Все MAM-сообщения присутствуют: 50..104 = 55 сообщений
+        assert_eq!(stamps.len(), 55, "total stamped messages: {}", stamps.len());
+        assert_eq!(stamps[0], 50);
+        assert_eq!(*stamps.last().unwrap(), 104);
+    }
+
+    // ===================================================================
+    // Буфер с max_lines=100 — overflow при массовой MAM-докачке
+    // ===================================================================
+
+    #[test]
+    fn test_buffer_overflow_with_continuous_mam() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        // Установим лимит строк в 100
+        app.buffers.set_max_lines(100);
+
+        let buf_idx = app.buffers.get_or_create_chat("overflow@test");
+        let from: Jid = "overflow@test/bulk".parse().unwrap();
+
+        // 500 MAM-сообщений — буфер должен держаться в рамках max_lines
+        for i in 0..500 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("flood {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(i)));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 100,
+            "buffer must be capped at max_lines=100, got {}", b.messages.len());
+
+        // Выжили самые новые (400-499)
+        assert!(b.messages.iter().any(|m| m.contains("flood 499")),
+            "newest flood 499 must survive");
+        assert!(!b.messages.iter().any(|m| m.contains("flood 0")),
+            "oldest flood 0 must be drained");
+
+        // Хронология не нарушена
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i - 1] <= stamps[i],
+                "chrono after overflow: {} > {} at idx {}",
+                stamps[i-1], stamps[i], i);
+        }
+    }
+
+    // ===================================================================
+    // find_insert_pos после удаления всех stamped — живое сообщение
+    // ===================================================================
+
+    #[test]
+    fn test_find_insert_pos_after_all_none() {
+        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        // Только живые сообщения (None stamps)
+        buf.push("first".into());
+        buf.push("second".into());
+
+        // MAM с любым ts вставляется перед первым None
+        assert_eq!(buf.find_insert_pos(0), 0, "перед первым живым");
+        assert_eq!(buf.find_insert_pos(i64::MAX), 0, "даже MAX — перед живым");
+
+        // Вставляем штампованное — оно идёт в начало
+        buf.insert_at(0, "stamped".into(), Some(500));
+        assert_eq!(buf.messages[0], "stamped");
+        // find_insert_pos теперь идёт мимо stamp=500 и останавливается на None
+        assert_eq!(buf.find_insert_pos(1000), 1, "после stamp, перед живыми");
+    }
 }
