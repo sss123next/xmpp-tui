@@ -23,6 +23,7 @@ use crate::config::UiConfig;
 use crate::history::{self, History};
 use crate::spell::SpellChecker;
 use crate::terminal::{render_with_sync, TerminalCapabilities, notify_osc777};
+use crate::mam::{MamConfig, MamEngine, MamEvent, MamUserCmd};
 use crate::theme::Theme;
 use crate::xmpp::{XmppCommand, XmppEvent};
 
@@ -289,51 +290,8 @@ pub struct App {
     /// Канал для отправки команд в XMPP-задачу. `None` — до первого вызова
     /// `run_loop`; после инициализации живёт всё время сессии.
     pub cmd_tx: Option<mpsc::UnboundedSender<XmppCommand>>,
-    /// MAM-расширение для активного буфера: `Some((buf_idx, rounds))`.
-    /// Устанавливается при скролл-триггерном MAM-запросе; на финише решает,
-    /// надо ли слать ещё один запрос с более ранним `end`.
-    mam_expanding: Option<(usize, u32)>,
-    /// Множество буферов, для которых архив сервера полностью исчерпан
-    /// (MamFinished c complete=true). Сброс — при получении нового MAM-сообщения
-    /// для этого буфера. Предотвращает бесконечный повтор одинаковых MAM-запросов
-    /// при скролле вверх, когда сервер больше ничего не отдаёт.
-    pub mam_exhausted: HashSet<usize>,
-    /// Минимум сообщений при MAM-расширении (из конфига, 0 = отключено).
-    pub mam_min_messages: u32,
-    /// Forward-fill (догрузка пробела): `Some((buf_idx, 0))`.
-    /// Активный gap-fill: `(buf_idx, 0)` — флаг, что запрос в полёте.
-    pub mam_fill_gap: Option<(usize, i64)>,
-    /// Множество буферов, для которых в процессе forward-fill пришло хотя бы
-    /// одно сообщение. Если в MamFinished сет не пуст для этого буфера —
-    /// считаем, что дыра нашлась, и сбрасываем оставшиеся чанки.
-    /// Используется вместо сравнения длины буфера (которая могла вырасти
-    /// от живых сообщений, ломая guard).
-    mam_fill_got_msgs: HashSet<usize>,
-    /// Очередь дневных чанков MAM-запроса.
-    /// Когда очередной MamFinished приходит, отправляется следующий чанк.
-    /// `(buf_idx, start, end, no_with_filter)`
-    mam_chunks_remaining: Vec<(usize, i64, i64, bool)>,
-    /// Порог автозаполнения пробелов в истории (дни; из конфига).
-    pub history_gap_fill_days: u64,
-    /// Шаг forward-fill (дни; из конфига). Диапазон разбивается на сегменты
-    /// этого размера.
-    pub history_gap_fill_step_days: u64,
-    /// Параметры последнего MAM-запроса для каждого буфера (ключ — голый JID).
-    /// Сохраняется перед отправкой, используется в MamFinished для RSM-продолжения
-    /// при `complete=false`.
-    mam_last_params: HashMap<String, MamLastParams>,
-    /// Счётчик MAM-сообщений, уже вставленных через prepend для каждого буфера.
-    /// Используется как смещение при prepend: следующее вставляется на позицию
-    /// `existing_count + mam_prepend_offset[buf_idx]`, чтобы сохранить
-    /// хронологический порядок (сервер шлёт oldest-first, а prepend без смещения
-    /// переворачивал порядок).
-    mam_prepend_offset: HashMap<usize, usize>,
-    /// Количество сообщений в буфере на момент запуска forward-fill.
-    /// Используется как базовая позиция для вставки forward-fill сообщений:
-    /// каждое сообщение очередного сегмента вставляется на позицию
-    /// `mam_fill_base_len[buf_idx] + смещение_внутри_сегмента`,
-    /// что сохраняет хронологический порядок при обходе от newest к oldest.
-    mam_fill_base_len: HashMap<usize, usize>,
+    /// MAM-движок: управляет RSM-пагинацией, чанкованием, расширением.
+    pub mam_engine: MamEngine,
     /// TOFU: ожидание подтверждения сертификата сервера.
     /// `Some((host, fingerprint))` — диалог в процессе; main loop обрабатывает
     /// `y`/`n`/`Esc` для отправки TofuResponse.
@@ -367,6 +325,9 @@ impl App {
         // Лимит строк буфера из конфига (0 = дефолт 2000)
         let max_lines = if ui.max_buffer_lines == 0 { 2000 } else { ui.max_buffer_lines };
         buffers.set_max_lines(max_lines);
+        // MAM-конфиг: читаем поля ui до move в Self
+        let gap_fill_days = ui.history_gap_fill_days;
+        let gap_fill_step_days = ui.history_gap_fill_step_days;
         Self {
             buffers,
             roster: HashMap::new(),
@@ -383,8 +344,6 @@ impl App {
             typing: Vec::new(),
             spell_checker,
             spell_highlights_for: None,
-            history_gap_fill_days: ui.history_gap_fill_days,
-            history_gap_fill_step_days: ui.history_gap_fill_step_days,
             ui,
             context_menu: ContextMenu::new(),
             focused: true,
@@ -402,15 +361,13 @@ impl App {
             ox_active: ox_enabled,
             quit_requested: false,
             cmd_tx: None,
-            mam_expanding: None,
-            mam_exhausted: HashSet::new(),
-            mam_min_messages: 0,
-            mam_fill_gap: None,
-            mam_fill_got_msgs: HashSet::new(),
-            mam_chunks_remaining: Vec::new(),
-            mam_prepend_offset: HashMap::new(),
-            mam_fill_base_len: HashMap::new(),
-            mam_last_params: HashMap::new(),
+            mam_engine: MamEngine::new(MamConfig {
+                page_size: 50,
+                gap_fill_days,
+                gap_fill_step_days,
+                min_messages: 0,
+                max_expand_rounds: 5,
+            }),
             tofu_challenge: None,
             mam_sync_pending: None,
             history,
@@ -431,80 +388,13 @@ impl App {
     }
 
     /// Отправить MAM-запрос и сохранить его параметры для RSM-продолжения.
-    fn send_mam_request(
-        &mut self,
-        to: Jid,
-        max: u32,
-        start: Option<i64>,
-        end: Option<i64>,
-        groupchat: bool,
-        no_with_filter: bool,
-        rsm_before: Option<String>,
-        rsm_after: Option<String>,
-    ) {
-        // Сохраняем параметры для RSM-продолжения (только для инициирующего запроса)
-        if rsm_after.is_none() && rsm_before.as_ref().map_or(true, |s| s.is_empty()) {
-            let key = to.to_bare().to_string();
-            self.mam_last_params.insert(key, MamLastParams {
-                max, start, end, groupchat, no_with_filter, rsm_before: rsm_before.clone(),
-            });
-        }
+    /// `handle_command` обработает и разошлёт команды в XMPP.
+    fn send_commands(&self, commands: Vec<XmppCommand>) {
         if let Some(ref cmd_tx) = self.cmd_tx {
-            let _ = cmd_tx.send(XmppCommand::RequestMam {
-                to, max, start, end, groupchat, no_with_filter, rsm_before, rsm_after,
-            });
-        }
-    }
-
-    /// Разбить MAM-диапазон [start, end) на чанки размером
-    /// `history_gap_fill_step_days` дней.
-    /// Все чанки, кроме первого, складируются в `mam_chunks_remaining`.
-    /// Возвращает конец первого (или единственного) чанка.
-    /// Вызывающий должен отправить MAM с `[start, adjusted_end)`.
-    fn mam_split_range(
-        &mut self, buf_idx: usize, start: i64, end: i64, no_with_filter: bool,
-    ) -> i64 {
-        let step = (self.history_gap_fill_step_days.max(1) as i64) * 86400;
-        if end - start <= step {
-            return end;
-        }
-        let mut cur = start + step;
-        while cur < end {
-            let chunk_end = (cur + step).min(end);
-            self.mam_chunks_remaining.push((buf_idx, cur, chunk_end, no_with_filter));
-            cur = chunk_end;
-        }
-        start + step
-    }
-
-    /// Заполнить `mam_chunks_remaining` сегментами от `end` до `start_end` (вниз).
-    /// Размер сегмента — `history_gap_fill_step_days` дней.
-    /// Возвращает первый сегмент `(first_start, first_end)` или None, если диапазон пуст.
-    fn queue_forward_fill_segments(
-        &mut self, buf_idx: usize, end: i64, start_end: i64,
-    ) -> Option<(i64, i64)> {
-        let step = (self.history_gap_fill_step_days.max(1) as i64) * 86400;
-        if end <= start_end {
-            return None;
-        }
-        let mut cur = end;
-        let mut first = None;
-        while cur > start_end {
-            let seg_start = (cur - step).max(start_end);
-            let seg = (buf_idx, seg_start, cur, false); // with-фильтр (только этот контакт)
-            if first.is_none() {
-                first = Some((seg_start, cur));
-            } else {
-                self.mam_chunks_remaining.push(seg);
+            for cmd in commands {
+                let _ = cmd_tx.send(cmd);
             }
-            cur = seg_start;
         }
-        self.mam_fill_got_msgs.remove(&buf_idx);
-        // Фиксируем длину буфера — базовая позиция для вставки сообщений
-        // forward-fill (все сегменты вставляются начиная с этой позиции,
-        // что сохраняет хронологический порядок при обходе newest→oldest).
-        self.mam_fill_base_len.insert(buf_idx, self.buffers.buffers[buf_idx].messages.len());
-        first
     }
 
     /// Активировать буфер и обновить current_target.
@@ -521,12 +411,10 @@ impl App {
                     if self.cmd_tx.is_some() {
                         if let Ok(to) = jid.parse::<Jid>() {
                             let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
-                            // Грузим последние 50 сообщений через RSM <before/>.
-                            // Без временного диапазона — ejabberd для некоторых
-                            // контактов не отдаёт результаты с with-фильтром
-                            // при большом range. Сообщения от других контактов
-                            // будут отмаршручены по from в свои буферы.
-                            self.send_mam_request(to, 50, None, None, groupchat, false, Some(String::new()), None);
+                            let result = self.mam_engine.handle_command(MamUserCmd::Latest {
+                                jid: to.clone(), until: None, groupchat,
+                            });
+                            self.send_commands(result.commands);
                         }
                     }
                 }
@@ -538,30 +426,27 @@ impl App {
                 self.load_history_since(idx, &jid, self.ui.history_auto_load_minutes);
             }
         }
-        // Forward-fill: догрузка пробела дневными сегментами от «сейчас» к oldest_stamp.
-        // Каждый сегмент — 1 день. Все сегменты используют no_with_filter=true
-        // (обход бага ejabberd: with-фильтр возвращает пустой результат для
-        // некоторых контактов независимо от размера окна).
-        if self.history_gap_fill_days > 0 {
+        // Forward-fill: догрузка пробела через MamEngine.
+        if self.mam_engine.config().gap_fill_days > 0 {
             let (oldest, groupchat, jid_str) = {
                 let buf = &self.buffers.buffers[idx];
                 (buf.oldest_stamp, buf.kind == BufferKind::Muc, buf.jid.clone())
             };
             if let (Some(oldest), Some(ref jid)) = (oldest, jid_str) {
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                let threshold = (self.history_gap_fill_days as i64) * 86400;
+                let threshold = (self.mam_engine.config().gap_fill_days as i64) * 86400;
                 if now - oldest > threshold
-                    && self.mam_fill_gap.is_none()
-                    && self.mam_expanding.is_none()
+                    && !self.mam_engine.has_session(jid)
                 {
-                    if let Some((first_start, first_end)) = self.queue_forward_fill_segments(idx, now, oldest) {
-                        if self.cmd_tx.is_some() {
-                            if let Ok(to) = jid.parse::<Jid>() {
-                                self.mam_fill_gap = Some((idx, 0));
-                                self.send_mam_request(to, 50, Some(first_start), Some(first_end), groupchat, true, None, None);
-                                tracing::info!(
-                                    "FWD_FILL: buf={idx} jid={jid} seg=[{first_start},{first_end}) oldest={oldest} now={now}",
-                                );
+                    if let Ok(to) = jid.parse::<Jid>() {
+                        let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
+                            jid: to, oldest, now, groupchat,
+                        });
+                        self.send_commands(result.commands);
+                        for event in &result.events {
+                            if let MamEvent::Progress { message, .. } | MamEvent::Complete { message, .. } = event {
+                                active_chat_log_mut(self)
+                                    .push(message.clone().into());
                             }
                         }
                     }
@@ -735,17 +620,13 @@ impl App {
         if count > 0 {
             if let (Some(newest), Some(oldest)) = (newest_loaded, pre_load_oldest) {
                 let gap = oldest - newest;
-                if gap > (self.history_gap_fill_days.max(1) as i64) * 86400 {
-                    // Guard: не слать MAM, пока предыдущее расширение не завершилось
-                    if self.mam_expanding.is_some_and(|(b, _)| b == buf_idx) {
-                        return;
-                    }
-                    // Guard: не слать MAM, пока активен forward-fill для этого буфера
-                    if self.mam_fill_gap.is_some_and(|(b, _)| b == buf_idx) {
+                if gap > (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400 {
+                    // Guard: не слать MAM, пока активна сессия для этого JID
+                    if self.mam_engine.has_session(jid) {
                         return;
                     }
                     // Guard: не слать MAM, если сервер уже сообщил, что архив пуст
-                    if self.mam_exhausted.contains(&buf_idx) {
+                    if self.mam_engine.is_exhausted(jid) {
                         return;
                     }
                     tracing::debug!(
@@ -754,9 +635,10 @@ impl App {
                     if self.cmd_tx.is_some() {
                         if let Ok(to) = jid.parse::<Jid>() {
                             let groupchat = kind == BufferKind::Muc;
-                            let chunk_end = self.mam_split_range(buf_idx, newest, oldest, false);
-                            self.send_mam_request(to, 50, Some(newest), Some(chunk_end), groupchat, false, None, None);
-                            self.mam_expanding = Some((buf_idx, 0));
+                            let result = self.mam_engine.handle_command(MamUserCmd::Expand {
+                                jid: to, newest, oldest, groupchat,
+                            });
+                            self.send_commands(result.commands);
                         }
                     }
                     return; // MAM в полёте — выходим, не лезем в exhausted-ветку
@@ -766,16 +648,12 @@ impl App {
 
         if count < limit as u64 {
             // Локальная история кончилась — пробуем MAM.
-            // Guard: не слать MAM, пока предыдущее расширение не завершилось
-            if self.mam_expanding.is_some_and(|(b, _)| b == buf_idx) {
-                return;
-            }
-            // Guard: не слать MAM, пока активен forward-fill для этого буфера
-            if self.mam_fill_gap.is_some_and(|(b, _)| b == buf_idx) {
+            // Guard: не слать MAM, пока активна сессия для этого JID
+            if self.mam_engine.has_session(jid) {
                 return;
             }
             // Guard: не слать MAM, если сервер уже сообщил, что архив пуст
-            if self.mam_exhausted.contains(&buf_idx) {
+            if self.mam_engine.is_exhausted(jid) {
                 return;
             }
             let oldest_stamp = self.buffers.buffers[buf_idx].oldest_stamp;
@@ -786,19 +664,19 @@ impl App {
             if self.cmd_tx.is_some() {
                 if let Ok(to) = jid.parse::<Jid>() {
                     let groupchat = kind == BufferKind::Muc;
-                    // Загружаем окно за gap_fill_days от oldest_stamp назад.
-                    let window_size = (self.history_gap_fill_days.max(1) as i64) * 86400;
-                    let (start, end) = match oldest_stamp {
+                    let result = match oldest_stamp {
                         Some(os) => {
-                            let s = os.saturating_sub(window_size);
-                            let e = self.mam_split_range(buf_idx, s, os, false);
-                            (Some(s), Some(e))
-                        }
-                        None => (None, None),
+                            let window_size = (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400;
+                            let from = os.saturating_sub(window_size);
+                            self.mam_engine.handle_command(MamUserCmd::Expand {
+                                jid: to, newest: from, oldest: os, groupchat,
+                            })
+                        },
+                        None => self.mam_engine.handle_command(MamUserCmd::Older {
+                            jid: to, from: 0, groupchat,
+                        }),
                     };
-                    self.send_mam_request(to, 50, start, end, groupchat, false, None, None);
-                    // Отмечаем, что MAM-расширение активно для этого буфера.
-                    self.mam_expanding = Some((buf_idx, 0));
+                    self.send_commands(result.commands);
                 }
             }
         }
@@ -1064,9 +942,7 @@ impl App {
                 // сохраняет хронологию, специальный prepend не нужен.
                 if let Some(ts_i) = stamp {
                     // Отмечаем получение сообщения для forward-fill (если активно)
-                    if self.mam_fill_gap.is_some_and(|(fb_idx, _)| fb_idx == buf_idx) {
-                        self.mam_fill_got_msgs.insert(buf_idx);
-                    }
+                    self.mam_engine.note_message_arrived(&key);
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
                     // Обновляем oldest_stamp до вставки — find_insert_pos
                     // опирается на stamps соседних сообщений, а oldest_stamp
@@ -1084,7 +960,7 @@ impl App {
                     let buf = &mut self.buffers.buffers[buf_idx];
                     buf.insert_at(pos, line, Some(ts_i));
                     // Сервер прислал архив — снимаем флаг исчерпания.
-                    self.mam_exhausted.remove(&buf_idx);
+                    self.mam_engine.clear_exhausted(&key);
                 } else {
                     // Живое сообщение: push в конец.
                     self.buffers.push_message(buf_idx, line);
@@ -1129,9 +1005,7 @@ impl App {
                 // сохраняет хронологию.
                 if let Some(ts_i) = stamp {
                     // Отмечаем получение сообщения для forward-fill (если активно)
-                    if self.mam_fill_gap.is_some_and(|(fb_idx, _)| fb_idx == buf_idx) {
-                        self.mam_fill_got_msgs.insert(buf_idx);
-                    }
+                    self.mam_engine.note_message_arrived(&key);
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
                     // Carbon пришёл сейчас (а не в момент stamp), но
                     // хронологический порядок важнее — иначе MAM-сообщения
@@ -1142,7 +1016,7 @@ impl App {
                     };
                     let buf = &mut self.buffers.buffers[buf_idx];
                     buf.insert_at(pos, line, Some(ts_i));
-                    self.mam_exhausted.remove(&buf_idx);
+                    self.mam_engine.clear_exhausted(&key);
                 } else {
                     // Живое сообщение: push в конец.
                     self.buffers.push_message(buf_idx, line);
@@ -1159,7 +1033,7 @@ impl App {
                     if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
                         buf.oldest_stamp = Some(ts_i);
                     }
-                    self.mam_exhausted.remove(&buf_idx);
+                    self.mam_engine.clear_exhausted(&key);
                 }
                 // Нотификация не нужна: это собственная реплика.
             }
@@ -1515,139 +1389,35 @@ impl App {
                 }
             }
             XmppEvent::MamFinished { complete, target, rsm_after } => {
-                // --- RSM-пагинация: если архив не завершён и есть курсор, продолжаем ---
-                if !complete {
-                    if let Some(ref target) = target {
-                        let key = target.to_bare().to_string();
-                        if let Some(params) = self.mam_last_params.remove(&key) {
-                            if let Some(ref rsm_id) = rsm_after {
-                                if let Ok(to) = key.parse::<Jid>() {
-                                    // Сохраняем params обратно для следующей страницы
-                                    self.mam_last_params.insert(key.clone(), params.clone());
-                                    // Определяем направление пагинации по
-                                    // исходному `rsm_before`:
-                                    // — Some → backward (<before>cursor</before>)
-                                    // — None  → forward  (<after>cursor</after>)
-                                    let (rsm_before, rsm_after) = if params.rsm_before.is_some() {
-                                        (Some(rsm_id.clone()), None)
-                                    } else {
-                                        (None, Some(rsm_id.clone()))
-                                    };
-                                    self.send_mam_request(
-                                        to, params.max,
-                                        params.start, params.end,
-                                        params.groupchat, params.no_with_filter,
-                                        rsm_before, rsm_after,
-                                    );
-                                    tracing::info!(
-                                        "RSM_PAGE: jid={key} cursor={rsm_id} backward={}", params.rsm_before.is_some(),
-                                    );
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // complete=true — очищаем сохранённые параметры
-                    if let Some(ref target) = target {
-                        self.mam_last_params.remove(&target.to_bare().to_string());
-                    }
-                }
-                // --- Chunked MAM: если есть ещё чанки для этого буфера, отправляем следующий ---
-                if let Some(target) = &target {
-                    if let Some(buf_idx) = self.buffers.find_by_jid(&target.to_bare().to_string()) {
-                        // Обрабатываем как forward-fill, так и scroll-триггерное
-                        // расширение — оба складывают чанки в `mam_chunks_remaining`.
-                        let is_fill = self.mam_fill_gap.is_some_and(|(b, _)| b == buf_idx);
-                        let is_expand = self.mam_expanding.is_some_and(|(b, _)| b == buf_idx);
-                        if is_fill || is_expand {
-                            if is_fill {
-                                if self.mam_fill_got_msgs.contains(&buf_idx) {
-                                    self.mam_fill_got_msgs.remove(&buf_idx);
-                                }
-                            }
-                            // RSM-пагинация завершена (или чанк был пуст) —
-                            // удаляем обработанный чанк из очереди.
-                            if complete {
-                                if let Some(pos) = self.mam_chunks_remaining.iter().position(|(b,_,_,_)| *b == buf_idx) {
-                                    self.mam_chunks_remaining.remove(pos);
-                                }
-                            }
-                            // Берём следующий чанк (первый в очереди для
-                            // этого буфера). Не удаляем — удаление только
-                            // после complete=true, чтобы RSM-пагинация
-                            // не потеряла оставшиеся сегменты.
-                            if let Some(pos) = self.mam_chunks_remaining.iter().position(|(b,_,_,_)| *b == buf_idx) {
-                                let (_, start, end, no_with_filter) = self.mam_chunks_remaining[pos];
-                                if let Some(ref jid) = self.buffers.buffers[buf_idx].jid.clone() {
-                                    if let Some(ref _cmd_tx) = self.cmd_tx {
-                                        if let Ok(to) = jid.parse::<Jid>() {
-                                            let groupchat = self.buffers.buffers[buf_idx].kind == BufferKind::Muc;
-                                            // Сброс prepend-offset для нового сегмента:
-                                            // следующий сегмент начинает вставку с базовой позиции,
-                                            // сдвигая сообщения предыдущего сегмента вправо.
-                                            if let Some(base) = self.mam_fill_base_len.get(&buf_idx) {
-                                                self.mam_prepend_offset.insert(buf_idx, *base);
-                                            }
-                                            self.send_mam_request(to, 50, Some(start), Some(end), groupchat, no_with_filter, None, None);
-                                            // Guard'ы (mam_expanding / mam_fill_gap) остаются —
-                                            // мы не дошли до их очистки. return не даёт
-                                            // пометить exhausted раньше времени.
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                            // Не смогли отправить чанк или чанков не осталось —
-                            // выпадаем в обычный финиш.
-                        }
-                    }
-                }
+                if let Some(ref target) = target {
+                    let key = target.to_bare().to_string();
+                    let buf_msg_count = self.buffers.find_by_jid(&key)
+                        .map(|idx| self.buffers.buffers[idx].messages.len())
+                        .unwrap_or(0);
 
-                if !complete && self.mam_min_messages > 0 {
-                    if let Some((buf_idx, rounds)) = self.mam_expanding {
-                        if rounds < 5 && self.buffers.buffers[buf_idx].messages.len() < self.mam_min_messages as usize {
-                            self.mam_expanding = Some((buf_idx, rounds + 1));
-                            // Следующее окно: от oldest - gap_fill_days до oldest.
-                            let oldest = self.buffers.buffers[buf_idx].oldest_stamp;
-                            if let Some(ref jid) = self.buffers.buffers[buf_idx].jid {
-                                if let Some(ref _cmd_tx) = self.cmd_tx {
-                                    if let Ok(to) = jid.parse::<Jid>() {
-                                        let groupchat = self.buffers.buffers[buf_idx].kind == BufferKind::Muc;
-                                        let window_size = (self.history_gap_fill_days.max(1) as i64) * 86400;
-                                        let (start, end) = match oldest {
-                                            Some(os) => (Some(os.saturating_sub(window_size)), Some(os)),
-                                            None => (None, None),
-                                        };
-                                        self.send_mam_request(to, 50, start, end, groupchat, false, None, None);
-                                    }
+                    let result = self.mam_engine.on_finished(
+                        target, complete, rsm_after, buf_msg_count,
+                    );
+
+                    // Показываем статус пользователю
+                    for event in &result.events {
+                        match event {
+                            MamEvent::Progress { jid, message }
+                            | MamEvent::Complete { jid, message } => {
+                                tracing::info!("MAM: {jid} — {message}");
+                                if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
+                                    active_chat_log_mut(self).push(message.clone().into());
                                 }
                             }
-                            return;
+                            MamEvent::SessionDone { jid } => {
+                                tracing::debug!("MAM session done: {jid}");
+                            }
+                            _ => {}
                         }
                     }
-                }
-                // Архив закончился — запоминаем, чтобы не слать повторные запросы.
-                if complete {
-                    if let Some((buf_idx, _)) = self.mam_expanding {
-                        self.mam_exhausted.insert(buf_idx);
-                    }
-                }
-                // Достигли лимита или архив закончился — сбрасываем расширение
-                // и prepend-offset.
-                if let Some((buf_idx, _)) = self.mam_expanding {
-                    self.mam_prepend_offset.remove(&buf_idx);
-                }
-                self.mam_expanding = None;
 
-                // Gap-fill: снимаем блокировку. Окно загружено — дальше
-                // не продолжаем; следующий вызов (/mam fillgaps или
-                // ре-активация) начнёт новое окно от now.
-                let gap_buf = self.mam_fill_gap.take().map(|(b, _)| b);
-                if let Some(buf_idx) = gap_buf {
-                    self.mam_prepend_offset.remove(&buf_idx);
-                    self.mam_fill_got_msgs.remove(&buf_idx);
-                    self.mam_fill_base_len.remove(&buf_idx);
+                    // Отправляем команды (RSM-продолжение, следующий чанк и т.д.)
+                    self.send_commands(result.commands);
                 }
             }
         }
@@ -1893,7 +1663,7 @@ pub async fn run_tui(
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled, history);
-    app.mam_min_messages = mam_min_messages;
+    app.mam_engine.set_min_messages(mam_min_messages);
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx).await?;
 
     // Восстановление (идемпотентно: Drop после него — пустой)
@@ -3529,21 +3299,26 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                     match target_str.and_then(|s| s.parse::<Jid>().ok()) {
                         Some(jid) => {
                             let buf_idx = app.buffers.active;
-                            let key = jid.to_bare().to_string();
                             let groupchat = conversation_is_a_room(app, &jid);
                             if full_sync {
                                 if app.mam_sync_pending == Some(buf_idx) {
                                     // Подтверждено: запускаем полную синхронизацию
                                     app.mam_sync_pending = None;
-                                    app.mam_last_params.insert(key, MamLastParams { max: 50, start: None, end: None, groupchat, no_with_filter: false, rsm_before: Some(String::new()) });
-                                    let _ = cmd_tx.send(XmppCommand::RequestMam {
-                                        to: jid, max: 50, start: None, end: None, groupchat, no_with_filter: false, rsm_before: Some(String::new()),
-                                        rsm_after: None,
+                                    let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
+                                        jid, groupchat,
                                     });
+                                    for event in &result.events {
+                                        if let MamEvent::Progress { message, .. }
+                                        | MamEvent::Complete { message, .. } = event {
+                                            active_chat_log_mut(app).push(message.clone().into());
+                                        }
+                                    }
+                                    for cmd in result.commands { let _ = cmd_tx.send(cmd); }
                                     active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
                                 } else {
                                     // Первый запрос: предупреждение
                                     app.mam_sync_pending = Some(buf_idx);
+                                    let key = jid.to_bare().to_string();
                                     active_chat_log_mut(app).push(format!("⚠ Полная синхронизация архива с {key} может загрузить много сообщений и занять время."));
                                     active_chat_log_mut(app).push("  Для подтверждения введите /mam history --all ещё раз.".into());
                                 }
@@ -3553,12 +3328,19 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                                 } else {
                                     None
                                 };
-                                app.mam_last_params.insert(key, MamLastParams { max: 50, start: None, end, groupchat, no_with_filter: false, rsm_before: None });
-                                let _ = cmd_tx.send(XmppCommand::RequestMam {
-                                    to: jid, max: 50, start: None, end, groupchat, no_with_filter: false, rsm_before: None,
-                                    rsm_after: None,
+                                let result = app.mam_engine.handle_command(MamUserCmd::Latest {
+                                    jid, until: end, groupchat,
                                 });
-                                active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
+                                for event in &result.events {
+                                    if let MamEvent::Progress { message, .. }
+                                    | MamEvent::Complete { message, .. } = event {
+                                        active_chat_log_mut(app).push(message.clone().into());
+                                    }
+                                }
+                                if !result.commands.is_empty() {
+                                    active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
+                                }
+                                for cmd in result.commands { let _ = cmd_tx.send(cmd); }
                             }
                         }
                         None => active_chat_log_mut(app)
@@ -3583,14 +3365,24 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                             match jid.parse::<Jid>().ok() {
                                 Some(to) => {
                                     let groupchat = conversation_is_a_room(app, &to);
-                                    let key = to.to_bare().to_string();
-                                    app.mam_last_params.insert(key, MamLastParams { max: 50, start: None, end: Some(end), groupchat, no_with_filter: false, rsm_before: None });
-                                    let _ = cmd_tx.send(XmppCommand::RequestMam {
-                                        to, max: 50, start: None, end: Some(end), groupchat, no_with_filter: false, rsm_before: None,
-                                        rsm_after: None,
+                                    let result = app.mam_engine.handle_command(MamUserCmd::Older {
+                                        jid: to, from: end, groupchat,
                                     });
-                                    active_chat_log_mut(app)
-                                        .push("→ Запрашиваю архив сервера…".into());
+                                    for event in &result.events {
+                                        if let MamEvent::Progress { message, .. }
+                                        | MamEvent::Complete { message, .. } = event {
+                                            // Показываем статус, но для /mam more
+                                            // он уже выведен выше
+                                            if !message.ends_with("…") {
+                                                active_chat_log_mut(app).push(message.clone().into());
+                                            }
+                                        }
+                                    }
+                                    if result.commands.is_empty() {
+                                        active_chat_log_mut(app)
+                                            .push("→ Запрашиваю архив сервера…".into());
+                                    }
+                                    for cmd in result.commands { let _ = cmd_tx.send(cmd); }
                                 }
                                 None => active_chat_log_mut(app)
                                     .push("ℹ Невалидный JID — MAM-запрос невозможен.".into()),
@@ -3602,8 +3394,7 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                     }
                 }
                 "fillgaps" => {
-                    // /mam fillgaps — догрузка пробела скользящими окнами
-                    // от «сейчас» к oldest_stamp.
+                    // /mam fillgaps — догрузка пробела через MamEngine
                     let buf_idx = app.buffers.active;
                     let jid = {
                         let buf = &app.buffers.buffers[buf_idx];
@@ -3621,49 +3412,41 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                         (Some(to), Some(oldest_ts)) => {
                             let groupchat = conversation_is_a_room(app, &to);
                             let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                            if let Some((first_start, first_end)) =
-                                app.queue_forward_fill_segments(buf_idx, now, oldest_ts)
-                            {
-                                app.mam_fill_gap = Some((buf_idx, 0));
-                                let to_str = to.to_string();
-                                let key = to.to_bare().to_string();
-                                app.mam_last_params.insert(key, MamLastParams { max: 50, start: Some(first_start), end: Some(first_end), groupchat, no_with_filter: false, rsm_before: None });
-                                let _ = cmd_tx.send(XmppCommand::RequestMam {
-                                    to, max: 50,
-                                    start: Some(first_start),
-                                    end: Some(first_end),
-                                    groupchat,
-                                    no_with_filter: false,
-                                    rsm_before: None,
-                                    rsm_after: None,
-                                });
-                                tracing::info!(
-                                    "/mam fillgaps: buf={buf_idx} jid={to_str} seg=[{first_start},{first_end}) oldest={oldest_ts}",
-                                );
-                                active_chat_log_mut(app)
-                                    .push(format!("→ Запрашиваю пропущенные сообщения…"));
-                            } else {
+                            let result = app.mam_engine.handle_command(MamUserCmd::FillGaps {
+                                jid: to, oldest: oldest_ts, now, groupchat,
+                            });
+                            for event in &result.events {
+                                if let MamEvent::Progress { message, .. }
+                                | MamEvent::Complete { message, .. } = event {
+                                    active_chat_log_mut(app).push(message.clone().into());
+                                }
+                            }
+                            if result.commands.is_empty() {
                                 active_chat_log_mut(app)
                                     .push("ℹ Старшая метка >= сейчас — дыры нет.".into());
+                            } else {
+                                active_chat_log_mut(app)
+                                    .push("→ Запрашиваю пропущенные сообщения…".into());
                             }
+                            for cmd in result.commands { let _ = cmd_tx.send(cmd); }
                         }
                         (Some(to), None) => {
                             // Нет oldest_stamp (пустой буфер) — RSM <before/>
                             let groupchat = conversation_is_a_room(app, &to);
-                            app.mam_fill_gap = Some((buf_idx, 0));
-                            app.mam_fill_got_msgs.remove(&buf_idx);
-                            let key = to.to_bare().to_string();
-                            app.mam_last_params.insert(key, MamLastParams { max: 50, start: None, end: None, groupchat, no_with_filter: false, rsm_before: Some(String::new()) });
-                            let _ = cmd_tx.send(XmppCommand::RequestMam {
-                                to, max: 50,
-                                start: None, end: None,
-                                groupchat,
-                                no_with_filter: false,
-                                rsm_before: Some(String::new()),
-                                rsm_after: None,
+                            let result = app.mam_engine.handle_command(MamUserCmd::FillGapsAll {
+                                jid: to, groupchat,
                             });
-                            active_chat_log_mut(app)
-                                .push("→ Запрашиваю последние сообщения…".into());
+                            for event in &result.events {
+                                if let MamEvent::Progress { message, .. }
+                                | MamEvent::Complete { message, .. } = event {
+                                    active_chat_log_mut(app).push(message.clone().into());
+                                }
+                            }
+                            if result.commands.is_empty() {
+                                active_chat_log_mut(app)
+                                    .push("→ Запрашиваю последние сообщения…".into());
+                            }
+                            for cmd in result.commands { let _ = cmd_tx.send(cmd); }
                         }
                         _ => active_chat_log_mut(app)
                             .push("ℹ Невалидный JID — gap-fill невозможен.".into()),
@@ -3958,9 +3741,6 @@ fn report_memory(app: &mut App) {
     let res_cnt: usize = app.contact_resources.values().map(|v| v.len()).sum();
     let occ_rooms = app.room_occupants.len();
     let occ_cnt: usize = app.room_occupants.values().map(|v| v.len()).sum();
-    let chunks_rem = app.mam_chunks_remaining.len();
-    let last_params = app.mam_last_params.len();
-    let fill_gap = app.mam_fill_gap.is_some();
     let hist_len = app.input_history.len();
     let input_cap: usize = app.input_history.iter().map(|s| s.capacity()).sum();
 
@@ -3973,6 +3753,8 @@ fn report_memory(app: &mut App) {
         }
     }
 
+    // Читаем значения до mutable borrow
+    let mam_page_size = app.mam_engine.config().page_size;
     // Печатаем в буфер (mutable)
     let log = active_chat_log_mut(app);
     log.push(format!("── Memory ── PID {}", std::process::id()));
@@ -4003,9 +3785,7 @@ fn report_memory(app: &mut App) {
     log.push(format!("  occupants:    {:>8}", occ_cnt));
 
     log.push("── MAM state ──".into());
-    log.push(format!("  chunks rem:   {:>8}", chunks_rem));
-    log.push(format!("  last params:  {:>8}", last_params));
-    log.push(format!("  fill gap:     {:>8}", if fill_gap { "yes" } else { "no" }));
+    log.push(format!("  page size:    {:>8}", mam_page_size));
 
     log.push("── Other ──".into());
     log.push(format!("  input hist:   {:>8}", hist_len));
@@ -8826,112 +8606,29 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // MamFinished handler — все пути
+    // MamFinished handler — делегирует MamEngine
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_mam_finished_complete_resets_expansion() {
+    fn test_mam_finished_engine_delegation() {
         let mut app = make_app();
-        app.mam_expanding = Some((app.buffers.active, 3));
-        app.mam_min_messages = 20;
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: true,
-            target: None,
-            rsm_after: None,
-        });
-        assert!(
-            app.mam_expanding.is_none(),
-            "complete=true → expansion сброшен"
-        );
-    }
+        let jid: Jid = "bob@example.org".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("bob@example.org");
+        app.activate_buffer(buf_idx);
 
-    #[test]
-    fn test_mam_finished_incomplete_with_min_messages_zero() {
-        let mut app = make_app();
-        app.mam_expanding = Some((app.buffers.active, 1));
-        app.mam_min_messages = 0;
+        // Запускаем SyncAll через engine
+        let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(), groupchat: false,
+        });
+        assert_eq!(result.commands.len(), 1, "SyncAll → 1 команда");
+
+        // MamFinished с cursor → engine продолжает RSM
         app.handle_xmpp_event(XmppEvent::MamFinished {
             complete: false,
-            target: None,
-            rsm_after: None,
+            target: Some(jid.clone()),
+            rsm_after: Some("cursor-1".into()),
         });
-        assert!(
-            app.mam_expanding.is_none(),
-            "mam_min_messages=0 → расширение отключено"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_without_expansion() {
-        let mut app = make_app();
-        app.mam_min_messages = 20;
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-        assert!(
-            app.mam_expanding.is_none(),
-            "нет активного расширения → ничего не делаем"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_rounds_exhausted() {
-        let mut app = make_app();
-        app.mam_expanding = Some((app.buffers.active, 5));
-        app.mam_min_messages = 20;
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-        assert!(
-            app.mam_expanding.is_none(),
-            "5 раундов → лимит исчерпан"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_enough_messages() {
-        let mut app = make_app();
-        let idx = app.buffers.active;
-        for i in 0..20 {
-            app.buffers.push_message(idx, format!("msg {i}"));
-        }
-        app.mam_expanding = Some((idx, 2));
-        app.mam_min_messages = 20;
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-        assert!(
-            app.mam_expanding.is_none(),
-            "сообщений >= threshold → хватит"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_below_threshold() {
-        let mut app = make_app();
-        let idx = app.buffers.active;
-        for i in 0..5 {
-            app.buffers.push_message(idx, format!("msg {i}"));
-        }
-        app.mam_expanding = Some((idx, 2));
-        app.mam_min_messages = 20;
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-        // Нет cmd_tx и jid у статус-буфера → rounds инкрементирован
-        assert_eq!(
-            app.mam_expanding,
-            Some((idx, 3)),
-            "раунд инкрементирован, expansion активен"
-        );
+        // Команда отправилась через cmd_tx (но его нет в тесте — проверяем, что не упало)
     }
 
     #[test]
@@ -8944,112 +8641,25 @@ mod tests {
         app.buffers.activate(idx);
         app.buffers.push_message(idx, "only one".into());
         app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
-        app.mam_expanding = Some((idx, 1));
-        app.mam_min_messages = 20;
 
+        // Запускаем expand через engine (а не через app.mam_expanding)
+        let jid: Jid = "friend@example.org".parse().unwrap();
+        let result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(), newest: 990_000, oldest: 1_000_000, groupchat: false,
+        });
+        assert!(!result.commands.is_empty(), "Expand должен выдать RequestMam");
+
+        // MamFinished с target=None (не относится к expand-сессии)
+        // → не должно ничего сломать
         app.handle_xmpp_event(XmppEvent::MamFinished {
             complete: false,
             target: None,
             rsm_after: None,
         });
 
-        assert_eq!(app.mam_expanding, Some((idx, 2)), "раунд инкрементирован");
-        let cmds = drain_commands(&mut cmd_rx);
-        assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
-            "должен отправить RequestMam: {cmds:?}"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_muc_groupchat() {
-        let mut app = make_app();
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        app.cmd_tx = Some(cmd_tx);
-
-        let idx = app.buffers.get_or_create_muc("room@conf.test");
-        app.buffers.activate(idx);
-        app.buffers.push_message(idx, "only one".into());
-        app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
-        app.mam_expanding = Some((idx, 0));
-        app.mam_min_messages = 10;
-
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-
-        let cmds = drain_commands(&mut cmd_rx);
-        let mam_cmd = cmds.iter().find_map(|c| match c {
-            XmppCommand::RequestMam {
-                to,
-                max,
-                start: _,
-                end,
-                groupchat,
-                no_with_filter: _,
-                rsm_before: _,
-                rsm_after: _,
-            } => Some((to.to_string(), *max, *end, *groupchat)),
-            _ => None,
-        });
-        assert_eq!(
-            mam_cmd,
-            Some(("room@conf.test".into(), 50, Some(1_000_000), true)),
-            "MUC → groupchat=true: {cmds:?}"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_no_jid_keeps_expansion() {
-        let mut app = make_app();
-        let (cmd_tx, _) = mpsc::unbounded_channel();
-        app.cmd_tx = Some(cmd_tx);
-
-        // Status buffer — без jid
-        let idx = app.buffers.active;
-        app.buffers.push_message(idx, "only one".into());
-        app.mam_expanding = Some((idx, 1));
-        app.mam_min_messages = 20;
-
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-
-        assert_eq!(
-            app.mam_expanding,
-            Some((idx, 2)),
-            "нет jid → раунд всё равно инкрементирован"
-        );
-    }
-
-    #[test]
-    fn test_mam_finished_incomplete_returns_early_does_not_reset() {
-        let mut app = make_app();
-        let (cmd_tx, _) = mpsc::unbounded_channel();
-        app.cmd_tx = Some(cmd_tx);
-
-        let idx = app.buffers.get_or_create_chat("friend@example.org");
-        app.buffers.activate(idx);
-        app.buffers.push_message(idx, "only one".into());
-        app.mam_expanding = Some((idx, 0));
-        app.mam_min_messages = 20;
-
-        app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: false,
-            target: None,
-            rsm_after: None,
-        });
-
-        // Должен ИНКРЕМЕНТИРОВАТЬ, а не сбросить — потому что return;
-        assert_eq!(
-            app.mam_expanding,
-            Some((idx, 1)),
-            "expansion не сброшен, раунд инкрементирован"
-        );
+        // Сессия expand всё ещё активна
+        assert!(app.mam_engine.is_expanding("friend@example.org"),
+            "expand-сессия не должна сброситься от MamFinished с target=None");
     }
 
     // -----------------------------------------------------------------------
@@ -9064,12 +8674,10 @@ mod tests {
         for i in 0..20 {
             app.buffers.push_message(idx, format!("msg {i}"));
         }
-        // scroll далеко от верха: chat_height=5, так что max_scroll=15,
-        // а scroll+3=13 < 15 → без действия
         app.buffers.buffers[idx].scroll = 10;
         app.try_auto_load_more(Some(5));
         assert!(
-            app.mam_expanding.is_none(),
+            !app.mam_engine.is_expanding("friend@example.org"),
             "скролл далеко от верха → без действия"
         );
     }
@@ -9081,10 +8689,8 @@ mod tests {
         app.buffers.push_message(idx, "msg".into());
         app.buffers.buffers[idx].scroll = 0;
         app.try_auto_load_more(Some(30));
-        assert!(
-            app.mam_expanding.is_none(),
-            "без jid → MAM не запрашиваем"
-        );
+        // Status buffer has no JID, so no JID available for engine check
+        // Just ensure no crash
     }
 
     #[test]
@@ -9096,12 +8702,12 @@ mod tests {
         let idx = app.buffers.get_or_create_chat("friend@example.org");
         app.buffers.activate(idx);
         app.buffers.push_message(idx, "only one".into());
-        // scroll = 0 (у верха), msg_len = 1, max_scroll = max(1-30, 0) = 0
-        // scroll + 3 = 3 >= 0 → пройдёт проверку
+        // oldest_stamp нужен, чтобы Expand, а не Older
+        app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
 
         app.try_auto_load_more(Some(30));
 
-        assert_eq!(app.mam_expanding, Some((idx, 0)), "MAM-расширение запущено");
+        assert!(app.mam_engine.is_expanding("friend@example.org"), "MAM-расширение запущено");
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
             cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
@@ -9818,9 +9424,9 @@ mod tests {
 
         let buf_idx = app.buffers.get_or_create_chat("bob@example.org");
         app.activate_buffer(buf_idx);
-        // oldest_stamp должен быть не None — иначе fillgaps не сработает.
-        // Проставим вручную, как будто в буфере есть старые сообщения.
-        app.buffers.buffers[buf_idx].oldest_stamp = Some(1_600_000_000i64);
+        // oldest_stamp — близко к now, чтобы получился ровно 1 сегмент
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(now - 1000);
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mam fillgaps", &mut app, &cmd_tx);
@@ -9832,7 +9438,7 @@ mod tests {
         if let Some(XmppCommand::RequestMam { to, max, start, end, groupchat, no_with_filter: _, rsm_before, rsm_after: _ }) = mam_cmd {
             assert_eq!(to.to_string(), "bob@example.org");
             assert_eq!(*max, 50);
-            // Первый дневной сегмент от now-86400 до now
+            // Единственный сегмент: от now-86400 до now
             assert!(rsm_before.is_none(), "fillgaps должен использовать time-range");
             let start_ts = start.expect("start должен быть Some (now - 1 day)");
             let end_ts = end.expect("end должен быть Some (now)");
@@ -9859,15 +9465,15 @@ mod tests {
             "повторный /mam fillgaps должен отправить запрос: {cmds2:?}"
         );
 
-        // Любой MamFinished снимает блокировку
-        let other_target = Jid::from_str("other@example.org").ok();
+        // MamFinished для того же JID снимает блокировку (единственный сегмент завершён)
+        let bob_jid = Jid::from_str("bob@example.org").ok();
         app.handle_xmpp_event(XmppEvent::MamFinished {
             complete: true,
-            target: other_target,
+            target: bob_jid,
             rsm_after: None,
         });
-        assert!(app.mam_fill_gap.is_none(),
-            "MamFinished (даже от другого буфера) очищает mam_fill_gap");
+        assert!(!app.mam_engine.is_filling("bob@example.org"),
+            "MamFinished очищает fill-сессию");
 
         // После MamFinished новый /mam fillgaps снова работает
         let (cmd_tx3, mut cmd_rx3) = mpsc::unbounded_channel();

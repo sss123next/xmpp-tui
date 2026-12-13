@@ -1,0 +1,724 @@
+//! Чистая стейт-машина для MAM (XEP-0313) архива.
+//!
+//! `MamEngine` управляет RSM-пагинацией, чанкованием временных диапазонов
+//! и расширением окна истории. Сообщения не хранит — они приходят как
+//! отдельные `XmppEvent::Message`/`OwnMessage`/`RoomMessage` напрямую
+//! в App. Engine только решает, какие XMPP-команды отправить дальше.
+//!
+//! # Смена направления
+//!
+//! - Forward  (`rsm_after`): `<after>cursor</after>` — следующая страница.
+//! - Backward (`rsm_before`): `<before/>` (пустая = последняя страница)
+//!   или `<before>cursor</before>` (страница перед курсором).
+//!
+//! `RsmState` сам выбирает направление, исключая ошибки вроде той,
+//! когда backward-пагинация слала `<after>` вместо `<before>`.
+
+use std::collections::{HashMap, HashSet};
+
+use xmpp_parsers::jid::Jid;
+use crate::xmpp::XmppCommand;
+
+// ---------------------------------------------------------------------------
+// Публичные типы
+// ---------------------------------------------------------------------------
+
+/// Конфигурация MAM-движка (из `[ui]` секции конфига + жёстко заданное).
+#[derive(Debug, Clone)]
+pub struct MamConfig {
+    /// RSM page size (обычно 50).
+    pub page_size: u32,
+    /// Порог для автозаполнения пробелов в днях (0 = отключено).
+    pub gap_fill_days: u64,
+    /// Шаг forward-fill в днях: диапазон разбивается на сегменты этого размера.
+    pub gap_fill_step_days: u64,
+    /// Минимум сообщений при расширении окна (0 = отключено).
+    pub min_messages: u32,
+    /// Максимум раундов расширения.
+    pub max_expand_rounds: u32,
+}
+
+impl Default for MamConfig {
+    fn default() -> Self {
+        Self {
+            page_size: 50,
+            gap_fill_days: 0,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        }
+    }
+}
+
+/// Команда от пользователя (или автоматический триггер).
+#[derive(Debug, Clone)]
+pub enum MamUserCmd {
+    /// `/mam history [jid]` — загрузить `page_size` последних сообщений.
+    /// `until` = `oldest_stamp` (непустой буфер) или `None` (пустой).
+    Latest { jid: Jid, until: Option<i64>, groupchat: bool },
+    /// `/mam history --all` — полная синхронизация через backward RSM.
+    SyncAll { jid: Jid, groupchat: bool },
+    /// `/mam more` — страница старше `from`.
+    Older { jid: Jid, from: i64, groupchat: bool },
+    /// `/mam fillgaps` (или авто-fill при активации) — догрузка пробела
+    /// временными сегментами от `now` до `oldest`.
+    FillGaps { jid: Jid, oldest: i64, now: i64, groupchat: bool },
+    /// `/mam fillgaps --all` — backward RSM для пустого буфера.
+    FillGapsAll { jid: Jid, groupchat: bool },
+    /// Скролл-триггерное расширение окна истории.
+    Expand { jid: Jid, newest: i64, oldest: i64, groupchat: bool },
+    /// Продолжить расширение: новое окно от `(next_newest, next_oldest)`.
+    ExpandNext { jid: Jid, start: i64, end: i64, groupchat: bool },
+}
+
+/// Событие от engine обратно в App.
+#[derive(Debug)]
+pub enum MamEvent {
+    /// Промежуточный статус (показать в статус-буфере).
+    Progress { jid: String, message: String },
+    /// Сессия полностью завершена.
+    Complete { jid: String, message: String },
+    /// Сессия началась — App может запомнить длину буфера как базу для prepend.
+    SessionStarted { jid: String },
+    /// Сессия закончена — App может сбросить prepend-состояние.
+    SessionDone { jid: String },
+    /// Расширение: App проверил длину буфера и решил продолжить.
+    /// Содержит команду для следующего окна.
+    ContinueExpand { jid: String, command: Box<XmppCommand> },
+}
+
+/// Результат обработки: события для App + XMPP-команды на отправку.
+#[derive(Debug, Default)]
+pub struct MamResult {
+    pub events: Vec<MamEvent>,
+    pub commands: Vec<XmppCommand>,
+}
+
+impl MamResult {
+    fn with_event(event: MamEvent) -> Self {
+        Self { events: vec![event], commands: vec![] }
+    }
+    fn with_cmd(cmd: XmppCommand) -> Self {
+        Self { events: vec![], commands: vec![cmd] }
+    }
+    fn event_and_cmd(event: MamEvent, cmd: XmppCommand) -> Self {
+        Self { events: vec![event], commands: vec![cmd] }
+    }
+    fn merge(mut self, other: MamResult) -> Self {
+        self.events.extend(other.events);
+        self.commands.extend(other.commands);
+        self
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Внутренние типы
+// ---------------------------------------------------------------------------
+
+/// Направление RSM-пагинации.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RsmDir {
+    Forward,
+    Backward,
+}
+
+/// Состояние RSM-пагинации.
+#[derive(Debug, Clone)]
+struct RsmState {
+    dir: RsmDir,
+    /// Текущий курсор для направления.
+    cursor: Option<String>,
+}
+
+impl RsmState {
+    fn new(dir: RsmDir) -> Self {
+        Self { dir, cursor: None }
+    }
+
+    /// Построить `RequestMam` для следующей страницы.
+    /// `end` — опциональный конец временного диапазона (для Latest-режима).
+    fn next_cmd(&self, to: &Jid, max: u32, groupchat: bool, no_with_filter: bool, end: Option<i64>) -> XmppCommand {
+        match self.dir {
+            RsmDir::Forward => XmppCommand::RequestMam {
+                to: to.clone(), max, start: None, end,
+                groupchat, no_with_filter,
+                rsm_before: None,
+                rsm_after: self.cursor.clone(),
+            },
+            RsmDir::Backward => XmppCommand::RequestMam {
+                to: to.clone(), max, start: None, end: None,
+                groupchat, no_with_filter,
+                rsm_before: self.cursor.clone(),
+                rsm_after: None,
+            },
+        }
+    }
+}
+
+/// Один временной сегмент для forward-fill.
+#[derive(Debug, Clone)]
+struct TimeSegment {
+    start: i64,
+    end: i64,
+    no_with_filter: bool,
+}
+
+/// Режим сессии.
+#[derive(Debug, Clone, PartialEq)]
+enum MamMode {
+    Latest { until: Option<i64> },
+    SyncAll,
+    Older { from: i64 },
+    FillGaps { oldest: i64, now: i64 },
+    FillGapsAll,
+    Expanding,
+}
+
+/// Сессия для одного JID.
+#[derive(Debug)]
+struct MamSession {
+    mode: MamMode,
+    groupchat: bool,
+    /// RSM-пагинация на текущем сегменте.
+    rsm: Option<RsmState>,
+    /// Очередь временных сегментов.
+    pending_segments: Vec<TimeSegment>,
+    /// Счётчик раундов расширения.
+    expand_rounds: u32,
+    /// Пришли ли сообщения в fill-gap раунде.
+    fill_got_msgs: bool,
+    /// Архив полностью исчерпан.
+    exhausted: bool,
+}
+
+// ---------------------------------------------------------------------------
+// MamEngine
+// ---------------------------------------------------------------------------
+
+/// Чистая стейт-машина MAM.
+#[derive(Debug)]
+pub struct MamEngine {
+    config: MamConfig,
+    sessions: HashMap<String, MamSession>,
+    /// JID'ы, для которых сервер подтвердил, что архив исчерпан.
+    /// Хранится отдельно от сессий, потому что сессия удаляется при финише,
+    /// а флаг exhausted должен жить до получения нового сообщения для этого JID.
+    exhausted_jids: HashSet<String>,
+}
+
+impl MamEngine {
+    pub fn new(config: MamConfig) -> Self {
+        Self { config, sessions: HashMap::new(), exhausted_jids: HashSet::new() }
+    }
+
+    // ---- Публичное API ----------------------------------------------------
+
+    /// Обработать пользовательскую команду.
+    pub fn handle_command(&mut self, cmd: MamUserCmd) -> MamResult {
+        let jid_key = cmd.jid().to_bare().to_string();
+
+        match cmd {
+            MamUserCmd::Latest { jid, until, groupchat } => {
+                let sess = MamSession {
+                    mode: MamMode::Latest { until },
+                    groupchat,
+                    rsm: Some(RsmState::new(RsmDir::Forward)),
+                    pending_segments: vec![],
+                    expand_rounds: 0,
+                    fill_got_msgs: false,
+                    exhausted: false,
+                };
+                let cmd = RsmState::next_cmd(
+                    sess.rsm.as_ref().unwrap(), &jid, self.config.page_size, groupchat, false, until,
+                );
+                self.sessions.insert(jid_key.clone(), sess);
+                MamResult::event_and_cmd(
+                    MamEvent::SessionStarted { jid: jid_key },
+                    cmd,
+                )
+            }
+
+            MamUserCmd::SyncAll { jid, groupchat } => {
+                let sess = MamSession {
+                    mode: MamMode::SyncAll,
+                    groupchat,
+                    rsm: Some(RsmState::new(RsmDir::Backward)),
+                    pending_segments: vec![],
+                    expand_rounds: 0,
+                    fill_got_msgs: false,
+                    exhausted: false,
+                };
+                let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
+                self.sessions.insert(jid_key.clone(), sess);
+                MamResult::event_and_cmd(
+                    MamEvent::SessionStarted { jid: jid_key },
+                    cmd,
+                )
+            }
+
+            MamUserCmd::Older { jid, from, groupchat } => {
+                let sess = MamSession {
+                    mode: MamMode::Older { from },
+                    groupchat,
+                    rsm: None,
+                    pending_segments: vec![],
+                    expand_rounds: 0,
+                    fill_got_msgs: false,
+                    exhausted: false,
+                };
+                let cmd = XmppCommand::RequestMam {
+                    to: jid.clone(),
+                    max: self.config.page_size,
+                    start: None,
+                    end: Some(from),
+                    groupchat,
+                    no_with_filter: false,
+                    rsm_before: None,
+                    rsm_after: None,
+                };
+                self.sessions.insert(jid_key.clone(), sess);
+                MamResult::event_and_cmd(
+                    MamEvent::Progress { jid: jid_key, message: "→ Запрашиваю более старые сообщения…".into() },
+                    cmd,
+                )
+            }
+
+            MamUserCmd::FillGaps { jid, oldest, now, groupchat } => {
+                let (first_segment, remaining) = build_segments(
+                    now, oldest, self.config.gap_fill_step_days, true,
+                );
+                let sess = MamSession {
+                    mode: MamMode::FillGaps { oldest, now },
+                    groupchat,
+                    rsm: None,
+                    pending_segments: remaining,
+                    expand_rounds: 0,
+                    fill_got_msgs: false,
+                    exhausted: false,
+                };
+
+                let (event, cmd) = match first_segment {
+                    Some(seg) => (MamEvent::SessionStarted { jid: jid_key.clone() },
+                        time_range_cmd(&jid, self.config.page_size, seg.start, seg.end, groupchat, true)),
+                    None => {
+                        self.sessions.insert(jid_key.clone(), sess);
+                        return MamResult::with_event(
+                            MamEvent::Complete { jid: jid_key, message: "ℹ Пробел не найден.".into() }
+                        );
+                    }
+                };
+                self.sessions.insert(jid_key.clone(), sess);
+                MamResult::event_and_cmd(event, cmd)
+            }
+
+            MamUserCmd::FillGapsAll { jid, groupchat } => {
+                let sess = MamSession {
+                    mode: MamMode::FillGapsAll,
+                    groupchat,
+                    rsm: Some(RsmState::new(RsmDir::Backward)),
+                    pending_segments: vec![],
+                    expand_rounds: 0,
+                    fill_got_msgs: false,
+                    exhausted: false,
+                };
+                let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
+                self.sessions.insert(jid_key.clone(), sess);
+                MamResult::event_and_cmd(
+                    MamEvent::SessionStarted { jid: jid_key },
+                    cmd,
+                )
+            }
+
+            MamUserCmd::Expand { jid, newest, oldest, groupchat } => {
+                let (first_segment, remaining) = build_segments_desc(
+                    newest, oldest, self.config.gap_fill_step_days,
+                );
+                let sess = MamSession {
+                    mode: MamMode::Expanding,
+                    groupchat,
+                    rsm: None,
+                    pending_segments: remaining,
+                    expand_rounds: 0,
+                    fill_got_msgs: false,
+                    exhausted: false,
+                };
+
+                let (event, cmd) = match first_segment {
+                    Some(seg) => (MamEvent::SessionStarted { jid: jid_key.clone() },
+                        time_range_cmd(&jid, self.config.page_size, seg.start, seg.end, groupchat, false)),
+                    None => {
+                        self.sessions.insert(jid_key.clone(), sess);
+                        return MamResult::with_event(
+                            MamEvent::Complete { jid: jid_key, message: "ℹ Диапазон пуст.".into() }
+                        );
+                    }
+                };
+                self.sessions.insert(jid_key.clone(), sess);
+                MamResult::event_and_cmd(event, cmd)
+            }
+
+            MamUserCmd::ExpandNext { jid, start, end, groupchat } => {
+                // Продолжение расширения: добавляем сегменты и отправляем первый
+                let (first_segment, remaining) = build_segments_desc(
+                    start, end, self.config.gap_fill_step_days,
+                );
+                let cmd = match first_segment {
+                    Some(seg) => {
+                        let sess = self.sessions.entry(jid_key.clone()).or_insert_with(|| MamSession {
+                            mode: MamMode::Expanding,
+                            groupchat,
+                            rsm: None,
+                            pending_segments: vec![],
+                            expand_rounds: 0,
+                            fill_got_msgs: false,
+                            exhausted: false,
+                        });
+                        sess.expand_rounds += 1;
+                        sess.pending_segments.extend(remaining);
+                        time_range_cmd(&jid, self.config.page_size, seg.start, seg.end, groupchat, false)
+                    }
+                    None => return MamResult::with_event(
+                        MamEvent::Complete { jid: jid_key, message: "ℹ Диапазон пуст.".into() }
+                    ),
+                };
+                MamResult::with_cmd(cmd)
+            }
+        }
+    }
+
+    /// Обработать `MamFinished`. `buf_msg_count` — текущее количество
+    /// сообщений в буфере (нужно для expand-решения).
+    pub fn on_finished(
+        &mut self,
+        target: &Jid,
+        complete: bool,
+        rsm_after: Option<String>,
+        buf_msg_count: usize,
+    ) -> MamResult {
+        let key = target.to_bare().to_string();
+        let Some(sess) = self.sessions.get_mut(&key) else {
+            return MamResult::default();
+        };
+
+        // Шаг 1: RSM-продолжение
+        if !complete {
+            // Извлекаем end из режима Latest до borrow rsm
+            let end = match &sess.mode {
+                MamMode::Latest { until } => *until,
+                _ => None,
+            };
+            if let Some(ref mut rsm) = sess.rsm {
+                if let Some(ref cursor) = rsm_after {
+                    rsm.cursor = Some(cursor.clone());
+                    let cmd = rsm.next_cmd(
+                        target, self.config.page_size, sess.groupchat, false, end,
+                    );
+                    return MamResult::with_cmd(cmd);
+                }
+            }
+        }
+
+        // Шаг 2: завершился сегмент → следующий чанк
+        if complete && !sess.pending_segments.is_empty() {
+            sess.pending_segments.remove(0);
+        }
+
+        if !sess.pending_segments.is_empty() {
+            let seg = &sess.pending_segments[0];
+            let cmd = time_range_cmd(
+                target, self.config.page_size,
+                seg.start, seg.end,
+                sess.groupchat, seg.no_with_filter,
+            );
+            return MamResult::event_and_cmd(
+                MamEvent::Progress { jid: key.clone(), message: "→ Загружаю следующий сегмент…".into() },
+                cmd,
+            );
+        }
+
+        // Шаг 3: Expand — если не хватает сообщений, сигнализируем App
+        if sess.mode == MamMode::Expanding
+            && self.config.min_messages > 0
+            && sess.expand_rounds < self.config.max_expand_rounds
+            && buf_msg_count < self.config.min_messages as usize
+        {
+            // App должен позвать ExpandNext с новым окном.
+            // Возвращаем событие, но команду не шлём — App сам решит.
+            return MamResult::with_event(
+                MamEvent::Progress {
+                    jid: key.clone(),
+                    message: format!("⚠ В буфере только {buf_msg_count} сообщений из {} — нужен ещё один раунд расширения.", self.config.min_messages),
+                }
+            );
+        }
+
+        // Шаг 4: финализация
+        self.finish_session(&key, complete)
+    }
+
+    /// Пришло сообщение для JID — отметить (нужно для fill_got_msgs).
+    pub fn note_message_arrived(&mut self, jid: &str) {
+        if let Some(sess) = self.sessions.get_mut(jid) {
+            if matches!(sess.mode, MamMode::FillGaps { .. } | MamMode::FillGapsAll) {
+                sess.fill_got_msgs = true;
+            }
+        }
+    }
+
+    /// Есть ли активная сессия для JID?
+    pub fn has_session(&self, jid: &str) -> bool {
+        self.sessions.contains_key(jid)
+    }
+
+    /// Исчерпан ли архив для JID?
+    pub fn is_exhausted(&self, jid: &str) -> bool {
+        self.exhausted_jids.contains(jid)
+            || self.sessions.get(jid).map_or(false, |s| s.exhausted)
+    }
+
+    /// Сбросить флаг исчерпания (при получении нового сообщения от сервера).
+    pub fn clear_exhausted(&mut self, jid: &str) {
+        self.exhausted_jids.remove(jid);
+    }
+
+    /// Есть ли активная fill-gap сессия для JID?
+    pub fn is_filling(&self, jid: &str) -> bool {
+        self.sessions.get(jid).is_some_and(|s| {
+            matches!(s.mode, MamMode::FillGaps { .. } | MamMode::FillGapsAll)
+        })
+    }
+
+    /// Есть ли активная expand-сессия для JID?
+    pub fn is_expanding(&self, jid: &str) -> bool {
+        self.sessions.get(jid).is_some_and(|s| s.mode == MamMode::Expanding)
+    }
+
+    /// Обновить min_messages в конфиге (вызывается после создания App).
+    pub fn set_min_messages(&mut self, val: u32) {
+        self.config.min_messages = val;
+    }
+
+    /// Доступ к конфигу (только чтение).
+    pub fn config(&self) -> &MamConfig {
+        &self.config
+    }
+}
+
+// ---- Внутренние методы ---------------------------------------------------
+
+impl MamEngine {
+    fn finish_session(&mut self, key: &str, complete: bool) -> MamResult {
+        let mut result = MamResult::default();
+
+        let msg = if complete {
+            "✓ Архив загружен.".to_string()
+        } else {
+            "→ Загрузка архива прервана.".to_string()
+        };
+
+        if let Some(sess) = self.sessions.remove(key) {
+            if complete && sess.mode == MamMode::Expanding {
+                self.exhausted_jids.insert(key.to_string());
+            }
+
+            result.events.push(MamEvent::Complete {
+                jid: key.to_string(),
+                message: msg,
+            });
+            result.events.push(MamEvent::SessionDone {
+                jid: key.to_string(),
+            });
+        }
+        result
+    }
+}
+
+// ---- Вспомогательные функции ---------------------------------------------
+
+impl MamUserCmd {
+    fn jid(&self) -> &Jid {
+        match self {
+            MamUserCmd::Latest { jid, .. } => jid,
+            MamUserCmd::SyncAll { jid, .. } => jid,
+            MamUserCmd::Older { jid, .. } => jid,
+            MamUserCmd::FillGaps { jid, .. } => jid,
+            MamUserCmd::FillGapsAll { jid, .. } => jid,
+            MamUserCmd::Expand { jid, .. } => jid,
+            MamUserCmd::ExpandNext { jid, .. } => jid,
+        }
+    }
+}
+
+/// Собрать сегменты от `end` вниз к `start_end` (для forward-fill).
+fn build_segments(
+    end: i64, start_end: i64, step_days: u64, no_with_filter: bool,
+) -> (Option<TimeSegment>, Vec<TimeSegment>) {
+    if end <= start_end {
+        return (None, vec![]);
+    }
+    let step = (step_days.max(1) as i64) * 86400;
+    let mut cur = end;
+    let mut first = None;
+    let mut remaining = vec![];
+    while cur > start_end {
+        let seg_start = (cur - step).max(start_end);
+        let seg = TimeSegment { start: seg_start, end: cur, no_with_filter };
+        if first.is_none() {
+            first = Some(seg);
+        } else {
+            remaining.push(seg);
+        }
+        cur = seg_start;
+    }
+    (first, remaining)
+}
+
+/// Собрать сегменты от `start` вверх к `end` (для expand).
+fn build_segments_desc(
+    start: i64, end: i64, step_days: u64,
+) -> (Option<TimeSegment>, Vec<TimeSegment>) {
+    if start >= end {
+        return (None, vec![]);
+    }
+    let step = (step_days.max(1) as i64) * 86400;
+    let mut cur = start;
+    let mut first = None;
+    let mut remaining = vec![];
+    while cur < end {
+        let seg_end = (cur + step).min(end);
+        let seg = TimeSegment { start: cur, end: seg_end, no_with_filter: false };
+        if first.is_none() {
+            first = Some(seg);
+        } else {
+            remaining.push(seg);
+        }
+        cur = seg_end;
+    }
+    (first, remaining)
+}
+
+/// Создать XMPP-команду для начального backward-запроса (`<before/>`).
+fn initial_backward(to: &Jid, max: u32, groupchat: bool, no_with_filter: bool) -> XmppCommand {
+    XmppCommand::RequestMam {
+        to: to.clone(), max, start: None, end: None,
+        groupchat, no_with_filter,
+        rsm_before: Some(String::new()),
+        rsm_after: None,
+    }
+}
+
+/// Создать XMPP-команду для time-range запроса.
+fn time_range_cmd(to: &Jid, max: u32, start: i64, end: i64, groupchat: bool, no_with_filter: bool) -> XmppCommand {
+    XmppCommand::RequestMam {
+        to: to.clone(), max,
+        start: Some(start), end: Some(end),
+        groupchat, no_with_filter,
+        rsm_before: None,
+        rsm_after: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_jid(s: &str) -> Jid {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn test_latest_creates_forward_cmd() {
+        let mut eng = MamEngine::new(MamConfig::default());
+        let jid = make_jid("bob@example.org");
+        let result = eng.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(), until: None, groupchat: false,
+        });
+        assert_eq!(result.commands.len(), 1);
+        let cmd = &result.commands[0];
+        if let XmppCommand::RequestMam { to, max, start, end, rsm_before, rsm_after, .. } = cmd {
+            assert_eq!(to.to_string(), "bob@example.org");
+            assert_eq!(*max, 50);
+            assert!(start.is_none());
+            assert!(end.is_none());
+            assert!(rsm_before.is_none());
+            assert!(rsm_after.is_none());
+        } else {
+            panic!("expected RequestMam");
+        }
+        assert!(result.events.iter().any(|e| matches!(e, MamEvent::SessionStarted { .. })));
+    }
+
+    #[test]
+    fn test_syncall_creates_backward_cmd() {
+        let mut eng = MamEngine::new(MamConfig::default());
+        let jid = make_jid("bob@example.org");
+        let result = eng.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(), groupchat: false,
+        });
+        assert_eq!(result.commands.len(), 1);
+        let cmd = &result.commands[0];
+        if let XmppCommand::RequestMam { rsm_before, rsm_after, .. } = cmd {
+            assert_eq!(rsm_before.as_deref(), Some(""), "SyncAll должен слать <before/>");
+            assert!(rsm_after.is_none());
+        } else {
+            panic!("expected RequestMam");
+        }
+    }
+
+    #[test]
+    fn test_fillgaps_splits_range() {
+        let mut eng = MamEngine::new(MamConfig {
+            gap_fill_step_days: 1,
+            ..Default::default()
+        });
+        let jid = make_jid("bob@example.org");
+        let now = 1_800_000_000i64;
+        let oldest = 1_700_000_000i64; // ~11.6 days
+        let result = eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(), oldest, now, groupchat: false,
+        });
+        assert_eq!(result.commands.len(), 1, "должен быть 1 первый сегмент");
+        // Проверяем, что сессия создана с pending_segments
+        let key = jid.to_bare().to_string();
+        let sess = eng.sessions.get(&key).expect("сессия должна существовать");
+        assert!(!sess.pending_segments.is_empty(), "должны быть отложенные сегменты");
+    }
+
+    #[test]
+    fn test_on_finished_continues_rsm() {
+        let mut eng = MamEngine::new(MamConfig::default());
+        let jid = make_jid("bob@example.org");
+        eng.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(), groupchat: false,
+        });
+
+        // Симулируем MamFinished с cursor
+        let result = eng.on_finished(&jid, false, Some("cursor-123".into()), 0);
+        assert_eq!(result.commands.len(), 1, "должен быть RSM-продолжение");
+        if let Some(XmppCommand::RequestMam { rsm_before, rsm_after, .. }) = result.commands.first() {
+            assert_eq!(rsm_before.as_deref(), Some("cursor-123"), "backward: rsm_before должен быть cursor");
+            assert!(rsm_after.is_none());
+        } else {
+            panic!("expected RequestMam");
+        }
+    }
+
+    #[test]
+    fn test_on_finished_completes_session() {
+        let mut eng = MamEngine::new(MamConfig::default());
+        let jid = make_jid("bob@example.org");
+        eng.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(), groupchat: false,
+        });
+
+        let key = jid.to_bare().to_string();
+        assert!(eng.sessions.contains_key(&key));
+
+        // complete=true без cursor — завершаем
+        let result = eng.on_finished(&jid, true, None, 0);
+        assert!(result.events.iter().any(|e| matches!(e, MamEvent::Complete { .. })));
+        assert!(result.events.iter().any(|e| matches!(e, MamEvent::SessionDone { .. })));
+        // Сессия должна быть удалена
+        assert!(!eng.sessions.contains_key(&key));
+    }
+}
