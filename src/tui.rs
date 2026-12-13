@@ -437,6 +437,7 @@ impl App {
                 let threshold = (self.mam_engine.config().gap_fill_days as i64) * 86400;
                 if now - oldest > threshold
                     && !self.mam_engine.has_session(jid)
+                    && !self.mam_engine.is_exhausted(jid)
                 {
                     if let Ok(to) = jid.parse::<Jid>() {
                         let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
@@ -1399,14 +1400,14 @@ impl App {
                         target, complete, rsm_after, buf_msg_count,
                     );
 
-                    // Показываем статус пользователю
+                    // Показываем статус пользователю (в буфер контакта, не активный)
                     for event in &result.events {
                         match event {
                             MamEvent::Progress { jid, message }
                             | MamEvent::Complete { jid, message } => {
                                 tracing::info!("MAM: {jid} — {message}");
                                 if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
-                                    active_chat_log_mut(self).push(message.clone().into());
+                                    self.buffers.buffers[buf_idx].push(message.clone().into());
                                 }
                             }
                             MamEvent::SessionDone { jid } => {

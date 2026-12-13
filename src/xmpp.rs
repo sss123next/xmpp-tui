@@ -1237,7 +1237,7 @@ async fn handle_event(
                             // MAM fin (не потребляет other)
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(status) = mam_fin_status(el) {
-                                    let complete = el.attr("complete") == Some("true");
+                                    let complete = el.attr("complete").map_or(true, |v| v == "true");
                                     // Извлекаем RSM <after/> из <set/> внутри fin
                                     let rsm_after = el.children()
                                         .find(|c| c.is("set", "http://jabber.org/protocol/rsm"))
@@ -1600,8 +1600,8 @@ fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
         return None;
     }
     Some(match payload.attr("complete") {
-        Some("true") => "MAM: archive replay complete",
-        _ => "MAM: archive replay incomplete (page limit, no RSM paging)",
+        Some("false") => "MAM: archive replay incomplete (page limit)",
+        _ => "MAM: archive replay complete",
     })
 }
 
@@ -4033,14 +4033,17 @@ mod tests {
     /// «закончено» значило бы соврать ровно в том случае, когда архив обрезали
     /// по размеру страницы.
     #[test]
-    fn test_mam_fin_without_the_complete_attribute_is_not_complete() {
+    fn test_mam_fin_without_the_complete_attribute_is_complete() {
         let omitted = fin_element("<fin xmlns='urn:xmpp:mam:2'/>");
         let flagged = fin_element("<fin xmlns='urn:xmpp:mam:2' complete='false'/>");
-        let expected = Some("MAM: archive replay incomplete (page limit, no RSM paging)");
-        assert_eq!(mam_fin_status(&omitted), expected, "атрибута нет — страница не последняя");
-        assert_eq!(
-            mam_fin_status(&flagged), expected,
+        let expected = Some("MAM: archive replay incomplete (page limit)");
+        assert_eq!(mam_fin_status(&flagged), expected,
             "complete='false' — страница не последняя"
+        );
+        // XEP-0313 §3.5: атрибут complete отсутствует → presumed true
+        assert_eq!(
+            mam_fin_status(&omitted), Some("MAM: archive replay complete"),
+            "атрибута нет — архив завершён"
         );
     }
 
@@ -4100,24 +4103,24 @@ mod tests {
     // MAM fin: полный охват
     // ------------------------------------------------------------------
 
-    /// fin без complete — реплей не завершён (страница обрезана по лимиту).
+    /// fin без complete — по XEP-0313 §3.5 отсутствие атрибута = true.
     #[test]
-    fn test_mam_fin_no_complete_is_incomplete() {
+    fn test_mam_fin_no_complete_is_complete() {
         let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2'/>".parse().unwrap();
         assert_eq!(
             mam_fin_status(&el),
-            Some("MAM: archive replay incomplete (page limit, no RSM paging)"),
+            Some("MAM: archive replay complete"),
         );
     }
 
-    /// fin с complete='false' — тоже не завершён.
+    /// fin с complete='false' — реплей не завершён.
     #[test]
     fn test_mam_fin_false_is_incomplete() {
         let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2' complete='false'/>"
             .parse().unwrap();
         assert_eq!(
             mam_fin_status(&el),
-            Some("MAM: archive replay incomplete (page limit, no RSM paging)"),
+            Some("MAM: archive replay incomplete (page limit)"),
         );
     }
 
@@ -4162,11 +4165,11 @@ mod tests {
         let el: minidom::Element =
             "<fin xmlns='urn:xmpp:mam:2' Complete='true'/>".parse().unwrap();
         // XML-атрибуты case-sensitive: minidom не найдёт 'complete'
+        // По XEP-0313 §3.5 отсутствие атрибута = true
         assert_eq!(
             mam_fin_status(&el),
-            Some("MAM: archive replay incomplete (page limit, no RSM paging)"),
-            "Complete='true' (с заглавной) не распознаётся как complete — \
-             так и должно быть по XML spec",
+            Some("MAM: archive replay complete"),
+            "Complete='true' (с заглавной) — атрибут не найден, default=true",
         );
     }
 

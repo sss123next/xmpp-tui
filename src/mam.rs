@@ -574,8 +574,13 @@ impl MamEngine {
         };
 
         if let Some(sess) = self.sessions.remove(key) {
-            if complete && sess.mode == MamMode::Expanding {
-                self.exhausted_jids.insert(key.to_string());
+            if complete {
+                match sess.mode {
+                    MamMode::Expanding | MamMode::FillGaps { .. } | MamMode::FillGapsAll => {
+                        self.exhausted_jids.insert(key.to_string());
+                    }
+                    _ => {}
+                }
             }
 
             result.events.push(MamEvent::Complete {
