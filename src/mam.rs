@@ -181,7 +181,7 @@ struct MamSession {
     groupchat: bool,
     /// RSM-пагинация на текущем сегменте.
     rsm: Option<RsmState>,
-    /// Очередь временных сегментов.
+    /// Очередь временных сегментов. При отправке сегмент удаляется из начала.
     pending_segments: Vec<TimeSegment>,
     /// Счётчик раундов расширения.
     expand_rounds: u32,
@@ -287,28 +287,32 @@ impl MamEngine {
                 let (first_segment, remaining) = build_segments(
                     now, oldest, self.config.gap_fill_step_days, true,
                 );
+                // Все сегменты в pending; первый отправляем сразу
+                let mut all: Vec<TimeSegment> = Vec::new();
+                if let Some(seg) = first_segment {
+                    all.push(seg);
+                }
+                all.extend(remaining);
+                if all.is_empty() {
+                    return MamResult::with_event(
+                        MamEvent::Complete { jid: jid_key, message: "ℹ Пробел не найден.".into() }
+                    );
+                }
+                let first = all.remove(0);
                 let sess = MamSession {
                     mode: MamMode::FillGaps { oldest, now },
                     groupchat,
                     rsm: None,
-                    pending_segments: remaining,
+                    pending_segments: all,
                     expand_rounds: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
-
-                let (event, cmd) = match first_segment {
-                    Some(seg) => (MamEvent::SessionStarted { jid: jid_key.clone() },
-                        time_range_cmd(&jid, self.config.page_size, seg.start, seg.end, groupchat, true)),
-                    None => {
-                        self.sessions.insert(jid_key.clone(), sess);
-                        return MamResult::with_event(
-                            MamEvent::Complete { jid: jid_key, message: "ℹ Пробел не найден.".into() }
-                        );
-                    }
-                };
                 self.sessions.insert(jid_key.clone(), sess);
-                MamResult::event_and_cmd(event, cmd)
+                MamResult::event_and_cmd(
+                    MamEvent::SessionStarted { jid: jid_key },
+                    time_range_cmd(&jid, self.config.page_size, first.start, first.end, groupchat, true),
+                )
             }
 
             MamUserCmd::FillGapsAll { jid, groupchat } => {
@@ -333,28 +337,32 @@ impl MamEngine {
                 let (first_segment, remaining) = build_segments_desc(
                     newest, oldest, self.config.gap_fill_step_days,
                 );
+                // Все сегменты в pending; первый отправляем сразу
+                let mut all: Vec<TimeSegment> = Vec::new();
+                if let Some(seg) = first_segment {
+                    all.push(seg);
+                }
+                all.extend(remaining);
+                if all.is_empty() {
+                    return MamResult::with_event(
+                        MamEvent::Complete { jid: jid_key, message: "ℹ Диапазон пуст.".into() }
+                    );
+                }
+                let first = all.remove(0);
                 let sess = MamSession {
                     mode: MamMode::Expanding,
                     groupchat,
                     rsm: None,
-                    pending_segments: remaining,
+                    pending_segments: all,
                     expand_rounds: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
-
-                let (event, cmd) = match first_segment {
-                    Some(seg) => (MamEvent::SessionStarted { jid: jid_key.clone() },
-                        time_range_cmd(&jid, self.config.page_size, seg.start, seg.end, groupchat, false)),
-                    None => {
-                        self.sessions.insert(jid_key.clone(), sess);
-                        return MamResult::with_event(
-                            MamEvent::Complete { jid: jid_key, message: "ℹ Диапазон пуст.".into() }
-                        );
-                    }
-                };
                 self.sessions.insert(jid_key.clone(), sess);
-                MamResult::event_and_cmd(event, cmd)
+                MamResult::event_and_cmd(
+                    MamEvent::SessionStarted { jid: jid_key },
+                    time_range_cmd(&jid, self.config.page_size, first.start, first.end, groupchat, false),
+                )
             }
 
             MamUserCmd::ExpandNext { jid, start, end, groupchat } => {
@@ -418,20 +426,21 @@ impl MamEngine {
             }
         }
 
-        // Шаг 2: завершился сегмент → следующий чанк
-        if complete && !sess.pending_segments.is_empty() {
-            sess.pending_segments.remove(0);
-        }
-
+        // Шаг 2: завершился сегмент → отправляем следующий (pop из начала)
         if !sess.pending_segments.is_empty() {
-            let seg = &sess.pending_segments[0];
+            let seg = sess.pending_segments.remove(0);
+            let remaining = sess.pending_segments.len();
+            let msg = format!(
+                "→ Сегмент [{} – {}], осталось {remaining}",
+                fmt_ts(seg.start), fmt_ts(seg.end),
+            );
             let cmd = time_range_cmd(
                 target, self.config.page_size,
                 seg.start, seg.end,
                 sess.groupchat, seg.no_with_filter,
             );
             return MamResult::event_and_cmd(
-                MamEvent::Progress { jid: key.clone(), message: "→ Загружаю следующий сегмент…".into() },
+                MamEvent::Progress { jid: key.clone(), message: msg.into() },
                 cmd,
             );
         }
@@ -605,6 +614,21 @@ fn initial_backward(to: &Jid, max: u32, groupchat: bool, no_with_filter: bool) -
         rsm_before: Some(String::new()),
         rsm_after: None,
     }
+}
+
+/// Компактное форматирование unix-таймстампа для прогресс-сообщения.
+fn fmt_ts(ts: i64) -> String {
+    use time::OffsetDateTime;
+    OffsetDateTime::from_unix_timestamp(ts)
+        .map(|dt| {
+            // MM-DD HH:MM — достаточно для отладки чанков
+            let month = dt.month() as u8;
+            let day = dt.day();
+            let hour = dt.hour();
+            let min = dt.minute();
+            format!("{month:02}-{day:02} {hour:02}:{min:02}")
+        })
+        .unwrap_or_else(|_| ts.to_string())
 }
 
 /// Создать XMPP-команду для time-range запроса.
