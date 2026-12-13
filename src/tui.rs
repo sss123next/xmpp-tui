@@ -1073,7 +1073,8 @@ impl App {
                 }
 
                 // OSC 777 нотификация, если терминал не в фокусе
-                if !self.focused && !body.is_empty() {
+                // и сообщение живое (не MAM/Carbon-архив).
+                if !self.focused && stamp.is_none() && !body.is_empty() {
                     let from_str = from.to_string();
                     let nick = from.node()
                         .map(|n| n.as_ref())
