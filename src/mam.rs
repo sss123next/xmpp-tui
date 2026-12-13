@@ -660,18 +660,15 @@ fn initial_backward(to: &Jid, max: u32, groupchat: bool, no_with_filter: bool) -
     }
 }
 
-/// Компактное форматирование unix-таймстампа для прогресс-сообщения.
+/// Полное форматирование unix-таймстампа для прогресс-сообщения.
 fn fmt_ts(ts: i64) -> String {
     use time::OffsetDateTime;
     OffsetDateTime::from_unix_timestamp(ts)
-        .map(|dt| {
-            // MM-DD HH:MM — достаточно для отладки чанков
-            let month = dt.month() as u8;
-            let day = dt.day();
-            let hour = dt.hour();
-            let min = dt.minute();
-            format!("{month:02}-{day:02} {hour:02}:{min:02}")
-        })
+        .map(|dt| format!(
+            "{}-{:02}-{:02} {:02}:{:02}",
+            dt.year(), dt.month() as u8, dt.day(),
+            dt.hour(), dt.minute(),
+        ))
         .unwrap_or_else(|_| ts.to_string())
 }
 
