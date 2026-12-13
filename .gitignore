@@ -15,3 +15,6 @@ result
 
 # Local cargo config (target-dir override for noexec /home)
 /.cargo
+
+# debug binaries
+xmpp-tui-clean

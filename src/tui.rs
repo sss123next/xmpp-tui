@@ -1,6 +1,7 @@
 //! TUI-ядро: ratatui terminal, лэйаут, event loop, рендер.
 
 use std::collections::{HashMap, HashSet};
+use crate::xmpp::bare_key;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::process::Command as StdCommand;
@@ -402,11 +403,12 @@ impl App {
         let jid = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
         self.buffers.activate(idx);
         self.current_target = self.buffers.active().jid.clone();
-        // Подгружаем историю из SQLite, если буфер пуст.
-        if self.buffers.active().messages.is_empty() {
-            if let Some(ref jid) = jid {
-                self.load_history_for_buffer(jid, idx, 50);
-            }
+        // Подгружаем историю из SQLite. Всегда, а не только когда буфер пуст:
+        // при race-условии MAM-сообщения от предыдущей сессии могут успеть
+        // заполнить буфер ДО activate_buffer, и SQLite останется не загружен —
+        // самые свежие сообщения (полученные live, ещё не в MAM) пропадут.
+        if let Some(ref jid) = jid {
+            self.load_history_for_buffer(jid, idx, 50);
         }
         // Всегда пытаемся загрузить свежие сообщения из MAM-архива,
         // если нет активной сессии и JID не исчерпан.
@@ -586,9 +588,45 @@ impl App {
                 buf.oldest_stamp = Some(oldest_loaded);
             }
         }
+        // Строим seen-множество по (direction_bare, body) — чтобы не вставлять
+        // сообщения, уже показанные в буфере (дубли после MAM-race).
+        // Нормализуем sender до bare JID, чтобы MAM-строка с ресурсом
+        // совпала с SQLite-строкой без ресурса.
+        // Формат строки: [ts] 🕰️? <sender> body. <sender> может быть
+        // после эмодзи, поэтому ищем '<' динамически, а не через [2..].
+        let mut seen: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for line in &self.buffers.buffers[buf_idx].messages {
+            let line = line.trim_start();
+            let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
+            if let Some(rest) = line.strip_prefix('[') {
+                if let Some(close) = rest.find(']') {
+                    let after_bracket = &rest[close + 1..];
+                    // Ищем позицию '<' — через неё определяем sender.
+                    if let Some(open_angle) = after_bracket.find('<') {
+                        if let Some(close_angle) = after_bracket.find('>') {
+                            if close_angle > open_angle {
+                                let from_with_resource = &after_bracket[open_angle + 1..close_angle];
+                                let bare = bare_key(from_with_resource);
+                                let body_part = after_bracket[close_angle + 2..].to_string();
+                                seen.insert((bare, body_part));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // История отдана от свежих к старым; в буфер кладём от старых к свежим.
         let mut insert_at = 0usize;
         for msg in msgs.into_iter().rev() {
+            // direction_key нормализуем до bare JID (как в seen).
+            let direction_key = match msg.direction {
+                history::Direction::Incoming => bare_key(&msg.jid_remote),
+                history::Direction::Outgoing => "me".to_string(),
+            };
+            if seen.contains(&(direction_key, msg.body.clone())) {
+                continue;
+            }
             let direction = match msg.direction {
                 history::Direction::Incoming => format!("<{}>", msg.jid_remote),
                 history::Direction::Outgoing => "<me>".into(),
@@ -8889,10 +8927,17 @@ mod tests {
         app.activate_buffer(idx);
 
         let msgs = &app.buffers.buffers[idx].messages;
-        assert_eq!(msgs.len(), 1, "сообщение из истории НЕ добавлено");
+        // Теперь история грузится всегда. В буфере должно быть и existing,
+        // и сообщение из SQLite (дедуп по direction+body не должен их путать).
+        assert_eq!(msgs.len(), 2, "и existing, и история загружены");
         assert!(
-            msgs[0].contains("existing message"),
-            "оригинальное сообщение сохранено: {:?}",
+            msgs.iter().any(|m| m.contains("existing message")),
+            "original message preserved: {:?}",
+            msgs
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("should not load")),
+            "history message also loaded: {:?}",
             msgs
         );
     }
@@ -9894,5 +9939,106 @@ mod tests {
                 "stamps должны по возрастанию: {} > {} at index {}",
                 real_stamps[i-1], real_stamps[i], i);
         }
+    }
+
+    /// Проверка, что `activate_buffer` не теряет сообщения при race:
+    /// MAM-сообщения приходят ДО activate_buffer (например, от предыдущей
+    /// сессии), потом activate_buffer грузит SQLite — дубли дедуплицируются,
+    /// данные не теряются, хронология сохраняется.
+    #[test]
+    fn test_activate_buffer_with_prior_mam_messages() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-prior-mam-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 3 сообщения
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@test", "them@test", "sql msg 0",
+                history::Direction::Incoming, 1000,
+                &[MessageId::new("id-sql-0", IdKind::Origin)],
+            ).ok();
+            h.insert_with_ids(
+                "me@test", "them@test", "sql msg 1",
+                history::Direction::Incoming, 2000,
+                &[MessageId::new("id-sql-1", IdKind::Origin)],
+            ).ok();
+            h.insert_with_ids(
+                "me@test", "them@test", "sql msg 2",
+                history::Direction::Incoming, 3000,
+                &[MessageId::new("id-sql-2", IdKind::Origin)],
+            ).ok();
+        }
+
+        let mut app = App::new(
+            "me@test".into(), None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(), false, Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        // Шаг 1: MAM-сообщения приходят ДО activate_buffer (stale session)
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        let from: Jid = "them@test/res".parse().unwrap();
+        let mam_msgs = vec![
+            (1500, "mam msg 0"),  // между sql msg 0 и sql msg 1
+            (2500, "mam msg 1"),  // между sql msg 1 и sql msg 2
+            (3500, "mam msg 2"),  // после sql msg 2
+        ];
+        for (ts, body) in &mam_msgs {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                body.to_string(),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
+        }
+
+        // Шаг 2: activate_buffer — грузит SQLite (с дедупом)
+        app.activate_buffer(buf_idx);
+
+        let buf = &app.buffers.buffers[buf_idx];
+        eprintln!("\nПосле stale MAM + activate_buffer:");
+        for (i, m) in buf.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
+        }
+
+        // Проверки:
+        // 1. Ни одно сообщение не потеряно (3 SQL + 3 MAM = 6)
+        assert_eq!(buf.messages.len(), 6,
+            "должно быть 6 сообщений (3 SQL + 3 MAM)");
+
+        // 2. Сообщения в хронологическом порядке
+        let stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i-1] <= stamps[i],
+                "stamps по возрастанию: {} > {} at idx {}",
+                stamps[i-1], stamps[i], i);
+        }
+
+        // 3. Последнее сообщение — самое новое
+        assert!(buf.messages.last().unwrap().contains("mam msg 2"),
+            "последнее = mam msg 2: {:?}", buf.messages.last());
+
+        // 4. Самое старое — sql msg 0 (oldest stamp)
+        assert!(buf.messages.first().unwrap().contains("sql msg 0"),
+            "первое = sql msg 0: {:?}", buf.messages.first());
+        assert_eq!(buf.oldest_stamp, Some(1000),
+            "oldest_stamp должен быть 1000");
+
+        // Шаг 3: имитация скролла — try_auto_load_more
+        // При scroll=msg_len-1 (наверху) триггерит MAM Expand
+        let msg_count = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(msg_count - 1);
+        app.try_auto_load_more(Some(30));
+
+        // После try_auto_load_more буфер не должен схлопнуться
+        let buf = &app.buffers.buffers[buf_idx];
+        assert!(buf.messages.len() >= 6,
+            "после скролла буфер не должен уменьшиться: {}", buf.messages.len());
     }
 }

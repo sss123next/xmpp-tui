@@ -1832,7 +1832,7 @@ fn stores_in_history(groupchat: bool, log_muc: bool) -> bool {
 /// Живые станзы приходят с ресурсом (`alice@example.org/телефон`), архивная и
 /// carbon-копии — без него или с другим. Ключу по полному JID одна переписка
 /// расползается на несколько строк истории, и `/recent` показывает её кусками.
-fn bare_key(jid: &str) -> String {
+pub(crate) fn bare_key(jid: &str) -> String {
     Jid::from_str(jid)
         .map(|j| j.to_bare().to_string())
         .unwrap_or_else(|_| jid.to_string())
