@@ -1087,6 +1087,11 @@ impl App {
                 }
             }
             XmppEvent::OwnMessage { peer, body, stamp } => {
+                tracing::debug!(
+                    "OwnMessage: peer={peer} stamp={stamp:?} body_len={} key={}",
+                    body.len(),
+                    conversation_key(&self.buffers, &peer),
+                );
                 // Собственное сообщение прилетело второй дорогой (carbon
                 // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
                 // в окно доставки могло не попасть — кладём в тот же буфер.
@@ -1101,8 +1106,7 @@ impl App {
                 let line = format!("[{ts}] {prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
-                self.load_history_if_empty(buf_idx);
-                let empty = self.buffers.buffers[buf_idx].messages.is_empty();
+                let pre_len = self.buffers.buffers[buf_idx].messages.len();
                 let is_forward_fill = stamp.is_some()
                     && self.mam_fill_gap.is_some_and(|(fb_idx, _)| fb_idx == buf_idx);
                 // Отмечаем получение forward-fill сообщения.
@@ -1118,12 +1122,9 @@ impl App {
                     *off += 1;
                 } else if let Some(ts_i) = stamp {
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
-                    {
-                        let buf = &mut self.buffers.buffers[buf_idx];
-                        if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
-                            buf.oldest_stamp = Some(ts_i);
-                        }
-                    }
+                    // Carbon пришёл сейчас (а не в момент stamp), но
+                    // хронологический порядок важнее — иначе MAM-сообщения
+                    // после загрузки SQLite оказываются после свежих строк.
                     let pos = {
                         let buf = &self.buffers.buffers[buf_idx];
                         buf.find_insert_pos(ts_i)
@@ -1132,16 +1133,21 @@ impl App {
                     buf.insert_at(pos, line, Some(ts_i));
                     self.mam_exhausted.remove(&buf_idx);
                 } else {
-                    // Живое сообщение: push, сброс prepend-offset.
-                    self.mam_prepend_offset.remove(&buf_idx);
+                    // Живое сообщение: push в конец.
                     self.buffers.push_message(buf_idx, line);
                 }
+                let post_len = self.buffers.buffers[buf_idx].messages.len();
+                tracing::debug!(
+                    "OwnMessage: buf={buf_idx} pre_len={pre_len} -> post_len={post_len} scroll={} active={}",
+                    self.buffers.buffers[buf_idx].scroll,
+                    self.buffers.active,
+                );
+                // Обновляем oldest_stamp и mam_exhausted (если есть stamp).
                 if let Some(ts_i) = stamp {
                     let buf = &mut self.buffers.buffers[buf_idx];
                     if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
                         buf.oldest_stamp = Some(ts_i);
                     }
-                    // Сервер прислал архивные сообщения — снимаем флаг исчерпания.
                     self.mam_exhausted.remove(&buf_idx);
                 }
                 // Нотификация не нужна: это собственная реплика.

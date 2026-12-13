@@ -950,8 +950,13 @@ async fn handle_event(
                                 room, nick, body,
                             });
                         } else if mine {
+                            let peer_jid = to.clone().unwrap_or_else(|| from.clone());
+                            tracing::debug!(
+                                "MAM mine=true: from={from} to={to:?} peer={peer_jid} body_len={} fresh={fresh} stamp={stamp:?} ids={:?}",
+                                body.len(), ids,
+                            );
                             let _ = event_tx.send(XmppEvent::OwnMessage {
-                                peer: to.unwrap_or(from),
+                                peer: peer_jid,
                                 body,
                                 stamp,
                             });
@@ -966,10 +971,7 @@ async fn handle_event(
                         }
                     // Carbons (XEP-0280) forwarded message?
                     } else if let Some(carbon) = extract_carbons(&msg) {
-                        let Carbon { sent, inner, from, ids, stamp } = carbon;
-                        let body = inner.bodies.get(
-                            &xmpp_parsers::message::Lang::default()
-                        ).cloned().unwrap_or_default();
+                        let Carbon { sent, inner, from, body, ids, stamp } = carbon;
                         // Для `<sent/>` собеседник — получатель моей же станции,
                         // для `<received/>` — автор. Направление раньше всегда было
                         // Incoming, и моя реплика с другого устройства уезжала в
@@ -989,6 +991,10 @@ async fn handle_event(
                             &ids,
                         )
                         .show();
+                        tracing::debug!(
+                            "Carbons: sent={sent} peer={peer} body_len={} fresh={fresh} stamp={stamp:?} ids={:?}",
+                            body.len(), ids,
+                        );
                         // Эхо уже нарисовано локально в момент отправки, а
                         // `<received/>` с другого девайса мог прийти и раньше
                         // MAM-выгрузки — второй показ удвоил бы строку.
@@ -2152,6 +2158,9 @@ struct Carbon {
     /// Собеседник: автор для `<received/>`, получатель для `<sent/>` (у моих
     /// станзий `from` сервер часто не пересылает).
     from: Jid,
+    /// Тело, извлечённое прямым разбором XML (не из `inner.bodies`, который
+    /// может не заполниться при `Message::try_from`).
+    body: String,
     ids: Vec<(String, IdKind)>,
     stamp: Option<i64>,
 }
@@ -2184,9 +2193,13 @@ fn extract_carbons(msg: &Message) -> Option<Carbon> {
                 let Some(from) = inner.from.clone().or_else(|| inner.to.clone()) else {
                     continue;
                 };
+                let body = msg_el.children()
+                    .find(|e| e.is("body", "jabber:client"))
+                    .map(|e| e.text())
+                    .unwrap_or_default();
                 let stamp = extract_delay(&inner);
                 let ids = message_ids(&inner);
-                return Some(Carbon { sent, inner, from, ids, stamp });
+                return Some(Carbon { sent, inner, body, from, ids, stamp });
             }
         }
     }
