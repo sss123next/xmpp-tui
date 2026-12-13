@@ -139,9 +139,10 @@ impl Buffer {
         self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
         if self.messages.len() > self.max_lines {
-            let excess = self.messages.len() - self.max_lines;
-            self.messages.drain(..excess);
-            self.stamps.drain(..excess);
+            // После prepend самые новые — в начале, старые — в конце.
+            // truncate оставляет первые max_lines (новые), отрезая хвост (старые).
+            self.messages.truncate(self.max_lines);
+            self.stamps.truncate(self.max_lines);
             // Новый конец не сдвинулся, scroll не меняется.
         }
     }

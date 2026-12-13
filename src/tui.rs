@@ -985,6 +985,18 @@ impl App {
                 // Forward-fill сообщения тоже вставляем по метке: find_insert_pos
                 // сохраняет хронологию, специальный prepend не нужен.
                 if let Some(ts_i) = stamp {
+                    // Дедуп: проверяем, нет ли уже в буфере сообщения
+                    // от того же отправителя с тем же телом (MAM vs SQLite).
+                    {
+                        let bare_from = bare_key(&from.to_string());
+                        let buf = &self.buffers.buffers[buf_idx];
+                        if buf.messages.iter().any(|m| {
+                            line_to_message_key(m).map_or(false, |(b, bod)| b == bare_from && bod == body)
+                        }) {
+                            tracing::debug!("MAM dedup: пропускаем «{body}» от {bare_from}");
+                            return;
+                        }
+                    }
                     // Отмечаем получение сообщения для forward-fill (если активно)
                     self.mam_engine.note_message_arrived(&key);
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
@@ -1051,6 +1063,16 @@ impl App {
                 // Forward-fill сообщения тоже вставляем по метке — find_insert_pos
                 // сохраняет хронологию.
                 if let Some(ts_i) = stamp {
+                    // Дедуп carbon/MAM: если такое же тело от <me> уже есть — пропускаем.
+                    {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        if buf.messages.iter().any(|m| {
+                            line_to_message_key(m).map_or(false, |(b, bod)| b == "me" && bod == body)
+                        }) {
+                            tracing::debug!("OwnMessage dedup: пропускаем «{body}»");
+                            return;
+                        }
+                    }
                     // Отмечаем получение сообщения для forward-fill (если активно)
                     self.mam_engine.note_message_arrived(&key);
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
@@ -2975,6 +2997,29 @@ fn is_own_chat_line(body: &str) -> bool {
     let body = body.trim_start();
     let body = body.strip_prefix(BACKFILL_MARK).unwrap_or(body);
     body.starts_with("<me>")
+}
+
+/// Извлечь (bare_jid, body) из форматированной строки буфера.
+/// Используется для дедупа MAM/SQLite/carbon при вставке.
+fn line_to_message_key(line: &str) -> Option<(String, String)> {
+    let line = line.trim_start();
+    let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
+    if let Some(rest) = line.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            let after_bracket = &rest[close + 1..];
+            if let Some(open_angle) = after_bracket.find('<') {
+                if let Some(close_angle) = after_bracket.find('>') {
+                    if close_angle > open_angle {
+                        let sender = &after_bracket[open_angle + 1..close_angle];
+                        let bare = bare_key(sender);
+                        let body = after_bracket[close_angle + 2..].to_string();
+                        return Some((bare, body));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Разобрать строку сообщения на Spans: время, текст (свой или собеседника) и
@@ -10292,28 +10337,18 @@ mod tests {
                 app.buffers.buffers[buf_idx].stamps.get(i), m);
         }
 
-        // Проверка: сообщения 1000-1004 НЕ задвоились
-        // Так как MAM не имеет dedup при вставке, они могут задвоиться.
-        // Считаем вхождения каждого тела
+        // Проверка: MAM dedup при вставке фильтрует дубликаты по (bare_jid, body).
+        // Сообщения 0-4 с тем же телом, что и в SQLite, должны быть пропущены.
         let msgs = &app.buffers.buffers[buf_idx].messages;
         for i in 0..5 {
             let body_sql = format!("dup test msg {i}");
             let count_sql = msgs.iter().filter(|m| m.contains(&body_sql)).count();
-            // MAM добавляет 🕰️ и ресурс, SQLite — нет.
-            // Они считаются разными строками! MAM dedup при вставке ОТСУТСТВУЕТ.
             eprintln!("  body '{body_sql}': count = {count_sql}");
+            // Ровно одно вхождение — SQLite-версия; MAM-дубль отфильтрован
+            assert_eq!(count_sql, 1, "body '{}' must NOT duplicate after MAM fix", body_sql);
         }
 
-        // Считаем общее количество строк с каждым телом (SQLite + MAM)
-        // MAM не дедупится при вставке, поэтому дубли возможны.
-        // Это известное ограничение: find_insert_pos вставляет по timestamp,
-        // но не проверяет совпадение тела и sender.
-        for i in 0..5 {
-            let body = format!("dup test msg {i}");
-            let total = msgs.iter().filter(|m| m.contains(&body)).count();
-            eprintln!("  body '{body}': total count = {total} (expected >=1, may dup)");
-            assert!(total >= 1, "body '{}' must appear at least once", body);
-        }
+        // Проверка хронологии (допускаем равные stamp — дубли same timestamp)
 
         // Проверка хронологии (допускаем равные stamp — дубли same timestamp)
         let stamps: Vec<_> = app.buffers.buffers[buf_idx].stamps
@@ -10625,19 +10660,17 @@ mod tests {
     fn test_max_lines_prepend_overflow() {
         let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.set_max_lines(5);
-        // prepend 10 раз — drain режет с 0, а после prepend там самые новые.
-        // Выживают самые старые (prepend'нутые первыми: 0-4).
+        // prepend 10 раз — после фикса truncate оставляет первые max_lines (новые).
         for i in 0..10 {
             buf.prepend_stamped(format!("pre {i}"), Some(i as i64));
         }
         assert_eq!(buf.messages.len(), 5);
-        // Последний prepend (i=9) встал на 0, drain(..5) его удалил.
-        assert!(!buf.messages.iter().any(|m| m.contains("pre 9")),
-            "pre 9 was drained from front: {:?}", buf.messages);
-        // Старые (pre 0-4) — первые prepend'нутые, они в конце после всех
-        // сдвигов, drain их не тронул.
-        assert!(buf.messages.iter().any(|m| m.contains("pre 0")),
-            "pre 0 must survive: {:?}", buf.messages);
+        // Последний prepend (i=9) — самый новый, на позиции 0, выжил
+        assert!(buf.messages.iter().any(|m| m.contains("pre 9")),
+            "pre 9 must survive: {:?}", buf.messages);
+        // Старые (pre 0-4) — первые prepend'нутые, ушли при truncate
+        assert!(!buf.messages.iter().any(|m| m.contains("pre 0")),
+            "pre 0 must be drained: {:?}", buf.messages);
     }
 
     // ===================================================================
