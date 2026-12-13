@@ -183,6 +183,8 @@ struct MamSession {
     rsm: Option<RsmState>,
     /// Очередь временных сегментов. При отправке сегмент удаляется из начала.
     pending_segments: Vec<TimeSegment>,
+    /// Сколько сегментов уже отправлено (для нумерации в прогресс-сообщении).
+    completed_segments: usize,
     /// Счётчик раундов расширения.
     expand_rounds: u32,
     /// Пришли ли сообщения в fill-gap раунде.
@@ -225,6 +227,7 @@ impl MamEngine {
                     rsm: Some(RsmState::new(RsmDir::Forward)),
                     pending_segments: vec![],
                     expand_rounds: 0,
+                    completed_segments: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -245,6 +248,7 @@ impl MamEngine {
                     rsm: Some(RsmState::new(RsmDir::Backward)),
                     pending_segments: vec![],
                     expand_rounds: 0,
+                    completed_segments: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -263,6 +267,7 @@ impl MamEngine {
                     rsm: None,
                     pending_segments: vec![],
                     expand_rounds: 0,
+                    completed_segments: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -305,6 +310,7 @@ impl MamEngine {
                     rsm: None,
                     pending_segments: all,
                     expand_rounds: 0,
+                    completed_segments: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -322,6 +328,7 @@ impl MamEngine {
                     rsm: Some(RsmState::new(RsmDir::Backward)),
                     pending_segments: vec![],
                     expand_rounds: 0,
+                    completed_segments: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -355,6 +362,7 @@ impl MamEngine {
                     rsm: None,
                     pending_segments: all,
                     expand_rounds: 0,
+                    completed_segments: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                 };
@@ -378,6 +386,7 @@ impl MamEngine {
                             rsm: None,
                             pending_segments: vec![],
                             expand_rounds: 0,
+                            completed_segments: 0,
                             fill_got_msgs: false,
                             exhausted: false,
                         });
@@ -429,11 +438,20 @@ impl MamEngine {
         // Шаг 2: завершился сегмент → отправляем следующий (pop из начала)
         if !sess.pending_segments.is_empty() {
             let seg = sess.pending_segments.remove(0);
+            sess.completed_segments += 1;
+            let current = sess.completed_segments;
             let remaining = sess.pending_segments.len();
-            let msg = format!(
-                "→ Сегмент [{} – {}], осталось {remaining}",
-                fmt_ts(seg.start), fmt_ts(seg.end),
-            );
+            let msg = if remaining > 0 {
+                format!(
+                    "→ Сегмент {current} [{} – {}], осталось {remaining}",
+                    fmt_ts(seg.start), fmt_ts(seg.end),
+                )
+            } else {
+                format!(
+                    "→ Сегмент {current} [{} – {}], последний",
+                    fmt_ts(seg.start), fmt_ts(seg.end),
+                )
+            };
             let cmd = time_range_cmd(
                 target, self.config.page_size,
                 seg.start, seg.end,
