@@ -312,6 +312,10 @@ pub struct App {
     /// `mam_fill_base_len[buf_idx] + смещение_внутри_сегмента`,
     /// что сохраняет хронологический порядок при обходе от newest к oldest.
     mam_fill_base_len: HashMap<usize, usize>,
+    /// TOFU: ожидание подтверждения сертификата сервера.
+    /// `Some((host, fingerprint))` — диалог в процессе; main loop обрабатывает
+    /// `y`/`n`/`Esc` для отправки TofuResponse.
+    tofu_challenge: Option<(String, String)>,
 }
 
 impl App {
@@ -376,6 +380,7 @@ impl App {
             mam_chunks_remaining: Vec::new(),
             mam_prepend_offset: HashMap::new(),
             mam_fill_base_len: HashMap::new(),
+            tofu_challenge: None,
             history,
         }
     }
@@ -982,10 +987,12 @@ impl App {
         match event {
             XmppEvent::Connected { jid } => {
                 self.connected = true;
+                self.tofu_challenge = None; // TOFU resolved
                 self.buffers.push_message(status_idx, format!("✓ Connected as {jid}"));
             }
             XmppEvent::Disconnected(reason) => {
                 self.connected = false;
+                self.tofu_challenge = None; // TOFU cancelled
                 self.buffers.push_message(status_idx, format!("✗ {reason}"));
             }
             XmppEvent::Message(msg, from, stamp) => {
@@ -1247,6 +1254,18 @@ impl App {
             }
             XmppEvent::Error(err) => {
                 self.buffers.push_message(status_idx, format!("⚠ {err}"));
+            }
+            XmppEvent::TofuChallenge { host, fingerprint } => {
+                self.tofu_challenge = Some((host.clone(), fingerprint.clone()));
+                self.buffers.push_message(status_idx, format!(
+                    "┌─ ◒ TOFU: New TLS certificate for {host}"
+                ));
+                self.buffers.push_message(status_idx, format!(
+                    "│ Fingerprint: {fingerprint}"
+                ));
+                self.buffers.push_message(status_idx, format!(
+                    "└─ Press [y] to accept, [n] to reject, [Esc] to skip"
+                ));
             }
             XmppEvent::Iq(_) => {
                 tracing::debug!("IQ event received (handled by xmpp core)");
@@ -2014,6 +2033,41 @@ async fn run_loop(
             match crossterm_event {
                 Event::Key(key) => {
                     if key.kind == KeyEventKind::Press {
+                        // ── TOFU challenge: y/n/Esc ────────────────────────
+                        if let Some((ref host, _)) = app.tofu_challenge {
+                            // Захватываем клавиши, пока ждём ответа
+                            match key.code {
+                                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                    let _ = xmpp_cmd_tx.send(XmppCommand::TofuResponse {
+                                        host: host.clone(),
+                                        accept: true,
+                                    });
+                                    app.buffers.push_message(0, "✓ TOFU: certificate accepted".to_string());
+                                    app.tofu_challenge = None;
+                                    continue;
+                                }
+                                KeyCode::Char('n') | KeyCode::Char('N') => {
+                                    let _ = xmpp_cmd_tx.send(XmppCommand::TofuResponse {
+                                        host: host.clone(),
+                                        accept: false,
+                                    });
+                                    app.buffers.push_message(0, "✗ TOFU: certificate rejected".to_string());
+                                    app.tofu_challenge = None;
+                                    continue;
+                                }
+                                KeyCode::Esc => {
+                                    let _ = xmpp_cmd_tx.send(XmppCommand::TofuResponse {
+                                        host: host.clone(),
+                                        accept: false,
+                                    });
+                                    app.buffers.push_message(0, "TOFU: confirmation skipped (Esc)".to_string());
+                                    app.tofu_challenge = None;
+                                    continue;
+                                }
+                                _ => continue, // игнорируем другие клавиши
+                            }
+                        }
+
                         // Если открыто контекстное меню — обрабатываем навигацию в нём
                         if app.context_menu.visible {
                             match key.code {

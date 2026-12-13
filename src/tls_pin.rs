@@ -557,3 +557,177 @@ fn root_store_from_system() -> RootCertStore {
     );
     root_store
 }
+
+// ---------------------------------------------------------------------------
+// TOFU probe — захват отпечатка без сохранения
+// ---------------------------------------------------------------------------
+
+/// Верификатор, который перехватывает сертификат сервера во время TLS.
+struct ProbeCertVerifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    captured: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+impl std::fmt::Debug for ProbeCertVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeCertVerifier")
+            .field("captured", &self.captured)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProbeCertVerifier {
+    fn new(inner: Arc<dyn ServerCertVerifier>) -> (Self, Arc<std::sync::Mutex<Option<Vec<u8>>>>) {
+        let captured = Arc::new(std::sync::Mutex::new(None));
+        let verifier = Self {
+            inner,
+            captured: captured.clone(),
+        };
+        (verifier, captured)
+    }
+}
+
+impl ServerCertVerifier for ProbeCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        *self.captured.lock().unwrap() = Some(end_entity.to_vec());
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// Выполнить пробное TLS-соединение к XMPP-серверу и извлечь SHA-256 отпечаток
+/// его сертификата. После получения отпечатка соединение закрывается — никакие
+/// данные (кроме stream header) не отправляются.
+///
+/// Используется для TOFU: перед первым подключением показать отпечаток
+/// пользователю и спросить подтверждение.
+pub async fn tofu_probe_fingerprint(
+    dns: DnsConfig,
+    jid_domain: &str,
+    ns: &'static str,
+    timeouts: Timeouts,
+) -> Result<String, Error> {
+    use base64::Engine;
+    use tokio::io::AsyncWriteExt;
+    use xmpp_parsers::starttls::{Nonza, Proceed, Request};
+
+    // 1. TCP + DNS.
+    let tcp_stream = tokio::io::BufStream::new(dns.resolve().await?);
+
+    // 2. Первый XML-стрим (plaintext).
+    let xmpp_stream = initiate_stream(
+        tcp_stream,
+        ns,
+        StreamHeader {
+            to: Some(std::borrow::Cow::Borrowed(jid_domain)),
+            from: None,
+            id: None,
+        },
+        timeouts,
+    )
+    .await?;
+
+    // 3. Получаем features, проверяем поддержку STARTTLS.
+    let (features, mut xmpp_stream): (_, XmppStream<_>) = xmpp_stream.recv_features().await?;
+
+    if !features.can_starttls() {
+        return Err(Error::Protocol(ProtocolError::NoTls));
+    }
+
+    // 4. STARTTLS request.
+    xmpp_stream
+        .send(&XmppStreamElement::Starttls(Nonza::Request(Request)))
+        .await
+        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+
+    // 5. Ждём <proceed/>.
+    loop {
+        match xmpp_stream
+            .next()
+            .await
+            .map(|v| v.map(|v| v.into_read_error()).flatten())
+        {
+            Some(Ok(XmppStreamElement::Starttls(Nonza::Proceed(Proceed)))) => break,
+            Some(Ok(_)) => continue,
+            Some(Err(ReadError::SoftTimeout)) => continue,
+            Some(Err(ReadError::HardError(e))) => return Err(Error::Io(e)),
+            Some(Err(ReadError::ParseError(e))) => {
+                return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+            }
+            None | Some(Err(ReadError::StreamFooterReceived)) => {
+                return Err(Error::Disconnected)
+            }
+        }
+    }
+
+    let inner_stream = xmpp_stream.into_inner().into_inner();
+
+    // 6. TLS-рукопожатие с ProbeCertVerifier.
+    let root_store = root_store_from_system();
+    let inner = WebPkiServerVerifier::builder(Arc::new(root_store))
+        .build()
+        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+    let (probe_verifier, captured) = ProbeCertVerifier::new(inner);
+    let verifier = Arc::new(probe_verifier);
+    let config = ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+
+    let domain = ServerName::try_from(jid_domain.to_owned())
+        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))?;
+
+    let tls_stream = TlsConnector::from(Arc::new(config))
+        .connect(domain, inner_stream)
+        .await
+        .map_err(Error::Io)?;
+
+    // 7. Извлекаем захваченный сертификат и считаем отпечаток.
+    let cert_der = captured
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| Error::Io(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "TOFU probe: no certificate captured during TLS handshake",
+        )))?;
+
+    let hash = Sha256::digest(&cert_der);
+    let fp = format!("sha256:{}", base64::engine::general_purpose::STANDARD.encode(hash));
+
+    // 8. Закрываем соединение — ничего, кроме stream header и STARTTLS, не
+    //    отправлено.
+    drop(tls_stream);
+
+    Ok(fp)
+}

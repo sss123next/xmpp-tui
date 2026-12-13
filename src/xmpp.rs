@@ -93,6 +93,9 @@ pub enum XmppEvent {
     SmStatus { active: bool, resumed: bool },
     /// Статус OpenPGP для XMPP (XEP-0373).
     OxStatus { active: bool },
+    /// TOFU: запрос подтверждения отпечатка сертификата сервера.
+    /// TUI должен показать диалог и ответить TofuResponse.
+    TofuChallenge { host: String, fingerprint: String },
     /// Пришёл ответ на IQ-roster (RFC 6121): полный список контактов с
     /// группами. TUI заменяет или дополняет им presence-построенный списов.
     /// При push-обновлении приходит один элемент (добавление/изменение).
@@ -165,6 +168,8 @@ pub enum XmppCommand {
     /// Удалить контакт из ростера и архив с сервера.
     RosterRemove { jid: Jid },
     PublishOxKey,
+    /// Ответ пользователя на TOFU-вызов (TofuChallenge).
+    TofuResponse { host: String, accept: bool },
     Disconnect,
 }
 
@@ -282,12 +287,12 @@ fn connection_jid(bare: &BareJid, resource: Option<&str>) -> Result<Jid, String>
 /// включён и `tls_pins` пуст, используется
 /// [`TofuStartTlsConnector`](crate::tls_pin::TofuStartTlsConnector).
 fn build_client(
+    dns: DnsConfig,
     account: &AccountConfig,
     jid: Jid,
     password: &str,
     history: Arc<Mutex<History>>,
 ) -> Client {
-    let dns = dns_config(&account.network, jid.domain().as_ref());
     let timeouts = Timeouts::default();
 
     // TLS-пининг активируется наличием хотя бы одного отпечатка.
@@ -391,9 +396,101 @@ async fn run(
     const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(180); // XEP-0199 keepalive
 
     loop {
-        // Клиент собирается на каждой попытке: сам он одноразовый, а DNS (happy
-        // eyeballs), TLS, SASL, bind и SM настраиваются из account.network.
-        let mut client = build_client(&account, connect_jid.clone(), &password, history.clone());
+        // DNS-конфиг на текущую попытку (един для probe и build_client).
+        let dns = dns_config(&account.network, connect_jid.domain().as_ref());
+
+        // ── TOFU: запрос подтверждения перед первым коннектом ──────────────
+        let tofu_cancelled = {
+            let jid_domain = connect_jid.domain().as_str().to_owned();
+            let tofu_needs_confirm = account.network.tls_tofu
+                && !account.network.tls_pins.is_empty() == false
+                && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic);
+
+            if !tofu_needs_confirm {
+                false // не-TOFU — не блокируем
+            } else {
+                let known = history
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.get_tls_pin(&jid_domain).ok())
+                    .flatten()
+                    .is_some();
+
+                if known {
+                    false // уже есть pin — не спрашиваем
+                } else {
+                    match crate::tls_pin::tofu_probe_fingerprint(
+                        dns.clone(),
+                        connect_jid.domain().as_str(),
+                        "jabber:client",
+                        Default::default(),
+                    )
+                    .await
+                    {
+                        Ok(fp) => {
+                            let _ = event_tx.send(XmppEvent::TofuChallenge {
+                                host: jid_domain.clone(),
+                                fingerprint: fp,
+                            });
+
+                            // Ждём ответ от пользователя (60s таймаут).
+                            let timeout = tokio::time::sleep(std::time::Duration::from_secs(60));
+                            tokio::pin!(timeout);
+                            let mut user_accepted = None;
+
+                            loop {
+                                tokio::select! {
+                                    cmd = cmd_rx.recv() => {
+                                        match cmd {
+                                            Some(XmppCommand::TofuResponse { host: _, accept }) => {
+                                                user_accepted = Some(accept);
+                                                break;
+                                            }
+                                            _ => continue,
+                                        }
+                                    }
+                                    _ = &mut timeout => {
+                                        tracing::info!("TOFU: confirmation timeout for {jid_domain}");
+                                        break;
+                                    }
+                                }
+                            }
+
+                            match user_accepted {
+                                Some(true) => false, // OK — proceed
+                                Some(false) => {
+                                    tracing::info!("TOFU: user rejected certificate for {jid_domain}");
+                                    let _ = event_tx.send(XmppEvent::Error(
+                                        format!("Connection rejected: user declined TLS certificate for {jid_domain}"),
+                                    ));
+                                    true // cancelled
+                                }
+                                None => {
+                                    tracing::info!("TOFU: no response, skipping connection for {jid_domain}");
+                                    true // cancelled (timeout)
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("TOFU probe failed for {jid_domain}: {e}");
+                            let _ = event_tx.send(XmppEvent::Error(format!(
+                                "TOFU probe failed for {jid_domain}: {e}",
+                            )));
+                            true // cancelled (probe error)
+                        }
+                    }
+                }
+            }
+        };
+
+        if tofu_cancelled {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            continue;
+        }
+
+        // Собираем клиента (TOFU-верификатор сохранит pin в рантайме,
+        // если пользователь уже подтвердил и pin ещё не в БД).
+        let mut client = build_client(dns, &account, connect_jid.clone(), &password, history.clone());
 
         // Полным JID с ресурсом: иначе по логу не проверить, подхватился ли
         // `account.resource` — а в <bind/> уходит именно он.
@@ -644,6 +741,10 @@ async fn run(
                                 }
                                 Err(e) => tracing::error!("Roster remove XML parse error: {e}"),
                             }
+                        }
+                        Some(XmppCommand::TofuResponse { .. }) => {
+                            // TOFU confirmation is handled at the reconnect
+                            // level, not inside a live connection.
                         }
                         Some(XmppCommand::Disconnect) | None => {
                             client.send_end().await?;
