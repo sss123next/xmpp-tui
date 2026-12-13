@@ -144,6 +144,7 @@ impl Buffer {
             self.stamps.drain(..excess);
             // Новый конец не сдвинулся, scroll не меняется.
         }
+        self.clamp_scroll();
     }
 
     /// Вставить сообщение с меткой на заданную позицию (по индексу сообщения).
@@ -164,6 +165,7 @@ impl Buffer {
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
         }
+        self.clamp_scroll();
     }
 
     /// Найти позицию для вставки сообщения с заданной меткой, чтобы сохранить
@@ -204,6 +206,26 @@ impl Buffer {
         if scroll == 0 {
             self.unread = 0;
         }
+    }
+
+    /// Поджать scroll под текущую длину буфера.
+    /// Нужно после prepend'а или insert'а, когда messages.len() вырос,
+    /// но scroll остался прежним и может указывать в никуда.
+    pub fn clamp_scroll(&mut self) {
+        if self.scroll > self.messages.len() {
+            self.scroll = self.messages.len();
+        }
+    }
+
+    /// Прокрутить в самый низ (к новым сообщениям).
+    pub fn scroll_to_bottom(&mut self) {
+        self.set_scroll(0);
+    }
+
+    /// Прокрутить в самый верх (к началу буфера).
+    pub fn scroll_to_top(&mut self) {
+        let top = self.messages.len().saturating_sub(1);
+        self.set_scroll(top);
     }
 
     /// Выбросить все строки буфера.

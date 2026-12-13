@@ -558,6 +558,7 @@ impl App {
             self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
+        self.buffers.buffers[buf_idx].clamp_scroll();
     }
 
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
@@ -599,6 +600,7 @@ impl App {
             self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
+        self.buffers.buffers[buf_idx].clamp_scroll();
         (count, newest_loaded)
     }
 
@@ -2093,6 +2095,14 @@ async fn run_loop(
                                 if let Some(screen) = app_screen(terminal, app) {
                                     scroll_chat(app, &screen, -10);
                                 }
+                            }
+                            // Home/End — прыжок в начало/конец буфера
+                            KeyCode::Home => {
+                                let top = active_chat_log(app).len().saturating_sub(1);
+                                app.buffers.active_mut().set_scroll(top);
+                            }
+                            KeyCode::End => {
+                                app.buffers.active_mut().scroll_to_bottom();
                             }
                             // Навигация по истории ввода
                             KeyCode::Up => {
@@ -9680,5 +9690,211 @@ mod tests {
             "display не должен потерять presence иконку: '{}'", entry.display);
         assert!(entry.display.contains("Alice"),
             "display должен содержать roster_name: '{}'", entry.display);
+    }
+
+    // ===================================================================
+    // Регрессия: после Scroll → Expand последнее сообщение остаётся самым новым
+    // ===================================================================
+
+    /// Базовый сценарий: Latest (Dec 13) → Expand (Dec 6–12) → последнее = Dec 13.
+    #[test]
+    fn test_expand_does_not_lose_most_recent_message() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let jid = "friend@example.org";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.activate_buffer(buf_idx);
+
+        // Шаг 1: Latest MAM — 5 сообщений с Dec 13 timestamps
+        // Используем «ранний Dec 13» (now - 7d ... now)
+        let now = 1_738_368_000i64; // ~2025-02-01 — любая стабильная дата
+        let oldest_latest = now - 300; // 5 минут интервал
+        for i in 0..5 {
+            let ts = oldest_latest + i as i64 * 60;
+            let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("Latest msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+        }
+        // MamFinished для Latest
+        let target = xmpp_parsers::jid::Jid::from_str(jid).ok();
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: target.clone(),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        // oldest_stamp = самый старый Latest
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(oldest_latest);
+
+        // Проверяем базовое состояние
+        let buf = &app.buffers.buffers[buf_idx];
+        let data_msgs: Vec<&str> = buf.messages.iter()
+            .map(|s| s.as_str())
+            .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
+            .collect();
+        assert_eq!(data_msgs.len(), 5, "после Latest 5 data сообщений");
+        assert!(data_msgs.last().unwrap().contains("Latest msg 4"),
+            "последнее = Latest msg 4: {}", data_msgs.last().unwrap());
+
+        // Шаг 2: Симулируем scroll-top → try_auto_load_more
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        assert!(app.mam_engine.is_expanding(jid),
+            "должен запуститься Expand");
+
+        // Шаг 3: 7 сегментов Expand, каждый со своими сообщениями
+        let seg_count = 7;
+        for seg_idx in 0..seg_count {
+            let seg_start = oldest_latest - (seg_count - seg_idx) as i64 * 86400;
+            let seg_end = oldest_latest - (seg_count - 1 - seg_idx) as i64 * 86400;
+
+            // По 3 сообщения на сегмент (все < page_size)
+            for msg_in_seg in 0..3 {
+                let ts = seg_start + msg_in_seg as i64 * 3600;
+                let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("Seg{seg_idx} msg{msg_in_seg}"),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+            }
+            // MamFinished для ЭТОГО сегмента
+            // Первые 6 сегментов — complete:true (без RSM-продолжения)
+            // Последний — тоже complete:true (но триггерит финиш сессии)
+            app.handle_xmpp_event(XmppEvent::MamFinished {
+                complete: true,
+                target: target.clone(),
+                rsm_after: None,
+                rsm_first: None,
+            });
+        }
+
+        // Шаг 4: Проверяем что последнее ДАННОЕ сообщение — самое новое Latest
+        let buf = &app.buffers.buffers[buf_idx];
+        eprintln!("\nПосле 7 сегментов Expand: {} сообщений", buf.messages.len());
+        for (i, m) in buf.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
+        }
+
+        let data_msgs: Vec<&str> = buf.messages.iter()
+            .map(|s| s.as_str())
+            .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
+            .collect();
+        let last_data = data_msgs.last().unwrap();
+        assert!(last_data.contains("Latest msg 4"),
+            "последнее данное = Latest msg 4, а оно: {last_data}");
+
+        // stamps строго по возрастанию
+        let real_stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..real_stamps.len() {
+            assert!(real_stamps[i-1] <= real_stamps[i],
+                "stamps должны по возрастанию: {} > {} at index {}",
+                real_stamps[i-1], real_stamps[i], i);
+        }
+    }
+
+    /// Сценарий с повторным скроллом: после первого Expand,
+    /// скроллим снова → ещё один Expand.
+    #[test]
+    fn test_double_scroll_keeps_ordering() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let jid = "friend@example.org";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.activate_buffer(buf_idx);
+
+        // Latest: 5 сообщений
+        let now = 1_738_368_000i64;
+        let oldest_latest = now - 300;
+        for i in 0..5 {
+            let ts = oldest_latest + i as i64 * 60;
+            let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("Latest msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+        }
+        let target = xmpp_parsers::jid::Jid::from_str(jid).ok();
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true, target: target.clone(),
+            rsm_after: None, rsm_first: None,
+        });
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(oldest_latest);
+
+        // Expand 1: 3 сегмента
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        for seg_idx in 0..3 {
+            let seg_start = oldest_latest - (3 - seg_idx) as i64 * 86400;
+            for mi in 0..2 {
+                let ts = seg_start + mi as i64 * 3600;
+                let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("Expand1 seg{seg_idx} msg{mi}"),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+            }
+            app.handle_xmpp_event(XmppEvent::MamFinished {
+                complete: true, target: target.clone(),
+                rsm_after: None, rsm_first: None,
+            });
+        }
+
+        // Expand 2: ещё 3 сегмента (ещё древнее)
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        for seg_idx in 0..3 {
+            let seg_start = oldest_latest - (6 - seg_idx) as i64 * 86400;
+            for mi in 0..2 {
+                let ts = seg_start + mi as i64 * 3600;
+                let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("Expand2 seg{seg_idx} msg{mi}"),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+            }
+            app.handle_xmpp_event(XmppEvent::MamFinished {
+                complete: true, target: target.clone(),
+                rsm_after: None, rsm_first: None,
+            });
+        }
+
+        // Финальная проверка
+        let buf = &app.buffers.buffers[buf_idx];
+        eprintln!("\nПосле double scroll: {} сообщений", buf.messages.len());
+        for (i, m) in buf.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
+        }
+
+        let data_msgs: Vec<&str> = buf.messages.iter()
+            .map(|s| s.as_str())
+            .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
+            .collect();
+        let last_data = data_msgs.last().unwrap();
+        assert!(last_data.contains("Latest msg 4"),
+            "после double scroll последнее данное = Latest msg 4, а оно: {last_data}");
+
+        let real_stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..real_stamps.len() {
+            assert!(real_stamps[i-1] <= real_stamps[i],
+                "stamps должны по возрастанию: {} > {} at index {}",
+                real_stamps[i-1], real_stamps[i], i);
+        }
     }
 }
