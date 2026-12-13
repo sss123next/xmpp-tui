@@ -84,7 +84,7 @@ pub enum XmppEvent {
     /// MAM-выгрузка завершена (финишный IQ).
     /// `complete` — полный ли архив отдан; `target` — JID, для которого
     /// запрашивалась история (если известен).
-    MamFinished { complete: bool, target: Option<Jid> },
+    MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String> },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
@@ -161,7 +161,11 @@ pub enum XmppCommand {
     /// `no_with_filter=true` отключает `<field var='with'>` — запрос по
     /// всему архиву (как логиновый MAM), полезно для gap fill, когда сервер
     /// не возвращает результаты с фильтром по контакту.
-    RequestMam { to: Jid, max: u32, start: Option<i64>, end: Option<i64>, groupchat: bool, no_with_filter: bool, rsm_before: bool },
+    /// `rsm_after` — UID станции, после которой вернуть следующую страницу
+    /// (XEP-0059). Если задан, `rsm_before` игнорируется.
+    /// `rsm_before == Some("")` → `<before/>` (последняя страница).
+    /// `rsm_before == Some(cursor)` → `<before>cursor</before>` (назад от курсора).
+    RequestMam { to: Jid, max: u32, start: Option<i64>, end: Option<i64>, groupchat: bool, no_with_filter: bool, rsm_before: Option<String>, rsm_after: Option<String> },
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
@@ -598,13 +602,13 @@ async fn run(
                         Some(XmppCommand::SetTopic { room, topic }) => {
                             send_room_topic(&mut client, &room, &topic).await;
                         }
-                        Some(XmppCommand::RequestMam { to, max, start, end, groupchat, no_with_filter, rsm_before }) => {
+                        Some(XmppCommand::RequestMam { to, max, start, end, groupchat, no_with_filter, rsm_before, rsm_after }) => {
                             let start_str = start.and_then(|ts| {
                                 time::OffsetDateTime::from_unix_timestamp(ts).ok()?
                                     .format(&time::format_description::well_known::Rfc3339).ok()
                             });
                             tracing::info!(
-                                "REQUEST_MAM: to={to} max={max} start={start_str:?} end={end:?} end_rfc3339={} groupchat={groupchat}",
+                                "REQUEST_MAM: to={to} max={max} start={start_str:?} end={end:?} end_rfc3339={} groupchat={groupchat} rsm_after={rsm_after:?}",
                                 end.and_then(|ts| {
                                     time::OffsetDateTime::from_unix_timestamp(ts).ok()?
                                         .format(&time::format_description::well_known::Rfc3339).ok()
@@ -621,7 +625,7 @@ async fn run(
                             let server = account.jid.parse::<BareJid>()
                                 .expect("account JID must be a valid bare JID for MAM routing");
                             if let Err(e) = request_mam_for_jid(
-                                &mut client, &to, start.as_deref(), max, end, groupchat, &server, &mut mam_targets, no_with_filter, rsm_before,
+                                &mut client, &to, start.as_deref(), max, end, groupchat, &server, &mut mam_targets, no_with_filter, rsm_before.as_deref(), rsm_after.as_deref(),
                             ).await {
                                 tracing::warn!("MAM request for {to} failed: {e}");
                             }
@@ -863,7 +867,7 @@ async fn handle_event(
                                 for room in joined_rooms.iter() {
                                     if let Err(e) = request_mam_for_jid(
                                         client, &room.clone().into(), Some(&start),
-                                        mam_config.max_stanzas, None, true, &bare, mam_targets, false, false,
+                                        mam_config.max_stanzas, None, true, &bare, mam_targets, false, None, None,
                                     ).await {
                                         tracing::warn!("MAM request for room {room} failed: {e}");
                                     }
@@ -1234,11 +1238,18 @@ async fn handle_event(
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(status) = mam_fin_status(el) {
                                     let complete = el.attr("complete") == Some("true");
-                                    tracing::debug!("MAM archive replay finished ({id}): {status}");
+                                    // Извлекаем RSM <after/> из <set/> внутри fin
+                                    let rsm_after = el.children()
+                                        .find(|c| c.is("set", "http://jabber.org/protocol/rsm"))
+                                        .and_then(|set| set.children()
+                                            .find(|c| c.is("after", "http://jabber.org/protocol/rsm"))
+                                            .map(|c| c.text()));
+                                    tracing::debug!("MAM archive replay finished ({id}): {status} rsm_after={rsm_after:?}");
                                     let target = mam_targets.remove(id.as_str());
                                     let _ = event_tx.send(XmppEvent::MamFinished {
                                         complete,
                                         target,
+                                        rsm_after,
                                     });
                                 }
                             }
@@ -1697,6 +1708,8 @@ async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_
 /// `start` — нижняя граница даты (RFC 3339); `None` — без нижней границы.
 /// `end` — Unix-метка верхней границы; `None` — до «сейчас».
 /// `max` — RSM paging, 0 = без лимита.
+/// `rsm_after` — UID станции для пагинации вперёд (XEP-0059). Если задан,
+/// остальные RSM-флаги игнорируются (rsm_before несовместим с after).
 /// `mam_targets` — карта IQ id → целевой JID для корреляции финиша.
 async fn request_mam_for_jid(
     client: &mut Client,
@@ -1708,7 +1721,8 @@ async fn request_mam_for_jid(
     server: &BareJid,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
     no_with_filter: bool,
-    rsm_before: bool,
+    rsm_before: Option<&str>,
+    rsm_after: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut query_xml = r#"<query xmlns='urn:xmpp:mam:2'>
   <x xmlns='jabber:x:data' type='submit'>
@@ -1740,13 +1754,29 @@ async fn request_mam_for_jid(
         r#"  </x>"#
     );
     if max > 0 {
-        if rsm_before {
+        if let Some(after) = rsm_after {
             query_xml.push_str(&format!(
                 r#"  <set xmlns='http://jabber.org/protocol/rsm'>
     <max>{max}</max>
-    <before/>
+    <after>{after}</after>
   </set>"#,
             ));
+        } else if let Some(before_val) = rsm_before {
+            if before_val.is_empty() {
+                query_xml.push_str(&format!(
+                    r#"  <set xmlns='http://jabber.org/protocol/rsm'>
+    <max>{max}</max>
+    <before/>
+  </set>"#,
+                ));
+            } else {
+                query_xml.push_str(&format!(
+                    r#"  <set xmlns='http://jabber.org/protocol/rsm'>
+    <max>{max}</max>
+    <before>{before_val}</before>
+  </set>"#,
+                ));
+            }
         } else {
             query_xml.push_str(&format!(
                 r#"  <set xmlns='http://jabber.org/protocol/rsm'>

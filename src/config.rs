@@ -51,6 +51,23 @@ pub struct UiConfig {
     /// временными границами.
     #[serde(default = "default_history_gap_fill_days")]
     pub history_gap_fill_days: u64,
+    /// Шаг forward-fill (дни). Диапазон между `oldest_stamp` и `now`
+    /// разбивается на сегменты этого размера; каждый сегмент запрашивается
+    /// отдельным MAM-запросом. RSM-пагинация догружает остаток в рамках
+    /// одного сегмента, если сообщений больше 50. 1 = ежедневные сегменты,
+    /// 7 = еженедельные.
+    #[serde(default = "default_history_gap_fill_step_days")]
+    pub history_gap_fill_step_days: u64,
+    /// Минимальный интервал между рендерами в простое (мс; 0 = каждый тик).
+    /// Рендер также триггерится XMPP-событиями и действиями пользователя.
+    /// При потере фокуса терминалом интервал автоматически увеличивается в 10×.
+    #[serde(default = "default_render_idle_ms")]
+    pub render_idle_ms: u64,
+    /// Максимум строк в буфере чата (0 = значение по умолчанию 2000).
+    /// При превышении самые старые сообщения автоматически отрезаются.
+    /// Уменьшение лимита применяется мгновенно ко всем открытым буферам.
+    #[serde(default = "default_max_buffer_lines")]
+    pub max_buffer_lines: usize,
 }
 
 impl Default for UiConfig {
@@ -66,6 +83,9 @@ impl Default for UiConfig {
             date_format: default_date_format(),
             history_auto_load_minutes: default_history_auto_load(),
             history_gap_fill_days: default_history_gap_fill_days(),
+            history_gap_fill_step_days: default_history_gap_fill_step_days(),
+            render_idle_ms: default_render_idle_ms(),
+            max_buffer_lines: default_max_buffer_lines(),
         }
     }
 }
@@ -74,6 +94,9 @@ fn default_show_dates() -> bool { true }
 fn default_date_format() -> String { "iso".into() }
 fn default_history_auto_load() -> u64 { 0 }
 fn default_history_gap_fill_days() -> u64 { 7 }
+fn default_history_gap_fill_step_days() -> u64 { 1 }
+fn default_render_idle_ms() -> u64 { 200 }
+fn default_max_buffer_lines() -> usize { 2000 }
 
 fn default_theme() -> String { "edge".into() }
 

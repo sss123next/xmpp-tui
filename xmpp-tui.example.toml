@@ -74,6 +74,16 @@ theme = "edge"
 # Send mood (XEP-0107) via /mood command.  Receiving works always.
 send_mood = false
 
+# Idle render interval in milliseconds. Render is triggered by user input or
+# XMPP events; in the absence of both, a periodic redraw runs at this rate
+# (to update composing indicators, cursor blink, etc.). Default: 200.
+# When the terminal is not focused, the interval is multiplied by 10.
+render_idle_ms = 200
+
+# Maximum number of lines kept in a chat buffer. When exceeded, the oldest
+# messages are trimmed. 0 = default (2000).
+max_buffer_lines = 2000
+
   [ui.tab_bar]
   # Show tab bar when multiple conversation buffers are open.
   enabled = true
@@ -116,6 +126,11 @@ send_mood = false
   # When the oldest known message is older than this threshold, a forward MAM
   # request is sent to load messages that lie between known date boundaries.
   gap_fill_days = 7
+  # Step size for gap-fill chunks (days).
+  # The range between now and oldest_stamp is split into chunks of this size;
+  # each chunk is fetched in a separate MAM query. RSM pagination fills the
+  # rest within a single chunk. 1 = daily chunks, 7 = weekly chunks.
+  gap_fill_step_days = 1
 
 # ── Control socket ──────────────────────────────────────────────────────────
 [control]

@@ -183,8 +183,21 @@ async fn store_secret_from_stdin(cfg: &config::Config, key: &str) -> color_eyre:
 // внутри async-цикла (tui.rs), и на одиночном потоке это останавливает весь
 // XMPP I/O вместе с таймерами SM/ping. Секреты multi-thread уже не требуют —
 // Secrets нативно async, block_in_place из кода убран.
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> color_eyre::Result<()> {
+//
+// Стеки воркеров — 512 КБ вместо дефолтных 2 МБ: tokio-задачи XMPP-клиента
+// имеют tiny стек (парсинг XML, отправка станций), 2 МБ на поток — роскошь.
+// 2 воркера достаточно: TUI-цикл блокирует один (`event::poll`), второй
+// возит XMPP I/O; третий стоял бы без дела.
+fn main() -> color_eyre::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(512 * 1024)
+        .enable_all()
+        .build()?;
+    runtime.block_on(main_async())
+}
+
+async fn main_async() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
 

@@ -23,6 +23,7 @@ const COMMANDS: &[&str] = &[
     "theme",
     "mood",
     "config",
+    "memory",
     "quit", "q",
 ];
 

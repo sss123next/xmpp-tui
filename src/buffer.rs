@@ -13,6 +13,11 @@
 /// `/history` не реализован (README), а `History::recent` не зовёт никто.
 pub const MAX_BUFFER_LINES: usize = 2000;
 
+/// Минимальный лимит строк в буфере. Используется как нижняя граница для
+/// `UiConfig::max_buffer_lines` — чтобы конфиг не мог случайно выставить 0 и
+/// потерять все сообщения.
+const MIN_BUFFER_LINES: usize = 100;
+
 /// Тип буфера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferKind {
@@ -58,6 +63,8 @@ pub struct Buffer {
     /// Используется как `end` в повторном MAM-запросе для пагинации «ещё
     /// раньше». None, если MAM-сообщений в буфере нет.
     pub oldest_stamp: Option<i64>,
+    /// Максимум строк в буфере (из конфига, по умолч. 2000).
+    pub max_lines: usize,
 }
 
 impl Buffer {
@@ -73,6 +80,20 @@ impl Buffer {
             unread: 0,
             scroll: 0,
             oldest_stamp: None,
+            max_lines: MAX_BUFFER_LINES,
+        }
+    }
+
+    /// Изменить лимит строк. Если текущее число строк больше нового лимита,
+    /// самые старые сообщения отрезаются.
+    pub fn set_max_lines(&mut self, n: usize) {
+        let old = self.max_lines;
+        self.max_lines = n;
+        if n < old && self.messages.len() > n {
+            let excess = self.messages.len() - n;
+            self.messages.drain(..excess);
+            self.stamps.drain(..excess);
+            self.scroll = self.scroll.min(self.messages.len());
         }
     }
 
@@ -93,8 +114,8 @@ impl Buffer {
         }
         self.stamps.push(stamp);
         self.messages.push(line);
-        if self.messages.len() > MAX_BUFFER_LINES {
-            let excess = self.messages.len() - MAX_BUFFER_LINES;
+        if self.messages.len() > self.max_lines {
+            let excess = self.messages.len() - self.max_lines;
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
             // `scroll` — расстояние от нового конца, поэтому порезка головы его
@@ -117,8 +138,8 @@ impl Buffer {
     pub fn prepend_stamped(&mut self, line: String, stamp: Option<i64>) {
         self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
-        if self.messages.len() > MAX_BUFFER_LINES {
-            let excess = self.messages.len() - MAX_BUFFER_LINES;
+        if self.messages.len() > self.max_lines {
+            let excess = self.messages.len() - self.max_lines;
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
             // Новый конец не сдвинулся, scroll не меняется.
@@ -138,8 +159,8 @@ impl Buffer {
         }
         self.stamps.insert(pos, stamp);
         self.messages.insert(pos, line);
-        if self.messages.len() > MAX_BUFFER_LINES {
-            let excess = self.messages.len() - MAX_BUFFER_LINES;
+        if self.messages.len() > self.max_lines {
+            let excess = self.messages.len() - self.max_lines;
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
         }
@@ -225,6 +246,8 @@ pub struct BufferManager {
     pub active: usize,
     /// Счётчик для генерации id.
     next_id: usize,
+    /// Лимит строк для новых буферов (может быть изменён после создания).
+    pub max_lines: usize,
 }
 
 impl Default for BufferManager {
@@ -240,6 +263,7 @@ impl BufferManager {
             buffers: Vec::new(),
             active: 0,
             next_id: 0,
+            max_lines: MAX_BUFFER_LINES,
         };
         // Статус-буфер (системные сообщения)
         bm.add(BufferKind::Status, None, "Status".into());
@@ -253,8 +277,19 @@ impl BufferManager {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.buffers.len();
-        self.buffers.push(Buffer::new(id, kind, jid, title));
+        let mut buf = Buffer::new(id, kind, jid, title);
+        buf.max_lines = self.max_lines;
+        self.buffers.push(buf);
         idx
+    }
+
+    /// Установить лимит строк для всех существующих и новых буферов.
+    pub fn set_max_lines(&mut self, n: usize) {
+        let n = n.max(MIN_BUFFER_LINES);
+        self.max_lines = n;
+        for buf in &mut self.buffers {
+            buf.set_max_lines(n);
+        }
     }
 
     /// Найти буфер по JID.
@@ -417,8 +452,8 @@ impl BufferManager {
                 buf.stamps.insert(pos, None);
                 buf.messages.insert(pos, line);
             }
-            if buf.messages.len() > MAX_BUFFER_LINES {
-                let excess = buf.messages.len() - MAX_BUFFER_LINES;
+            if buf.messages.len() > buf.max_lines {
+                let excess = buf.messages.len() - buf.max_lines;
                 buf.messages.drain(..excess);
                 buf.stamps.drain(..excess);
             }

@@ -135,7 +135,12 @@ impl History {
 
         let conn = Connection::open(&path)?;
         // WAL — лучше конкурентность (писатель не блокирует читателей)
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        // cache_size — лимит страниц в кеше (−500 = ~2 МБ на странице 4096,
+        // минус значит «страниц», а не «байт»). По дефолту SQLite резервирует
+        // 2000 страниц (~8 МБ), что для истории чата — перебор.
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-500;"
+        )?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS messages (
