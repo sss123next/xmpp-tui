@@ -47,6 +47,9 @@ pub struct Buffer {
     pub title: String,
     /// Сообщения в буфере.
     pub messages: Vec<String>,
+    /// Unix-метки сообщений в том же порядке, что messages.
+    /// `None` — живое сообщение (без stamp), `Some(ts)` — MAM/Carbon.
+    pub stamps: Vec<Option<i64>>,
     /// Количество непрочитанных (с момента последнего фокуса).
     pub unread: usize,
     /// Смещение скролла (0 = низ, т.е. последние сообщения).
@@ -66,6 +69,7 @@ impl Buffer {
             jid,
             title,
             messages: Vec::new(),
+            stamps: Vec::new(),
             unread: 0,
             scroll: 0,
             oldest_stamp: None,
@@ -79,10 +83,17 @@ impl Buffer {
     /// видно, и оно должно попасть в счётчик — иначе «новых сообщений» не
     /// видно ровно в тот момент, когда человек листает историю.
     pub fn push(&mut self, line: String) {
+        self.push_stamped(line, None);
+    }
+
+    /// Добавить сообщение с меткой времени (None = живое, Some(ts) = MAM).
+    pub fn push_stamped(&mut self, line: String, stamp: Option<i64>) {
+        self.stamps.push(stamp);
         self.messages.push(line);
         if self.messages.len() > MAX_BUFFER_LINES {
             let excess = self.messages.len() - MAX_BUFFER_LINES;
             self.messages.drain(..excess);
+            self.stamps.drain(..excess);
             // `scroll` — расстояние от нового конца, поэтому порезка головы его
             // не меняет; но выпустить окно за оставшийся начало нельзя.
             self.scroll = self.scroll.min(self.messages.len());
@@ -96,12 +107,50 @@ impl Buffer {
     /// Не меняет `unread` и `scroll`: подгружаются старые строки, а не новые.
     /// Если буфер переполнен, отрезается от самого старого края (начала).
     pub fn prepend(&mut self, line: String) {
+        self.prepend_stamped(line, None);
+    }
+
+    /// Вставить строку с меткой в начало.
+    pub fn prepend_stamped(&mut self, line: String, stamp: Option<i64>) {
+        self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
         if self.messages.len() > MAX_BUFFER_LINES {
             let excess = self.messages.len() - MAX_BUFFER_LINES;
             self.messages.drain(..excess);
+            self.stamps.drain(..excess);
             // Новый конец не сдвинулся, scroll не меняется.
         }
+    }
+
+    /// Вставить сообщение с меткой на заданную позицию (по индексу сообщения).
+    /// Используется для MAM-сообщений, когда точная позиция уже вычислена.
+    pub fn insert_at(&mut self, pos: usize, line: String, stamp: Option<i64>) {
+        let pos = pos.min(self.messages.len());
+        self.stamps.insert(pos, stamp);
+        self.messages.insert(pos, line);
+        if self.messages.len() > MAX_BUFFER_LINES {
+            let excess = self.messages.len() - MAX_BUFFER_LINES;
+            self.messages.drain(..excess);
+            self.stamps.drain(..excess);
+        }
+    }
+
+    /// Найти позицию для вставки сообщения с заданной меткой, чтобы сохранить
+    /// хронологический порядок. Все сообщения с `ts` <= `stamp` считаются
+    /// старше. Сообщения с `None` (живые) считаются новее любых MAM.
+    /// Возвращает индекс, по которому надо вставить (0 = самое старое).
+    pub fn find_insert_pos(&self, stamp: i64) -> usize {
+        // Сканируем от начала (самые старые) — нашли first с timestamp > stamp
+        for (i, s) in self.stamps.iter().enumerate() {
+            match s {
+                // Живое сообщение — оно новее любого MAM, вставляем перед ним.
+                None => return i,
+                Some(ts) if *ts > stamp => return i,
+                _ => {}
+            }
+        }
+        // Все сообщения старше или равны — в конец.
+        self.messages.len()
     }
 
     /// Установить смещение окна.
@@ -130,6 +179,7 @@ impl Buffer {
     /// только строки с окном, а путь через управляющий сокет не сбрасывал ничего.
     pub fn clear_lines(&mut self) {
         self.messages.clear();
+        self.stamps.clear();
         self.scroll = 0;
         self.unread = 0;
     }
@@ -346,13 +396,15 @@ impl BufferManager {
     pub fn prepend_message_at(&mut self, idx: usize, line: String, pos: usize) {
         if let Some(buf) = self.buffers.get_mut(idx) {
             if pos >= buf.messages.len() {
-                buf.push(line);
+                buf.push_stamped(line, None);
             } else {
+                buf.stamps.insert(pos, None);
                 buf.messages.insert(pos, line);
             }
             if buf.messages.len() > MAX_BUFFER_LINES {
                 let excess = buf.messages.len() - MAX_BUFFER_LINES;
                 buf.messages.drain(..excess);
+                buf.stamps.drain(..excess);
             }
         }
     }

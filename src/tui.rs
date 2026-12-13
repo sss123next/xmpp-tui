@@ -613,6 +613,7 @@ impl App {
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.buffers[buf_idx].messages.insert(insert_at, line);
+            self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
     }
@@ -653,6 +654,7 @@ impl App {
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.buffers[buf_idx].messages.insert(insert_at, line);
+            self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
         (count, newest_loaded)
@@ -1046,30 +1048,32 @@ impl App {
                     let off = self.mam_prepend_offset.entry(buf_idx).or_insert(base);
                     self.buffers.prepend_message_at(buf_idx, line, *off);
                     *off += 1;
-                } else if stamp.is_some() && !empty {
-                    // MAM/carbon: сервер шлёт oldest-first. Вставляем каждое на
-                    // позицию `mam_prepend_offset`, увеличивая счётчик, чтобы
-                    // хронологический порядок сохранялся.
-                    let off = self.mam_prepend_offset.entry(buf_idx).or_insert(0);
-                    self.buffers.prepend_message_at(buf_idx, line, *off);
-                    *off += 1;
+                } else if let Some(ts_i) = stamp {
+                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
+                    // Обновляем oldest_stamp до вставки — find_insert_pos
+                    // опирается на stamps соседних сообщений, а oldest_stamp
+                    // нужен для пагинации (не влияет на позицию).
+                    {
+                        let buf = &mut self.buffers.buffers[buf_idx];
+                        if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                            buf.oldest_stamp = Some(ts_i);
+                        }
+                    }
+                    let pos = {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        buf.find_insert_pos(ts_i)
+                    };
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    buf.insert_at(pos, line, Some(ts_i));
+                    // Сервер прислал архив — снимаем флаг исчерпания.
+                    self.mam_exhausted.remove(&buf_idx);
                 } else {
-                    // Живое сообщение: push, сброс prepend-offset.
-                    self.mam_prepend_offset.remove(&buf_idx);
+                    // Живое сообщение: push в конец.
                     self.buffers.push_message(buf_idx, line);
                 }
-                // --- diagnostic MAM stamp update (начало) ---
+                // --- diagnostic MAM stamp (только лог) ---
                 if stamp.is_some() {
                     tracing::info!("MAM msg: key='{key}' buf={buf_idx} from='{from}' body='{body}' stamp={stamp:?}");
-                }
-                if let Some(ts_i) = stamp {
-                    let buf = &mut self.buffers.buffers[buf_idx];
-                    if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
-                        buf.oldest_stamp = Some(ts_i);
-                    }
-                    // Сервер всё же прислал архивные сообщения — снимаем флаг
-                    // исчерпания, чтобы при скролле можно было дозапросить ещё.
-                    self.mam_exhausted.remove(&buf_idx);
                 }
 
                 // OSC 777 нотификация, если терминал не в фокусе
@@ -1112,13 +1116,21 @@ impl App {
                     let off = self.mam_prepend_offset.entry(buf_idx).or_insert(base);
                     self.buffers.prepend_message_at(buf_idx, line, *off);
                     *off += 1;
-                } else if stamp.is_some() && !empty {
-                    // MAM/carbon: сервер шлёт oldest-first. Вставляем каждое на
-                    // позицию `mam_prepend_offset`, увеличивая счётчик, чтобы
-                    // хронологический порядок сохранялся.
-                    let off = self.mam_prepend_offset.entry(buf_idx).or_insert(0);
-                    self.buffers.prepend_message_at(buf_idx, line, *off);
-                    *off += 1;
+                } else if let Some(ts_i) = stamp {
+                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
+                    {
+                        let buf = &mut self.buffers.buffers[buf_idx];
+                        if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                            buf.oldest_stamp = Some(ts_i);
+                        }
+                    }
+                    let pos = {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        buf.find_insert_pos(ts_i)
+                    };
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    buf.insert_at(pos, line, Some(ts_i));
+                    self.mam_exhausted.remove(&buf_idx);
                 } else {
                     // Живое сообщение: push, сброс prepend-offset.
                     self.mam_prepend_offset.remove(&buf_idx);
