@@ -424,6 +424,7 @@ impl MamEngine {
         target: &Jid,
         complete: bool,
         rsm_after: Option<String>,
+        rsm_first: Option<String>,
         buf_msg_count: usize,
     ) -> MamResult {
         let key = target.to_bare().to_string();
@@ -433,14 +434,35 @@ impl MamEngine {
 
         // Шаг 1: RSM-продолжение (неполная страница)
         if !complete {
-            if let Some(ref cursor) = rsm_after {
+            // Latest: только одна страница. Даже если сервер говорит, что
+            // страниц больше, не продолжаем — пользователь хочет последние
+            // N сообщений, а не весь архив.
+            if matches!(sess.mode, MamMode::Latest { .. }) {
+                return self.finish_session(&key, true);
+            }
+
+            // Выбираем курсор в зависимости от направления:
+            //   Backward → <first> из ответа (сервер не шлёт <after>)
+            //   Forward  → <after> из ответа
+            //   time-range → <after> (всегда forward внутри сегмента)
+            let cursor = if let Some(ref mut rsm) = sess.rsm {
+                match rsm.dir {
+                    RsmDir::Backward => rsm_first.clone().or_else(|| rsm_after.clone()),
+                    RsmDir::Forward => rsm_after.clone(),
+                }
+            } else {
+                // time-range сегмент (FillGaps, Expand) — только forward RSM
+                rsm_after.clone()
+            };
+
+            if let Some(ref cursor_val) = cursor {
                 // A: RsmState (Latest, SyncAll, FillGapsAll)
                 if let Some(ref mut rsm) = sess.rsm {
                     let end = match &sess.mode {
                         MamMode::Latest { until } => *until,
                         _ => None,
                     };
-                    rsm.cursor = Some(cursor.clone());
+                    rsm.cursor = Some(cursor_val.clone());
                     let cmd = rsm.next_cmd(
                         target, self.config.page_size, sess.groupchat, false, end,
                     );
@@ -456,12 +478,15 @@ impl MamEngine {
                         groupchat: sess.groupchat,
                         no_with_filter: seg.no_with_filter,
                         rsm_before: None,
-                        rsm_after: Some(cursor.clone()),
+                        rsm_after: Some(cursor_val.clone()),
                     };
                     return MamResult::with_cmd(cmd);
                 }
             }
-            // complete: false без cursor → fall through
+            // Сервер сказал «неполная страница», но не дал курсора
+            // (нет <after> и нет <first>) — продолжить нечем. Считаем
+            // архив исчерпанным, не показываем «прервана».
+            return self.finish_session(&key, true);
         }
 
         // Шаг 2: сегмент завершён (complete:true) → следующий сегмент
@@ -550,6 +575,16 @@ impl MamEngine {
         self.sessions.get(jid).is_some_and(|s| s.mode == MamMode::Expanding)
     }
 
+    /// Сбросить всё состояние engine для JID: сессию + exhausted.
+    /// Нужно при `/close`, чтобы при повторном открытии слался свежий Latest.
+    pub fn clear_jid_state(&mut self, jid: &str) {
+        let bare = jid.parse::<Jid>()
+            .map(|j| j.to_bare().to_string())
+            .unwrap_or_else(|_| jid.to_string());
+        self.sessions.remove(&bare);
+        self.exhausted_jids.remove(&bare);
+    }
+
     /// Обновить min_messages в конфиге (вызывается после создания App).
     pub fn set_min_messages(&mut self, val: u32) {
         self.config.min_messages = val;
@@ -576,7 +611,8 @@ impl MamEngine {
         if let Some(sess) = self.sessions.remove(key) {
             if complete {
                 match sess.mode {
-                    MamMode::Expanding | MamMode::FillGaps { .. } | MamMode::FillGapsAll => {
+                    MamMode::Expanding | MamMode::FillGaps { .. } | MamMode::FillGapsAll
+                    | MamMode::Latest { .. } => {
                         self.exhausted_jids.insert(key.to_string());
                     }
                     _ => {}
@@ -768,7 +804,7 @@ mod tests {
         });
 
         // Симулируем MamFinished с cursor
-        let result = eng.on_finished(&jid, false, Some("cursor-123".into()), 0);
+        let result = eng.on_finished(&jid, false, Some("cursor-123".into()), None, 0);
         assert_eq!(result.commands.len(), 1, "должен быть RSM-продолжение");
         if let Some(XmppCommand::RequestMam { rsm_before, rsm_after, .. }) = result.commands.first() {
             assert_eq!(rsm_before.as_deref(), Some("cursor-123"), "backward: rsm_before должен быть cursor");
@@ -790,7 +826,7 @@ mod tests {
         assert!(eng.sessions.contains_key(&key));
 
         // complete=true без cursor — завершаем
-        let result = eng.on_finished(&jid, true, None, 0);
+        let result = eng.on_finished(&jid, true, None, None, 0);
         assert!(result.events.iter().any(|e| matches!(e, MamEvent::Complete { .. })));
         assert!(result.events.iter().any(|e| matches!(e, MamEvent::SessionDone { .. })));
         // Сессия должна быть удалена

@@ -84,7 +84,7 @@ pub enum XmppEvent {
     /// MAM-выгрузка завершена (финишный IQ).
     /// `complete` — полный ли архив отдан; `target` — JID, для которого
     /// запрашивалась история (если известен).
-    MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String> },
+    MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String>, rsm_first: Option<String> },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
@@ -1238,23 +1238,29 @@ async fn handle_event(
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(status) = mam_fin_status(el) {
                                     let complete = el.attr("complete").map_or(true, |v| v == "true");
-                                    // Извлекаем RSM <after/> из <set/> внутри fin
-                                    let rsm_after = el.children()
-                                        .find(|c| c.is("set", "http://jabber.org/protocol/rsm"))
-                                        .and_then(|set| set.children()
-                                            .find(|c| c.is("after", "http://jabber.org/protocol/rsm"))
-                                            .map(|c| c.text()));
-                                    tracing::debug!("MAM archive replay finished ({id}): {status} rsm_after={rsm_after:?}");
+                                    // Извлекаем RSM <after/> и <first/> из <set/> внутри fin.
+                                    // Для backward-запроса (<before/>) сервер не шлёт <after>,
+                                    // только <first> — его используем как курсор для продолжения.
+                                    let rsm_set = el.children()
+                                        .find(|c| c.is("set", "http://jabber.org/protocol/rsm"));
+                                    let rsm_after = rsm_set.and_then(|set| set.children()
+                                        .find(|c| c.is("after", "http://jabber.org/protocol/rsm"))
+                                        .map(|c| c.text()));
+                                    let rsm_first = rsm_set.and_then(|set| set.children()
+                                        .find(|c| c.is("first", "http://jabber.org/protocol/rsm"))
+                                        .map(|c| c.text()));
+                                    tracing::debug!("MAM archive replay finished ({id}): {status} rsm_after={rsm_after:?} rsm_first={rsm_first:?}");
                                     let target = mam_targets.remove(id.as_str());
                                     let _ = event_tx.send(XmppEvent::MamFinished {
                                         complete,
                                         target,
                                         rsm_after,
+                                        rsm_first,
                                     });
                                 }
                             }
 
-                            // MAM ошибка: показываем в статус-буфере
+                            // MAM ошибка: показываем в статус-буфере и закрываем сессию
                             if let Iq::Error { id, payload: Some(el), .. } = &other {
                                 if id.starts_with("mam-") {
                                     let error_text = el.text();
@@ -1268,6 +1274,16 @@ async fn handle_event(
                                     let _ = event_tx.send(XmppEvent::SearchResult {
                                         query: None,
                                         results: vec![msg],
+                                    });
+                                    // Закрываем MAM-сессию в engine, иначе
+                                    // она зависнет навсегда и has_session
+                                    // заблокирует повторные запросы.
+                                    let target = mam_targets.remove(id.as_str());
+                                    let _ = event_tx.send(XmppEvent::MamFinished {
+                                        complete: true,
+                                        target,
+                                        rsm_after: None,
+                                        rsm_first: None,
                                     });
                                 }
                             }
@@ -1765,15 +1781,15 @@ async fn request_mam_for_jid(
             if before_val.is_empty() {
                 query_xml.push_str(&format!(
                     r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <max>{max}</max>
     <before/>
+    <max>{max}</max>
   </set>"#,
                 ));
             } else {
                 query_xml.push_str(&format!(
                     r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <max>{max}</max>
     <before>{before_val}</before>
+    <max>{max}</max>
   </set>"#,
                 ));
             }
@@ -1788,9 +1804,7 @@ async fn request_mam_for_jid(
     query_xml.push_str("</query>");
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
-    if start.is_some() {
-        tracing::info!("MAM forward-fill query XML: {query_xml}");
-    }
+    tracing::debug!("MAM query XML: {query_xml}");
     let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     mam_targets.insert(id.clone(), target.clone());
     // MUC MAM → IQ на комнату; личный архив → IQ на свой сервер

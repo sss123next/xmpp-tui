@@ -402,21 +402,29 @@ impl App {
         let jid = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
         self.buffers.activate(idx);
         self.current_target = self.buffers.active().jid.clone();
-        // Подгружаем историю, если буфер пуст (новая беседа).
+        // Подгружаем историю из SQLite, если буфер пуст.
         if self.buffers.active().messages.is_empty() {
             if let Some(ref jid) = jid {
                 self.load_history_for_buffer(jid, idx, 50);
-                // Если даже после SQLite буфер пуст — запрашиваем MAM.
-                if self.buffers.buffers[idx].messages.is_empty() {
-                    if self.cmd_tx.is_some() {
-                        if let Ok(to) = jid.parse::<Jid>() {
-                            let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
-                            let result = self.mam_engine.handle_command(MamUserCmd::Latest {
-                                jid: to.clone(), until: None, groupchat,
-                            });
-                            self.send_commands(result.commands);
-                        }
-                    }
+            }
+        }
+        // Всегда пытаемся загрузить свежие сообщения из MAM-архива,
+        // если нет активной сессии и JID не исчерпан.
+        // Это нужно в двух случаях:
+        //   а) буфер пуст  — первая загрузка;
+        //   б) буфер непуст — после рестарта в SQLite есть старые сообщения,
+        //      но новые (из MAM) ещё не догружены.
+        if let Some(ref jid) = jid {
+            if let Ok(to) = jid.parse::<Jid>() {
+                let jid_key = to.to_bare().to_string();
+                if !self.mam_engine.has_session(&jid_key)
+                    && !self.mam_engine.is_exhausted(&jid_key)
+                {
+                    let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                    let result = self.mam_engine.handle_command(MamUserCmd::Latest {
+                        jid: to, until: None, groupchat,
+                    });
+                    self.send_commands(result.commands);
                 }
             }
         }
@@ -440,8 +448,12 @@ impl App {
                     && !self.mam_engine.is_exhausted(jid)
                 {
                     if let Ok(to) = jid.parse::<Jid>() {
+                        // FillGaps тянет сегменты от now до oldest. Чтобы
+                        // gap_fill_days был лимитом, а не триггером, обрезаем
+                        // нижнюю границу до now - gap_fill_days.
+                        let fill_oldest = oldest.max(now - threshold);
                         let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
-                            jid: to, oldest, now, groupchat,
+                            jid: to, oldest: fill_oldest, now, groupchat,
                         });
                         self.send_commands(result.commands);
                         for event in &result.events {
@@ -502,23 +514,23 @@ impl App {
                 buf.oldest_stamp = Some(oldest);
             }
         }
-        // Собираем ключи уже показанных строк: (timestamp, direction_jid, body).
+        // Собираем ключи уже показанных строк: (0, direction_jid, body).
+        // Используем 0 как заглушку timestamp — для дедупа по from+body
+        // (два сообщения с одинаковым from+body считаем одним, даже если
+        // timestamps разные). Сами stamps в буфере есть, но парсить их из
+        // форматированной строки — сложно, а 0-заглушка достаточна, чтобы
+        // не вставлять заново весь набор, уже загруженный из SQLite шагом 1.
         let mut seen: std::collections::HashSet<(i64, String, String)> =
             std::collections::HashSet::new();
         for line in &self.buffers.buffers[buf_idx].messages {
-            // Парсим строку вида "[{ts}] <{from}> {body}" или "[{ts}] 🕰️ <{from}> {body}"
             let line = line.trim_start();
             let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
             if let Some(rest) = line.strip_prefix('[') {
                 if let Some(close) = rest.find(']') {
-                    let after = &rest[close + 1..]; // " <{from}> {body}"
+                    let after = &rest[close + 1..];
                     if let Some(from_end) = after.find('>') {
-                        let from_part = &after[2..from_end]; // после "<" до ">"
-                        let body_part = after[from_end + 2..].to_string(); // после "> "
-                        // Пытаемся найти timestamp — он внутри [..]
-                        // Нас интересует приблизительный ts: берём первый встреченный
-                        // блок цифр после '[' (это могут быть часы или дата).
-                        // Вместо этого просто ищем совпадение по from + body.
+                        let from_part = &after[2..from_end];
+                        let body_part = after[from_end + 2..].to_string();
                         seen.insert((0, from_part.to_string(), body_part));
                     }
                 }
@@ -531,7 +543,8 @@ impl App {
                 history::Direction::Incoming => msg.jid_remote.clone(),
                 history::Direction::Outgoing => "me".to_string(),
             };
-            let key = (msg.timestamp, direction_key.clone(), msg.body.clone());
+            // Key-формат должен совпадать с seen.insert выше: (0, direction, body)
+            let key = (0i64, direction_key.clone(), msg.body.clone());
             if seen.contains(&key) {
                 continue;
             }
@@ -626,10 +639,6 @@ impl App {
                     if self.mam_engine.has_session(jid) {
                         return;
                     }
-                    // Guard: не слать MAM, если сервер уже сообщил, что архив пуст
-                    if self.mam_engine.is_exhausted(jid) {
-                        return;
-                    }
                     tracing::debug!(
                         "AUTO_LOAD_MORE GAP: buf={buf_idx} gap={gap}s newest_loaded={newest} pre_load_oldest={oldest}",
                     );
@@ -651,10 +660,6 @@ impl App {
             // Локальная история кончилась — пробуем MAM.
             // Guard: не слать MAM, пока активна сессия для этого JID
             if self.mam_engine.has_session(jid) {
-                return;
-            }
-            // Guard: не слать MAM, если сервер уже сообщил, что архив пуст
-            if self.mam_engine.is_exhausted(jid) {
                 return;
             }
             let oldest_stamp = self.buffers.buffers[buf_idx].oldest_stamp;
@@ -965,6 +970,9 @@ impl App {
                 } else {
                     // Живое сообщение: push в конец.
                     self.buffers.push_message(buf_idx, line);
+                    // Снимаем exhausted: появилось новое живое сообщение,
+                    // при следующей активации проверим MAM.
+                    self.mam_engine.clear_exhausted(&key);
                 }
                 // --- diagnostic MAM stamp (только лог) ---
                 if stamp.is_some() {
@@ -1021,6 +1029,9 @@ impl App {
                 } else {
                     // Живое сообщение: push в конец.
                     self.buffers.push_message(buf_idx, line);
+                    // Снимаем exhausted: появилось новое живое сообщение,
+                    // при следующей активации проверим MAM.
+                    self.mam_engine.clear_exhausted(&key);
                 }
                 let post_len = self.buffers.buffers[buf_idx].messages.len();
                 tracing::debug!(
@@ -1389,7 +1400,7 @@ impl App {
                     self.buffers.push_message(idx, line);
                 }
             }
-            XmppEvent::MamFinished { complete, target, rsm_after } => {
+            XmppEvent::MamFinished { complete, target, rsm_after, rsm_first } => {
                 if let Some(ref target) = target {
                     let key = target.to_bare().to_string();
                     let buf_msg_count = self.buffers.find_by_jid(&key)
@@ -1397,7 +1408,7 @@ impl App {
                         .unwrap_or(0);
 
                     let result = self.mam_engine.on_finished(
-                        target, complete, rsm_after, buf_msg_count,
+                        target, complete, rsm_after, rsm_first, buf_msg_count,
                     );
 
                     // Показываем статус пользователю (в буфер контакта, не активный)
@@ -3472,6 +3483,14 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let is_muc = kind == Some(BufferKind::Muc);
             let room_jid = app.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
 
+            // Сбрасываем MAM-состояние для закрываемого JID, чтобы при
+            // повторном открытии слался свежий Latest.
+            if let Some(jid) = room_jid.clone().or_else(|| {
+                app.buffers.buffers.get(idx).and_then(|b| b.jid.clone())
+            }) {
+                app.mam_engine.clear_jid_state(&jid);
+            }
+
             if app.buffers.remove(idx) {
                 // Для MUC — шлём LeaveRoom на сервер
                 if is_muc {
@@ -4003,9 +4022,16 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .block(roster_block)
         .highlight_style(roster_highlight)
         .highlight_symbol("▸ ");
+    // Clear перед рендером ростера — при скролле/смене списка старый
+    // контент может быть длиннее нового.
+    frame.render_widget(Clear, screen.roster);
     frame.render_widget(roster, screen.roster);
 
     // --- Чат (используем активный буфер) ---
+    // Clear перед рендером: при смене буфера старый контент может быть длиннее
+    // нового, и без очистки снизу остаются мусорные символы.
+    frame.render_widget(Clear, screen.chat);
+
     let messages = &app.buffers.active().messages;
     let scroll = app.buffers.active().scroll;
     let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
@@ -4036,6 +4062,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     frame.render_widget(log, screen.chat);
 
     // --- Строка ввода ---
+    frame.render_widget(Clear, screen.input);
     let input_block_title = match &app.current_target {
         Some(t) => format!(" Input → {t} "),
         None => " Input ".into(),
@@ -8628,6 +8655,7 @@ mod tests {
             complete: false,
             target: Some(jid.clone()),
             rsm_after: Some("cursor-1".into()),
+            rsm_first: None,
         });
         // Команда отправилась через cmd_tx (но его нет в тесте — проверяем, что не упало)
     }
@@ -8656,6 +8684,7 @@ mod tests {
             complete: false,
             target: None,
             rsm_after: None,
+            rsm_first: None,
         });
 
         // Сессия expand всё ещё активна
@@ -9472,6 +9501,7 @@ mod tests {
             complete: true,
             target: bob_jid,
             rsm_after: None,
+            rsm_first: None,
         });
         assert!(!app.mam_engine.is_filling("bob@example.org"),
             "MamFinished очищает fill-сессию");
