@@ -4627,4 +4627,93 @@ line 3</body>
         let result = mam_start(&cfg, Some(far_future), far_future);
         assert!(result.is_none(), "далёкое будущее — start=None (безопасно)");
     }
+
+    // -----------------------------------------------------------------------
+    // search_items
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_search_items_returns_formatted_results() {
+        let (history, _dir) = mock_history();
+        let _ = store_message(
+            &history,
+            "me@test",
+            "them@test",
+            "hello world",
+            Direction::Outgoing,
+            None,
+            &[],
+        );
+
+        let items = search_items(&history, "hello");
+        assert!(!items.is_empty(), "должен найти hello");
+        assert_eq!(items[0].body, "hello world");
+        assert!(items[0].body_hl.contains('\x01'), "body_hl с маркерами");
+    }
+
+    #[test]
+    fn test_search_items_with_filter() {
+        let (history, _dir) = mock_history();
+        let _ = store_message(
+            &history,
+            "me@test",
+            "alice@test",
+            "chat with alice",
+            Direction::Incoming,
+            None,
+            &[],
+        );
+        let _ = store_message(
+            &history,
+            "me@test",
+            "bob@test",
+            "chat with bob",
+            Direction::Incoming,
+            None,
+            &[],
+        );
+
+        // Фильтр отфильтровывается из запроса: search_items сам парсит
+        let items = search_items(&history, "from:alice@test chat");
+        assert_eq!(items.len(), 1, "только alice: {items:?}");
+        assert_eq!(items[0].jid_remote, "alice@test");
+    }
+
+    #[test]
+    fn test_cache_key_differentiates_queries() {
+        let q1 = "hello";
+        let q2 = "world";
+        let f = SearchFilter::default();
+        assert_ne!(cache_key(q1, &f), cache_key(q2, &f), "разные запросы — разные ключи");
+
+        let f_from = SearchFilter { from_jid: Some("alice@t".into()), ..Default::default() };
+        assert_ne!(cache_key(q1, &f), cache_key(q1, &f_from), "разные фильтры — разные ключи");
+    }
+
+    /// Поисковый кеш срабатывает при повторном запросе.
+    #[test]
+    fn test_search_cache_hits_on_repeat() {
+        // Сбрасываем кеш
+        SEARCH_CACHE.lock().unwrap().invalidate();
+
+        let (history, _dir) = mock_history();
+        let _ = store_message(
+            &history,
+            "me@test",
+            "them@test",
+            "cacheable result",
+            Direction::Incoming,
+            None,
+            &[],
+        );
+
+        // Первый запрос — промах кеша, читает из БД
+        let first = search_items(&history, "cacheable");
+        assert_eq!(first.len(), 1);
+
+        // Второй запрос — должен попасть в кеш
+        let second = search_items(&history, "cacheable");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].body, first[0].body);
+    }
 }

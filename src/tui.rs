@@ -6326,6 +6326,135 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // Структурированные результаты поиска (SearchResultItem)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_search_result_stores_items_for_rendering() {
+        let mut app = make_app();
+        let items = vec![
+            make_test_search_item("alice@t", "match one", 1000),
+            make_test_search_item("bob@t", "match two", 1001),
+        ];
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("test".into()),
+            items: items.clone(),
+            lines: vec![],
+        });
+
+        // Находим search-буфер
+        let idx = app.buffers.buffers.iter().position(|b| b.kind == crate::buffer::BufferKind::Search)
+            .expect("search buffer should exist");
+        let stored = app.search_result_items.get(&idx);
+        assert!(stored.is_some(), "items должны сохраниться в search_result_items");
+        assert_eq!(stored.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_search_result_groups_by_jid() {
+        let mut app = make_app();
+        let items = vec![
+            make_test_search_item("bob@t", "bob first", 1000),
+            make_test_search_item("alice@t", "alice first", 1001),
+            make_test_search_item("bob@t", "bob second", 1002),
+        ];
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("test".into()),
+            items,
+            lines: vec![],
+        });
+
+        let idx = app.buffers.buffers.iter().position(|b| b.kind == crate::buffer::BufferKind::Search)
+            .expect("search buffer");
+        let buf = &app.buffers.buffers[idx];
+        let messages = &buf.messages;
+        // Должен быть заголовок группы для каждого jid
+        let group_lines: Vec<&String> = messages.iter().filter(|m| m.contains("──")).collect();
+        assert_eq!(group_lines.len(), 2, "две группы: alice и bob");
+        assert!(group_lines.iter().any(|m| m.contains("alice@t")), "группа alice");
+        assert!(group_lines.iter().any(|m| m.contains("bob@t")), "группа bob");
+        // В группе alice 1 результат, bob — 2
+        assert!(group_lines.iter().any(|m| m.contains("(1)")), "alice: 1");
+        assert!(group_lines.iter().any(|m| m.contains("(2)")), "bob: 2");
+    }
+
+    #[test]
+    fn test_search_result_empty_items_does_not_clear_status() {
+        let mut app = make_app();
+        // Статус-буфер с сообщением
+        app.buffers.push_message(0, "existing status".into());
+
+        // Пустой результат (MAM финиш) — не трогает статус-буфер
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: None,
+            items: vec![],
+            lines: vec!["MAM: done".into()],
+        });
+
+        assert!(app.buffers.buffers[0].messages.iter().any(|m| m.contains("existing status")),
+            "статусное сообщение не должно быть стёрто");
+        assert!(app.buffers.buffers[0].messages.iter().any(|m| m.contains("MAM: done")),
+            "MAM сообщение должно быть добавлено");
+    }
+
+    // -----------------------------------------------------------------------
+    // make_search_result_line (рендер highlight)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_make_search_result_line_highlights_match() {
+        let theme = Theme::edge();
+        let item = crate::history::SearchResultItem {
+            id: 1,
+            jid_local: "me@t".into(),
+            jid_remote: "them@t".into(),
+            body: "hello world test".into(),
+            body_hl: "hello \x01world\x02 test".into(),
+            direction: crate::history::Direction::Incoming,
+            timestamp: 1000,
+            stanza_id: None,
+            mam_id: None,
+            context_before: vec![],
+            context_after: vec![],
+        };
+
+        let line = make_search_result_line(&item, &theme);
+        let spans = &line.spans;
+
+        // Должно быть 3+ span: prefix + обычный текст + highlight + обычный текст
+        let hl_count = spans.iter()
+            .filter(|s| s.style == theme.chat_search_highlight())
+            .count();
+        assert_eq!(hl_count, 1, "ровно один highlight-фрагмент: {spans:?}");
+
+        let all_text: String = spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(all_text.contains("world"), "highlight содержит world");
+    }
+
+    // -----------------------------------------------------------------------
+    // make_test_search_item helper for tests
+    // -----------------------------------------------------------------------
+
+    /// Создать SearchResultItem для тестов.
+    fn make_test_search_item(jid: &str, body: &str, ts: i64) -> crate::history::SearchResultItem {
+        crate::history::SearchResultItem {
+            id: 0,
+            jid_local: "me@t".into(),
+            jid_remote: jid.into(),
+            body: body.into(),
+            body_hl: body.into(),
+            direction: crate::history::Direction::Incoming,
+            timestamp: ts,
+            stanza_id: None,
+            mam_id: None,
+            context_before: vec![],
+            context_after: vec![],
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // now()
     // -----------------------------------------------------------------------
 

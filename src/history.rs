@@ -1493,4 +1493,171 @@ mod tests {
         let again = History::open_at(dir.path()).expect("reopen after migration");
         assert_eq!(again.count().unwrap(), 3, "правка больше не повторяется");
     }
+
+    // -----------------------------------------------------------------------
+    // search_with_highlight
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_search_highlight_returns_markers() {
+        let (history, _dir) = open_test_db("hl_markers");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history.insert("me@t", "them@t", "hello world search test", Direction::Incoming, now).unwrap();
+
+        let items = history.search_with_highlight("search", 10).unwrap();
+        assert_eq!(items.len(), 1);
+        // body_hl содержит \x01 вокруг совпадения
+        assert!(items[0].body_hl.contains('\x01'), "должен быть открывающий маркер");
+        assert!(items[0].body_hl.contains('\x02'), "должен быть закрывающий маркер");
+        assert!(items[0].body_hl.contains("search"), "тело содержит искомый текст");
+        // Чистое тело без маркеров
+        assert!(!items[0].body.contains('\x01'), "clean body без маркеров");
+        assert!(!items[0].body.contains('\x02'), "clean body без маркеров");
+        assert_eq!(items[0].body, "hello world search test", "body не изменилось");
+    }
+
+    #[test]
+    fn test_search_highlight_multiple_matches() {
+        let (history, _dir) = open_test_db("hl_multi");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history.insert("me@t", "them@t", "test this test and that test", Direction::Incoming, now).unwrap();
+
+        let items = history.search_with_highlight("test", 10).unwrap();
+        assert_eq!(items.len(), 1);
+        // Три вхождения test → три пары \x01/\x02
+        let opens = items[0].body_hl.matches('\x01').count();
+        let closes = items[0].body_hl.matches('\x02').count();
+        assert_eq!(opens, 3, "три совпадения — три открывающих маркера");
+        assert_eq!(closes, 3, "три совпадения — три закрывающих маркера");
+    }
+
+    // -----------------------------------------------------------------------
+    // search_with_context
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_search_context_returns_surrounding_lines() {
+        let (history, _dir) = open_test_db("ctx_around");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        // Пишем 5 сообщений в один диалог; матч — третье
+        history.insert("me@t", "them@t", "first", Direction::Incoming, now).unwrap();
+        history.insert("me@t", "them@t", "second", Direction::Outgoing, now + 1).unwrap();
+        history.insert("me@t", "them@t", "TARGET match", Direction::Incoming, now + 2).unwrap();
+        history.insert("me@t", "them@t", "fourth", Direction::Outgoing, now + 3).unwrap();
+        history.insert("me@t", "them@t", "fifth", Direction::Incoming, now + 4).unwrap();
+
+        let items = history.search_with_context("TARGET", 10, 5, &SearchFilter::default()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].context_before.len(), 2, "два сообщения до матча");
+        assert_eq!(items[0].context_after.len(), 2, "два сообщения после матча");
+
+        // Проверяем содержимое контекста (префикс ┊, хронологический порядок)
+        assert!(items[0].context_before[0].contains("first"), "самый старый контекст до: first");
+        assert!(items[0].context_before[1].contains("second"), "сразу перед матчем: second");
+        assert!(items[0].context_after[0].contains("fourth"), "сразу после матча: fourth");
+        assert!(items[0].context_after[1].contains("fifth"), "самый новый контекст после: fifth");
+    }
+
+    #[test]
+    fn test_search_context_at_buffer_edges() {
+        let (history, _dir) = open_test_db("ctx_edge");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        // Матч — первое сообщение (нет контекста до)
+        history.insert("me@t", "them@t", "MATCH here", Direction::Incoming, now).unwrap();
+        history.insert("me@t", "them@t", "after", Direction::Outgoing, now + 1).unwrap();
+
+        let items = history.search_with_context("MATCH", 10, 5, &SearchFilter::default()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].context_before.is_empty(), "нет сообщений до — пустой before");
+        assert_eq!(items[0].context_after.len(), 1, "одно сообщение после");
+    }
+
+    // -----------------------------------------------------------------------
+    // parse_search_query
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_search_query_from() {
+        let (text, filter) = parse_search_query("from:alice@example.org привет");
+        assert_eq!(text, "привет");
+        assert_eq!(filter.from_jid.as_deref(), Some("alice@example.org"));
+        assert!(filter.after.is_none());
+        assert!(filter.before.is_none());
+        assert!(filter.direction.is_none());
+    }
+
+    #[test]
+    fn test_parse_search_query_after_before() {
+        let (text, filter) = parse_search_query("from:bob@test after:2026-12-01 before:2026-12-14 dir:out test query");
+        assert_eq!(text, "test query");
+        assert_eq!(filter.from_jid.as_deref(), Some("bob@test"));
+        assert!(filter.after.is_some(), "after должен распарситься");
+        assert!(filter.before.is_some(), "before должен распарситься");
+        assert_eq!(filter.direction.as_deref(), Some("out"));
+    }
+
+    #[test]
+    fn test_parse_search_query_no_filters() {
+        let (text, filter) = parse_search_query("hello world");
+        assert_eq!(text, "hello world");
+        assert!(filter.from_jid.is_none());
+        assert!(filter.direction.is_none());
+    }
+
+    #[test]
+    fn test_parse_search_query_only_filters() {
+        let (text, filter) = parse_search_query("from:someone dir:in");
+        assert!(text.is_empty(), "только фильтры, текст пустой");
+        assert_eq!(filter.from_jid.as_deref(), Some("someone"));
+        assert_eq!(filter.direction.as_deref(), Some("in"));
+    }
+
+    // -----------------------------------------------------------------------
+    // search_with_context + filter
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_search_filter_from_filters_by_jid() {
+        let (history, _dir) = open_test_db("filter_from");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history.insert("me@t", "alice@t", "hello from alice", Direction::Incoming, now).unwrap();
+        history.insert("me@t", "bob@t", "hello from bob", Direction::Incoming, now + 1).unwrap();
+
+        let filter = SearchFilter { from_jid: Some("alice@t".into()), ..Default::default() };
+        let items = history.search_with_context("hello", 10, 1, &filter).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].jid_remote, "alice@t");
+    }
+
+    #[test]
+    fn test_search_filter_dir_in() {
+        let (history, _dir) = open_test_db("filter_dir");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history.insert("me@t", "them@t", "incoming msg", Direction::Incoming, now).unwrap();
+        history.insert("me@t", "them@t", "outgoing msg", Direction::Outgoing, now + 1).unwrap();
+
+        let filter = SearchFilter { direction: Some("in".into()), ..Default::default() };
+        let items = history.search_with_context("msg", 10, 1, &filter).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].direction, Direction::Incoming);
+    }
+
+    #[test]
+    fn test_search_filter_combined() {
+        let (history, _dir) = open_test_db("filter_combined");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        history.insert("me@t", "alice@t", "meeting at noon", Direction::Incoming, now).unwrap();
+        history.insert("me@t", "alice@t", "meeting at 3pm", Direction::Outgoing, now + 2).unwrap();
+        history.insert("me@t", "bob@t", "meeting tomorrow", Direction::Incoming, now + 1).unwrap();
+
+        let filter = SearchFilter {
+            from_jid: Some("alice@t".into()),
+            direction: Some("in".into()),
+            ..Default::default()
+        };
+        let items = history.search_with_context("meeting", 10, 1, &filter).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].jid_remote, "alice@t");
+        assert_eq!(items[0].direction, Direction::Incoming);
+    }
 }
