@@ -311,6 +311,10 @@ pub struct App {
     search_matches: Vec<usize>,
     /// Текущая позиция в списке совпадений (индекс в `search_matches`).
     search_match_pos: Option<usize>,
+    /// Поиск Ctrl+F: флаг отложенного пересчёта (debounce).
+    search_pending: bool,
+    /// Поиск Ctrl+F: момент последнего изменения запроса.
+    search_last_edit: Option<Instant>,
     /// Структурированные результаты поиска по FTS5 (для рендера с подсветкой).
     /// Ключ — индекс search-буфера в `buffers.buffers`.
     search_result_items: HashMap<usize, Vec<crate::history::SearchResultItem>>,
@@ -389,6 +393,8 @@ impl App {
             search_query: String::new(),
             search_matches: Vec::new(),
             search_match_pos: None,
+            search_pending: false,
+            search_last_edit: None,
             search_result_items: HashMap::new(),
             history,
         }
@@ -426,6 +432,8 @@ impl App {
             self.search_query.clear();
             self.search_matches.clear();
             self.search_match_pos = None;
+            self.search_pending = false;
+            self.search_last_edit = None;
         }
     }
 
@@ -439,9 +447,16 @@ impl App {
         let q = self.search_query.to_lowercase();
         let msgs = &self.buffers.active().messages;
         for (i, msg) in msgs.iter().enumerate() {
-            let text = msg.to_lowercase();
-            // Ищем в тексте метки времени "[HH:MM]" и в теле сообщения
-            if text.contains(&q) || line_text(msg).to_lowercase().contains(&q) {
+            let matches = if self.search_query.is_ascii() && msg.is_ascii() {
+                // ASCII fast path: без аллокаций, byte-level сравнение
+                let q_bytes = self.search_query.as_bytes();
+                msg.as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
+                    || line_text(msg).as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
+            } else {
+                let text = msg.to_lowercase();
+                text.contains(&q) || line_text(msg).to_lowercase().contains(&q)
+            };
+            if matches {
                 self.search_matches.push(i);
             }
         }
@@ -2132,6 +2147,19 @@ async fn run_loop(
             break;
         }
 
+        // 1b. Debounce для Ctrl+F: если поисковый запрос менялся менее 100 мс
+        //     назад — ждём тишины, иначе пересчитываем совпадения.
+        if app.search_pending {
+            if let Some(last) = app.search_last_edit {
+                if last.elapsed() >= Duration::from_millis(100) {
+                    app.rebuild_search_matches();
+                    app.search_pending = false;
+                    app.search_last_edit = None;
+                    dirty = true;
+                }
+            }
+        }
+
         // 2. Рендер — только если есть изменения (dirty) или истёк idle-таймер
         //    (force_render, для обновления composing-индикаторов, курсора и пр.).
         // idle_ms: частота рендера в простое. При фокусе — из конфига (мин. 50 мс),
@@ -2249,12 +2277,14 @@ async fn run_loop(
                                 }
                                 KeyCode::Backspace => {
                                     app.search_query.pop();
-                                    app.rebuild_search_matches();
+                                    app.search_pending = true;
+                                    app.search_last_edit = Some(Instant::now());
                                     true
                                 }
                                 KeyCode::Char(c) => {
                                     app.search_query.push(c);
-                                    app.rebuild_search_matches();
+                                    app.search_pending = true;
+                                    app.search_last_edit = Some(Instant::now());
                                     true
                                 }
                                 // PageUp/PageDown/Home/End/Menu/F10 — не consumed,
