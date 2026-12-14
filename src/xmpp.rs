@@ -2582,7 +2582,7 @@ fn search_items(history: &Arc<Mutex<History>>, query: &str) -> Vec<SearchResultI
         tracing::error!("Search refused: history lock is poisoned");
         return vec![];
     };
-    match store.search_with_highlight(query, 50) {
+    match store.search_with_context(query, 50, 3) {
         Ok(items) => items,
         Err(e) => {
             tracing::error!("Search failed: {e}");

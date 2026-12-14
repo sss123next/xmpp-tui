@@ -1568,17 +1568,29 @@ impl App {
 
                 if !items.is_empty() {
                     // Структурированные результаты — заменяем содержимое буфера
-                    let mut output_lines = Vec::with_capacity(items.len() + 2);
+                    let total_ctx: usize = items.iter().map(|i| i.context_before.len() + i.context_after.len()).sum();
+                    let mut output_lines = Vec::with_capacity(items.len() * 3 + 2 + total_ctx);
                     let query_str = query.as_deref().unwrap_or("?");
                     output_lines.push(format!("🔍 Search results for '{query_str}' ({}):", items.len()));
                     output_lines.push(String::new());
                     for item in &items {
+                        // Контекст до
+                        for ctx in &item.context_before {
+                            output_lines.push(ctx.clone());
+                        }
+                        // Совпадение
                         let dir = match item.direction {
                             crate::history::Direction::Incoming => "→",
                             crate::history::Direction::Outgoing => "←",
                         };
                         let ts = self.format_stamp(item.timestamp);
                         output_lines.push(format!("  {dir} [{ts}] {}: {}", item.jid_remote, item.body));
+                        // Контекст после
+                        for ctx in &item.context_after {
+                            output_lines.push(ctx.clone());
+                        }
+                        // Пустая строка между результатами
+                        output_lines.push(String::new());
                     }
 
                     let buf = &mut self.buffers.buffers[idx];
@@ -4563,19 +4575,56 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let active_idx = app.buffers.active;
     if let Some(items) = app.search_result_items.get(&active_idx) {
         // Search-буфер со структурированными результатами: рендерим с подсветкой
-        let header_count: usize = 2; // "🔍 Search results…" + пустая строка
+        // и контекстными строками (DIM).
+        let ctx_style = Style::default().fg(app.theme.chat_other).add_modifier(Modifier::DIM);
+
+        // Строим плоский список (line_kind, Option<&SearchResultItem>) для быстрого
+        // рендера. header_count — первые 2 строки (заголовок + пустая).
+        let header_count: usize = 2;
         for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
             let msg = &messages[abs];
-            let item_idx = abs.checked_sub(header_count).and_then(|i| items.get(i));
-            match item_idx {
-                Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
-                None => {
-                    let mut line = make_message_line(msg, &app.theme);
-                    if app.search_active && app.search_matches.contains(&abs) {
-                        line.style = app.theme.chat_search_highlight();
+
+            if abs < header_count {
+                // Заголовок или пустая строка
+                chat_lines.push(make_message_line(msg, &app.theme));
+                continue;
+            }
+
+            // Ищем какой результат владеет этой строкой
+            let mut line_idx = header_count;
+            let mut found = None;
+            'search: for item in items.iter() {
+                let ctx_before = item.context_before.len();
+                let ctx_after = item.context_after.len();
+                // context_before + 1 match + context_after + 1 empty separator
+                let block_len = ctx_before + 1 + ctx_after + 1;
+                if abs >= line_idx && abs < line_idx + block_len {
+                    found = Some((item, abs - line_idx, ctx_before));
+                    break 'search;
+                }
+                line_idx += block_len;
+            }
+
+            match found {
+                Some((item, offset, ctx_before)) => {
+                    if offset < ctx_before {
+                        // Контекст до
+                        chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
+                    } else if offset == ctx_before {
+                        // Само совпадение
+                        chat_lines.push(make_search_result_line(item, &app.theme));
+                    } else if offset < ctx_before + 1 + item.context_after.len() {
+                        // Контекст после
+                        chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
+                    } else {
+                        // Пустая строка-разделитель
+                        chat_lines.push(make_message_line(msg, &app.theme));
                     }
-                    chat_lines.push(line);
+                }
+                None => {
+                    // Неизвестная строка (ошибка синхронизации)
+                    chat_lines.push(make_message_line(msg, &app.theme));
                 }
             }
         }

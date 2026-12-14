@@ -64,6 +64,14 @@ impl<'a> MessageId<'a> {
     }
 }
 
+/// Результат поиска с контекстом: несколько строк до и после совпадения.
+#[derive(Debug, Clone)]
+pub struct ContextLine {
+    pub body: String,
+    pub timestamp: i64,
+    pub direction: Direction,
+}
+
 /// Результат поиска по FTS5 с highlight-маркерами для подсветки.
 ///
 /// Поле `body_hl` содержит текст тела с вставленными управляющими символами
@@ -83,6 +91,21 @@ pub struct SearchResultItem {
     pub timestamp: i64,
     pub stanza_id: Option<String>,
     pub mam_id: Option<String>,
+    /// Предварительно отформатированные строки контекста до совпадения.
+    pub context_before: Vec<String>,
+    /// Предварительно отформатированные строки контекста после совпадения.
+    pub context_after: Vec<String>,
+}
+
+/// Результат поиска с контекстными строками вокруг совпадения.
+#[derive(Debug, Clone)]
+pub struct SearchResultWithContext {
+    /// Совпавшее сообщение.
+    pub item: SearchResultItem,
+    /// Строки до совпадения (хронологический порядок).
+    pub context_before: Vec<ContextLine>,
+    /// Строки после совпадения.
+    pub context_after: Vec<ContextLine>,
 }
 #[derive(Debug, Clone)]
 pub struct HistoryMessage {
@@ -485,6 +508,8 @@ impl History {
                 timestamp: row.get(5)?,
                 stanza_id: row.get(6)?,
                 mam_id: row.get(7)?,
+                context_before: vec![],
+                context_after: vec![],
             })
         })?;
 
@@ -493,6 +518,96 @@ impl History {
             results.push(row?);
         }
         Ok(results)
+    }
+
+    /// Поиск с контекстом — N строк до и после каждого совпадения.
+    ///
+    /// Контекстные строки записываются в `SearchResultItem.context_before`
+    /// и `context_after` в виде уже отформатированного текста для TUI.
+    pub fn search_with_context(
+        &self,
+        query: &str,
+        limit: usize,
+        context_lines: usize,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+        let mut items = self.search_with_highlight(query, limit)?;
+        if items.is_empty() {
+            return Ok(items);
+        }
+        let ctx = context_lines as i64;
+
+        let mut before_stmt = self.conn.prepare(
+            "SELECT body, timestamp, direction FROM messages
+             WHERE jid_remote = ?1 AND jid_local = ?2
+               AND timestamp < ?3
+             ORDER BY timestamp DESC
+             LIMIT ?4"
+        )?;
+        let mut after_stmt = self.conn.prepare(
+            "SELECT body, timestamp, direction FROM messages
+             WHERE jid_remote = ?1 AND jid_local = ?2
+               AND timestamp > ?3
+             ORDER BY timestamp ASC
+             LIMIT ?4"
+        )?;
+
+        for item in &mut items {
+            // Контекст до (обратный хронологический, разворачиваем)
+            let before_rows: Vec<(String, i64, Direction)> = before_stmt
+                .query_map(
+                    params![item.jid_remote, item.jid_local, item.timestamp, ctx],
+                    |row| {
+                        let dir = match row.get::<_, String>(2)?.as_str() {
+                            "out" => Direction::Outgoing,
+                            _ => Direction::Incoming,
+                        };
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, dir))
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            item.context_before = before_rows.into_iter().rev().map(|(body, ts, dir)| {
+                let arrow = match dir {
+                    Direction::Outgoing => "←",
+                    Direction::Incoming => "→",
+                };
+                // Формат: "┊ {arrow} [{HH:MM}] body"
+                let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
+                    format!("{:02}:{:02}", dt.hour(), dt.minute())
+                } else {
+                    "--:--".into()
+                };
+                format!("┊ {arrow} [{hhmm}] {body}")
+            }).collect();
+
+            // Контекст после
+            let after_rows: Vec<(String, i64, Direction)> = after_stmt
+                .query_map(
+                    params![item.jid_remote, item.jid_local, item.timestamp, ctx],
+                    |row| {
+                        let dir = match row.get::<_, String>(2)?.as_str() {
+                            "out" => Direction::Outgoing,
+                            _ => Direction::Incoming,
+                        };
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, dir))
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            item.context_after = after_rows.iter().map(|(body, ts, dir)| {
+                let arrow = match dir {
+                    Direction::Outgoing => "←",
+                    Direction::Incoming => "→",
+                };
+                let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(*ts) {
+                    format!("{:02}:{:02}", dt.hour(), dt.minute())
+                } else {
+                    "--:--".into()
+                };
+                format!("┊ {arrow} [{hhmm}] {body}")
+            }).collect();
+        }
+        Ok(items)
     }
 
     /// Последние N сообщений с указанным контактом.
