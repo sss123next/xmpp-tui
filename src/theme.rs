@@ -254,6 +254,15 @@ impl Theme {
             .add_modifier(self.tab_active_modifier)
     }
 
+    /// Style для строки чата, совпадающей с поиском (Ctrl+F).
+    /// Использует REVERSED на цвете `chat_other` — заметно, не затирает
+    /// внутренние стили (URL, ники) полностью.
+    pub fn chat_search_highlight(&self) -> Style {
+        Style::default()
+            .fg(self.chat_other)
+            .add_modifier(Modifier::REVERSED)
+    }
+
     /// Создать тему по имени. Регистр не важен.
     pub fn from_name(name: &str) -> Option<Self> {
         name.parse::<ThemeName>().ok().map(|n| match n {

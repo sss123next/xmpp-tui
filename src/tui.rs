@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap, Clear},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap, Clear},
     Terminal,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
@@ -303,6 +303,14 @@ pub struct App {
     /// `Some(buf_idx)` — пользователь набрал команду, ждёт того же снова.
     /// При втором вводе — начинаем синхронизацию.
     mam_sync_pending: Option<usize>,
+    /// Режим поиска по буферу (Ctrl+F).
+    search_active: bool,
+    /// Текущий поисковый запрос.
+    search_query: String,
+    /// Индексы сообщений в активном буфере, совпадающих с запросом.
+    search_matches: Vec<usize>,
+    /// Текущая позиция в списке совпадений (индекс в `search_matches`).
+    search_match_pos: Option<usize>,
 }
 
 impl App {
@@ -374,6 +382,10 @@ impl App {
             tofu_challenge: None,
             bookmarks: Vec::new(),
             mam_sync_pending: None,
+            search_active: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_match_pos: None,
             history,
         }
     }
@@ -401,8 +413,71 @@ impl App {
         }
     }
 
+    // ── Поиск по буферу (Ctrl+F) ──────────────────────────────────────
+
+    /// Выйти из режима поиска, сбросить состояние.
+    fn exit_search(&mut self) {
+        if self.search_active {
+            self.search_active = false;
+            self.search_query.clear();
+            self.search_matches.clear();
+            self.search_match_pos = None;
+        }
+    }
+
+    /// Перестроить список совпадений по `search_query` в активном буфере.
+    fn rebuild_search_matches(&mut self) {
+        self.search_matches.clear();
+        self.search_match_pos = None;
+        if self.search_query.is_empty() {
+            return;
+        }
+        let q = self.search_query.to_lowercase();
+        let msgs = &self.buffers.active().messages;
+        for (i, msg) in msgs.iter().enumerate() {
+            let text = msg.to_lowercase();
+            // Ищем в тексте метки времени "[HH:MM]" и в теле сообщения
+            if text.contains(&q) || line_text(msg).to_lowercase().contains(&q) {
+                self.search_matches.push(i);
+            }
+        }
+        if !self.search_matches.is_empty() {
+            self.search_match_pos = Some(0);
+            self.scroll_to_match();
+        }
+    }
+
+    /// Прокрутить буфер к текущему совпадению.
+    fn scroll_to_match(&mut self) {
+        let Some(pos) = self.search_match_pos else { return };
+        let Some(&msg_idx) = self.search_matches.get(pos) else { return };
+        self.buffers.active_mut().set_scroll(msg_idx + 1);
+    }
+
+    /// Перейти к следующему совпадению.
+    fn search_next_match(&mut self) {
+        if self.search_matches.is_empty() { return; }
+        let pos = self.search_match_pos.map_or(0, |p| {
+            if p + 1 < self.search_matches.len() { p + 1 } else { 0 }
+        });
+        self.search_match_pos = Some(pos);
+        self.scroll_to_match();
+    }
+
+    /// Перейти к предыдущему совпадению.
+    fn search_prev_match(&mut self) {
+        if self.search_matches.is_empty() { return; }
+        let pos = self.search_match_pos.map_or(self.search_matches.len() - 1, |p| {
+            if p > 0 { p - 1 } else { self.search_matches.len() - 1 }
+        });
+        self.search_match_pos = Some(pos);
+        self.scroll_to_match();
+    }
+
     /// Активировать буфер и обновить current_target.
     fn activate_buffer(&mut self, idx: usize) {
+        // При смене буфера сбрасываем поиск: совпадения относятся к старому.
+        self.exit_search();
         let jid = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
         self.buffers.activate(idx);
         self.current_target = self.buffers.active().jid.clone();
@@ -2029,6 +2104,50 @@ async fn run_loop(
                             continue;
                         }
 
+                        // Режим поиска по буферу (Ctrl+F). Клавиши поиска
+                        // перехватываются, навигация (скролл, Menu) падает
+                        // в основной хендлер — пользователь может крутить
+                        // чат, не выходя из поиска.
+                        if app.search_active {
+                            let consumed = match key.code {
+                                KeyCode::Esc => {
+                                    app.exit_search();
+                                    true
+                                }
+                                KeyCode::Enter if key.modifiers.bits() == 0 => {
+                                    if app.search_query.is_empty() {
+                                        app.exit_search();
+                                    } else {
+                                        app.search_next_match();
+                                    }
+                                    true
+                                }
+                                KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                    app.search_prev_match();
+                                    true
+                                }
+                                KeyCode::Backspace => {
+                                    app.search_query.pop();
+                                    app.rebuild_search_matches();
+                                    true
+                                }
+                                KeyCode::Char(c) => {
+                                    app.search_query.push(c);
+                                    app.rebuild_search_matches();
+                                    true
+                                }
+                                // PageUp/PageDown/Home/End/Menu/F10 — не consumed,
+                                // пусть обработаются основным хендлером
+                                KeyCode::PageUp | KeyCode::PageDown
+                                | KeyCode::Home | KeyCode::End
+                                | KeyCode::Menu | KeyCode::F(10) => false,
+                                // Все остальные клавиши в режиме поиска глушим
+                                _ => true,
+                            };
+                            if consumed { continue; }
+                            // fall through — скролл, меню и т.п.
+                        }
+
                         // Фокус на ростере — навигация по списку контактов
                         if app.focus == FocusTarget::Roster {
                             match key.code {
@@ -2069,6 +2188,28 @@ async fn run_loop(
                                             }
                                         }
                                     }
+                                }
+                                // Home/End в ростере — прыжок к первому/последнему контакту
+                                KeyCode::Home => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 { continue; }
+                                    // Ищем первый контакт (не заголовок)
+                                    let first = (0..total).find(|&i| idx[i].is_some()).unwrap_or(0);
+                                    app.roster_selected = first;
+                                    app.roster_offset = 0;
+                                }
+                                KeyCode::End => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 { continue; }
+                                    // Ищем последний контакт (не заголовок)
+                                    let last = (0..total).rev().find(|&i| idx[i].is_some()).unwrap_or(0);
+                                    app.roster_selected = last;
+                                    // Авто-скролл вниз
+                                    let vis = app.roster_visible_height.get().max(1);
+                                    let vis = if vis >= total { 0 } else { total - vis };
+                                    app.roster_offset = if last < vis { 0 } else { last.saturating_add(1).saturating_sub(vis) };
                                 }
                                 KeyCode::Enter => {
                                     let (_, idx) = build_grouped_roster(app);
@@ -2121,30 +2262,37 @@ async fn run_loop(
                             // ДО скролла — Ctrl+PageUp/PageDown должны
                             // переключать буферы, а не скроллить чат.
                             KeyCode::Tab if key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                app.exit_search();
                                 app.buffers.next(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
                             KeyCode::BackTab if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.exit_search();
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
                             KeyCode::Tab if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
+                                app.exit_search();
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
                             KeyCode::PageDown if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.exit_search();
                                 app.buffers.next(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
                             KeyCode::PageUp if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.exit_search();
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
                             KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.exit_search();
                                 app.buffers.next(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
                             KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.exit_search();
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
@@ -2182,6 +2330,33 @@ async fn run_loop(
                             KeyCode::Esc if app.focus == FocusTarget::Input => {
                                 app.focus = FocusTarget::Roster;
                             }
+                            // Menu / Shift+F10 — контекстное меню с клавиатуры
+                            // на первом видимом сообщении чата.
+                            KeyCode::Menu | KeyCode::F(10) => {
+                                if let Ok(size) = terminal.size() {
+                                    let area = Rect::new(0, 0, size.width, size.height);
+                                    let screen = screen_layout(
+                                        area,
+                                        app.tab_visible(),
+                                        app.roster_width(),
+                                    );
+                                    // Открываем меню в правом верхнем углу
+                                    // области сообщений: первое видимое
+                                    // сообщение — самое логичное, над ним
+                                    // обычно и хотим Copy/Reply/Quote.
+                                    let x = screen.chat_inner.right().saturating_sub(2);
+                                    let y = screen.chat_inner.top();
+                                    show_context_menu(x, y, app, area);
+                                }
+                            }
+                            // Ctrl+F — поиск по буферу
+                            KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) && !app.search_active => {
+                                app.search_active = true;
+                                app.search_query.clear();
+                                app.search_matches.clear();
+                                app.search_match_pos = None;
+                                app.rebuild_search_matches();
+                            }
                             // Tab-completion
                             KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
                                 app.handle_tab(false);
@@ -2199,9 +2374,15 @@ async fn run_loop(
                     }
                 }
                 Event::Paste(text) => {
-                    app.tab_state = None;
-                    app.input.insert_str(&text);
-                    app.on_typed(&xmpp_cmd_tx);
+                    if app.search_active {
+                        // В режиме поиска текст вставки идёт в запрос
+                        app.search_query.push_str(&text);
+                        app.rebuild_search_matches();
+                    } else {
+                        app.tab_state = None;
+                        app.input.insert_str(&text);
+                        app.on_typed(&xmpp_cmd_tx);
+                    }
                 }
                 Event::FocusGained => {
                     app.focused = true;
@@ -2360,10 +2541,12 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
                 }
             }
             MouseEventKind::ScrollDown => {
+                app.exit_search();
                 app.buffers.next(false);
                 app.current_target = app.buffers.active().jid.clone();
             }
             MouseEventKind::ScrollUp => {
+                app.exit_search();
                 app.buffers.prev(false);
                 app.current_target = app.buffers.active().jid.clone();
             }
@@ -2391,6 +2574,7 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
                             let buf_idx = app.buffers.get_or_create_chat(&jid);
                             app.activate_buffer(buf_idx);
                             active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                            app.roster_selected = idx;
                         }
                     }
                 }
@@ -3798,12 +3982,21 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             const KEYS: &[(&str, &str)] = &[
                 ("Enter", "send message to current target"),
                 ("Tab / Shift+Tab", "complete JID or command"),
-                ("Up / Down", "input history"),
+                ("Esc", "toggle focus: Input ↔ Roster"),
+                ("Up / Down (Input)", "input history"),
+                ("Up / Down (Roster)", "select contact"),
+                ("Enter (Roster)", "open chat with contact"),
+                ("Home / End (Roster)", "first / last contact"),
                 ("PageUp / PageDown", "scroll chat"),
-                ("Alt+N", "next conversation buffer"),
-                ("Alt+P", "previous conversation buffer"),
+                ("Home / End", "jump to top / bottom of buffer"),
+                ("Ctrl+F", "search within buffer (Esc to exit)"),
+                ("Alt+N / Alt+P", "next / previous buffer"),
+                ("Ctrl+Tab / Ctrl+PgDn", "next buffer"),
+                ("Ctrl+Shift+Tab / Ctrl+PgUp", "previous buffer"),
+                ("Menu / F10", "context menu on current message"),
                 ("Ctrl+q (empty input)", "quit"),
                 ("Mouse scroll", "scroll roster / chat"),
+                ("Left click (roster)", "open chat"),
                 ("Right click", "context menu"),
             ];
             for (key, desc) in KEYS {
@@ -4125,7 +4318,20 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // Clear перед рендером ростера — при скролле/смене списка старый
     // контент может быть длиннее нового.
     frame.render_widget(Clear, screen.roster);
-    frame.render_widget(roster, screen.roster);
+    // Используем stateful-рендер, чтобы подсветка (highlight_style + ▸)
+    // визуально показывала выбранный контакт. Без ListState эти стили
+    // игнорируются — клавиатурная навигация есть, но не видна.
+    let rel_sel = if app.focus == FocusTarget::Roster
+        && app.roster_selected >= roster_from
+        && app.roster_selected < roster_to
+    {
+        Some(app.roster_selected - roster_from)
+    } else {
+        None
+    };
+    let mut roster_state = ListState::default();
+    roster_state.select(rel_sel);
+    frame.render_stateful_widget(roster, screen.roster, &mut roster_state);
 
     // --- Чат (используем активный буфер) ---
     // Clear перед рендером: при смене буфера старый контент может быть длиннее
@@ -4149,13 +4355,38 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     let chat_header = chat_title(app.connected, chat_above, scroll, typing);
 
     // Строим Lines с гиперссылками для URL
+    // Если активен поиск, подсвечиваем совпадающие строки.
+    let search_info = if app.search_active && !app.search_matches.is_empty() {
+        let total = app.search_matches.len();
+        let pos = app.search_match_pos.map(|p| p + 1).unwrap_or(0);
+        format!("🔍 {:>3}/{}", pos, total)
+    } else if app.search_active {
+        "🔍 0/0".to_string()
+    } else {
+        String::new()
+    };
+
     let chat_lines: Vec<Line<'static>> = messages[chat_start..chat_end]
         .iter()
-        .map(|msg| make_message_line(msg, &app.theme))
+        .enumerate()
+        .map(|(rel, msg)| {
+            let abs = chat_start + rel;
+            let mut line = make_message_line(msg, &app.theme);
+            if app.search_active && app.search_matches.contains(&abs) {
+                let hl = app.theme.chat_search_highlight();
+                line.style = hl;
+            }
+            line
+        })
         .collect();
+    let chat_block_title = if search_info.is_empty() {
+        chat_header
+    } else {
+        format!("{}  |  {}", chat_header, search_info)
+    };
     let chat_block = Block::default()
         .borders(Borders::ALL)
-        .title(chat_header)
+        .title(chat_block_title)
         .border_style(Style::default().fg(app.theme.chat_border))
         .title_style(Style::default().fg(app.theme.chat_title));
     let log = Paragraph::new(chat_lines).block(chat_block).wrap(Wrap { trim: false });
@@ -4163,9 +4394,13 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
 
     // --- Строка ввода ---
     frame.render_widget(Clear, screen.input);
-    let input_block_title = match &app.current_target {
-        Some(t) => format!(" Input → {t} "),
-        None => " Input ".into(),
+    let input_block_title = if app.search_active {
+        format!(" Find: {} ", app.search_query)
+    } else {
+        match &app.current_target {
+            Some(t) => format!(" Input → {t} "),
+            None => " Input ".into(),
+        }
     };
     let input_block = Block::default()
         .borders(Borders::ALL)
@@ -4174,7 +4409,24 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title_style(Style::default().fg(app.theme.input_title));
     let input_area = input_block.inner(screen.input);
     frame.render_widget(input_block, screen.input);
-    frame.render_widget(&app.input, input_area);
+    if app.search_active {
+        // В режиме поиска показываем запрос текстом, а не TextArea:
+        // содержимое ввода не должно смешиваться с поиском.
+        let search_text = if app.search_query.is_empty() {
+            Line::from(Span::styled(
+                "Type to search...",
+                Style::default().fg(app.theme.input_text).add_modifier(Modifier::DIM),
+            ))
+        } else {
+            Line::from(Span::styled(
+                app.search_query.clone(),
+                Style::default().fg(app.theme.input_text),
+            ))
+        };
+        frame.render_widget(Paragraph::new(search_text), input_area);
+    } else {
+        frame.render_widget(&app.input, input_area);
+    }
 
     // --- Строка статуса ---
     let total_unread = app.buffers.total_unread();
