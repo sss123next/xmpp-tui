@@ -15,6 +15,61 @@
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
+/// Фильтры для поиска, извлекаемые из строки запроса.
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilter {
+    /// `from:alice@example.org` — JID отправителя/получателя.
+    pub from_jid: Option<String>,
+    /// `after:2026-12-01` — Unix-метка «не раньше».
+    pub after: Option<i64>,
+    /// `before:2026-12-14` — Unix-метка «не позже».
+    pub before: Option<i64>,
+    /// `dir:in` / `dir:out` — направление.
+    pub direction: Option<String>,
+}
+
+/// Разобрать строку запроса на текст для FTS5 MATCH и фильтры.
+///
+/// Пример: `from:alice@example.org after:2026-12-01 привет`
+/// → текст "привет", фильтр from_jid = "alice@example.org", after = 1704067200.
+pub fn parse_search_query(input: &str) -> (String, SearchFilter) {
+    let mut filter = SearchFilter::default();
+    let mut terms: Vec<String> = Vec::new();
+
+    for token in input.split_whitespace() {
+        if let Some(jid) = token.strip_prefix("from:") {
+            filter.from_jid = Some(jid.to_string());
+        } else if let Some(date) = token.strip_prefix("after:") {
+            filter.after = parse_date_to_ts(date);
+        } else if let Some(date) = token.strip_prefix("before:") {
+            filter.before = parse_date_to_ts(date);
+        } else if let Some(dir) = token.strip_prefix("dir:") {
+            let dir_lower = dir.to_lowercase();
+            if dir_lower == "in" || dir_lower == "out" {
+                filter.direction = Some(dir_lower);
+            }
+        } else {
+            terms.push(token.to_string());
+        }
+    }
+
+    let text = terms.join(" ");
+    (text, filter)
+}
+
+/// Парсинг даты `YYYY-MM-DD` в Unix-метку (начало дня по UTC).
+fn parse_date_to_ts(date: &str) -> Option<i64> {
+    use time::Date;
+    let fmt = time::format_description::parse("[year]-[month]-[day]").ok()?;
+    Some(
+        Date::parse(date, &fmt)
+            .ok()?
+            .with_time(time::Time::MIDNIGHT)
+            .assume_utc()
+            .unix_timestamp(),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Типы
 // ---------------------------------------------------------------------------
@@ -476,6 +531,15 @@ impl History {
         query: &str,
         limit: usize,
     ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+        self.search_with_highlight_filtered(query, limit, &SearchFilter::default())
+    }
+
+    fn search_with_highlight_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
         let limit = limit as i64;
         let expression = match fts5_expression(query) {
             Some(expression) => expression,
@@ -488,11 +552,17 @@ impl History {
              FROM messages_fts f
              JOIN messages m ON f.rowid = m.id
              WHERE messages_fts MATCH ?1
+               AND (?2 IS NULL OR m.jid_remote = ?2)
+               AND (?3 IS NULL OR m.timestamp >= ?3)
+               AND (?4 IS NULL OR m.timestamp <= ?4)
+               AND (?5 IS NULL OR m.direction = ?5)
              ORDER BY m.timestamp DESC
-             LIMIT ?2"
+             LIMIT ?6"
         )?;
 
-        let rows = stmt.query_map(params![expression, limit], |row| {
+        let rows = stmt.query_map(
+            params![expression, filter.from_jid, filter.after, filter.before, filter.direction, limit],
+            |row| {
             let body_hl: String = row.get::<_, String>(3)?;
             let body = body_hl.replace('\x01', "").replace('\x02', "");
             Ok(SearchResultItem {
@@ -529,8 +599,9 @@ impl History {
         query: &str,
         limit: usize,
         context_lines: usize,
+        filter: &SearchFilter,
     ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
-        let mut items = self.search_with_highlight(query, limit)?;
+        let mut items = self.search_with_highlight_filtered(query, limit, filter)?;
         if items.is_empty() {
             return Ok(items);
         }

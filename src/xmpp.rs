@@ -24,7 +24,7 @@ use xmpp_parsers::{
 };
 
 use crate::config::AccountConfig;
-use crate::history::{Direction, History, IdKind, MessageId, SearchResultItem};
+use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem, parse_search_query};
 use crate::openpgp::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
 };
@@ -2578,11 +2578,12 @@ fn format_ts(timestamp: i64) -> String {
 /// приняв обрыв за штатный разрыв. Отказ отвечает пустым списком, а лог
 /// идёт в `tracing` — TUI сам покажет "No results" или отобразит ошибку.
 fn search_items(history: &Arc<Mutex<History>>, query: &str) -> Vec<SearchResultItem> {
+    let (text, filter) = crate::history::parse_search_query(query);
     let Ok(store) = history.lock() else {
         tracing::error!("Search refused: history lock is poisoned");
         return vec![];
     };
-    match store.search_with_context(query, 50, 3) {
+    match store.search_with_context(&text, 50, 3, &filter) {
         Ok(items) => items,
         Err(e) => {
             tracing::error!("Search failed: {e}");
