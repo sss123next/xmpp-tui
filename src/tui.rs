@@ -468,6 +468,52 @@ impl App {
         self.scroll_to_match();
     }
 
+    /// Найти индекс элемента поискового результата на который «указывает»
+    /// текущая позиция скролла (середина видимого окна).
+    fn search_item_at_scroll(&self) -> Option<(String, i64)> {
+        let active = self.buffers.active();
+        let items = self.search_result_items.get(&self.buffers.active)?;
+        let header_count: usize = 2; // "🔍 Search results…" + пустая строка
+
+        // Вычисляем центральную строку видимого окна
+        let total_visible = active.messages.len().min(active.scroll);
+        let center = if total_visible > 0 {
+            active.scroll.saturating_sub(total_visible / 2)
+        } else {
+            active.scroll
+        };
+        if center < header_count {
+            return None;
+        }
+
+        // Ищем какой результат владеет этой строкой
+        let mut line_idx = header_count;
+        for item in items {
+            let block_len = item.context_before.len() + 1 + item.context_after.len() + 1;
+            if center >= line_idx && center < line_idx + block_len {
+                return Some((item.jid_remote.clone(), item.timestamp));
+            }
+            line_idx += block_len;
+        }
+        None
+    }
+
+    /// Прыгнуть в чат по результату поиска: активировать буфер контакта,
+    /// прокрутить к найденному сообщению, переключить фокус на ввод.
+    fn jump_to_search_result(&mut self, jid_remote: &str, timestamp: i64) {
+        let buf_idx = self.buffers.get_or_create_chat(jid_remote);
+        self.activate_buffer(buf_idx);
+
+        // Пытаемся найти сообщение в буфере по timestamp
+        if let Some(pos) = self.buffers.buffers[buf_idx].stamps.iter().rposition(|s| {
+            *s == Some(timestamp)
+        }) {
+            self.buffers.buffers[buf_idx].set_scroll(pos + 1);
+        }
+
+        self.focus = FocusTarget::Input;
+    }
+
     /// Перейти к предыдущему совпадению.
     fn search_prev_match(&mut self) {
         if self.search_matches.is_empty() { return; }
@@ -2317,7 +2363,14 @@ async fn run_loop(
                                 should_quit = true;
                             }
                             // Enter без модификаторов → отправить сообщение
+                            // (в search-буфере — прыгнуть в чат)
                             KeyCode::Enter if key.modifiers.bits() == 0 => {
+                                if app.buffers.active().kind == crate::buffer::BufferKind::Search {
+                                    if let Some((jid, ts)) = app.search_item_at_scroll() {
+                                        app.jump_to_search_result(&jid, ts);
+                                        continue;
+                                    }
+                                }
                                 submit_input(app, &xmpp_cmd_tx);
                                 // После отправки → active, сбрасываем composing
                                 app.composing_sent = false;
