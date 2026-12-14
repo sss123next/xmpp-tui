@@ -103,6 +103,8 @@ pub enum XmppEvent {
     /// Контакт удалён из ростера (подтверждение отправки remove-IQ).
     /// TUI выполняет локальную зачистку: буфер, SQLite-история.
     RosterRemove { jid: String },
+    /// Список PEP-букмарков (XEP-0402) обновлён.
+    BookmarksUpdated { items: Vec<crate::bookmarks::Bookmark> },
     Error(String),
 }
 
@@ -171,6 +173,18 @@ pub enum XmppCommand {
     SetMood { mood: Option<String>, text: Option<String> },
     /// Удалить контакт из ростера и архив с сервера.
     RosterRemove { jid: Jid },
+    /// Опубликовать/обновить PEP-букмарк (XEP-0402).
+    PublishBookmark {
+        room: String,
+        name: Option<String>,
+        nick: Option<String>,
+        password: Option<String>,
+        autojoin: bool,
+    },
+    /// Удалить PEP-букмарк по JID комнаты.
+    RetractBookmark { room: String },
+    /// Запросить список букмарков с сервера.
+    RequestBookmarks,
     PublishOxKey,
     /// Ответ пользователя на TOFU-вызов (TofuChallenge).
     TofuResponse { host: String, accept: bool },
@@ -516,6 +530,8 @@ async fn run(
         // Сопоставление MAM-запроса (IQ id) → целевой JID, чтобы в финише
         // знать, для кого запрашивалась история.
         let mut mam_targets: std::collections::HashMap<String, Jid> = std::collections::HashMap::new();
+        // Движок PEP-букмарков (XEP-0402).
+        let mut bookmark_engine = crate::bookmarks::BookmarkEngine::new();
 
         'connection: loop {
             tokio::select! {
@@ -527,7 +543,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, ox_manager.as_ref(), &mut ox_key_cache, &joined_rooms, &mut mam_targets).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, ox_manager.as_ref(), &mut ox_key_cache, &mut joined_rooms, &mut mam_targets, &mut bookmark_engine).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -750,6 +766,72 @@ async fn run(
                             // TOFU confirmation is handled at the reconnect
                             // level, not inside a live connection.
                         }
+                        Some(XmppCommand::PublishBookmark { room, name, nick, password, autojoin }) => {
+                            let room_jid = match BareJid::new(&room) {
+                                Ok(j) => j,
+                                Err(_) => {
+                                    let _ = event_tx.send(XmppEvent::Error(
+                                        format!("Invalid room JID: '{room}'")
+                                    ));
+                                    continue;
+                                }
+                            };
+                            let bm = crate::bookmarks::Bookmark {
+                                room: room_jid,
+                                name,
+                                nick,
+                                password,
+                                autojoin,
+                            };
+                            if let Some(cmd) = bookmark_engine.build_publish_iq(&bm) {
+                                if let XmppCommand::SendStanza(stanza) = cmd {
+                                    if let Err(e) = client.send_stanza(stanza).await {
+                                        tracing::error!("Bookmark publish failed: {e}");
+                                    }
+                                }
+                            }
+                            // Локально обновляем кэш
+                            bookmark_engine.handle_items(vec![
+                                xmpp_parsers::pubsub::pubsub::Item {
+                                    id: Some(xmpp_parsers::pubsub::ItemId(room)),
+                                    publisher: None,
+                                    payload: Some(bm.to_conference_element()),
+                                }
+                            ]);
+                            let items = bookmark_engine.all().into_iter().cloned().collect();
+                            let _ = event_tx.send(XmppEvent::BookmarksUpdated { items });
+                        }
+                        Some(XmppCommand::RetractBookmark { room }) => {
+                            let room_jid = match BareJid::new(&room) {
+                                Ok(j) => j,
+                                Err(_) => {
+                                    let _ = event_tx.send(XmppEvent::Error(
+                                        format!("Invalid room JID: '{room}'")
+                                    ));
+                                    continue;
+                                }
+                            };
+                            if let Some(cmd) = bookmark_engine.build_retract_iq(&room_jid) {
+                                if let XmppCommand::SendStanza(stanza) = cmd {
+                                    if let Err(e) = client.send_stanza(stanza).await {
+                                        tracing::error!("Bookmark retract failed: {e}");
+                                    }
+                                }
+                            }
+                            // Локально удаляем из кэша
+                            bookmark_engine.handle_retract(vec![xmpp_parsers::pubsub::ItemId(room)]);
+                            let items = bookmark_engine.all().into_iter().cloned().collect();
+                            let _ = event_tx.send(XmppEvent::BookmarksUpdated { items });
+                        }
+                        Some(XmppCommand::RequestBookmarks) => {
+                            if let Some(cmd) = bookmark_engine.build_request_iq() {
+                                if let XmppCommand::SendStanza(stanza) = cmd {
+                                    if let Err(e) = client.send_stanza(stanza).await {
+                                        tracing::warn!("Bookmark request failed: {e}");
+                                    }
+                                }
+                            }
+                        }
                         Some(XmppCommand::Disconnect) | None => {
                             client.send_end().await?;
                             let _ = event_tx.send(XmppEvent::Disconnected(
@@ -807,6 +889,105 @@ fn cache_pep_key(
     true
 }
 
+/// Обработать IQ-ответ на запрос букмарков (XEP-0402). Извлекает элементы
+/// из pubsub-ответа, обновляет engine, авто-join комнаты если включено.
+async fn handle_bookmark_iq_result(
+    engine: &mut crate::bookmarks::BookmarkEngine,
+    iq: &xmpp_parsers::iq::Iq,
+    client: &mut Client,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    autojoin_enabled: bool,
+    joined_rooms: &mut HashSet<BareJid>,
+) {
+    let Iq::Result { payload: Some(payload), .. } = iq else { return };
+    let items = match crate::bookmarks::extract_bookmarks_items(payload) {
+        Some(items) => items,
+        None => return,
+    };
+
+    let cmds = engine.handle_items(items);
+    let bookmark_list = engine.all().into_iter().cloned().collect();
+    let _ = event_tx.send(XmppEvent::BookmarksUpdated { items: bookmark_list });
+
+    // Auto-join комнат с autojoin=true
+    if autojoin_enabled {
+        for cmd in cmds {
+            if let XmppCommand::JoinRoom { room, nick } = cmd {
+                let nick = crate::xmpp::resolve_muc_nick(
+                    nick.as_deref(),
+                    None, // account.nick недоступен; join сам подберёт
+                );
+                let full_jid = format!("{room}/{nick}");
+                if let Ok(to) = Jid::from_str(&full_jid) {
+                    let bare = to.to_bare();
+                    let mut pres = Presence::new(PresenceType::None);
+                    pres.to = Some(to);
+                    let muc_elem = minidom::Element::builder(
+                        "x", "http://jabber.org/protocol/muc"
+                    ).build();
+                    pres.payloads.push(muc_elem);
+                    if let Err(e) = client.send_stanza(pres.into()).await {
+                        tracing::warn!("Auto-join bookmark room {room} failed: {e}");
+                    } else {
+                        joined_rooms.insert(bare);
+                        tracing::info!("Auto-joined bookmark room {room} as {nick}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Проверить, является ли входящее сообщение PEP-уведомлением об изменении
+/// букмарков (XEP-0402). Если да — обновить engine и авто-join.
+async fn handle_bookmark_pep_event(
+    msg: &Message,
+    engine: &mut crate::bookmarks::BookmarkEngine,
+    client: &mut Client,
+    bookmarks_config: &crate::config::BookmarksConfig,
+) -> bool {
+    for payload in &msg.payloads {
+        let (items, retracted) = match crate::bookmarks::extract_bookmarks_event(payload) {
+            Some(v) => v,
+            None => continue,
+        };
+
+        if !items.is_empty() {
+            let cmds = engine.handle_items(items);
+            if bookmarks_config.autojoin {
+                for cmd in cmds {
+                    if let XmppCommand::JoinRoom { room, nick } = cmd {
+                        let nick = crate::xmpp::resolve_muc_nick(
+                            nick.as_deref(),
+                            None,
+                        );
+                        let full_jid = format!("{room}/{nick}");
+                        if let Ok(to) = Jid::from_str(&full_jid) {
+                            let bare = to.to_bare();
+                            let mut pres = Presence::new(PresenceType::None);
+                            pres.to = Some(to);
+                            let muc_elem = minidom::Element::builder(
+                                "x", "http://jabber.org/protocol/muc"
+                            ).build();
+                            pres.payloads.push(muc_elem);
+                            if let Err(e) = client.send_stanza(pres.into()).await {
+                                tracing::warn!("Auto-join (PEP) {room} failed: {e}");
+                            } else {
+                                tracing::info!("Auto-joined (PEP) {room} as {nick}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !retracted.is_empty() {
+            engine.handle_retract(retracted);
+        }
+        return true;
+    }
+    false
+}
+
 /// Обработать событие от tokio-xmpp. Возвращает true, если поток жив.
 async fn handle_event(
     event: Event,
@@ -815,10 +996,12 @@ async fn handle_event(
     history: &Arc<Mutex<History>>,
     local_jid: &str,
     mam_config: &crate::config::MamConfig,
+    bookmarks_config: &crate::config::BookmarksConfig,
     ox_manager: Option<&OxManager>,
     ox_key_cache: &mut OxKeyCache,
-    joined_rooms: &HashSet<BareJid>,
+    joined_rooms: &mut HashSet<BareJid>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
+    bookmark_engine: &mut crate::bookmarks::BookmarkEngine,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
@@ -897,6 +1080,16 @@ async fn handle_event(
             let roster_iq = Iq::assemble(roster_header, IqPayload::Get(roster_query));
             if let Err(e) = client.send_stanza(roster_iq.into()).await {
                 tracing::error!("Failed to request roster: {e}");
+            }
+
+            // Bookmarks (XEP-0402): запрос PEP-букмарков на connect.
+            // Всегда загружаем — даже без autojoin список полезен для `/bookmarks`.
+            if let Some(cmd) = bookmark_engine.build_request_iq() {
+                if let XmppCommand::SendStanza(stanza) = cmd {
+                    if let Err(e) = client.send_stanza(stanza).await {
+                        tracing::warn!("Failed to request bookmarks: {e}");
+                    }
+                }
             }
 
             true
@@ -1021,6 +1214,22 @@ async fn handle_event(
                         // ключ: пока станция не разбиралась, `ox_key_cache` был
                         // пуст вечно, и подписи входящих не проверялись ни разу.
                         if cache_pep_key(&msg, &from, ox_manager.is_some(), ox_key_cache) {
+                            return true;
+                        }
+
+                        // XEP-0402: PEP-уведомление об изменении букмарков.
+                        if handle_bookmark_pep_event(
+                            &msg,
+                            bookmark_engine,
+                            client,
+                            bookmarks_config,
+                        ).await {
+                            // Отправляем событие в TUI для обновления UI
+                            let items = bookmark_engine.all()
+                                .into_iter()
+                                .cloned()
+                                .collect();
+                            let _ = event_tx.send(XmppEvent::BookmarksUpdated { items });
                             return true;
                         }
 
@@ -1286,6 +1495,24 @@ async fn handle_event(
                                         rsm_first: None,
                                     });
                                 }
+                            }
+
+                            // Букмарки (XEP-0402): ответ на IQ get/set/retract.
+                            // ID начинается с "bookmarks-".
+                            let iq_id = match &other {
+                                Iq::Result { id, .. } => id.clone(),
+                                _ => String::new(),
+                            };
+                            if iq_id.starts_with("bookmarks-") {
+                                handle_bookmark_iq_result(
+                                    bookmark_engine,
+                                    &other,
+                                    client,
+                                    event_tx,
+                                    bookmarks_config.autojoin,
+                                    joined_rooms,
+                                ).await;
+                                return true; // Не пробрасывать дальше как Iq-событие
                             }
 
                             // Ростер: ответ на наш запрос или push-обновление
@@ -3092,6 +3319,7 @@ mod tests {
             network: NetworkConfig::default(),
             mam: MamConfig::default(),
             openpgp: crate::config::OxConfig::default(),
+            bookmarks: crate::config::BookmarksConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();
@@ -3122,6 +3350,7 @@ mod tests {
             network: NetworkConfig::default(),
             mam: MamConfig::default(),
             openpgp: crate::config::OxConfig::default(),
+            bookmarks: crate::config::BookmarksConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();

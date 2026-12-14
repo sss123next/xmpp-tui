@@ -1,4 +1,5 @@
 pub mod mam;
+pub mod bookmarks;
 pub mod buffer;
 pub mod completion;
 pub mod config;

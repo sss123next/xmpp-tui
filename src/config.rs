@@ -232,6 +232,8 @@ pub struct AccountConfig {
     pub mam: MamConfig,
     #[serde(default)]
     pub openpgp: OxConfig,
+    #[serde(default)]
+    pub bookmarks: BookmarksConfig,
 }
 
 /// Параметры сети.
@@ -349,6 +351,25 @@ pub struct OxConfig {
     #[serde(default)]
     pub auto_publish: bool,
 }
+
+/// Настройки PEP-букмарков (XEP-0402).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BookmarksConfig {
+    /// Автоматически входить в комнаты с `autojoin = true`.
+    #[serde(default = "default_bookmarks_autojoin")]
+    pub autojoin: bool,
+}
+
+impl Default for BookmarksConfig {
+    fn default() -> Self {
+        Self {
+            autojoin: default_bookmarks_autojoin(),
+        }
+    }
+}
+
+fn default_bookmarks_autojoin() -> bool { true }
 
 /// Настройки хранилища секретов.
 #[derive(Debug, Deserialize)]

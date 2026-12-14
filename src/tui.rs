@@ -297,6 +297,8 @@ pub struct App {
     /// `Some((host, fingerprint))` — диалог в процессе; main loop обрабатывает
     /// `y`/`n`/`Esc` для отправки TofuResponse.
     tofu_challenge: Option<(String, String)>,
+    /// PEP-букмарки (XEP-0402). Обновляется из `XmppEvent::BookmarksUpdated`.
+    pub bookmarks: Vec<crate::bookmarks::Bookmark>,
     /// Ожидание подтверждения `/mam history --all` (полная синхронизация).
     /// `Some(buf_idx)` — пользователь набрал команду, ждёт того же снова.
     /// При втором вводе — начинаем синхронизацию.
@@ -370,6 +372,7 @@ impl App {
                 max_expand_rounds: 5,
             }),
             tofu_challenge: None,
+            bookmarks: Vec::new(),
             mam_sync_pending: None,
             history,
         }
@@ -1491,6 +1494,12 @@ impl App {
                     // Отправляем команды (RSM-продолжение, следующий чанк и т.д.)
                     self.send_commands(result.commands);
                 }
+            }
+            XmppEvent::BookmarksUpdated { items } => {
+                // XEP-0402: букмарки обновлены. Пока просто логируем;
+                // в будущем — обновить UI-список букмарков и авто-join.
+                tracing::debug!("Bookmarks updated: {} items", items.len());
+                self.bookmarks = items;
             }
         }
     }

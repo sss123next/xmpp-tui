@@ -296,6 +296,9 @@ min_messages = 0                     # минимум сообщений при 
 [account.openpgp]
 enabled = false
 auto_publish = false
+
+[account.bookmarks]
+autojoin = true                     # автоматически входить в комнаты с autojoin=true
 ```
 
 Минимум, достаточный для запуска:
