@@ -488,7 +488,6 @@ impl App {
     fn search_item_at_scroll(&self) -> Option<(String, i64)> {
         let active = self.buffers.active();
         let items = self.search_result_items.get(&self.buffers.active)?;
-        let header_count: usize = 2; // "🔍 Search results…" + пустая строка
 
         // Вычисляем центральную строку видимого окна
         let total_visible = active.messages.len().min(active.scroll);
@@ -497,18 +496,33 @@ impl App {
         } else {
             active.scroll
         };
-        if center < header_count {
-            return None;
-        }
 
-        // Ищем какой результат владеет этой строкой
-        let mut line_idx = header_count;
-        for item in items {
-            let block_len = item.context_before.len() + 1 + item.context_after.len() + 1;
-            if center >= line_idx && center < line_idx + block_len {
-                return Some((item.jid_remote.clone(), item.timestamp));
+        // Сканируем от центра вниз в поисках строки с результатом
+        for abs in center..active.messages.len() {
+            let msg = &active.messages[abs];
+            if msg.starts_with("  →") || msg.starts_with("  ←") {
+                // Извлекаем body (после ": ") и ищем item с таким body
+                if let Some(body) = msg.split(": ").nth(1) {
+                    for item in items {
+                        if item.body == body {
+                            return Some((item.jid_remote.clone(), item.timestamp));
+                        }
+                    }
+                }
             }
-            line_idx += block_len;
+        }
+        // Сканируем от центра вверх
+        for abs in (0..center).rev() {
+            let msg = &active.messages[abs];
+            if msg.starts_with("  →") || msg.starts_with("  ←") {
+                if let Some(body) = msg.split(": ").nth(1) {
+                    for item in items {
+                        if item.body == body {
+                            return Some((item.jid_remote.clone(), item.timestamp));
+                        }
+                    }
+                }
+            }
         }
         None
     }
@@ -1628,30 +1642,44 @@ impl App {
                 };
 
                 if !items.is_empty() {
-                    // Структурированные результаты — заменяем содержимое буфера
-                    let total_ctx: usize = items.iter().map(|i| i.context_before.len() + i.context_after.len()).sum();
-                    let mut output_lines = Vec::with_capacity(items.len() * 3 + 2 + total_ctx);
+                    // Группируем по jid_remote, сохраняя хронологический порядок
+                    let mut groups: std::collections::BTreeMap<String, Vec<&crate::history::SearchResultItem>>
+                        = std::collections::BTreeMap::new();
+                    for item in &items {
+                        groups.entry(item.jid_remote.clone()).or_default().push(item);
+                    }
+
+                    let mut output_lines: Vec<String> = Vec::new();
                     let query_str = query.as_deref().unwrap_or("?");
                     output_lines.push(format!("🔍 Search results for '{query_str}' ({}):", items.len()));
                     output_lines.push(String::new());
-                    for item in &items {
-                        // Контекст до
-                        for ctx in &item.context_before {
-                            output_lines.push(ctx.clone());
+
+                    let total_groups = groups.len();
+                    for (gidx, (jid, group_items)) in groups.iter().enumerate() {
+                        output_lines.push(format!("── {} ({}) ──", jid, group_items.len()));
+                        for item in group_items {
+                            // Контекст до
+                            for ctx in &item.context_before {
+                                output_lines.push(ctx.clone());
+                            }
+                            // Совпадение
+                            let dir = match item.direction {
+                                crate::history::Direction::Incoming => "→",
+                                crate::history::Direction::Outgoing => "←",
+                            };
+                            let ts = self.format_stamp(item.timestamp);
+                            output_lines.push(format!("  {dir} [{ts}] {}", item.body));
+                            // Контекст после
+                            for ctx in &item.context_after {
+                                output_lines.push(ctx.clone());
+                            }
+                            // Пустая строка между результатами (кроме последнего в группе)
+                            output_lines.push(String::new());
                         }
-                        // Совпадение
-                        let dir = match item.direction {
-                            crate::history::Direction::Incoming => "→",
-                            crate::history::Direction::Outgoing => "←",
-                        };
-                        let ts = self.format_stamp(item.timestamp);
-                        output_lines.push(format!("  {dir} [{ts}] {}: {}", item.jid_remote, item.body));
-                        // Контекст после
-                        for ctx in &item.context_after {
-                            output_lines.push(ctx.clone());
+                        // Пустая строка между группами
+                        if gidx + 1 < total_groups {
+                            output_lines.push(String::new());
                         }
-                        // Пустая строка между результатами
-                        output_lines.push(String::new());
                     }
 
                     let buf = &mut self.buffers.buffers[idx];
@@ -3442,7 +3470,7 @@ fn make_search_result_line(
         crate::history::Direction::Outgoing => "←",
     };
     let ts = format_ts_unix(item.timestamp);
-    let prefix = format!("  {dir} [{ts}] {}: ", item.jid_remote);
+    let prefix = format!("  {dir} [{ts}] ");
     let body_style = Style::default().fg(theme.chat_other);
     let hl_style = theme.chat_search_highlight();
 
@@ -4657,58 +4685,33 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
 
     let active_idx = app.buffers.active;
     if let Some(items) = app.search_result_items.get(&active_idx) {
-        // Search-буфер со структурированными результатами: рендерим с подсветкой
-        // и контекстными строками (DIM).
+        // Search-буфер: проверяем префикс каждой строки для выбора стиля.
+        // ── заголовок группы, ┊ контекст, →/← совпадение.
         let ctx_style = Style::default().fg(app.theme.chat_other).add_modifier(Modifier::DIM);
+        let group_style = Style::default().fg(app.theme.chat_title).add_modifier(Modifier::BOLD);
 
-        // Строим плоский список (line_kind, Option<&SearchResultItem>) для быстрого
-        // рендера. header_count — первые 2 строки (заголовок + пустая).
-        let header_count: usize = 2;
         for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
             let msg = &messages[abs];
+            let trimmed = msg.trim_start();
 
-            if abs < header_count {
-                // Заголовок или пустая строка
+            if trimmed.starts_with("──") {
+                // Заголовок группы
+                chat_lines.push(Line::from(Span::styled(msg.clone(), group_style)));
+            } else if trimmed.starts_with('┊') {
+                // Контекстная строка
+                chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
+            } else if trimmed.starts_with('→') || trimmed.starts_with('←') {
+                // Строка совпадения — ищем item по body
+                let body_part = msg.split("] ").nth(1).unwrap_or(msg);
+                let found = items.iter().find(|item| body_part.contains(&item.body));
+                match found {
+                    Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
+                    None => chat_lines.push(make_message_line(msg, &app.theme)),
+                }
+            } else {
+                // Заголовок буфера, пустая строка, разделитель
                 chat_lines.push(make_message_line(msg, &app.theme));
-                continue;
-            }
-
-            // Ищем какой результат владеет этой строкой
-            let mut line_idx = header_count;
-            let mut found = None;
-            'search: for item in items.iter() {
-                let ctx_before = item.context_before.len();
-                let ctx_after = item.context_after.len();
-                // context_before + 1 match + context_after + 1 empty separator
-                let block_len = ctx_before + 1 + ctx_after + 1;
-                if abs >= line_idx && abs < line_idx + block_len {
-                    found = Some((item, abs - line_idx, ctx_before));
-                    break 'search;
-                }
-                line_idx += block_len;
-            }
-
-            match found {
-                Some((item, offset, ctx_before)) => {
-                    if offset < ctx_before {
-                        // Контекст до
-                        chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
-                    } else if offset == ctx_before {
-                        // Само совпадение
-                        chat_lines.push(make_search_result_line(item, &app.theme));
-                    } else if offset < ctx_before + 1 + item.context_after.len() {
-                        // Контекст после
-                        chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
-                    } else {
-                        // Пустая строка-разделитель
-                        chat_lines.push(make_message_line(msg, &app.theme));
-                    }
-                }
-                None => {
-                    // Неизвестная строка (ошибка синхронизации)
-                    chat_lines.push(make_message_line(msg, &app.theme));
-                }
             }
         }
     } else {
