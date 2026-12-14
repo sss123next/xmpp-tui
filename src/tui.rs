@@ -821,6 +821,37 @@ impl App {
         idx
     }
 
+    /// Найти или создать буфер букмарков, очистить его и наполнить из
+    /// `self.bookmarks`. Используется при `/bookmarks` и при обновлении
+    /// букмарков с сервера.
+    fn populate_bookmarks_buffer(&mut self) -> usize {
+        let idx = self.buffers.get_or_create_chat("bookmarks:main");
+        let buf = &mut self.buffers.buffers[idx];
+        buf.kind = crate::buffer::BufferKind::Bookmarks;
+        buf.title = "Bookmarks".into();
+        buf.clear_lines();
+        if self.bookmarks.is_empty() {
+            buf.push("📑 No bookmarks stored on server.".into());
+        } else {
+            buf.push(format!("📑 {} bookmark(s):", self.bookmarks.len()));
+            buf.push(String::new());
+            for (i, bm) in self.bookmarks.iter().enumerate() {
+                let room = bm.room.to_string();
+                let name = bm.name.as_deref().unwrap_or("");
+                let auto = if bm.autojoin { " [autojoin]" } else { "" };
+                let nick = bm.nick.as_deref().map(|n| format!(" nick={n}")).unwrap_or_default();
+                let pw = bm.password.as_ref().map(|_| " [password set]").unwrap_or_default();
+                let line = if name.is_empty() {
+                    format!("{}. {}{}{}{}", i + 1, room, auto, nick, pw)
+                } else {
+                    format!("{}. {} ({}){}{}{}", i + 1, name, room, auto, nick, pw)
+                };
+                buf.push(line);
+            }
+        }
+        idx
+    }
+
     /// Перейти к предыдущему сообщению в истории.
     fn history_previous(&mut self) {
         if self.input_history.is_empty() {
@@ -899,6 +930,7 @@ impl App {
             if buf.kind == crate::buffer::BufferKind::Search { continue; }
             if buf.kind == crate::buffer::BufferKind::Status { continue; }
             if buf.kind == crate::buffer::BufferKind::Debug { continue; }
+            if buf.kind == crate::buffer::BufferKind::Bookmarks { continue; }
             if let Some(jid) = &buf.jid {
                 if !candidates.contains(jid) {
                     candidates.push(jid.clone());
@@ -1571,10 +1603,17 @@ impl App {
                 }
             }
             XmppEvent::BookmarksUpdated { items } => {
-                // XEP-0402: букмарки обновлены. Пока просто логируем;
-                // в будущем — обновить UI-список букмарков и авто-join.
                 tracing::debug!("Bookmarks updated: {} items", items.len());
                 self.bookmarks = items;
+                // Если буфер букмарков открыт — обновляем его содержимое.
+                if let Some(b_idx) = self.buffers.buffers.iter().position(|b| {
+                    b.kind == crate::buffer::BufferKind::Bookmarks
+                }) {
+                    let save_active = self.buffers.active;
+                    self.buffers.activate(b_idx);
+                    self.populate_bookmarks_buffer();
+                    self.buffers.activate(save_active);
+                }
             }
         }
     }
@@ -2678,6 +2717,7 @@ fn tab_label(buf: &crate::buffer::Buffer, active: bool, max_title: usize) -> (St
         crate::buffer::BufferKind::Status => "ℹ",
         crate::buffer::BufferKind::Debug => "⚙",
         crate::buffer::BufferKind::Search => "🔍",
+        crate::buffer::BufferKind::Bookmarks => "📑",
     };
     let unread = if buf.unread > 0 { format!(" ({})", buf.unread) } else { String::new() };
     let label = format!("{prefix}{kind}{}{unread}", truncate_chars(&buf.title, max_title));
@@ -3417,6 +3457,8 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "leave", usage: "/leave <room>", about: "leave MUC", requires_args: true },
     CommandHelp { name: "topic", usage: "/topic <text>", about: "set room topic", requires_args: true },
     CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
+    CommandHelp { name: "bookmarks", usage: "/bookmarks", about: "list PEP bookmarks (XEP-0402)", requires_args: false },
+    CommandHelp { name: "bookmark", usage: "/bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]", about: "add/update/remove bookmark (--remove room)", requires_args: true },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
     CommandHelp { name: "close", usage: "/close", about: "close current buffer", requires_args: false },
     CommandHelp { name: "remove", usage: "/remove <jid>", about: "remove contact from roster and archive", requires_args: true },
@@ -3944,6 +3986,80 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 }
             }
         }
+        "/bookmarks" => {
+            // Запрашиваем свежий список букмарков с сервера и показываем буфер.
+            let idx = app.populate_bookmarks_buffer();
+            app.activate_buffer(idx);
+            let _ = cmd_tx.send(XmppCommand::RequestBookmarks);
+        }
+        "/bookmark" if !args.is_empty() => {
+            // /bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]
+            // /bookmark --remove <room>
+            let args_str = args.trim();
+            if args_str.starts_with("--remove") || args_str.starts_with("-r") {
+                let room = args_str.split_whitespace().last().unwrap_or("").to_string();
+                if room.is_empty() || room.starts_with('-') {
+                    active_chat_log_mut(app).push("Usage: /bookmark --remove <room>".into());
+                } else {
+                    let clean_room = canonical_bare_jid(&room).unwrap_or(room);
+                    let _ = cmd_tx.send(XmppCommand::RetractBookmark { room: clean_room.clone() });
+                    active_chat_log_mut(app).push(format!("🗑 Removing bookmark for {clean_room}…"));
+                }
+            } else {
+                // Парсим позиционные и именованные аргументы
+                let tokens: Vec<&str> = args_str.split_whitespace().collect();
+                let mut room = String::new();
+                let mut name: Option<String> = None;
+                let mut nick: Option<String> = None;
+                let mut password: Option<String> = None;
+                let mut autojoin = true;
+
+                let mut i = 0;
+                while i < tokens.len() {
+                    match tokens[i] {
+                        "--name" | "-n" => {
+                            i += 1;
+                            if i < tokens.len() { name = Some(tokens[i].to_string()); }
+                        }
+                        "--nick" => {
+                            i += 1;
+                            if i < tokens.len() { nick = Some(tokens[i].to_string()); }
+                        }
+                        "--password" | "-p" => {
+                            i += 1;
+                            if i < tokens.len() { password = Some(tokens[i].to_string()); }
+                        }
+                        "--autojoin" | "-a" => {
+                            i += 1;
+                            if i < tokens.len() {
+                                autojoin = matches!(tokens[i], "yes" | "true" | "1");
+                            }
+                        }
+                        token if room.is_empty() => {
+                            room = token.to_string();
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+
+                if room.is_empty() {
+                    active_chat_log_mut(app).push(
+                        "Usage: /bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]".into()
+                    );
+                } else {
+                    let clean_room = canonical_bare_jid(&room).unwrap_or(room);
+                    let _ = cmd_tx.send(XmppCommand::PublishBookmark {
+                        room: clean_room.clone(),
+                        name,
+                        nick,
+                        password,
+                        autojoin,
+                    });
+                    active_chat_log_mut(app).push(format!("📑 Publishing bookmark for {clean_room}…"));
+                }
+            }
+        }
         "/topic" if !args.is_empty() => {
             // Комнату отличает тип буфера — тот же признак, что у `/occupants`:
             // JID заполнен и у личного чата. Менять тему в переписке один-на-один
@@ -4058,7 +4174,7 @@ fn report_memory(app: &mut App) {
     let input_cap: usize = app.input_history.iter().map(|s| s.capacity()).sum();
 
     let mut kind_counts: Vec<(BufferKind, usize, usize)> = Vec::new();
-    for kind in &[BufferKind::Chat, BufferKind::Muc, BufferKind::Status, BufferKind::Roster, BufferKind::Search] {
+    for kind in &[BufferKind::Chat, BufferKind::Muc, BufferKind::Status, BufferKind::Roster, BufferKind::Search, BufferKind::Bookmarks] {
         let cnt = app.buffers.buffers.iter().filter(|b| b.kind == *kind).count();
         let msgs: usize = app.buffers.buffers.iter().filter(|b| b.kind == *kind).map(|b| b.messages.len()).sum();
         if cnt > 0 {

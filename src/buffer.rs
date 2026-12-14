@@ -37,6 +37,8 @@ pub enum BufferKind {
     Debug,
     /// Результаты поиска (/search).
     Search,
+    /// Список PEP-букмарков (XEP-0402).
+    Bookmarks,
 }
 
 /// Один буфер — чат/канал/спец-окно.
