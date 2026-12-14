@@ -8,7 +8,7 @@
 //!   - docs: https://docs.rs/tokio-xmpp/6.0.0/tokio_xmpp/
 
 use futures::stream::StreamExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -28,6 +28,57 @@ use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, Search
 use crate::openpgp::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
 };
+
+/// Поисковый кеш на 20 запросов (FIFO). Ключ — строка запроса + фильтры.
+use std::sync::LazyLock;
+static SEARCH_CACHE: LazyLock<Mutex<SearchCache>> = LazyLock::new(|| Mutex::new(SearchCache::new(20)));
+
+struct SearchCache {
+    max_entries: usize,
+    map: HashMap<String, Vec<SearchResultItem>>,
+    order: VecDeque<String>,
+}
+
+impl SearchCache {
+    fn new(max_entries: usize) -> Self {
+        Self { max_entries, map: HashMap::new(), order: VecDeque::new() }
+    }
+
+    fn get(&self, key: &str) -> Option<&Vec<SearchResultItem>> {
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: String, items: Vec<SearchResultItem>) {
+        if self.map.contains_key(&key) {
+            self.map.insert(key, items);
+            return;
+        }
+        if self.map.len() >= self.max_entries {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
+        }
+        self.map.insert(key.clone(), items);
+        self.order.push_back(key);
+    }
+
+    fn invalidate(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+}
+
+/// Ключ кеша — каноническое представление запроса с фильтрами.
+fn cache_key(query: &str, filter: &SearchFilter) -> String {
+    format!(
+        "{}|from={}|after={}|before={}|dir={}",
+        query,
+        filter.from_jid.as_deref().unwrap_or(""),
+        filter.after.map_or(String::new(), |v| v.to_string()),
+        filter.before.map_or(String::new(), |v| v.to_string()),
+        filter.direction.as_deref().unwrap_or(""),
+    )
+}
 
 // ---------------------------------------------------------------------------
 // События для TUI
@@ -2212,7 +2263,13 @@ fn store_message(
             .ok()
         });
     match stored {
-        Some(Some(_)) => StoreOutcome::New,
+        Some(Some(_)) => {
+            // Новое сообщение — инвалидируем кеш поиска
+            if let Ok(mut cache) = SEARCH_CACHE.lock() {
+                cache.invalidate();
+            }
+            StoreOutcome::New
+        }
         Some(None) => {
             tracing::debug!("history: дубликат станзы пропущен ({remote})");
             StoreOutcome::Duplicate
@@ -2579,17 +2636,34 @@ fn format_ts(timestamp: i64) -> String {
 /// идёт в `tracing` — TUI сам покажет "No results" или отобразит ошибку.
 fn search_items(history: &Arc<Mutex<History>>, query: &str) -> Vec<SearchResultItem> {
     let (text, filter) = crate::history::parse_search_query(query);
+    let key = cache_key(&text, &filter);
+
+    // Проверяем кеш
+    {
+        let cache = SEARCH_CACHE.lock().unwrap();
+        if let Some(cached) = cache.get(&key) {
+            if !cached.is_empty() {
+                return cached.clone();
+            }
+        }
+    }
+
     let Ok(store) = history.lock() else {
         tracing::error!("Search refused: history lock is poisoned");
         return vec![];
     };
-    match store.search_with_context(&text, 50, 3, &filter) {
+    let results = match store.search_with_context(&text, 50, 3, &filter) {
         Ok(items) => items,
         Err(e) => {
             tracing::error!("Search failed: {e}");
             vec![]
         }
-    }
+    };
+
+    // Сохраняем в кеш (даже пустой — чтобы не долбить БД одним запросом)
+    let mut cache = SEARCH_CACHE.lock().unwrap();
+    cache.insert(key, results.clone());
+    results
 }
 
 // ---------------------------------------------------------------------------
