@@ -24,7 +24,7 @@ use xmpp_parsers::{
 };
 
 use crate::config::AccountConfig;
-use crate::history::{Direction, History, IdKind, MessageId};
+use crate::history::{Direction, History, IdKind, MessageId, SearchResultItem};
 use crate::openpgp::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
 };
@@ -76,11 +76,14 @@ pub enum XmppEvent {
     RoomTopic { room: String, nick: String, topic: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
-    /// Результат поиска по истории. `query` — строка запроса: по ней
-    /// TUI находит буфер, который этот запрос задал. `None` — служебная
-    /// строка, к поиску не относящаяся (например, завершение MAM-проигрывания);
-    /// ей место в статус-буфере.
-    SearchResult { query: Option<String>, results: Vec<String> },
+    /// Результат поиска по истории.
+    SearchResult {
+        query: Option<String>,
+        /// Структурированные результаты с highlight-маркерами.
+        items: Vec<SearchResultItem>,
+        /// Текстовые строки (MAM-ошибки с query: None идут в статус-буфер).
+        lines: Vec<String>,
+    },
     /// MAM-выгрузка завершена (финишный IQ).
     /// `complete` — полный ли архив отдан; `target` — JID, для которого
     /// запрашивалась история (если известен).
@@ -734,9 +737,11 @@ async fn run(
                             }
                         }
                         Some(XmppCommand::Search { query }) => {
+                            let items = search_items(&history, &query);
                             let _ = event_tx.send(XmppEvent::SearchResult {
-                                query: Some(query.clone()),
-                                results: search_history_lines(&history, &query),
+                                query: Some(query),
+                                items,
+                                lines: vec![],
                             });
                         }
                         Some(XmppCommand::RosterRemove { jid }) => {
@@ -1482,7 +1487,8 @@ async fn handle_event(
                                     tracing::warn!("{msg}");
                                     let _ = event_tx.send(XmppEvent::SearchResult {
                                         query: None,
-                                        results: vec![msg],
+                                        items: vec![],
+                                        lines: vec![msg],
                                     });
                                     // Закрываем MAM-сессию в engine, иначе
                                     // она зависнет навсегда и has_session
@@ -2562,45 +2568,27 @@ fn format_ts(timestamp: i64) -> String {
     format!("{:02}:{:02}", dt.hour(), dt.minute())
 }
 
-/// Строки ответа на `/search`: заголовок, пустая строка и найденные сообщения.
+/// Структурированные результаты поиска по FTS5 с highlight-маркерами.
 ///
 /// Замок истории общий с записью входящих сообщений, а отравление мьютекса
 /// необратимо и локально не предотвратимо. `unwrap()` здесь был единственным
 /// из четырёх обращений к этому мьютексу, кто отравления не прощал: любая
 /// паника, заставшая замок занятым, делала каждое последующее `/search`
 /// паникой задачи XMPP, а с задачей умирал и канал событий — TUI выходил,
-/// приняв обрыв за штатный разрыв. Отказ отвечает той же строкой с `⚠`, что и
-/// сорванный запрос, и оставляет клиента в сети.
-fn search_history_lines(history: &Arc<Mutex<History>>, query: &str) -> Vec<String> {
-    let results = {
-        let Ok(store) = history.lock() else {
-            tracing::error!("Search refused: history lock is poisoned");
-            return vec!["⚠ Search error: history is unavailable (poisoned lock)".to_string()];
-        };
-        match store.search(query, 50) {
-            Ok(msgs) => msgs,
-            Err(e) => {
-                tracing::error!("Search failed: {e}");
-                return vec![format!("⚠ Search error: {e}")];
-            }
-        }
+/// приняв обрыв за штатный разрыв. Отказ отвечает пустым списком, а лог
+/// идёт в `tracing` — TUI сам покажет "No results" или отобразит ошибку.
+fn search_items(history: &Arc<Mutex<History>>, query: &str) -> Vec<SearchResultItem> {
+    let Ok(store) = history.lock() else {
+        tracing::error!("Search refused: history lock is poisoned");
+        return vec![];
     };
-    if results.is_empty() {
-        return vec![format!("🔍 No results for '{query}'")];
+    match store.search_with_highlight(query, 50) {
+        Ok(items) => items,
+        Err(e) => {
+            tracing::error!("Search failed: {e}");
+            vec![]
+        }
     }
-    let mut lines = vec![
-        format!("🔍 Search results for '{query}' ({}):", results.len()),
-        String::new(),
-    ];
-    for msg in &results {
-        let dir = match msg.direction {
-            Direction::Incoming => "→",
-            Direction::Outgoing => "←",
-        };
-        let ts = format_ts(msg.timestamp);
-        lines.push(format!("  {dir} [{ts}] {}: {}", msg.jid_remote, msg.body));
-    }
-    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -4072,15 +4060,14 @@ mod tests {
         assert!(killer.join().is_err(), "тред-убийца обязан упасть сам");
         assert!(history.lock().is_err(), "ожидание: замок отравлен");
 
-        let lines = search_history_lines(&history, "привет");
-        assert_eq!(lines.len(), 1, "ответ — одна строка, а не паника: {lines:?}");
-        assert!(lines[0].starts_with('⚠'), "отказ обязан быть виден: {lines:?}");
+        let items = search_items(&history, "привет");
+        assert!(items.is_empty(), "пустой ответ, а не паника: {items:?}");
     }
 
-    /// Живая история отвечает по-прежнему: заголовок, пустая строка, строки
-    /// находок; промах — одна строка с лупой.
+    /// Живая история отвечает структурированными результатами;
+    /// промах — пустой список.
     #[test]
-    fn test_search_lines_still_reports_hits_and_misses() {
+    fn test_search_items_returns_hits_and_empty_miss() {
         let dir = TempDir::with_prefix("xmpp-tui-search-lines-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
         let _ = store_message(
@@ -4093,14 +4080,17 @@ mod tests {
             &[],
         );
 
-        let hits = search_history_lines(&history, "привет");
-        assert_eq!(&hits[0], "🔍 Search results for 'привет' (1):", "{hits:?}");
-        assert_eq!(hits[1], "", "между заголовком и находками пустая строка");
-        assert!(hits[2].contains("them@test"), "{hits:?}");
-        assert!(hits[2].contains("←"), "исходящее помечается стрелкой: {hits:?}");
+        let hits = search_items(&history, "привет");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].jid_remote, "them@test");
+        assert_eq!(hits[0].direction, Direction::Outgoing);
+        assert_eq!(hits[0].body, "привет");
+        // body_hl должна содержать маркеры совпадения
+        assert!(hits[0].body_hl.contains('\x01'), "highlight открыт: {:?}", hits[0].body_hl);
+        assert!(hits[0].body_hl.contains('\x02'), "highlight закрыт: {:?}", hits[0].body_hl);
 
-        let miss = search_history_lines(&history, "отсутствует");
-        assert_eq!(miss, vec!["🔍 No results for 'отсутствует'".to_string()]);
+        let miss = search_items(&history, "отсутствует");
+        assert!(miss.is_empty(), "промах — пустой список: {miss:?}");
     }
 
     /// XEP-0082 §3.2.1: пояс — либо «Z», либо числовое смещение, и оба

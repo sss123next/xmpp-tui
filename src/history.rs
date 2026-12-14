@@ -64,7 +64,26 @@ impl<'a> MessageId<'a> {
     }
 }
 
-/// Сообщение из истории.
+/// Результат поиска по FTS5 с highlight-маркерами для подсветки.
+///
+/// Поле `body_hl` содержит текст тела с вставленными управляющими символами
+/// `\x01` (начало совпадения) и `\x02` (конец совпадения) от SQLite-функции
+/// `highlight()`. В XMPP-сообщениях эти символы не встречаются (XML не
+/// допускает управляющие символы), так что парсинг безопасен.
+#[derive(Debug, Clone)]
+pub struct SearchResultItem {
+    pub id: i64,
+    pub jid_local: String,
+    pub jid_remote: String,
+    /// Чистое тело сообщения (без маркеров).
+    pub body: String,
+    /// Тело с маркерами `\x01`/`\x02` от FTS5 highlight().
+    pub body_hl: String,
+    pub direction: Direction,
+    pub timestamp: i64,
+    pub stanza_id: Option<String>,
+    pub mam_id: Option<String>,
+}
 #[derive(Debug, Clone)]
 pub struct HistoryMessage {
     pub id: i64,
@@ -410,6 +429,55 @@ impl History {
                 jid_local: row.get(1)?,
                 jid_remote: row.get(2)?,
                 body: row.get(3)?,
+                direction: match row.get::<_, String>(4)?.as_str() {
+                    "out" => Direction::Outgoing,
+                    _ => Direction::Incoming,
+                },
+                timestamp: row.get(5)?,
+                stanza_id: row.get(6)?,
+                mam_id: row.get(7)?,
+            })
+        })?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
+    /// Поиск по FTS5 с highlight() — возвращает структурированные результаты
+    /// с маркерами совпадений (`\x01`/`\x02`) в `body_hl`.
+    pub fn search_with_highlight(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+        let limit = limit as i64;
+        let expression = match fts5_expression(query) {
+            Some(expression) => expression,
+            None => return Ok(Vec::new()),
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.jid_local, m.jid_remote,
+                    highlight(messages_fts, 0, '\x01', '\x02') AS body_hl,
+                    m.direction, m.timestamp, m.stanza_id, m.mam_id
+             FROM messages_fts f
+             JOIN messages m ON f.rowid = m.id
+             WHERE messages_fts MATCH ?1
+             ORDER BY m.timestamp DESC
+             LIMIT ?2"
+        )?;
+
+        let rows = stmt.query_map(params![expression, limit], |row| {
+            let body_hl: String = row.get::<_, String>(3)?;
+            let body = body_hl.replace('\x01', "").replace('\x02', "");
+            Ok(SearchResultItem {
+                id: row.get(0)?,
+                jid_local: row.get(1)?,
+                jid_remote: row.get(2)?,
+                body_hl,
+                body,
                 direction: match row.get::<_, String>(4)?.as_str() {
                     "out" => Direction::Outgoing,
                     _ => Direction::Incoming,

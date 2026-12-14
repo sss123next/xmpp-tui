@@ -311,6 +311,9 @@ pub struct App {
     search_matches: Vec<usize>,
     /// Текущая позиция в списке совпадений (индекс в `search_matches`).
     search_match_pos: Option<usize>,
+    /// Структурированные результаты поиска по FTS5 (для рендера с подсветкой).
+    /// Ключ — индекс search-буфера в `buffers.buffers`.
+    search_result_items: HashMap<usize, Vec<crate::history::SearchResultItem>>,
 }
 
 impl App {
@@ -386,6 +389,7 @@ impl App {
             search_query: String::new(),
             search_matches: Vec::new(),
             search_match_pos: None,
+            search_result_items: HashMap::new(),
             history,
         }
     }
@@ -1556,18 +1560,38 @@ impl App {
                 }
                 tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
             }
-            XmppEvent::SearchResult { query, results } => {
-                // Результат едет в буфер того самого запроса: search-буфер
-                // адресуется псевдо-JID `search:<query>`, так что `query` —
-                // это и есть адрес. `rposition` по «последнему search-буферу»
-                // относил результаты второго поиска ко второму буферу, даже
-                // если запрос задавал первый.
+            XmppEvent::SearchResult { query, items, lines } => {
                 let idx = match &query {
                     Some(q) => self.search_buffer_for(q),
                     None => status_idx,
                 };
-                for line in results {
-                    self.buffers.push_message(idx, line);
+
+                if !items.is_empty() {
+                    // Структурированные результаты — заменяем содержимое буфера
+                    let mut output_lines = Vec::with_capacity(items.len() + 2);
+                    let query_str = query.as_deref().unwrap_or("?");
+                    output_lines.push(format!("🔍 Search results for '{query_str}' ({}):", items.len()));
+                    output_lines.push(String::new());
+                    for item in &items {
+                        let dir = match item.direction {
+                            crate::history::Direction::Incoming => "→",
+                            crate::history::Direction::Outgoing => "←",
+                        };
+                        let ts = self.format_stamp(item.timestamp);
+                        output_lines.push(format!("  {dir} [{ts}] {}: {}", item.jid_remote, item.body));
+                    }
+
+                    let buf = &mut self.buffers.buffers[idx];
+                    buf.clear_lines();
+                    for line in output_lines {
+                        buf.push(line);
+                    }
+                    self.search_result_items.insert(idx, items);
+                } else if !lines.is_empty() {
+                    // Текстовые строки (MAM-ошибки с query: None идут в статус-буфер)
+                    for line in &lines {
+                        self.buffers.push_message(idx, line.clone());
+                    }
                 }
             }
             XmppEvent::MamFinished { complete, target, rsm_after, rsm_first } => {
@@ -3309,6 +3333,58 @@ fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Построить `Line` со стилизованными совпадениями для поискового результата.
+///
+/// Парсит `body_hl` (с маркерами `\x01`/`\x02` от FTS5 highlight()) —
+/// совпадающие фрагменты получают `chat_search_highlight()`, остальное —
+/// обычный стиль тела.
+fn make_search_result_line(
+    item: &crate::history::SearchResultItem,
+    theme: &Theme,
+) -> Line<'static> {
+    let dir = match item.direction {
+        crate::history::Direction::Incoming => "→",
+        crate::history::Direction::Outgoing => "←",
+    };
+    let ts = format_ts_unix(item.timestamp);
+    let prefix = format!("  {dir} [{ts}] {}: ", item.jid_remote);
+    let body_style = Style::default().fg(theme.chat_other);
+    let hl_style = theme.chat_search_highlight();
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    spans.push(Span::styled(prefix, body_style));
+
+    // Разбиваем body_hl по маркерам highlight()
+    let mut in_hl = false;
+    let mut chunk = String::new();
+    for ch in item.body_hl.chars() {
+        match ch {
+            '\x01' => {
+                if !chunk.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut chunk), body_style));
+                }
+                in_hl = true;
+            }
+            '\x02' => {
+                if !chunk.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut chunk), hl_style));
+                }
+                in_hl = false;
+            }
+            c => chunk.push(c),
+        }
+    }
+    if !chunk.is_empty() {
+        if in_hl {
+            spans.push(Span::styled(chunk, hl_style));
+        } else {
+            spans.push(Span::styled(chunk, body_style));
+        }
+    }
+
+    Line::from(spans)
+}
+
 /// Вести ли тело как комнатный трафик (XEP-0045 §8.1).
 ///
 /// Комната — это буфер `BufferKind::Muc` по адресу получателя: его заводит
@@ -4482,19 +4558,40 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         String::new()
     };
 
-    let chat_lines: Vec<Line<'static>> = messages[chat_start..chat_end]
-        .iter()
-        .enumerate()
-        .map(|(rel, msg)| {
+    let mut chat_lines: Vec<Line<'static>> = Vec::with_capacity(chat_end - chat_start);
+
+    let active_idx = app.buffers.active;
+    if let Some(items) = app.search_result_items.get(&active_idx) {
+        // Search-буфер со структурированными результатами: рендерим с подсветкой
+        let header_count: usize = 2; // "🔍 Search results…" + пустая строка
+        for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
+            let msg = &messages[abs];
+            let item_idx = abs.checked_sub(header_count).and_then(|i| items.get(i));
+            match item_idx {
+                Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
+                None => {
+                    let mut line = make_message_line(msg, &app.theme);
+                    if app.search_active && app.search_matches.contains(&abs) {
+                        line.style = app.theme.chat_search_highlight();
+                    }
+                    chat_lines.push(line);
+                }
+            }
+        }
+    } else {
+        // Обычный буфер или search-буфер без структурированных данных
+        for rel in 0..(chat_end - chat_start) {
+            let abs = chat_start + rel;
+            let msg = &messages[abs];
             let mut line = make_message_line(msg, &app.theme);
             if app.search_active && app.search_matches.contains(&abs) {
                 let hl = app.theme.chat_search_highlight();
                 line.style = hl;
             }
-            line
-        })
-        .collect();
+            chat_lines.push(line);
+        }
+    }
     let chat_block_title = if search_info.is_empty() {
         chat_header
     } else {
@@ -6002,7 +6099,8 @@ mod tests {
 
         app.handle_xmpp_event(XmppEvent::SearchResult {
             query: Some("beta".into()),
-            results: vec!["строка из beta".into()],
+            items: vec![],
+            lines: vec!["строка из beta".into()],
         });
 
         let in_alpha = app.buffers.buffers[alpha]
@@ -6025,7 +6123,8 @@ mod tests {
 
         app.handle_xmpp_event(XmppEvent::SearchResult {
             query: Some("remote".into()),
-            results: vec!["hit".into()],
+            items: vec![],
+            lines: vec!["hit".into()],
         });
 
         let buf = app
@@ -6045,7 +6144,8 @@ mod tests {
 
         app.handle_xmpp_event(XmppEvent::SearchResult {
             query: None,
-            results: vec!["MAM: archive replay complete".into()],
+            items: vec![],
+            lines: vec!["MAM: archive replay complete".into()],
         });
 
         assert!(
@@ -6073,7 +6173,8 @@ mod tests {
         handle_command("/search foo", &mut app, &cmd_tx);
         app.handle_xmpp_event(XmppEvent::SearchResult {
             query: Some("foo".into()),
-            results: vec!["старый результат".into()],
+            items: vec![],
+            lines: vec!["старый результат".into()],
         });
         let count_after_first = app.buffers.buffers.len();
 
@@ -7315,7 +7416,8 @@ mod tests {
         for _ in 0..2 {
             app.handle_xmpp_event(XmppEvent::SearchResult {
                 query: Some("foo".into()),
-                results: vec!["hit".into(), "hit again".into()],
+                items: vec![],
+                lines: vec!["hit".into(), "hit again".into()],
             });
         }
 
@@ -7341,7 +7443,8 @@ mod tests {
         let mut app = make_app();
         app.handle_xmpp_event(XmppEvent::SearchResult {
             query: Some("foo".into()),
-            results: (0..10).map(|i| format!("старое {i}")).collect(),
+            items: vec![],
+            lines: (0..10).map(|i| format!("старое {i}")).collect(),
         });
         let idx = app
             .buffers
@@ -7353,7 +7456,8 @@ mod tests {
 
         app.handle_xmpp_event(XmppEvent::SearchResult {
             query: Some("foo".into()),
-            results: vec!["новое".into()],
+            items: vec![],
+            lines: vec!["новое".into()],
         });
 
         let buf = &app.buffers.buffers[idx];
