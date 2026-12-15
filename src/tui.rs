@@ -4370,7 +4370,7 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                 filename,
                 file_size,
                 mime_type,
-                data,
+                data: std::sync::Arc::new(data),
                 peer,
             });
 

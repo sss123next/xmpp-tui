@@ -60,14 +60,18 @@ impl std::fmt::Display for UploadSlotError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             UploadSlotError::FileTooLarge { max_size } => {
-                let human = if *max_size >= 1_048_576 {
-                    format!("{} MiB", max_size / 1_048_576)
-                } else if *max_size >= 1024 {
-                    format!("{} KiB", max_size / 1024)
+                if *max_size == 0 {
+                    write!(f, "File too large (server did not provide a size limit)")
                 } else {
-                    format!("{max_size} bytes")
-                };
-                write!(f, "File too large. Maximum allowed: {human} ({max_size} bytes)")
+                    let human = if *max_size >= 1_048_576 {
+                        format!("{} MiB", max_size / 1_048_576)
+                    } else if *max_size >= 1024 {
+                        format!("{} KiB", max_size / 1024)
+                    } else {
+                        format!("{max_size} bytes")
+                    };
+                    write!(f, "File too large. Maximum allowed: {human} ({max_size} bytes)")
+                }
             }
             UploadSlotError::Retry { stamp } => {
                 if let Some(s) = stamp {
@@ -170,7 +174,8 @@ pub enum FtCommand {
         filename: String,
         file_size: u64,
         mime_type: String,
-        data: Vec<u8>,
+        /// Shared buffer — избегает клонирования в tokio::spawn.
+        data: std::sync::Arc<Vec<u8>>,
         /// Кому отправить GET-ссылку после успешной загрузки.
         peer: Option<Jid>,
     },
@@ -223,7 +228,8 @@ pub struct PendingSlot {
     pub filename: String,
     pub file_size: u64,
     pub mime_type: String,
-    pub data: Vec<u8>,
+    /// Shared buffer: tokio::spawn в handle_ft_iq клонирует только Arc.
+    pub data: std::sync::Arc<Vec<u8>>,
     pub peer: Option<Jid>,
 }
 
@@ -733,6 +739,10 @@ mod tests {
         let err = UploadSlotError::FileTooLarge { max_size: 2048 };
         let s = err.to_string();
         assert!(s.contains("2 KiB"));
+
+        let err = UploadSlotError::FileTooLarge { max_size: 0 };
+        let s = err.to_string();
+        assert!(s.contains("server did not provide a size limit"), "zero max_size should show generic message, got: {s}");
 
         let err = UploadSlotError::Retry { stamp: Some("2025-06-17T12:00:00Z".into()) };
         assert_eq!(err.to_string(), "Server busy, retry after 2025-06-17T12:00:00Z");

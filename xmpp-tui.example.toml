@@ -66,7 +66,7 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   [account.upload]
   # HTTP File Upload (XEP-0363) — enabled by default.
   # If service is not set, the client will try to discover it automatically
-  # (auto-discovery not yet implemented; please set it explicitly for now).
+  # via disco#items on the server (category='store' type='file').
   enabled = true
   # service = "upload.example.org"
   # In-Band Bytestreams (XEP-0047) — disabled by default.
