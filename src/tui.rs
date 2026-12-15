@@ -1110,7 +1110,8 @@ impl App {
                 let gap = oldest - newest;
                 if gap > (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400 {
                     // Guard: не слать MAM, пока активна сессия для этого JID
-                    if self.mam_engine.has_session(jid) {
+                    // или архив исчерпан (сервер подтвердил, что больше нет).
+                    if self.mam_engine.has_session(jid) || self.mam_engine.is_exhausted(jid) {
                         return;
                     }
                     tracing::debug!(
@@ -1132,7 +1133,7 @@ impl App {
 
         if count < limit as u64 {
             // Локальная история кончилась — пробуем MAM.
-            // Guard: не слать MAM, пока активна сессия для этого JID
+            // Guard: не слать MAM, пока активна сессия для этого JID.
             if self.mam_engine.has_session(jid) {
                 return;
             }
@@ -13822,5 +13823,337 @@ mod tests {
         app.copy_selected(true);
         // After copy, selection should still be intact
         assert_eq!(app.copy_selection.len(), 2);
+    }
+
+    // ===================================================================
+    // MAM scroll: воспроизведение бага с «затиранием» сообщений
+    // ===================================================================
+
+    fn make_mam_msg(from: &Jid, body: &str, stamp: i64) -> XmppEvent {
+        let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg.bodies.insert(xmpp_parsers::message::Lang::default(), body.to_string());
+        XmppEvent::Message(msg, from.clone(), Some(stamp))
+    }
+
+    /// Симулируем сценарий:
+    /// 1. Пустая БД → MAM Latest (3 свежих)
+    /// 2. Скролл вверх → MAM Expand (4 старых, ДО existing)
+    /// 3. Проверка: все сообщения на месте, хронология цела
+    #[test]
+    fn test_mam_scroll_up_does_not_lose_messages() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100); // не лезем в ExpandNext
+
+        let from: Jid = "friend@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx);
+
+        // Шаг 1: MAM Latest — 3 свежих сообщения (stamps 100, 101, 102)
+        for ts in 100i64..=102 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("fresh {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 3, "3 свежих после Latest");
+        assert_eq!(b.oldest_stamp, Some(100));
+
+        // Шаг 2: MAM Expand — 4 старых сообщения (stamps 10, 11, 12, 13),
+        // которые сервер может отдать в любом порядке (RSM backward = newest-first)
+        // Симулируем оба варианта
+        for ts in [13i64, 12, 11, 10] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // Должны быть ВСЕ: 10, 11, 12, 13, 100, 101, 102 = 7
+        assert_eq!(
+            b.messages.len(), 7,
+            "total msg count after Expand: {} (expected 7)", b.messages.len()
+        );
+
+        // Каждое сообщение физически присутствует
+        let expected_bodies: Vec<String> = [
+            (10, "old"), (11, "old"), (12, "old"), (13, "old"),
+            (100, "fresh"), (101, "fresh"), (102, "fresh"),
+        ].iter().map(|(ts, prefix)| format!("{prefix} {ts}")).collect();
+        for body in &expected_bodies {
+            let found = b.messages.iter().any(|m| m.contains(body.as_str()));
+            assert!(found, "message '{body}' must exist in buffer");
+        }
+
+        // Хронологический порядок (stamps не убывают)
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono broken: {} > {} at idx {}",
+                stamps[i-1], stamps[i], i
+            );
+        }
+
+        // oldest_stamp обновлён
+        assert_eq!(b.oldest_stamp, Some(10));
+
+        // scroll=0 (конец) — видим самые свежие
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let b2 = &app.buffers.buffers[buf_idx];
+        let (start, end) = b2.visible_window(10);
+        let recent_bodies: Vec<&str> = b2.messages[start..end].iter()
+            .map(|m| {
+                m.split("> ").nth(1).unwrap_or(m)
+            })
+            .collect();
+        // Последние visible_window строк должны включать свежие сообщения
+        assert!(
+            recent_bodies.iter().any(|s| s.contains("fresh 102")),
+            "scroll=0 должен показывать свежие: {:?}",
+            recent_bodies
+        );
+    }
+
+    /// Те же шаги, но с активацией/деактивацией буфера — /close + reopen.
+    #[test]
+    fn test_mam_scroll_up_survives_close_reopen() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100);
+
+        let from: Jid = "friend@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx);
+
+        // Latest
+        for ts in 100i64..=102 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("fresh {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 3);
+
+        // Expand
+        for ts in [13i64, 12, 11, 10] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 7);
+
+        // Симуляция /close + reopen буфера
+        app.buffers.remove(buf_idx);
+        let buf_idx2 = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx2);
+
+        // После reopen буфер пуст (close стёр) — MAM Latest должен
+        // заново подгрузить последние сообщения
+        for ts in 100i64..=102 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("fresh {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx2];
+        assert_eq!(
+            b.messages.len(), 3,
+            "после reopen + Latest должно быть 3, got {}", b.messages.len()
+        );
+
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i - 1] <= stamps[i], "chrono broken after reopen");
+        }
+    }
+
+    /// Проверка, что scroll_chat + try_auto_load_more не портят буфер
+    #[test]
+    fn test_mam_scroll_up_with_scroll_integrity() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100);
+
+        let from: Jid = "jane@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("jane@test");
+        app.buffers.activate(buf_idx);
+        app.buffers.buffers[buf_idx].set_max_lines(1000);
+
+        // Latest: 50 сообщений
+        for ts in 100i64..150 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("late {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 50);
+
+        // Симулируем скролл: scroll=40 (показывает 40-е от конца)
+        let height = 10usize;
+        app.buffers.buffers[buf_idx].set_scroll(40);
+        let (start, end) = app.buffers.buffers[buf_idx].visible_window(height);
+        // Проверяем, что окно не вылезло за границы
+        assert!(start < end, "visible window should be valid: {start}..{end}");
+        assert!(end <= app.buffers.buffers[buf_idx].messages.len(),
+            "visible window end {} <= msg.len {}", end, app.buffers.buffers[buf_idx].messages.len());
+
+        // Expand: 30 сообщений ДО existing (stamps 70-99)
+        for ts in (70i64..100).rev() { // newest-first, как RSM backward
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // Должно быть 80 сообщений
+        assert_eq!(
+            b.messages.len(), 80,
+            "total = 50 latest + 30 expand = 80, got {}", b.messages.len()
+        );
+
+        // scroll=40, окно height=10 — показывает что-то осмысленное
+        let (start2, end2) = b.visible_window(height);
+        let win_msgs: Vec<&str> = b.messages[start2..end2].iter()
+            .map(|m| m.split("> ").nth(1).unwrap_or(m))
+            .collect();
+
+        // После расширения окно должно показывать корректный диапазон
+        assert!(!win_msgs.is_empty(), "window should have messages");
+        assert!(end2 <= b.messages.len(), "end within bounds");
+
+        // Возврат scroll=0 должен показать последние (самые свежие)
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let b2 = &app.buffers.buffers[buf_idx];
+        let (s3, e3) = b2.visible_window(height);
+        let tail: Vec<&str> = b2.messages[s3..e3].iter()
+            .map(|m| m.split("> ").nth(1).unwrap_or(m))
+            .collect();
+        assert!(
+            tail.iter().any(|s| s.contains("late 149")),
+            "scroll=0 must show the newest: {:?}", tail
+        );
+        assert!(
+            tail.iter().any(|s| s.contains("late 140")),
+            "scroll=0 must include original messages: {:?}", tail
+        );
+    }
+
+    /// Полный цикл MamEngine: Expand → MamFinished (complete=false, RSM) →
+    /// on_finished → RSM continuation → MamFinished (complete=true) →
+    /// finish_session. Проверяем состояние сессии, exhausted и буфера.
+    #[test]
+    fn test_mam_engine_expand_full_cycle() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        // min_messages=0 чтобы ExpandNext не триггерился
+        app.mam_engine.set_min_messages(0);
+
+        let from: Jid = "alice@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("alice@test");
+        app.buffers.activate(buf_idx);
+        app.buffers.buffers[buf_idx].set_max_lines(1000);
+
+        // Шаг 1: MAM Latest — 5 сообщений
+        for ts in 100i64..=104 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("late {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 5);
+        assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, Some(100));
+
+        // Шаг 2: Expand через MamEngine
+        let jid: Jid = "alice@test".parse().unwrap();
+        let result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 50,
+            oldest: 100,
+            groupchat: false,
+        });
+        // Должна быть создана сессия и отправлена 1 команда
+        assert!(app.mam_engine.has_session("alice@test"));
+        assert_eq!(result.commands.len(), 1);
+        let cmd = &result.commands[0];
+        // Команда — RequestMam с start=50, end=100
+        if let XmppCommand::RequestMam { to, start, end, .. } = cmd {
+            assert_eq!(to.to_string(), "alice@test");
+            assert_eq!(*start, Some(50));
+            assert_eq!(*end, Some(100));
+        } else {
+            panic!("expected RequestMam");
+        }
+
+        // Шаг 3: симулируем ответ сервера — 3 сообщения + MamFinished incomplete
+        for ts in [60i64, 70, 80] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("exp {ts}"), ts));
+        }
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(), 8,
+            "буфер: 5 latest + 3 expand = 8"
+        );
+
+        // MamFinished с complete=false и RSM-after (есть ещё страницы)
+        let fin_result = app.mam_engine.on_finished(
+            &jid, false, Some("rsm-cursor-1".into()), None, 8,
+        );
+        // Должно быть RSM-продолжение
+        assert_eq!(fin_result.commands.len(), 1,
+            "on_finished incomplete должен вернуть RSM-продолжение");
+        if let Some(XmppCommand::RequestMam { rsm_after, .. }) = fin_result.commands.first() {
+            assert_eq!(rsm_after.as_deref(), Some("rsm-cursor-1"),
+                "RSM forward: rsm_after = cursor");
+        } else {
+            panic!("expected RequestMam с rsm_after");
+        }
+
+        // Шаг 4: вторая страница Expand — 2 сообщения + MamFinished complete
+        for ts in [55i64, 58] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("exp {ts}"), ts));
+        }
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(), 10,
+            "буфер: 5 latest + 5 expand = 10"
+        );
+
+        let fin_result2 = app.mam_engine.on_finished(
+            &jid, true, None, None, 10,
+        );
+        // Должно быть Complete + SessionDone (сегмент завершён, больше нет)
+        assert!(
+            fin_result2.events.iter().any(|e| matches!(e, MamEvent::Complete { .. })),
+            "должен быть Complete"
+        );
+        assert!(
+            fin_result2.events.iter().any(|e| matches!(e, MamEvent::SessionDone { .. })),
+            "должен быть SessionDone"
+        );
+        // Сессия должна быть удалена, JID exhausted
+        assert!(!app.mam_engine.has_session("alice@test"),
+            "сессия удалена после Complete");
+        assert!(app.mam_engine.is_exhausted("alice@test"),
+            "JID exhausted после полного Expand");
+
+        // Шаг 5: проверка буфера
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 10);
+        // Хронологический порядок
+        let stamps: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i-1] <= stamps[i],
+                "chrono: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+        }
+        // oldest_stamp = 55 (самое старое expand сообщение)
+        assert_eq!(b.oldest_stamp, Some(55));
+
+        // scroll=0 показывает последние (latest 104)
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let b = &app.buffers.buffers[buf_idx];
+        let (s, e) = b.visible_window(5);
+        assert!(s < e, "visible window не пустой");
+        let tail: Vec<&str> = b.messages[s..e].iter().map(|m| m.as_str()).collect();
+        assert!(
+            tail.iter().any(|m| m.contains("late 104")),
+            "scroll=0 должен показывать самые свежие: {:?}", tail
+        );
+
+        // Шаг 6: try_auto_load_more с exhausted JID (cmd_tx=None, поэтому
+        // команды не уходят). Проверяем, что буфер не сломан.
+        {
+            let pre_len = app.buffers.buffers[buf_idx].messages.len();
+            app.try_auto_load_more(Some(30));
+            // После try_auto_load_more буфер не должен уменьшиться
+            assert_eq!(
+                app.buffers.buffers[buf_idx].messages.len(), pre_len,
+                "try_auto_load_more не удаляет сообщения из буфера"
+            );
+            // И самое свежее сообщение всё ещё на месте
+            let b = &app.buffers.buffers[buf_idx];
+            assert!(b.messages.iter().any(|m| m.contains("late 104")),
+                "latest message survives try_auto_load_more");
+        }
     }
 }

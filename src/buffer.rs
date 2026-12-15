@@ -147,6 +147,7 @@ impl Buffer {
             self.stamps.truncate(self.max_lines);
             // Новый конец не сдвинулся, scroll не меняется.
         }
+        self.clamp_scroll();
     }
 
     /// Вставить сообщение с меткой на заданную позицию (по индексу сообщения).
@@ -167,6 +168,7 @@ impl Buffer {
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
         }
+        self.clamp_scroll();
     }
 
     /// Найти позицию для вставки сообщения с заданной меткой, чтобы сохранить
