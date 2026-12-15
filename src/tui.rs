@@ -558,6 +558,45 @@ impl App {
         }
     }
 
+    /// Процитировать последнее сообщение в активном буфере: вставить
+    /// `> @sender: body` в поле ввода.
+    fn quote_last_message(&mut self) {
+        let msgs = &self.buffers.active().messages;
+        // Ищем последнее сообщение вида «[чч:мм] <sender> body»
+        let last_chat = msgs.iter().rev().find(|line| {
+            line.len() > 8
+                && line.as_bytes().starts_with(b"[")
+                && line.as_bytes()[6] == b']'
+                && line.as_bytes()[7] == b' '
+                && line.as_bytes().get(8) == Some(&b'<')
+        });
+        match last_chat {
+            Some(line) => {
+                // Снимаем метку времени: line_text даёт «<sender> body»
+                let content = line_text(line);
+                if let Some(rest) = content.strip_prefix('<') {
+                    if let Some((sender, body)) = rest.split_once('>') {
+                        let body = body.trim();
+                        let quoted = if body.is_empty() {
+                            format!("> @{sender}")
+                        } else {
+                            format!("> @{sender}: {body}")
+                        };
+                        self.input.insert_str(&quoted);
+                        return;
+                    }
+                }
+                // Не смогли разобрать — цитируем весь текст без метки
+                self.input.insert_str(&format!("> {content}"));
+            }
+            None => {
+                let status_idx = 0;
+                self.buffers.push_message(status_idx,
+                    "ℹ Nothing to quote — no messages in this buffer".into());
+            }
+        }
+    }
+
     /// Перестроить список совпадений по `search_query` в активном буфере.
     fn rebuild_search_matches(&mut self) {
         self.search_matches.clear();
@@ -2676,6 +2715,10 @@ async fn run_loop(
                                 app.search_matches.clear();
                                 app.search_match_pos = None;
                                 app.rebuild_search_matches();
+                            }
+                            // Alt+Q — процитировать последнее сообщение
+                            KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.quote_last_message();
                             }
                             // Tab-completion
                             KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -5869,6 +5912,33 @@ mod tests {
             "цитата обязана содержать текст кликнутего сообщения: {:?}",
             app.input.lines()
         );
+    }
+
+    /// Alt+Q (quote_last_message) цитирует последнее сообщение в буфере,
+    /// а не то, на котором стоит меню.
+    #[test]
+    fn test_quote_last_message_with_sender() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        // Сообщение с меткой времени и отправителем — как в реальном чате
+        app.buffers.push_message(idx, "[12:34] <friend@example.org> привет!".into());
+        app.quote_last_message();
+        let input = app.input.lines().join("\n");
+        assert!(input.contains("@friend@example.org"), "цитата должна содержать адресата: {input:?}");
+        assert!(input.contains("привет!"), "цитата должна содержать текст: {input:?}");
+        assert!(input.starts_with(">"), "цитата должна начинаться с >: {input:?}");
+    }
+
+    #[test]
+    fn test_quote_last_message_empty_buffer() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        // Буфер пуст (или нет сообщений в формате [HH:MM] <...>)
+        app.quote_last_message();
+        let status = &app.buffers.buffers[0].messages;
+        assert!(status.iter().any(|l| l.contains("Nothing to quote")));
     }
 
     /// «Reply» меняет адресата. Адресатом URL быть не может, но прежний код
