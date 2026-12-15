@@ -99,6 +99,11 @@ max_buffer_lines = 2000
 # into multiple stanzas. 0 = no limit (not recommended).
 max_message_size = 50000
 
+# Maximum height of the input area as percentage of terminal height.
+# When typing/pasting multi-line messages, the input field expands up to this
+# percentage of the terminal height (default 30%).
+input_expand_pct = 30
+
   [ui.tab_bar]
   # Show tab bar when multiple conversation buffers are open.
   enabled = true

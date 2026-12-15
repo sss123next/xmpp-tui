@@ -73,6 +73,11 @@ pub struct UiConfig {
     /// станз с последовательной отправкой. 0 = без лимита (не рекомендуется).
     #[serde(default = "default_max_message_size")]
     pub max_message_size: usize,
+    /// Максимальная высота поля ввода в процентах от высоты терминала.
+    /// При вводе многострочного текста поле расширяется до этого предела.
+    /// 1-99, по умолчанию 30.
+    #[serde(default = "default_input_expand_pct")]
+    pub input_expand_pct: u16,
 }
 
 impl Default for UiConfig {
@@ -92,9 +97,12 @@ impl Default for UiConfig {
             render_idle_ms: default_render_idle_ms(),
             max_buffer_lines: default_max_buffer_lines(),
             max_message_size: default_max_message_size(),
+            input_expand_pct: default_input_expand_pct(),
         }
     }
 }
+
+fn default_input_expand_pct() -> u16 { 30 }
 
 fn default_show_dates() -> bool { true }
 fn default_date_format() -> String { "iso".into() }

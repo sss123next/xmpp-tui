@@ -29,7 +29,17 @@ use crate::theme::Theme;
 use crate::xmpp::{XmppCommand, XmppEvent};
 
 /// Высота строки ввода (строк).
+/// Минимальная высота поля ввода (строк).
 const INPUT_HEIGHT: u16 = 3;
+
+/// Вычислить высоту поля ввода: не меньше INPUT_HEIGHT, не больше
+/// input_expand_pct% от высоты терминала. Расширяется под содержимое.
+fn input_lines_to_height(lines: usize, expand_pct: u16, total_height: u16) -> u16 {
+    let min_h = INPUT_HEIGHT;
+    let max_h = (total_height as u16 * expand_pct.min(99).max(1) / 100).max(min_h);
+    let want = lines as u16 + 1; // +1 for widget border/padding
+    want.clamp(min_h, max_h)
+}
 /// Высота строки статуса.
 const STATUS_HEIGHT: u16 = 1;
 
@@ -424,6 +434,12 @@ impl App {
     /// разматывали условие заново каждое.
     fn tab_visible(&self) -> bool {
         self.ui.tab_bar.enabled && self.buffers.len() > 1
+    }
+
+    /// Высота поля ввода с учётом содержимого и настроек.
+    fn input_height(&self, total_height: u16) -> u16 {
+        let lines = self.input.lines().len();
+        input_lines_to_height(lines, self.ui.input_expand_pct, total_height)
     }
 
     /// Отправить MAM-запрос и сохранить его параметры для RSM-продолжения.
@@ -2734,6 +2750,7 @@ async fn run_loop(
                                         area,
                                         app.tab_visible(),
                                         app.roster_width(),
+                                        app.input_height(area.height),
                                     );
                                     // Открываем меню в правом верхнем углу
                                     // области сообщений: первое видимое
@@ -2856,14 +2873,14 @@ struct Screen {
 /// Единственный источник геометрии: вертикаль таб-бар / основная область / ввод
 /// / статус, внутри основной — горизонталь ростер / чат. Внутренность блока —
 /// на строку и колонку внутрь от `Borders::ALL`.
-fn screen_layout(area: Rect, tab_visible: bool, roster_width: u16) -> Screen {
+fn screen_layout(area: Rect, tab_visible: bool, roster_width: u16, input_height: u16) -> Screen {
     let tab_height: u16 = if tab_visible { 1 } else { 0 };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(tab_height),
             Constraint::Min(1),
-            Constraint::Length(INPUT_HEIGHT),
+            Constraint::Length(input_height),
             Constraint::Length(STATUS_HEIGHT),
         ])
         .split(area);
@@ -2922,7 +2939,7 @@ fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
         return;
     }
 
-    let screen = screen_layout(area, app.tab_visible(), app.roster_width());
+    let screen = screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height));
     let scroll_lines = app.ui.mouse.scroll_lines.max(1) as usize;
 
     // Если контекстное меню открыто — обрабатываем клики по нему
@@ -3357,7 +3374,7 @@ fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     // сейчас: иначе адрес кочевал из открытого меню в открытое.
     app.context_menu.target = None;
     app.context_menu.line = None;
-    let layout = screen_layout(screen, app.tab_visible(), app.roster_width());
+    let layout = screen_layout(screen, app.tab_visible(), app.roster_width(), app.input_height(screen.height));
     let Some(idx) = message_at_point(app, &layout, x, y) else {
         return;
     };
@@ -3526,7 +3543,8 @@ fn app_screen(
     app: &App,
 ) -> Option<Screen> {
     let size = terminal.size().ok()?;
-    Some(screen_layout(Rect::new(0, 0, size.width, size.height), app.tab_visible(), app.roster_width()))
+    let area = Rect::new(0, 0, size.width, size.height);
+    Some(screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height)))
 }
 
 /// Знак прокрутки чата от события колеса мыши.
@@ -5233,7 +5251,8 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     // Вся геометрия — из screen_layout: мышиный хит-тест считает в точности эти
     // же прямоугольники, иначе клик промахивается мимо нарисованного.
     let tab_visible = app.tab_visible();
-    let screen = screen_layout(area, tab_visible, app.roster_width());
+    let input_h = app.input_height(area.height);
+    let screen = screen_layout(area, tab_visible, app.roster_width(), input_h);
 
     // --- Tab bar ---
     if tab_visible {
@@ -6244,7 +6263,7 @@ mod tests {
         app.activate_buffer(idx);
         app.buffers.push_message(idx, "встретимся в 18:00".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
         show_context_menu(
             layout.chat_inner.x,
             layout.chat_inner.top(),
@@ -6297,7 +6316,7 @@ mod tests {
         app.buffers
             .push_message(idx, "смотри https://example.org/docs".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
         // Колонка на ссылку: после «смотри » она начинается с 8-й колонки контента.
         show_context_menu(
             layout.chat_inner.x + 9,
@@ -6335,7 +6354,7 @@ mod tests {
             .push_message(idx, "[12:34] <other@example.org> привет".into());
         app.current_target = Some("someone@example.org".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
         // «[12:34] » — 8 колонок, угловая скобка адреса — девятая.
         show_context_menu(
             layout.chat_inner.x + 8,
@@ -6403,7 +6422,7 @@ mod tests {
         app.buffers
             .push_message(idx, "обычный текст без ссылки".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width());
+        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
         show_context_menu(
             layout.chat_inner.x,
             layout.chat_inner.top(),
@@ -8037,7 +8056,7 @@ mod tests {
     fn test_screen_layout_geometry() {
         let app = make_app();
         let rw = app.roster_width();
-        let s = screen_layout(Rect::new(0, 0, 100, 30), true, rw);
+        let s = screen_layout(Rect::new(0, 0, 100, 30), true, rw, INPUT_HEIGHT);
         assert_eq!(s.tab, Rect::new(0, 0, 100, 1));
         assert_eq!((s.chat.y, s.chat.height), (1, 25), "между таб-баром и вводом");
         assert_eq!(s.chat.x, rw, "чат начинается за ростером");
@@ -8045,7 +8064,7 @@ mod tests {
         assert_eq!(s.chat_inner.height, 23, "минус две строки рамки");
         assert_eq!((s.input.y, s.status.y), (26, 29));
 
-        let s0 = screen_layout(Rect::new(0, 0, 100, 30), false, rw);
+        let s0 = screen_layout(Rect::new(0, 0, 100, 30), false, rw, INPUT_HEIGHT);
         assert_eq!(s0.tab.height, 0, "без таб-бара его строки нет");
         assert_eq!((s0.chat.y, s0.chat.height, s0.chat_inner.height), (0, 26, 24));
     }
@@ -8059,7 +8078,7 @@ mod tests {
             app.buffers.active_mut().messages.push(format!("m{i}"));
         }
         // make_app выключает таб-бар → внутренность чата 24 строки, окно = [n-24..n]
-        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
         assert_eq!(s.chat_inner.height, 24);
         let x = s.chat_inner.x;
         let n = app.buffers.active().messages.len();
@@ -8081,7 +8100,7 @@ mod tests {
     fn test_message_at_point_below_last_message() {
         let app = make_app();
         let n = app.buffers.active().messages.len();
-        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
         assert!(n > 0 && n < s.chat_inner.height as usize, "сообщений меньше, чем строк");
         assert_eq!(message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y), Some(0));
         assert_eq!(
@@ -8121,7 +8140,7 @@ mod tests {
         for i in 0..40 {
             app.buffers.push_message(0, format!("l{i}"));
         }
-        let screen = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+        let screen = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
         let h = screen.chat_inner.height as usize;
         let n = app.buffers.active().messages.len();
         assert!(n > h, "тест имеет смысл, когда что прокручивать");
@@ -8207,7 +8226,7 @@ mod tests {
         show_context_menu(10, 5, &mut app, screen);
         app.context_menu.target = Some("https://stale.example".into());
         // Правый клик мимо чата (по полю ввода) — нового таргета нет.
-        let s = screen_layout(screen, app.tab_visible(), app.roster_width());
+        let s = screen_layout(screen, app.tab_visible(), app.roster_width(), app.input_height(screen.height));
         show_context_menu(s.input.x, s.input.y, &mut app, screen);
         assert_eq!(app.context_menu.target, None, "старый адрес не пережил перезапуск меню");
     }
@@ -9143,7 +9162,7 @@ mod tests {
             app.buffers.push_message(chat, format!("old{i}"));
         }
         let screen =
-            screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width());
+            screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
         let h = screen.chat_inner.height as usize;
         assert!(app.buffers.buffers[chat].messages.len() > h, "есть что прокручивать");
         assert_eq!(app.buffers.buffers[chat].unread, 0, "на новом конце читать нечего");
@@ -9563,7 +9582,7 @@ mod tests {
         app.ui.mouse.enabled = true;
         app.ui.mouse.scroll_lines = 3;
         let area = Rect::new(0, 0, 60, 20);
-        let inner = screen_layout(area, app.tab_visible(), app.roster_width()).roster_inner;
+        let inner = screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height)).roster_inner;
         let (grouped, _) = build_grouped_roster(&app);
         let roster_height = inner.height.saturating_sub(3).max(1) as usize;
         let last_page = grouped.len().saturating_sub(roster_height);
@@ -9625,7 +9644,7 @@ mod tests {
         app.activate_buffer(a);
 
         let area = Rect::new(0, 0, 60, 20);
-        let inner = screen_layout(area, app.tab_visible(), app.roster_width()).roster_inner;
+        let inner = screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height)).roster_inner;
         handle_mouse(
             event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
@@ -9673,7 +9692,7 @@ mod tests {
         app.input.move_cursor(CursorMove::Head);
         app.ui.mouse.right_click_menu = true;
 
-        let screen = screen_layout(area, app.tab_visible(), 0);
+        let screen = screen_layout(area, app.tab_visible(), 0, app.input_height(area.height));
         let inner = screen.input.inner(Margin::new(1, 1));
         let click = |button| event::MouseEvent {
             kind: event::MouseEventKind::Down(button),
