@@ -1561,6 +1561,8 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     let messages = &app.buffers.active().messages;
     let scroll = app.buffers.active().scroll;
     let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
+    // chat_start может быть скорректирован ниже для многострочных сообщений.
+    let mut chat_start = chat_start;
 
     let chat_above = chat_start; // older lines above the visible window
                                  // Индикатор относится к открытому разговору, поэтому спрашивается адресом
@@ -1625,26 +1627,76 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         }
     } else {
         // Обычный буфер или search-буфер без структурированных данных
+        // Сначала соберём все Lines и per-message метрики, чтобы не обрезать
+        // сообщение на полпути, если многострочное.
+        let mut per_msg_lines: Vec<(usize, Vec<Line<'static>>)> = Vec::new();
+        let mut total_rendered = 0usize;
         for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
             let msg = &messages[abs];
             let lines = make_message_line(msg, &app.theme);
+            let n = lines.len();
             if app.search_active && app.search_matches.contains(&abs) {
                 let hl = app.theme.chat_search_highlight();
-                for mut line in lines {
-                    line.style = hl;
-                    chat_lines.push(line);
-                }
+                let hl_lines: Vec<Line<'static>> = lines
+                    .into_iter()
+                    .map(|mut l| { l.style = hl; l })
+                    .collect();
+                total_rendered += hl_lines.len();
+                per_msg_lines.push((hl_lines.len(), hl_lines));
             } else if app.copy_mode && app.copy_selection.contains(&abs) {
-                // Режим копирования: выделяем выбранные сообщения
                 let hl = Style::default()
                     .fg(app.theme.chat_other)
                     .add_modifier(Modifier::REVERSED);
-                for mut line in lines {
-                    line.style = hl;
-                    chat_lines.push(line);
-                }
+                let hl_lines: Vec<Line<'static>> = lines
+                    .into_iter()
+                    .map(|mut l| { l.style = hl; l })
+                    .collect();
+                total_rendered += hl_lines.len();
+                per_msg_lines.push((hl_lines.len(), hl_lines));
             } else {
+                total_rendered += n;
+                per_msg_lines.push((n, lines));
+            }
+        }
+        // Если многострочные сообщения переполнили окно — сбрасываем самые
+        // старые целиком, чтобы новые остались на экране целиком.
+        if total_rendered > chat_height {
+            let mut drop = total_rendered.saturating_sub(chat_height);
+            let mut i = 0;
+            while i < per_msg_lines.len() && drop > 0 {
+                let n = per_msg_lines[i].0;
+                if n <= drop {
+                    drop = drop.saturating_sub(n);
+                    i += 1;
+                } else {
+                    // Не можем отбросить часть сообщения — отбрасываем целиком.
+                    // Это может скрыть на drop строк больше, чем chat_height,
+                    // но зато ни одно сообщение не обрежется на полпути.
+                    drop = 0;
+                    i += 1;
+                }
+            }
+            // Сдвигаем chat_start, чтобы отразить сброшенные сообщения.
+            let old_chat_start = chat_start;
+            chat_start = chat_start + i;
+            // chat_lines заполняем только оставшимися, чтобы не пересчитывать
+            // make_message_line повторно.
+            let _ = chat_lines.splice(
+                0..chat_lines.len(),
+                per_msg_lines.into_iter().skip(i).flat_map(|(_, lines)| lines),
+            );
+            tracing::trace!(
+                "multi-line overflow: chat_lines {} -> {} (dropped {} msgs, start {} -> {})",
+                total_rendered,
+                chat_lines.len(),
+                i,
+                old_chat_start,
+                chat_start,
+            );
+        } else {
+            // Нет переполнения — переносим как есть.
+            for (_, lines) in per_msg_lines {
                 chat_lines.extend(lines);
             }
         }

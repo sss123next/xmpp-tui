@@ -1106,6 +1106,22 @@ impl App {
                 .insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
+        // Overflow: срезаем лишнее с головы, если буфер перерос max_lines.
+        let overflow = self.buffers.buffers[buf_idx]
+            .messages
+            .len()
+            .saturating_sub(self.buffers.max_lines);
+        if overflow > 0 {
+            self.buffers.buffers[buf_idx].messages.drain(..overflow);
+            self.buffers.buffers[buf_idx].stamps.drain(..overflow);
+        }
+        // Scroll: подгруженные строки легли в начало буфера. Увеличиваем
+        // scroll на число оставшихся после drain'а новых строк, чтобы
+        // видимое окно не уехало в прошлое.
+        let shift = insert_at.saturating_sub(overflow);
+        let buf = &mut self.buffers.buffers[buf_idx];
+        buf.scroll = buf.scroll.saturating_add(shift);
+        buf.clamp_scroll();
     }
 
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
@@ -1192,6 +1208,22 @@ impl App {
                 .insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
+        // Overflow: срезаем лишнее с головы, если буфер перерос max_lines.
+        let overflow = self.buffers.buffers[buf_idx]
+            .messages
+            .len()
+            .saturating_sub(self.buffers.max_lines);
+        if overflow > 0 {
+            self.buffers.buffers[buf_idx].messages.drain(..overflow);
+            self.buffers.buffers[buf_idx].stamps.drain(..overflow);
+        }
+        // Scroll: подгруженные строки легли в начало буфера. Увеличиваем
+        // scroll на число оставшихся после drain'а новых строк, чтобы
+        // видимое окно не уехало в прошлое.
+        let shift = insert_at.saturating_sub(overflow);
+        let buf = &mut self.buffers.buffers[buf_idx];
+        buf.scroll = buf.scroll.saturating_add(shift);
+        buf.clamp_scroll();
         (count, newest_loaded)
     }
 
