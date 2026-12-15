@@ -2514,4 +2514,373 @@ fn test_history_render_search_result() {
     assert!(!all.is_empty(), "render after /search: {all}");
 }
 
+// ===================================================================
+// Загрузка истории контакта — render-тесты
+// ===================================================================
+//
+// Проверяют визуальные эффекты MamFinished, exhausted, session guards,
+// progress messages.
+
+// --- MamFinished complete → exhausted + progress message ---
+
+#[test]
+fn test_mam_render_finished_complete_exhausts() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 100, 3, "msg");
+
+    assert!(!app.mam_engine.is_exhausted("bob@test"), "not exhausted yet");
+
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid.clone()),
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    assert!(app.mam_engine.is_exhausted("bob@test"), "exhausted after complete");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("✓ Архив загружен."), "progress msg: {all}");
+}
+
+// --- MamFinished incomplete for Latest → acts as complete ---
+
+#[test]
+fn test_mam_render_finished_incomplete_latest_exhausts() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 200, 3, "late");
+
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: false,
+        target: Some(jid.clone()),
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    assert!(app.mam_engine.is_exhausted("bob@test"), "exhausted after incomplete Latest");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("✓ Архив загружен."), "progress: {all}");
+}
+
+// --- Exhausted → activate не шлёт Latest ---
+
+#[test]
+fn test_mam_render_exhausted_no_latest_on_reactivate() {
+    let (mut app, mut cmd_rx) = make_app_with_cmd();
+    let jid: Jid = "bob@test".parse().unwrap();
+    {
+        let idx = app.buffers.get_or_create_chat("bob@test");
+        app.activate_buffer(idx);
+    }
+    // Первый activate отправил Latest
+    assert!(drain_commands(&mut cmd_rx).len() > 0, "Latest cmd on first activate");
+
+    // Завершаем сессию
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid.clone()),
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    let _ = drain_commands(&mut cmd_rx);
+
+    // Второй activate — exhausted, без Latest
+    let idx = app.buffers.find_by_jid("bob@test").unwrap();
+    app.activate_buffer(idx);
+    let extra = drain_commands(&mut cmd_rx).len();
+    assert_eq!(extra, 0, "no Latest after exhausted");
+}
+
+// --- Session active → activate не шлёт новый Latest ---
+
+#[test]
+fn test_mam_render_session_active_no_duplicate_latest() {
+    let (mut app, mut cmd_rx) = make_app_with_cmd();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+
+    assert!(drain_commands(&mut cmd_rx).len() > 0, "Latest sent on first activate");
+
+    // Второй activate — session active, без Latest
+    app.activate_buffer(idx);
+    let extra = drain_commands(&mut cmd_rx).len();
+    assert_eq!(extra, 0, "no Latest while session active");
+}
+
+// --- MamFinished с target=None не трогает сессию ---
+
+#[test]
+fn test_mam_render_finished_target_none_noop() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 300, 2, "pre");
+
+    assert!(!app.mam_engine.is_exhausted("bob@test"));
+
+    // MamFinished с target=None — не трогает bob
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: None,
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    assert!(!app.mam_engine.is_exhausted("bob@test"), "still active after None target");
+
+    // MamFinished для bob — exhausted
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid),
+        rsm_after: None,
+        rsm_first: None,
+    });
+    assert!(app.mam_engine.is_exhausted("bob@test"));
+}
+
+// --- Progress message в конце буфера ---
+
+#[test]
+fn test_mam_render_finished_progress_msg_at_end() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 0, 5, "a");
+    let idx = app.buffers.find_by_jid("bob@test").unwrap();
+    app.buffers.buffers[idx].push("live after".into());
+
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid),
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("✓ Архив загружен."), "progress visible: {all}");
+    assert!(all.contains("a 4"), "last MAM visible");
+    assert!(all.contains("live after"), "live msg visible");
+}
+
+// --- MamFinished дважды — второй noop ---
+
+#[test]
+fn test_mam_render_finished_twice_noop() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 400, 2, "twice");
+
+    let count_progress = |app: &App| -> usize {
+        app.buffers.buffers.iter()
+            .flat_map(|b| &b.messages)
+            .filter(|m| m.contains("✓ Архив загружен."))
+            .count()
+    };
+
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid.clone()),
+        rsm_after: None,
+        rsm_first: None,
+    });
+    assert_eq!(count_progress(&app), 1, "one progress msg after first");
+
+    // Второй MamFinished — сессия удалена, noop
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid),
+        rsm_after: None,
+        rsm_first: None,
+    });
+    assert_eq!(count_progress(&app), 1, "still one after second finish");
+}
+
+// --- Два буфера — MamFinished только для одного ---
+
+#[test]
+fn test_mam_render_finished_one_buffer() {
+    let mut app = make_app();
+    let jid_a: Jid = "alice@test".parse().unwrap();
+    let jid_b: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "alice@test");
+    let idx_b = setup_buffer_no_mam(&mut app, "bob@test");
+    app.activate_buffer(idx_b);
+    insert_mam_batch(&mut app, &jid_a, 500, 2, "alice");
+    insert_mam_batch(&mut app, &jid_b, 600, 2, "bob");
+
+    // MamFinished только для alice
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid_a),
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    assert!(app.mam_engine.is_exhausted("alice@test"), "alice exhausted");
+    assert!(!app.mam_engine.is_exhausted("bob@test"), "bob still active");
+
+    let alice_buf = app.buffers.find_by_jid("alice@test").unwrap();
+    let alice_msgs = app.buffers.buffers[alice_buf].messages.join(" ");
+    assert!(alice_msgs.contains("✓ Архив загружен."), "alice has progress");
+}
+
+// --- MamFinished с rsm_after + incomplete для Latest ---
+
+#[test]
+fn test_mam_render_finished_with_rsm_after() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 700, 2, "rsm");
+
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: false,
+        target: Some(jid.clone()),
+        rsm_after: Some("abc123".into()),
+        rsm_first: None,
+    });
+
+    assert!(app.mam_engine.is_exhausted("bob@test"), "Latest exhausted with rsm_after");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("✓ Архив загружен."), "progress: {all}");
+}
+
+// --- MamFinished без сессии (спонтанный) ---
+
+#[test]
+fn test_mam_render_finished_without_session() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    // Создаём буфер, НО без activate_buffer → нет MAM-сессии
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    // Активируем через BufferManager::activate (не activate_buffer),
+    // чтобы не создавать MAM-сессию
+    app.buffers.activate(idx);
+
+    app.handle_xmpp_event(XmppEvent::MamFinished {
+        complete: true,
+        target: Some(jid),
+        rsm_after: None,
+        rsm_first: None,
+    });
+
+    // Без сессии exhausted не ставится
+    assert!(!app.mam_engine.is_exhausted("bob@test"), "no session → no exhausted");
+    let rows = render(&app, 60, 20);
+    assert_eq!(rows.len(), 20, "render after no-session MamFinished");
+}
+
+// --- Загрузка истории не меняет scroll ---
+
+#[test]
+fn test_mam_render_history_load_does_not_shift_scroll() {
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+    use crate::history::{self, History, IdKind, MessageId};
+
+    let dir = TempDir::with_prefix("xmpp-tui-render-scroll-").unwrap();
+    let history = Arc::new(Mutex::new(
+        History::open_at(dir.path()).expect("test history"),
+    ));
+
+    // 5 сообщений в SQLite (stamps 100..104)
+    {
+        let h = history.lock().unwrap();
+        for i in 0i64..5 {
+            h.insert_with_ids(
+                "me@example.org",
+                "bob@test",
+                &format!("history msg {}", i),
+                history::Direction::Incoming,
+                100 + i,
+                &[MessageId::new(&format!("hist-{i}"), IdKind::Origin)],
+            )
+            .expect("insert");
+        }
+    }
+
+    let mut app = App::new(
+        "me@example.org".into(),
+        None,
+        UiConfig::default(),
+        crate::theme::Theme::edge(),
+        false,
+        Some(history),
+    );
+    app.ui.tab_bar.enabled = false;
+
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+
+    let buf = &app.buffers.buffers[idx];
+    assert!(!buf.messages.is_empty(), "history loaded");
+    // scroll должен остаться 0 (дно) — загрузка истории не сдвигает окно
+    assert_eq!(buf.scroll, 0, "scroll unchanged at bottom after history load");
+}
+
+// --- SQLite + MAM: scroll не меняется ---
+
+#[test]
+fn test_mam_render_history_and_mam_scroll_stable() {
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+    use crate::history::{self, History, IdKind, MessageId};
+
+    let dir = TempDir::with_prefix("xmpp-tui-render-mam-scroll-").unwrap();
+    let history = Arc::new(Mutex::new(
+        History::open_at(dir.path()).expect("test history"),
+    ));
+
+    // 5 сообщений в SQLite (stamps 100..104)
+    {
+        let h = history.lock().unwrap();
+        for i in 0i64..5 {
+            h.insert_with_ids(
+                "me@example.org",
+                "bob@test",
+                &format!("sql msg {}", i),
+                history::Direction::Incoming,
+                100 + i,
+                &[MessageId::new(&format!("sql-{i}"), IdKind::Origin)],
+            )
+            .expect("insert");
+        }
+    }
+
+    let mut app = App::new(
+        "me@example.org".into(),
+        None,
+        UiConfig::default(),
+        crate::theme::Theme::edge(),
+        false,
+        Some(history),
+    );
+    app.ui.tab_bar.enabled = false;
+
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+
+    // MAM-сообщения со stamp 200..209 (новее SQLite)
+    let jid: Jid = "bob@test".parse().unwrap();
+    insert_mam_batch(&mut app, &jid, 200, 10, "mam");
+
+    let buf = &app.buffers.buffers[idx];
+    assert!(buf.messages.len() >= 15, "sql + mam in buffer");
+    assert_eq!(buf.scroll, 0, "scroll 0 at bottom after sql + mam");
+
+    // Рендер не падает; проверяем что видно хотя бы одно MAM-сообщение
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("mam 200"), "MAM visible: {all}");
+}
+
 

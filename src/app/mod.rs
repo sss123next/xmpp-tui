@@ -1119,13 +1119,11 @@ impl App {
             self.buffers.buffers[buf_idx].messages.drain(..overflow);
             self.buffers.buffers[buf_idx].stamps.drain(..overflow);
         }
-        // Scroll: подгруженные строки легли в начало буфера. Увеличиваем
-        // scroll на число оставшихся после drain'а новых строк, чтобы
-        // видимое окно не уехало в прошлое.
-        let shift = insert_at.saturating_sub(overflow);
-        let buf = &mut self.buffers.buffers[buf_idx];
-        buf.scroll = buf.scroll.saturating_add(shift);
-        buf.clamp_scroll();
+        // Scroll не корректируем: новые сообщения вставлены в начало буфера,
+        // а visible_window(end = len - scroll) считает от хвоста — окно
+        // автоматически показывает те же логические сообщения, что и до
+        // вставки. Увеличение scroll сдвинуло бы окно в прошлое.
+        self.buffers.buffers[buf_idx].clamp_scroll();
     }
 
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
@@ -1221,13 +1219,8 @@ impl App {
             self.buffers.buffers[buf_idx].messages.drain(..overflow);
             self.buffers.buffers[buf_idx].stamps.drain(..overflow);
         }
-        // Scroll: подгруженные строки легли в начало буфера. Увеличиваем
-        // scroll на число оставшихся после drain'а новых строк, чтобы
-        // видимое окно не уехало в прошлое.
-        let shift = insert_at.saturating_sub(overflow);
-        let buf = &mut self.buffers.buffers[buf_idx];
-        buf.scroll = buf.scroll.saturating_add(shift);
-        buf.clamp_scroll();
+        // Scroll не корректируем (см. load_history_since).
+        self.buffers.buffers[buf_idx].clamp_scroll();
         (count, newest_loaded)
     }
 
