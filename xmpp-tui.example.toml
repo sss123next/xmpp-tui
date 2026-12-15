@@ -95,6 +95,10 @@ render_idle_ms = 200
 # messages are trimmed. 0 = default (2000).
 max_buffer_lines = 2000
 
+# Maximum message body size in bytes. Longer messages are automatically split
+# into multiple stanzas. 0 = no limit (not recommended).
+max_message_size = 50000
+
   [ui.tab_bar]
   # Show tab bar when multiple conversation buffers are open.
   enabled = true

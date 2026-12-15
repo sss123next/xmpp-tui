@@ -248,6 +248,7 @@ history_gap_fill_days = 7              # автозаполнение пробе
 history_gap_fill_step_days = 1         # шаг forward-fill (дни; 1 = ежедневные сегменты)
 render_idle_ms = 200                   # минимальный интервал рендера в простое (мс)
 max_buffer_lines = 2000                # макс. строк в буфере чата (0 = 2000)
+max_message_size = 50000               # макс. байт тела сообщения (0 = без лимита, разбивается на части)
 
 [ui.tab_bar]
 enabled = true

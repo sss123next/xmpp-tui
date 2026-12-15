@@ -3729,6 +3729,35 @@ fn conversation_key(buffers: &BufferManager, jid: &Jid) -> String {
     }
 }
 
+/// Разбить текст на чанки не длиннее `max_bytes` байт (UTF-8-safe).
+/// Возвращает исходный текст в единственном чанке, если `max_bytes == 0`.
+fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
+    if max_bytes == 0 || text.len() <= max_bytes {
+        return vec![text.to_string()];
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    let mut start = 0;
+    let mut last_break = 0;
+    let mut byte_len = 0;
+
+    for (i, c) in text.char_indices() {
+        let c_len = c.len_utf8();
+        if byte_len + c_len > max_bytes {
+            // Фиксируем чанк от start до i
+            chunks.push(text[start..i].to_string());
+            start = i;
+            byte_len = 0;
+            last_break = i;
+        }
+        byte_len += c_len;
+    }
+    // Остаток
+    if start < text.len() {
+        chunks.push(text[start..].to_string());
+    }
+    chunks
+}
+
 /// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
 /// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
 /// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
@@ -3751,17 +3780,39 @@ fn send_to_target(
     match target.parse::<xmpp_parsers::jid::Jid>() {
         Ok(to) => {
             let groupchat = conversation_is_a_room(app, &to);
-            let echo = body.clone();
-            let _ = cmd_tx.send(XmppCommand::SendMessage { to: to.clone(), body, groupchat });
-            // Локальное эхо. Без него отправленное видно только когда вернётся
-            // carbon `<sent/>` — то есть никогда, если карбоны на сервере
-            // выключены. Дубля не будет: станза уходит со своим `@id`, carbon
-            // пересылает её как есть — с тем же `@id`, — и дедуп по
-            // `message_ids` гасит вторую дорогу (см. `XmppEvent::OwnMessage`).
-            let key = conversation_key(&app.buffers, &to);
-            let buf_idx = app.buffers.get_or_create_chat(&key);
-            let ts = app.now_formatted();
-            app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
+
+            // Авторазбивка длинных сообщений
+            let max_size = app.ui.max_message_size;
+            let chunks = if max_size > 0 && body.len() > max_size {
+                let chunks = split_message(&body, max_size);
+                active_chat_log_mut(app).push(
+                    format!("✂ Message too long ({len} > {max} bytes), splitting into {n} parts",
+                        len = body.len(), max = max_size, n = chunks.len()));
+                chunks
+            } else {
+                vec![body]
+            };
+
+            for (i, chunk) in chunks.iter().enumerate() {
+                let part_suffix = if chunks.len() > 1 {
+                    format!(" (part {}/{})", i + 1, chunks.len())
+                } else {
+                    String::new()
+                };
+                let echo_body = format!("{chunk}{part_suffix}");
+
+                let _ = cmd_tx.send(XmppCommand::SendMessage {
+                    to: to.clone(),
+                    body: chunk.clone(),
+                    groupchat,
+                });
+
+                // Локальное эхо для каждой части
+                let key = conversation_key(&app.buffers, &to);
+                let buf_idx = app.buffers.get_or_create_chat(&key);
+                let ts = app.now_formatted();
+                app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo_body}"));
+            }
             true
         }
         Err(e) => {
@@ -12870,5 +12921,45 @@ mod tests {
         assert_eq!(buf.messages[0], "stamped");
         // find_insert_pos теперь идёт мимо stamp=500 и останавливается на None
         assert_eq!(buf.find_insert_pos(1000), 1, "после stamp, перед живыми");
+    }
+
+    // --- split_message ---
+
+    #[test]
+    fn test_split_message_noop() {
+        let result = super::split_message("hello", 100);
+        assert_eq!(result, vec!["hello"]);
+    }
+
+    #[test]
+    fn test_split_message_exact() {
+        let result = super::split_message("abc", 3);
+        assert_eq!(result, vec!["abc"]);
+    }
+
+    #[test]
+    fn test_split_message_into_two() {
+        let result = super::split_message("abcdef", 3);
+        assert_eq!(result, vec!["abc", "def"]);
+    }
+
+    #[test]
+    fn test_split_message_utf8_boundary() {
+        // «привет» — 12 байт в UTF-8
+        let result = super::split_message("привет", 6);
+        assert_eq!(result, vec!["при", "вет"],
+            "разбивка по 6 байт должна делить на границе символа: {:?}", result);
+    }
+
+    #[test]
+    fn test_split_message_zero_limit() {
+        let result = super::split_message("any text", 0);
+        assert_eq!(result, vec!["any text"]);
+    }
+
+    #[test]
+    fn test_split_message_empty() {
+        let result = super::split_message("", 10);
+        assert_eq!(result, vec![""]);
     }
 }

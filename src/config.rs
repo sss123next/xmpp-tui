@@ -68,6 +68,11 @@ pub struct UiConfig {
     /// Уменьшение лимита применяется мгновенно ко всем открытым буферам.
     #[serde(default = "default_max_buffer_lines")]
     pub max_buffer_lines: usize,
+    /// Максимальный размер тела сообщения в байтах.
+    /// Сообщения длиннее этого значения автоматически разбиваются на несколько
+    /// станз с последовательной отправкой. 0 = без лимита (не рекомендуется).
+    #[serde(default = "default_max_message_size")]
+    pub max_message_size: usize,
 }
 
 impl Default for UiConfig {
@@ -86,6 +91,7 @@ impl Default for UiConfig {
             history_gap_fill_step_days: default_history_gap_fill_step_days(),
             render_idle_ms: default_render_idle_ms(),
             max_buffer_lines: default_max_buffer_lines(),
+            max_message_size: default_max_message_size(),
         }
     }
 }
@@ -97,6 +103,7 @@ fn default_history_gap_fill_days() -> u64 { 7 }
 fn default_history_gap_fill_step_days() -> u64 { 1 }
 fn default_render_idle_ms() -> u64 { 200 }
 fn default_max_buffer_lines() -> usize { 2000 }
+fn default_max_message_size() -> usize { 50_000 }  // 50 KiB
 
 fn default_theme() -> String { "edge".into() }
 
