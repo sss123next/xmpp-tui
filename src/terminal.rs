@@ -77,8 +77,7 @@ impl TerminalCapabilities {
         let color_depth = resolve_color_depth(true_color);
 
         // Kitty keyboard: probe через crossterm::terminal
-        let kitty_keyboard = crossterm::terminal::supports_keyboard_enhancement()
-            .unwrap_or(false);
+        let kitty_keyboard = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
 
         // Pixel dimensions
         let pixel_dimensions = crossterm::terminal::window_size()
@@ -94,8 +93,8 @@ impl TerminalCapabilities {
 
         Ok(Self {
             kitty_keyboard,
-            bracketed_paste: true,  // включается всегда; не поддерживающие игнорируют
-            focus_events: true,     // всегда; не поддерживающие игнорируют
+            bracketed_paste: true, // включается всегда; не поддерживающие игнорируют
+            focus_events: true,    // всегда; не поддерживающие игнорируют
             true_color,
             color_depth,
             pixel_dimensions,
@@ -115,10 +114,7 @@ impl TerminalCapabilities {
     pub fn enable_all(&self, out: &mut impl Write) -> io::Result<()> {
         // Mouse capture (SGR через crossterm) — только когда мышь включена.
         if self.mouse_capture {
-            crossterm::execute!(
-                out,
-                crossterm::event::EnableMouseCapture,
-            )?;
+            crossterm::execute!(out, crossterm::event::EnableMouseCapture,)?;
         }
 
         if self.kitty_keyboard {
@@ -147,10 +143,7 @@ impl TerminalCapabilities {
     /// последовательности `l` безопасны, даже если `h` не отправляли.
     pub fn disable_all(&self, out: &mut impl Write) -> io::Result<()> {
         if self.mouse_capture {
-            crossterm::execute!(
-                out,
-                crossterm::event::DisableMouseCapture,
-            )?;
+            crossterm::execute!(out, crossterm::event::DisableMouseCapture,)?;
         }
 
         // Если кадр оборвался между `?2026h` и `?2026l` (паника внутри
@@ -241,7 +234,11 @@ fn detect_synchronized_updates() -> bool {
 ///
 /// Если терминал поддерживает synchronized updates, рендер оборачивается
 /// в `BeginSynchronizedUpdate` / `EndSynchronizedUpdate` для устранения tearing.
-pub fn render_with_sync<T, F>(caps: &TerminalCapabilities, terminal: &mut ratatui::Terminal<T>, draw: F) -> color_eyre::Result<()>
+pub fn render_with_sync<T, F>(
+    caps: &TerminalCapabilities,
+    terminal: &mut ratatui::Terminal<T>,
+    draw: F,
+) -> color_eyre::Result<()>
 where
     T: ratatui::backend::Backend,
     F: FnOnce(&mut ratatui::Frame),
@@ -359,14 +356,26 @@ mod tests {
         assert_eq!(detect_multiplexer(), None);
 
         // ---- Восстановление ----
-        if let Some(v) = saved_color { std::env::set_var("COLORTERM", v); }
-        else { std::env::remove_var("COLORTERM"); }
-        if let Some(v) = saved_term { std::env::set_var("TERM", v); }
-        else { std::env::remove_var("TERM"); }
-        if let Some(v) = saved_tmux { std::env::set_var("TMUX", v); }
-        else { std::env::remove_var("TMUX"); }
-        if let Some(v) = saved_no_color { std::env::set_var("NO_COLOR", v); }
-        else { std::env::remove_var("NO_COLOR"); }
+        if let Some(v) = saved_color {
+            std::env::set_var("COLORTERM", v);
+        } else {
+            std::env::remove_var("COLORTERM");
+        }
+        if let Some(v) = saved_term {
+            std::env::set_var("TERM", v);
+        } else {
+            std::env::remove_var("TERM");
+        }
+        if let Some(v) = saved_tmux {
+            std::env::set_var("TMUX", v);
+        } else {
+            std::env::remove_var("TMUX");
+        }
+        if let Some(v) = saved_no_color {
+            std::env::set_var("NO_COLOR", v);
+        } else {
+            std::env::remove_var("NO_COLOR");
+        }
     }
 
     /// DEC-2026 включается только там, где он реализован, и всегда снимается
@@ -378,11 +387,17 @@ mod tests {
         let saved = std::env::var("TERM_PROGRAM").ok();
 
         std::env::remove_var("TERM_PROGRAM");
-        assert!(!detect_synchronized_updates(), "неизвестный терминал — режим не включаем");
+        assert!(
+            !detect_synchronized_updates(),
+            "неизвестный терминал — режим не включаем"
+        );
         std::env::set_var("TERM_PROGRAM", "kitty");
         assert!(detect_synchronized_updates(), "kitty реализует DEC-2026");
         std::env::set_var("TERM_PROGRAM", "Apple_Terminal");
-        assert!(!detect_synchronized_updates(), "Apple Terminal не реализует DEC-2026");
+        assert!(
+            !detect_synchronized_updates(),
+            "Apple Terminal не реализует DEC-2026"
+        );
 
         match saved {
             Some(v) => std::env::set_var("TERM_PROGRAM", v),
@@ -393,13 +408,19 @@ mod tests {
         let mut out = Vec::new();
         caps.disable_all(&mut out).expect("выключение в буфер");
         let seq = String::from_utf8(out).expect("последовательности ASCII");
-        assert!(!seq.contains("?2026"), "без поддержки ничего не шлём: {seq:?}");
+        assert!(
+            !seq.contains("?2026"),
+            "без поддержки ничего не шлём: {seq:?}"
+        );
 
         caps.synchronized_updates = true;
         let mut out = Vec::new();
         caps.disable_all(&mut out).expect("выключение в буфер");
         let seq = String::from_utf8(out).expect("последовательности ASCII");
-        assert!(seq.contains("?2026l"), "включённый режим обязан сниматься: {seq:?}");
+        assert!(
+            seq.contains("?2026l"),
+            "включённый режим обязан сниматься: {seq:?}"
+        );
     }
 
     /// Захват мыши — следствие `ui.mouse.enabled`, а не результат детекта.
@@ -414,19 +435,28 @@ mod tests {
         let mut out = Vec::new();
         caps.enable_all(&mut out).expect("включение в буфер");
         let seq = String::from_utf8(out).expect("последовательности ASCII");
-        assert!(!seq.contains("?1003h"), "без mouse_capture мышь не включаем: {seq:?}");
+        assert!(
+            !seq.contains("?1003h"),
+            "без mouse_capture мышь не включаем: {seq:?}"
+        );
 
         caps.mouse_capture = true;
         let mut out = Vec::new();
         caps.enable_all(&mut out).expect("включение в буфер");
         let seq = String::from_utf8(out).expect("последовательности ASCII");
-        assert!(seq.contains("?1003h"), "с mouse_capture мышь включается: {seq:?}");
+        assert!(
+            seq.contains("?1003h"),
+            "с mouse_capture мышь включается: {seq:?}"
+        );
 
         caps.mouse_capture = false;
         let mut out = Vec::new();
         caps.disable_all(&mut out).expect("выключение в буфер");
         let seq = String::from_utf8(out).expect("последовательности ASCII");
-        assert!(!seq.contains("?1003l"), "выключение симметрично включению: {seq:?}");
+        assert!(
+            !seq.contains("?1003l"),
+            "выключение симметрично включению: {seq:?}"
+        );
     }
 
     #[test]
@@ -447,21 +477,27 @@ mod tests {
     /// заголовок окна, положить мусор в буфер обмена по OSC 52, стереть экран.
     #[test]
     fn test_osc777_cannot_be_hijacked_by_remote_text() {
-        let seq = osc777_sequence(
-            "alice@example.org",
-            "привет\x07\x1b]0;pwned\x07\x1b[2J",
-        );
+        let seq = osc777_sequence("alice@example.org", "привет\x07\x1b]0;pwned\x07\x1b[2J");
         let head = "\x1b]777;notify;alice@example.org;";
         assert!(seq.starts_with(head), "формат OSC 777: {seq:?}");
-        assert!(seq.ends_with("\x1b\\"), "последовательность должна быть закрыта ST: {seq:?}");
+        assert!(
+            seq.ends_with("\x1b\\"),
+            "последовательность должна быть закрыта ST: {seq:?}"
+        );
 
         let inner = &seq[head.len()..seq.len() - "\x1b\\".len()];
         assert!(
             !inner.contains('\x07') && !inner.contains('\x1b'),
             "из тела утек разделитель OSC: {inner:?}"
         );
-        assert!(inner.contains("привет"), "текст не должен исчезать: {inner:?}");
-        assert!(inner.contains("pwned"), "управляющий символ — пробел, а не цензура: {inner:?}");
+        assert!(
+            inner.contains("привет"),
+            "текст не должен исчезать: {inner:?}"
+        );
+        assert!(
+            inner.contains("pwned"),
+            "управляющий символ — пробел, а не цензура: {inner:?}"
+        );
     }
 
     /// Разумный предел: уведомление пишется в тот же stdout, что и кадр, и

@@ -61,8 +61,13 @@ impl std::fmt::Display for SecretString {
 /// - `<команда аргументы...>` — внешняя команда (legacy)
 #[derive(Debug, Clone)]
 pub enum SecretRef {
-    Dbus { label: String, account: Option<String> },
-    Builtin { key: String },
+    Dbus {
+        label: String,
+        account: Option<String>,
+    },
+    Builtin {
+        key: String,
+    },
     Command(Vec<String>),
 }
 
@@ -78,7 +83,9 @@ impl SecretRef {
             return Ok(SecretRef::Dbus { label, account });
         }
         if let Some(key) = s.strip_prefix("@builtin:") {
-            return Ok(SecretRef::Builtin { key: key.to_string() });
+            return Ok(SecretRef::Builtin {
+                key: key.to_string(),
+            });
         }
         // Неизвестный @-префикс — ошибка (опечатка @dbus вместо @dubs)
         if s.starts_with('@') {
@@ -105,7 +112,10 @@ pub struct Secrets {
 
 impl Secrets {
     /// Открыть хранилище согласно конфигу.
-    pub async fn open(store_kind: &str, master_cmd: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+    pub async fn open(
+        store_kind: &str,
+        master_cmd: &[String],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         Self::open_at(store_kind, master_cmd, None).await
     }
 
@@ -154,7 +164,9 @@ impl Secrets {
                     }
                     Err(e) => {
                         if store_kind == "builtin" {
-                            return Err(format!("Builtin store required but unavailable: {e}").into());
+                            return Err(
+                                format!("Builtin store required but unavailable: {e}").into()
+                            );
                         }
                         tracing::warn!("Builtin store unavailable: {e}");
                         None
@@ -172,28 +184,29 @@ impl Secrets {
     }
 
     /// Разрешить секрет по ссылке.
-    pub async fn resolve(&self, secret_ref: &SecretRef) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+    pub async fn resolve(
+        &self,
+        secret_ref: &SecretRef,
+    ) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
         match secret_ref {
-            SecretRef::Dbus { label, account } => {
-                match &self.dbus {
-                    Some(s) => s.retrieve(label, account.as_deref()).await,
-                    None => Err("D-Bus store not available".into()),
-                }
-            }
-            SecretRef::Builtin { key } => {
-                match &self.builtin {
-                    Some(s) => s.retrieve(key),
-                    None => Err("Builtin store not available".into()),
-                }
-            }
-            SecretRef::Command(args) => {
-                resolve_password_command(args)
-            }
+            SecretRef::Dbus { label, account } => match &self.dbus {
+                Some(s) => s.retrieve(label, account.as_deref()).await,
+                None => Err("D-Bus store not available".into()),
+            },
+            SecretRef::Builtin { key } => match &self.builtin {
+                Some(s) => s.retrieve(key),
+                None => Err("Builtin store not available".into()),
+            },
+            SecretRef::Command(args) => resolve_password_command(args),
         }
     }
 
     /// Сохранить секрет в builtin-хранилище.
-    pub fn builtin_set(&mut self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn builtin_set(
+        &mut self,
+        key: &str,
+        value: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         match &mut self.builtin {
             Some(s) => s.store(key, value),
             None => Err("Builtin store not available".into()),
@@ -227,7 +240,11 @@ impl DbusStore {
     /// - `"label"` → label
     /// - `"account"` → account (если указан)
     /// - `"application"` → "xmpp-tui"
-    async fn retrieve(&self, label: &str, account: Option<&str>) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+    async fn retrieve(
+        &self,
+        label: &str,
+        account: Option<&str>,
+    ) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
         let label = label.to_string();
         let account = account.map(|s| s.to_string());
         let conn = self.connection.clone();
@@ -239,13 +256,16 @@ impl DbusStore {
                 "org.freedesktop.secrets",
                 "/org/freedesktop/secrets",
                 "org.freedesktop.Secret.Service",
-            ).await.map_err(|e| format!("Secret Service proxy: {e}"))?;
+            )
+            .await
+            .map_err(|e| format!("Secret Service proxy: {e}"))?;
 
             // 2. Поиск по атрибутам
             let mut attrs: std::collections::HashMap<String, String> = [
                 ("application".into(), "xmpp-tui".into()),
                 ("label".into(), label),
-            ].into();
+            ]
+            .into();
             if let Some(acct) = account {
                 attrs.insert("account".into(), acct);
             }
@@ -259,7 +279,8 @@ impl DbusStore {
                 .deserialize()
                 .map_err(|e| format!("SearchItems deserialize: {e}"))?;
 
-            let all_items: Vec<zbus::OwnedObjectPath> = result.0.into_iter().chain(result.1).collect();
+            let all_items: Vec<zbus::OwnedObjectPath> =
+                result.0.into_iter().chain(result.1).collect();
             if all_items.is_empty() {
                 return Ok::<_, Box<dyn std::error::Error>>(None);
             }
@@ -280,7 +301,10 @@ impl DbusStore {
             // GetSecrets возвращает a{oa{sv}} — HashMap<ObjectPath, Dict>
             // Secret Dict: {session: ObjectPath, parameters: byte[], value: byte[], content_type: string}
             // Используем 4-tuple: (ObjectPath, Vec<u8>, Vec<u8>, String)
-            let secrets: std::collections::HashMap<zbus::OwnedObjectPath, (zbus::OwnedObjectPath, Vec<u8>, Vec<u8>, String)> = proxy
+            let secrets: std::collections::HashMap<
+                zbus::OwnedObjectPath,
+                (zbus::OwnedObjectPath, Vec<u8>, Vec<u8>, String),
+            > = proxy
                 .call_method("GetSecrets", &(item_paths,))
                 .await
                 .map_err(|e| format!("GetSecrets failed: {e}"))?
@@ -290,8 +314,8 @@ impl DbusStore {
 
             // Берём первый найденный секрет (третий элемент кортежа — value)
             if let Some((_session, _params, value, _content_type)) = secrets.into_values().next() {
-                let s = String::from_utf8(value)
-                    .map_err(|e| format!("Secret not valid UTF-8: {e}"))?;
+                let s =
+                    String::from_utf8(value).map_err(|e| format!("Secret not valid UTF-8: {e}"))?;
                 return Ok::<_, Box<dyn std::error::Error>>(Some(SecretString::new(s)));
             }
             Ok::<_, Box<dyn std::error::Error>>(None)
@@ -349,13 +373,15 @@ impl BuiltinStore {
     ///
     /// Файл создаётся при первом `store()`, и только когда мастер-пароль
     /// действительно есть — см. [`BuiltinOpen::Uninitialized`].
-    pub fn open_at(dir: &Path, master_cmd: &[String]) -> Result<BuiltinOpen, Box<dyn std::error::Error>> {
+    pub fn open_at(
+        dir: &Path,
+        master_cmd: &[String],
+    ) -> Result<BuiltinOpen, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join("secrets.enc");
 
         let master_password = if !master_cmd.is_empty() {
-            resolve_password_command(master_cmd)?
-                .ok_or("master_command returned empty password")?
+            resolve_password_command(master_cmd)?.ok_or("master_command returned empty password")?
         } else if path.exists() {
             return Err(format!(
                 "no master password for existing {}: set [secrets].builtin_master_command \
@@ -529,7 +555,9 @@ fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; KEY_LEN], Box<dyn std
 /// lookup` на пустой записи отдаёт клиенту пароль из ничего, а
 /// `builtin_master_command` без вывода шифрует `secrets.enc` ключом из пустой
 /// строки: файл выглядит защищённым, а защиты в нём нет.
-fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
+fn resolve_password_command(
+    args: &[String],
+) -> Result<Option<SecretString>, Box<dyn std::error::Error>> {
     if args.is_empty() {
         return Ok(None);
     }
@@ -538,7 +566,9 @@ fn resolve_password_command(args: &[String]) -> Result<Option<SecretString>, Box
         .output()?;
     if !out.status.success() {
         let detail = match (out.status.code(), out.status.signal()) {
-            (Some(1), _) => "exited with code 1 — probably cancelled by the user or secret not found".into(),
+            (Some(1), _) => {
+                "exited with code 1 — probably cancelled by the user or secret not found".into()
+            }
             (Some(code), _) => format!("exited with code {code}"),
             (None, Some(sig)) => format!("terminated by signal {sig}"),
             (None, None) => "exited abnormally".into(),
@@ -581,9 +611,12 @@ mod tests {
 
     /// Открыть заведомо готовое хранилище (мастер-команда в тестах всегда есть).
     fn open_ready(dir: &Path, cmd: &[String]) -> BuiltinStore {
-        match BuiltinStore::open_at(dir, cmd).expect("открытие builtin-хранилища") {
+        match BuiltinStore::open_at(dir, cmd).expect("открытие builtin-хранилища")
+        {
             BuiltinOpen::Ready(store) => store,
-            BuiltinOpen::Uninitialized => panic!("с мастер-командой хранилище обязано быть готовым"),
+            BuiltinOpen::Uninitialized => {
+                panic!("с мастер-командой хранилище обязано быть готовым")
+            }
         }
     }
 
@@ -644,12 +677,18 @@ mod tests {
         // Создаём с мастер-командой
         let mut store = open_ready(dir.path(), &["echo".into(), "master-password-123".into()]);
         store.store("test@example.org", "hunter2").unwrap();
-        let val = store.retrieve("test@example.org").unwrap().expect("should exist");
+        let val = store
+            .retrieve("test@example.org")
+            .unwrap()
+            .expect("should exist");
         assert_eq!(val.as_str(), "hunter2");
 
         // Переоткрываем — читает зашифрованный файл
         let store2 = open_ready(dir.path(), &["echo".into(), "master-password-123".into()]);
-        let val2 = store2.retrieve("test@example.org").unwrap().expect("should still exist");
+        let val2 = store2
+            .retrieve("test@example.org")
+            .unwrap()
+            .expect("should still exist");
         assert_eq!(val2.as_str(), "hunter2");
 
         // Удаляем
@@ -669,7 +708,10 @@ mod tests {
         let err = BuiltinStore::open_at(dir.path(), &["echo".into(), "wrong-pw".into()]);
         assert!(err.is_err(), "wrong password should fail");
         let msg = format!("{}", err.unwrap_err());
-        assert!(msg.contains("Decryption") || msg.contains("failed"), "msg: {msg}");
+        assert!(
+            msg.contains("Decryption") || msg.contains("failed"),
+            "msg: {msg}"
+        );
     }
 
     #[test]
@@ -706,8 +748,14 @@ mod tests {
             .unwrap();
 
         let err = format!("{}", BuiltinStore::open_at(dir.path(), &[]).unwrap_err());
-        assert!(err.contains("builtin_master_command"), "подсказки нет: {err}");
-        assert!(!err.contains("via TUI"), "обещание несуществующего промпта: {err}");
+        assert!(
+            err.contains("builtin_master_command"),
+            "подсказки нет: {err}"
+        );
+        assert!(
+            !err.contains("via TUI"),
+            "обещание несуществующего промпта: {err}"
+        );
     }
 
     /// Явный `store = "builtin"` без хранилища — отказ, а не тихий перевод
@@ -780,7 +828,11 @@ mod tests {
         assert_eq!(mode, 0o600, "права не починены при перезаписи");
         // и содержимое по-прежнему читается
         assert_eq!(
-            store.retrieve("test@example.org").unwrap().unwrap().as_str(),
+            store
+                .retrieve("test@example.org")
+                .unwrap()
+                .unwrap()
+                .as_str(),
             "hunter2"
         );
     }
@@ -798,7 +850,10 @@ mod tests {
     async fn test_secrets_no_store() {
         let secrets = Secrets::open("none", &[]).await.unwrap();
         assert!(!secrets.is_any_available());
-        assert!(secrets.resolve(&SecretRef::Builtin { key: "x".into() }).await.is_err());
+        assert!(secrets
+            .resolve(&SecretRef::Builtin { key: "x".into() })
+            .await
+            .is_err());
     }
 
     /// Регрессия на `panicked: can call blocking only when running on the
@@ -843,8 +898,16 @@ mod tests {
             "пустой XDG_DATA_HOME не обязан делать путь относительным"
         );
 
-        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_data {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     /// `builtin_master_command` с нулевым кодом и пустым stdout — не мастер-пароль.
@@ -871,27 +934,41 @@ mod tests {
     #[tokio::test]
     async fn test_a_silent_command_resolves_to_nothing() {
         let dir = test_dir("silent-command");
-        let secrets = Secrets::open_at("builtin", &["echo".into(), "master".into()], Some(dir.path()))
-            .await
-            .expect("хранилище с мастер-командой открывается");
+        let secrets = Secrets::open_at(
+            "builtin",
+            &["echo".into(), "master".into()],
+            Some(dir.path()),
+        )
+        .await
+        .expect("хранилище с мастер-командой открывается");
         let found = secrets
             .resolve(&SecretRef::Command(vec!["true".into()]))
             .await
             .expect("команда с нулевым кодом — не ошибка выполнения");
-        assert!(found.is_none(), "пустой вывод обязан означать «секрета нет»");
+        assert!(
+            found.is_none(),
+            "пустой вывод обязан означать «секрета нет»"
+        );
     }
 
     /// Ненулевой код возврата — ошибка с кодом в тексте, а не пустой секрет.
     #[tokio::test]
     async fn test_a_failing_command_reports_its_exit_status() {
         let dir = test_dir("failing-command");
-        let secrets = Secrets::open_at("builtin", &["echo".into(), "master".into()], Some(dir.path()))
-            .await
-            .expect("хранилище с мастер-командой открывается");
+        let secrets = Secrets::open_at(
+            "builtin",
+            &["echo".into(), "master".into()],
+            Some(dir.path()),
+        )
+        .await
+        .expect("хранилище с мастер-командой открывается");
         let err = secrets
             .resolve(&SecretRef::Command(vec!["false".into()]))
             .await
             .expect_err("код возврата 1 обязан быть ошибкой");
-        assert!(err.to_string().contains("exited with"), "текст ошибки: {err}");
+        assert!(
+            err.to_string().contains("exited with"),
+            "текст ошибки: {err}"
+        );
     }
 }

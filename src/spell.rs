@@ -178,7 +178,10 @@ impl SpellChecker {
     /// защита от адресов не срабатывает, а подсветка чертит красным середину
     /// адреса, который напечатали правильно. Остальные куски режутся по
     /// пунктуации, как раньше.
-    pub fn check_line<'a>(&'a self, line: &'a str) -> Vec<(&'a str, usize, usize, SpellCheckResult)> {
+    pub fn check_line<'a>(
+        &'a self,
+        line: &'a str,
+    ) -> Vec<(&'a str, usize, usize, SpellCheckResult)> {
         let mut results = Vec::new();
         let bytes = line.as_bytes();
         let len = bytes.len();
@@ -375,23 +378,35 @@ fn is_address_like(word: &str) -> bool {
 /// резать адреса на фрагменты, которые словарь считает опечатками.
 fn is_word_separator(b: u8) -> bool {
     b.is_ascii_whitespace()
-        || b == b',' || b == b'.'
-        || b == b'!' || b == b'?'
-        || b == b';' || b == b':'
-        || b == b'"' || b == b'\''
-        || b == b'(' || b == b')'
-        || b == b'[' || b == b']'
-        || b == b'{' || b == b'}'
+        || b == b','
+        || b == b'.'
+        || b == b'!'
+        || b == b'?'
+        || b == b';'
+        || b == b':'
+        || b == b'"'
+        || b == b'\''
+        || b == b'('
+        || b == b')'
+        || b == b'['
+        || b == b']'
+        || b == b'{'
+        || b == b'}'
         || b == b'_'
         || b == b'\\'
         || b == b'|'
         || b == b'~'
         || b == b'`'
-        || b == b'#' || b == b'$'
-        || b == b'%' || b == b'^'
-        || b == b'&' || b == b'*'
-        || b == b'+' || b == b'='
-        || b == b'<' || b == b'>'
+        || b == b'#'
+        || b == b'$'
+        || b == b'%'
+        || b == b'^'
+        || b == b'&'
+        || b == b'*'
+        || b == b'+'
+        || b == b'='
+        || b == b'<'
+        || b == b'>'
 }
 
 // ---------------------------------------------------------------------------
@@ -773,7 +788,10 @@ mod tests {
 
         let path = sc.custom_dict_path.expect("Default обязан вычислить путь");
         assert!(path.starts_with(dir.path()), "{path:?} вне XDG_DATA_HOME");
-        assert!(path.ends_with("xmpp-tui/dictionary.aff"), "{path:?} не тот файл");
+        assert!(
+            path.ends_with("xmpp-tui/dictionary.aff"),
+            "{path:?} не тот файл"
+        );
     }
 
     #[test]
@@ -811,7 +829,15 @@ mod tests {
             "пустой XDG_DATA_HOME не обязан делать путь относительным"
         );
 
-        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_data {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 }

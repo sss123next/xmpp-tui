@@ -78,17 +78,25 @@ impl OmemoManager {
         let next_id = Self::scan_max_prekey_id(dir);
         // Если есть ключи на диске, следующий ID будет max+1.
         // Если диска нет, начинаем с 0.
-        let initial = if next_id > 0 || std::fs::read_dir(dir.join("prekeys")).is_ok_and(|mut d| d.next().is_some()) {
+        let initial = if next_id > 0
+            || std::fs::read_dir(dir.join("prekeys")).is_ok_and(|mut d| d.next().is_some())
+        {
             next_id + 1
         } else {
             0
         };
 
-        Ok(Self { dir: dir.to_path_buf(), identity, next_prekey_id: AtomicU32::new(initial) })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            identity,
+            next_prekey_id: AtomicU32::new(initial),
+        })
     }
 
     /// Загрузить identity key, если существует.
-    fn load_identity(dir: &std::path::Path) -> Result<Option<IdentityKeyPair>, Box<dyn std::error::Error>> {
+    fn load_identity(
+        dir: &std::path::Path,
+    ) -> Result<Option<IdentityKeyPair>, Box<dyn std::error::Error>> {
         let pub_path = dir.join("identity.pub");
         let priv_path = dir.join("identity.key");
 
@@ -131,8 +139,8 @@ impl OmemoManager {
 
     /// Сгенерировать X25519 ключ в виде raw bytes.
     fn generate_x25519_keypair() -> KeyPair {
-        use rand::RngCore;
         use curve25519_dalek::{MontgomeryPoint, Scalar};
+        use rand::RngCore;
 
         // Приватный ключ: 32 случайных байта
         let mut private_bytes = [0u8; 32];
@@ -159,7 +167,8 @@ impl OmemoManager {
     pub fn generate_signed_prekey(&self) -> Result<SignedPreKey, Box<dyn std::error::Error>> {
         use ed25519_dalek::{Signer, SigningKey};
 
-        let identity = self.identity
+        let identity = self
+            .identity
             .as_ref()
             .ok_or("Identity key not generated yet")?;
 
@@ -167,7 +176,8 @@ impl OmemoManager {
 
         // Подписываем публичную часть identity-ключом
         let signing_key = SigningKey::from_bytes(
-            &identity.private[..32].try_into()
+            &identity.private[..32]
+                .try_into()
                 .map_err(|_| "invalid identity key length")?,
         );
         let signature = signing_key.sign(&key_pair.public);
@@ -235,7 +245,9 @@ impl OmemoManager {
                 if let Some(name_str) = name.to_str() {
                     if let Some(stem) = name_str.strip_suffix(".key") {
                         if let Ok(id) = stem.parse::<u32>() {
-                            if id > max_id { max_id = id; }
+                            if id > max_id {
+                                max_id = id;
+                            }
                         }
                     }
                 }
@@ -246,11 +258,10 @@ impl OmemoManager {
 
     /// Собрать Bundle для публикации.
     pub fn build_bundle(&self) -> Result<Bundle, Box<dyn std::error::Error>> {
-        let identity = self.identity
-            .as_ref()
-            .ok_or("Identity key not generated")?;
+        let identity = self.identity.as_ref().ok_or("Identity key not generated")?;
 
-        let signed_prekey = self.load_signed_prekey()?
+        let signed_prekey = self
+            .load_signed_prekey()?
             .ok_or("Signed prekey not generated")?;
 
         let prekeys = self.load_prekeys(100)?;
@@ -269,7 +280,9 @@ impl OmemoManager {
 
         if let Ok(entries) = std::fs::read_dir(&prekey_dir) {
             for entry in entries.flatten() {
-                if keys.len() >= max { break; }
+                if keys.len() >= max {
+                    break;
+                }
                 let name = entry.file_name();
                 if let Some(name_str) = name.to_str() {
                     if let Some(stem) = name_str.strip_suffix(".key") {

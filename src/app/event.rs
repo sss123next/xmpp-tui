@@ -1,0 +1,882 @@
+//! Обработка событий XMPP: диспетчер событий, набор текста, проверка орфографии.
+//!
+//! Подмодуль `app`: содержит `handle_xmpp_event`, `on_typed`, `is_typing`,
+//! `update_spell_highlights` и вспомогательный метод `presence_of`.
+//! Выделено из `app/mod.rs` в ходе рефакторинга.
+
+use super::*;
+use crate::mam::MamEvent;
+use crate::xmpp::{XmppCommand, XmppEvent};
+use std::time::Instant;
+use tokio::sync::mpsc;
+
+impl App {
+    /// Состояние контакта по совокупности его живых ресурсов.
+    ///
+    /// Строку ростера рисует самое настойчивое из состояний живых ресурсов
+    /// (см. порядок [`RosterPresence`]): ушёл телефон — на строке остаётся
+    /// то, что сказал десктоп, а не `Offline`, как было раньше (уход любого
+    /// девайса ронял контакт в офлайн до следующего стэнза). Голый
+    /// `unavailable` — «недоступен весь контакт» (RFC 6121 §4.4), снимает
+    /// ресурсы разом. `Dnd` одного девайса перекрывает `Online` другого, а
+    /// когда этот девайс уходит — строка возвращается к оставшимся, а не
+    /// гаснет.
+    fn presence_of(
+        &mut self,
+        bare: &str,
+        resource: &str,
+        station: RosterPresence,
+        offline: bool,
+    ) -> RosterPresence {
+        let live = self.contact_resources.entry(bare.to_string()).or_default();
+        if resource.is_empty() {
+            live.clear();
+        } else {
+            live.retain(|(r, _)| r != resource);
+        }
+        if !offline {
+            live.push((resource.to_string(), station));
+        }
+        live.iter()
+            .map(|(_, p)| *p)
+            .max()
+            .unwrap_or(RosterPresence::Offline)
+    }
+
+    pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
+        let status_idx = 0; // Status buffer is always first
+        match event {
+            XmppEvent::Connected { jid } => {
+                self.connected = true;
+                self.tofu_challenge = None; // TOFU resolved
+                self.buffers
+                    .push_message(status_idx, format!("✓ Connected as {jid}"));
+            }
+            XmppEvent::Disconnected(reason) => {
+                self.connected = false;
+                self.tofu_challenge = None; // TOFU cancelled
+                self.buffers.push_message(status_idx, format!("✗ {reason}"));
+            }
+            XmppEvent::Message(msg, from, stamp) => {
+                // Станция без `<body/>` — не реплика. Отказ на отправленное
+                // сообщение (RFC 6120 §8.6, `type='error'`) приходит именно
+                // такой станцией, а `unwrap_or("")` читал отсутствие тела как
+                // пустое: в буфер уходила строка `[21:03] <alice@example.org> `,
+                // а `get_or_create_chat` заводил вкладку разговора, в котором
+                // собеседник не сказал ничего. Пустое `<body></body>` — другое
+                // дело: тело у станции есть, просто оно пустое.
+                let Some(body) = msg.bodies.get("") else {
+                    tracing::debug!("Сообщение от {from} без <body/> — показываем нечего");
+                    return;
+                };
+                let body = body.as_str();
+                if body.is_empty() {
+                    tracing::debug!("Сообщение от {from} с пустым телом — показываем нечего");
+                    return;
+                }
+                let ts = stamp
+                    .map(|s| self.format_stamp(s))
+                    .unwrap_or_else(|| self.now_formatted());
+                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
+                // OX-статус сообщения: 🔑 для подписанных, ⚠ для невалидных
+                let bare_from = crate::xmpp::bare_key(&from.to_string());
+                let ox_prefix = if self.ox_active {
+                    match self.ox_sig_status.get(&bare_from) {
+                        Some(true) => "🔑 ",
+                        Some(false) => "⚠ ",
+                        None => "",
+                    }
+                } else {
+                    ""
+                };
+                let line = format!("[{ts}] {prefix}{ox_prefix}<{from}> {body}");
+
+                // Буфер — по ключу разговора: голый JID контакта (иначе каждый
+                // ресурс — `.../телефон`, `.../десктоп` — заводил бы вкладку),
+                // но полный JID участника комнаты: личное (§8.3). Историю это
+                // не разъезжает: `store_message` нормализует ключ сам.
+                let key = conversation_key(&self.buffers, &from);
+                let buf_idx = self.buffers.get_or_create_chat(&key);
+                self.load_history_if_empty(buf_idx);
+                // Архивные (MAM/carbon) — по метке, живые — в конец.
+                // Forward-fill сообщения тоже вставляем по метке: find_insert_pos
+                // сохраняет хронологию, специальный prepend не нужен.
+                if let Some(ts_i) = stamp {
+                    // Дедуп: проверяем, нет ли уже в буфере сообщения
+                    // от того же отправителя с тем же телом (MAM vs SQLite).
+                    {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        if buf.messages.iter().any(|m| {
+                            line_to_message_key(m)
+                                .map_or(false, |(b, bod)| b == bare_from && bod == body)
+                        }) {
+                            tracing::debug!("MAM dedup: пропускаем «{body}» от {bare_from}");
+                            return;
+                        }
+                    }
+                    // Отмечаем получение сообщения для forward-fill (если активно)
+                    self.mam_engine.note_message_arrived(&key);
+                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
+                    // Обновляем oldest_stamp до вставки — find_insert_pos
+                    // опирается на stamps соседних сообщений, а oldest_stamp
+                    // нужен для пагинации (не влияет на позицию).
+                    {
+                        let buf = &mut self.buffers.buffers[buf_idx];
+                        if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                            buf.oldest_stamp = Some(ts_i);
+                        }
+                    }
+                    let pos = {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        buf.find_insert_pos(ts_i)
+                    };
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    buf.insert_at(pos, line, Some(ts_i));
+                    // Сервер прислал архив — снимаем флаг исчерпания.
+                    self.mam_engine.clear_exhausted(&key);
+                } else {
+                    // Живое сообщение: push в конец.
+                    self.buffers.push_message(buf_idx, line);
+                    // Снимаем exhausted: появилось новое живое сообщение,
+                    // при следующей активации проверим MAM.
+                    self.mam_engine.clear_exhausted(&key);
+                }
+                // --- diagnostic MAM stamp (только лог) ---
+                if stamp.is_some() {
+                    tracing::info!("MAM msg: key='{key}' buf={buf_idx} from='{from}' body='{body}' stamp={stamp:?}");
+                }
+
+                // OSC 777 нотификация, если терминал не в фокусе
+                // и сообщение живое (не MAM/Carbon-архив).
+                if !self.focused && stamp.is_none() && !body.is_empty() {
+                    let from_str = from.to_string();
+                    let nick = from.node().map(|n| n.as_ref()).unwrap_or(&from_str);
+                    notify_osc777(nick, body);
+                }
+            }
+            XmppEvent::OwnMessage { peer, body, stamp } => {
+                tracing::debug!(
+                    "OwnMessage: peer={peer} stamp={stamp:?} body_len={} key={}",
+                    body.len(),
+                    conversation_key(&self.buffers, &peer),
+                );
+                // Собственное сообщение прилетело второй дорогой (carbon
+                // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
+                // в окно доставки могло не попасть — кладём в тот же буфер.
+                let ts = stamp
+                    .map(|s| self.format_stamp(s))
+                    .unwrap_or_else(|| self.now_formatted());
+                if body.is_empty() {
+                    tracing::debug!("Carbon/MAM с пустым телом — показываем нечего");
+                    return;
+                }
+                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
+                // Собственные сообщения всегда подписаны, если OX активен
+                let ox_prefix = if self.ox_active { "🔑 " } else { "" };
+                let line = format!("[{ts}] {prefix}{ox_prefix}<me> {body}");
+                let key = conversation_key(&self.buffers, &peer);
+                let buf_idx = self.buffers.get_or_create_chat(&key);
+                let pre_len = self.buffers.buffers[buf_idx].messages.len();
+                // Forward-fill сообщения тоже вставляем по метке — find_insert_pos
+                // сохраняет хронологию.
+                if let Some(ts_i) = stamp {
+                    // Дедуп carbon/MAM: если такое же тело от <me> уже есть — пропускаем.
+                    {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        if buf.messages.iter().any(|m| {
+                            line_to_message_key(m)
+                                .map_or(false, |(b, bod)| b == "me" && bod == body)
+                        }) {
+                            tracing::debug!("OwnMessage dedup: пропускаем «{body}»");
+                            return;
+                        }
+                    }
+                    // Отмечаем получение сообщения для forward-fill (если активно)
+                    self.mam_engine.note_message_arrived(&key);
+                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
+                    // Carbon пришёл сейчас (а не в момент stamp), но
+                    // хронологический порядок важнее — иначе MAM-сообщения
+                    // после загрузки SQLite оказываются после свежих строк.
+                    let pos = {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        buf.find_insert_pos(ts_i)
+                    };
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    buf.insert_at(pos, line, Some(ts_i));
+                    self.mam_engine.clear_exhausted(&key);
+                } else {
+                    // Живое сообщение: push в конец.
+                    self.buffers.push_message(buf_idx, line);
+                    // Снимаем exhausted: появилось новое живое сообщение,
+                    // при следующей активации проверим MAM.
+                    self.mam_engine.clear_exhausted(&key);
+                }
+                let post_len = self.buffers.buffers[buf_idx].messages.len();
+                tracing::debug!(
+                    "OwnMessage: buf={buf_idx} pre_len={pre_len} -> post_len={post_len} scroll={} active={}",
+                    self.buffers.buffers[buf_idx].scroll,
+                    self.buffers.active,
+                );
+                // Обновляем oldest_stamp и mam_exhausted (если есть stamp).
+                if let Some(ts_i) = stamp {
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                        buf.oldest_stamp = Some(ts_i);
+                    }
+                    self.mam_engine.clear_exhausted(&key);
+                }
+                // Нотификация не нужна: это собственная реплика.
+            }
+            XmppEvent::Presence(pres, from) => {
+                // О доступности говорят только `available` (без `@type`) и
+                // `unavailable`, плюс отписка по подписке — она значит «больше
+                // Presence не придёт». `error` — отказ на нашу станцию, и RFC
+                // 6121 §4.4.2 прямо велит доступность не менять; `probe`,
+                // `subscribe`, `subscribed` — служебный обмен подпиской. Раньше
+                // все четверо попадали в ветку «онлайн»: отказ конфликта ников
+                // рисовал в ростере живую комнату, а `subscribe` возвращал из
+                // мёртвых контакт, ушедший час назад.
+                if !matches!(
+                    pres.type_,
+                    xmpp_parsers::presence::Type::None
+                        | xmpp_parsers::presence::Type::Unavailable
+                        | xmpp_parsers::presence::Type::Unsubscribed
+                        | xmpp_parsers::presence::Type::Unsubscribe
+                ) {
+                    let ts = self.now_formatted();
+                    let line = if pres.type_ == xmpp_parsers::presence::Type::Error {
+                        format!(
+                            "[{ts}] ⚠ {from} refused our presence — {}",
+                            presence_error_text(&pres)
+                        )
+                    } else {
+                        format!(
+                            "[{ts}] {from} sent presence `{}`",
+                            presence_type_name(&pres.type_)
+                        )
+                    };
+                    self.buffers.push_message(status_idx, line);
+                    return;
+                }
+                // `type="unavailable"` (и отписка по подписке) — контакт ушёл;
+                // `show` в такой станзе не при чём.
+                let offline = matches!(
+                    pres.type_,
+                    xmpp_parsers::presence::Type::Unavailable
+                        | xmpp_parsers::presence::Type::Unsubscribed
+                        | xmpp_parsers::presence::Type::Unsubscribe
+                );
+                let show_str = if offline {
+                    "unavailable".into()
+                } else {
+                    match pres.show {
+                        Some(ref s) => format!("{s:?}"),
+                        None => "available".into(),
+                    }
+                };
+                // Без узла в JID остаётся только домен — иначе все сервера сворачиваются в «?».
+                let nick = from
+                    .node()
+                    .map(|n| n.as_ref().to_string())
+                    .unwrap_or_else(|| from.domain().to_string());
+                let presence = if offline {
+                    RosterPresence::Offline
+                } else {
+                    match pres.show {
+                        Some(xmpp_parsers::presence::Show::Away) => RosterPresence::Away,
+                        Some(xmpp_parsers::presence::Show::Dnd) => RosterPresence::Dnd,
+                        Some(xmpp_parsers::presence::Show::Xa) => RosterPresence::Xa,
+                        _ => RosterPresence::Online,
+                    }
+                };
+                // Ростер ключуется по голому JID: presence приходит с ресурсом
+                // (`contact@example.org/телефон`), и по полному JID на каждый
+                // девайс контакта заводилась бы своя строка ростера. В лог
+                // строка уходит полным JID — там ресурс как раз интересен.
+                let bare = from.to_bare().to_string();
+                let resource = from.resource().map_or("", |r| r.as_str());
+                let presence = self.presence_of(&bare, resource, presence, offline);
+                tracing::debug!(
+                    "presence: bare={bare}, resource={resource}, type={:?}, show={:?}, \
+                     offline={offline}, aggregated={presence:?}, roster_len={}",
+                    pres.type_,
+                    pres.show,
+                    self.roster.len(),
+                );
+                // Настроение приехало внутри presence (XEP-0107), а `unavailable`
+                // закрывает доступность — и всё, что в ней висело. `contact_moods`
+                // пополнялся и никогда не пустел, поэтому `🎭happy` стояло в
+                // ростере рядом с серым значком ушедшего контакта до следующего
+                // настроения, которого могло не случиться. Отпускает по
+                // агрегату: живой девайс держит настроение, даже если телефон,
+                // приславший его, уже отвалился.
+                if presence == RosterPresence::Offline {
+                    self.contact_moods.remove(&bare);
+                }
+                // Определяем отображаемое имя: roster_name > JID node
+                let nbare = roster_key(&bare);
+                // Логируем ключи для отладки — удалить после фикса
+                tracing::debug!(
+                    "presence: bare='{bare}' nbare='{nbare}' existing={} roster_keys={:?}",
+                    self.roster.contains_key(&nbare),
+                    self.roster
+                        .keys()
+                        .map(|k| k.as_str())
+                        .collect::<Vec<&str>>()
+                );
+                let display_name = {
+                    let existing = self.roster.get(&nbare);
+                    match existing.and_then(|e| e.roster_name.as_ref()) {
+                        Some(name) => name.clone(),
+                        None => nick.clone(),
+                    }
+                };
+                let entry = RosterEntry {
+                    display: format!("{}{}", presence_icon(presence), display_name),
+                    jid: nbare.clone(),
+                    presence,
+                    groups: Vec::new(),
+                    roster_name: None, // будет обновлено при Roster IQ
+                };
+
+                // Обновить существующую запись или добавить новую
+                if let Some(existing) = self.roster.get_mut(&nbare) {
+                    tracing::debug!(
+                        "presence FOUND nbare='{nbare}': old presence={:?} display='{}'",
+                        existing.presence,
+                        existing.display
+                    );
+                    existing.display = entry.display;
+                    existing.presence = entry.presence;
+                    tracing::debug!(
+                        "presence UPDATE nbare='{nbare}': new presence={:?} display='{}'",
+                        existing.presence,
+                        existing.display
+                    );
+                    // roster_name, groups не затираем — они приходят из Roster IQ
+                } else {
+                    tracing::debug!("presence NOT FOUND nbare='{nbare}' — вставляем новую запись");
+                    self.roster.insert(nbare.clone(), entry);
+                }
+
+                let ts = self.now_formatted();
+                self.buffers
+                    .push_message(status_idx, format!("[{ts}] {from} is {show_str}"));
+            }
+            XmppEvent::Error(err) => {
+                self.buffers.push_message(status_idx, format!("⚠ {err}"));
+            }
+            XmppEvent::TofuChallenge { host, fingerprint } => {
+                self.tofu_challenge = Some((host.clone(), fingerprint.clone()));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("┌─ ◒ TOFU: New TLS certificate for {host}"),
+                );
+                self.buffers
+                    .push_message(status_idx, format!("│ Fingerprint: {fingerprint}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("└─ Press [y] to accept, [n] to reject, [Esc] to skip"),
+                );
+            }
+            XmppEvent::Iq(_) => {
+                tracing::debug!("IQ event received (handled by xmpp core)");
+            }
+            XmppEvent::RoomMessage { room, nick, body } => {
+                let ts = self.now_formatted();
+                if body.is_empty() {
+                    tracing::debug!("Комнатное сообщение с пустым телом — показываем нечего");
+                    return;
+                }
+                let line = format!("[{ts}] [{room}] <{nick}> {body}");
+                // groupchat-сообщение бывает только из комнаты: буфер обязан
+                // быть Muc, иначе `/occupants` не узнает её от 1-на-1 чата.
+                let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.load_history_if_empty(buf_idx);
+                self.buffers.push_message(buf_idx, line);
+
+                // OSC 777 нотификация, если терминал не в фокусе
+                if !self.focused && !body.is_empty() {
+                    notify_osc777(&format!("[{room}]"), &body);
+                }
+            }
+            XmppEvent::RoomTopic { room, nick, topic } => {
+                // Тема — не реплика, а событие комнаты: в лог она идёт строкой
+                // `***`, как входы и выходы. Заголовок буфера не трогаем: его
+                // режет tab bar, и тема в нем только мешает.
+                let ts = self.now_formatted();
+                let line = format!("[{ts}] [{room}] *** {nick} changed the topic to: {topic}");
+                let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.load_history_if_empty(buf_idx);
+                self.buffers.push_message(buf_idx, line);
+            }
+            XmppEvent::RoomPresence {
+                room,
+                nick,
+                available,
+                jid,
+                affiliation,
+                role,
+            } => {
+                let ts = self.now_formatted();
+                let status = if available { "joined" } else { "left" };
+                let line = format!("[{ts}] [{room}] {nick} {status}");
+                let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.load_history_if_empty(buf_idx);
+                self.buffers.push_message(buf_idx, line);
+
+                // Трекинг occupant count и списка участников
+                let occupants = self.room_occupants.entry(room.clone()).or_default();
+                if available {
+                    match occupants.iter_mut().find(|o| o.nick == nick) {
+                        // Повторное presence'е того же ника (смена show,
+                        // выдача голоса): обновляем карточку, а не заводим дубль.
+                        Some(o) => {
+                            if jid.is_some() {
+                                o.jid = jid;
+                            }
+                            if affiliation.is_some() {
+                                o.affiliation = affiliation;
+                            }
+                            if role.is_some() {
+                                o.role = role;
+                            }
+                        }
+                        None => occupants.push(Occupant {
+                            nick: nick.clone(),
+                            jid,
+                            affiliation,
+                            role,
+                        }),
+                    }
+                } else {
+                    occupants.retain(|o| o.nick != nick);
+                }
+                // Обновляем заголовок буфера с occupant count
+                let current = occupants.len();
+                let title = self.buffers.buffers[buf_idx]
+                    .title
+                    .split(" [")
+                    .next()
+                    .unwrap_or(&self.buffers.buffers[buf_idx].title)
+                    .to_string();
+                self.buffers.buffers[buf_idx].title = format!("{} [{}]", title, current);
+            }
+            XmppEvent::ChatState { from, state } => {
+                // В 1-на-1 ресурс — чужое устройство, а разговор один, поэтому
+                // отметка принадлежит голому JID: `composing` приезжает с
+                // `alice@example.org/телефон`, а человек смотрит в буфер
+                // `alice@example.org`. В комнате ресурс — ник участника, и тот
+                // же срез превращает весь состав в одно лицо: `paused` одного
+                // гасит чужую печать, `composing` одного зажигает знак на весь
+                // разговор. Ключ выбирается по типу беседы — тем же предикатом,
+                // что и `type` у уходящей станции.
+                let bare = from.to_bare();
+                let room = conversation_is_a_room(self, &bare);
+                // XEP-0085 §5.5 п.3: `<gone/>` от другого участника
+                // игнорируется. Он значит «покинул комнату», а не «закрыл чат
+                // со мной», и таких станций в комнате ровно столько, сколько в
+                // ней уходят. Чужая отметка доживёт до `TYPING_TIMEOUT`, больше
+                // она ничем не обязана.
+                if room && state == "gone" {
+                    tracing::debug!("chat state {state} from {from} ignored in a room");
+                    return;
+                }
+                let sender = if room {
+                    from.to_string()
+                } else {
+                    bare.to_string()
+                };
+                // Зажигает только `composing`, всё остальное гасит. Раньше
+                // `paused` дописывал в Status вторую строку, а `active`,
+                // `inactive` и `gone` уходили в debug-лог: собеседник закрыл
+                // чат и ушёл, а «печатает…» осталось висеть в скроллбэке
+                // навсегда — и в том буфере, где его никто не ждёт.
+                self.set_typing(&sender, state == "composing", Instant::now());
+                tracing::debug!("chat state {state} from {from}");
+            }
+            XmppEvent::MessageReceipt { id, from } => {
+                let nick = from.node().map(|n| n.as_ref()).unwrap_or("?");
+                self.buffers
+                    .push_message(status_idx, format!("✓ {nick} received [{id}]"));
+            }
+            XmppEvent::MoodReceived { from, mood, text } => {
+                // Настроение принадлежит контакту, а не сессии: `mood`
+                // приходит с ресурсом (`alice@example.org/телефон`), а ростер
+                // ключуется по голому JID. Под полным JID отметка была бы
+                // недостижима для ростера и заводилась бы на каждый девайс.
+                let bare = from.to_bare().to_string();
+                let old = self.contact_moods.insert(bare.clone(), mood.clone());
+                let display_mood = match &text {
+                    Some(t) if !t.is_empty() => format!("{mood} ({t})"),
+                    _ => mood.clone(),
+                };
+                // Показываем в статус-буфере
+                let nick = from.node().map(|n| n.as_ref()).unwrap_or(&bare);
+                if old.as_ref() != Some(&mood) {
+                    self.buffers
+                        .push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
+                }
+            }
+            XmppEvent::OxSignature {
+                from,
+                valid,
+                fingerprint,
+            } => {
+                let from_str = from.to_string();
+                let bare = crate::xmpp::bare_key(&from_str);
+                // Сохраняем результат подписи для маркировки следующего сообщения
+                self.ox_sig_status.insert(bare.clone(), valid);
+                let nick: &str = from.node().map(|n| n.as_ref()).unwrap_or(&from_str);
+                if valid {
+                    if let Some(fpr) = fingerprint {
+                        self.buffers.push_message(
+                            status_idx,
+                            format!("🔑 {nick} signed (OX v4: {fpr:.16}…)"),
+                        );
+                    } else {
+                        self.buffers
+                            .push_message(status_idx, format!("🔑 {nick} signed (OX)"));
+                    }
+                } else {
+                    self.buffers
+                        .push_message(status_idx, format!("⚠ {nick} OX signature INVALID"));
+                }
+            }
+            XmppEvent::SmStatus { active, resumed } => {
+                self.sm_active = active;
+                if resumed {
+                    self.sm_resumed = true;
+                    self.buffers
+                        .push_message(status_idx, "↻ Stream resumed (SM)".into());
+                }
+                if !active {
+                    self.sm_resumed = false;
+                }
+                tracing::debug!("SM status: active={active}, resumed={resumed}");
+            }
+            XmppEvent::OxStatus {
+                active,
+                fingerprint,
+            } => {
+                self.ox_active = active;
+                if let Some(fpr) = fingerprint {
+                    self.ox_fingerprint = Some(fpr);
+                } else if !active {
+                    self.ox_fingerprint = None;
+                }
+                tracing::debug!(
+                    "OX status: active={active}, fingerprint={:?}",
+                    self.ox_fingerprint
+                );
+            }
+            XmppEvent::OxKeyCached { jid, fingerprint } => {
+                // Обновляем или добавляем запись; удаляем старую, если jid совпадает
+                self.ox_cached_keys.retain(|(j, _)| j != &jid);
+                self.ox_cached_keys.push((jid, fingerprint));
+                tracing::debug!("OX key cached, total keys: {}", self.ox_cached_keys.len());
+            }
+            XmppEvent::Roster { items } => {
+                // IQ-ростер пришёл с сервера: обновляем группы контактов.
+                // Presence-построенные записи уже есть; добавляем к ним группы.
+                for ri in items {
+                    let nkey = roster_key(&ri.jid);
+                    tracing::debug!(
+                        "roster IQ: key='{nkey}' ri.jid='{}' name={:?} groups={:?}",
+                        ri.jid,
+                        ri.name,
+                        ri.groups
+                    );
+                    if let Some(existing) = self.roster.get_mut(&nkey) {
+                        tracing::debug!("roster IQ FOUND key='{nkey}': old groups={:?} roster_name={:?} presence={:?} display='{}'",
+                            existing.groups, existing.roster_name, existing.presence, existing.display);
+                        existing.groups = ri.groups;
+                        existing.roster_name = ri.name.clone();
+                        if let Some(n) = ri.name {
+                            existing.display = format!("{}{n}", presence_icon(existing.presence));
+                        } else {
+                            let nick = ri.jid.split('@').next().unwrap_or(&ri.jid).to_string();
+                            existing.display =
+                                format!("{}{nick}", presence_icon(existing.presence));
+                        }
+                        tracing::debug!("roster IQ AFTER update: groups={:?} roster_name={:?} presence={:?} display='{}'",
+                            existing.groups, existing.roster_name, existing.presence, existing.display);
+                    } else {
+                        let nick = ri.name.clone().unwrap_or_else(|| {
+                            ri.jid.split('@').next().unwrap_or(&ri.jid).to_string()
+                        });
+                        tracing::debug!("roster IQ NEW key='{nkey}': inserting with nick='{nick}'");
+                        self.roster.insert(
+                            nkey,
+                            RosterEntry {
+                                jid: roster_key(&ri.jid),
+                                display: format!("– {nick}"),
+                                presence: RosterPresence::Offline,
+                                groups: ri.groups,
+                                roster_name: ri.name,
+                            },
+                        );
+                    }
+                }
+            }
+            XmppEvent::RosterRemove { jid } => {
+                // Удаляем контакт из UI-ростера.
+                let key = roster_key(&jid);
+                self.roster.remove(&key);
+                // Закрываем буфер, если открыт (страховка — /remove уже
+                // закрыл его, но мог не найти по JID).
+                if let Some(idx) = self.buffers.find_by_jid(&jid) {
+                    self.buffers.remove(idx);
+                }
+                // Очищаем SQLite-историю.
+                if let Some(h) = &self.history {
+                    if let Ok(history) = h.lock() {
+                        if let Ok(j) = jid.parse::<Jid>() {
+                            let _ = history.delete_thread(&j.to_bare().to_string());
+                        }
+                    }
+                }
+                tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
+            }
+            XmppEvent::FileTransfer(event) => {
+                self.handle_ft_event(event);
+            }
+            XmppEvent::SearchResult {
+                query,
+                items,
+                lines,
+            } => {
+                let idx = match &query {
+                    Some(q) => self.search_buffer_for(q),
+                    None => status_idx,
+                };
+
+                if !items.is_empty() {
+                    // Группируем по jid_remote, сохраняя хронологический порядок
+                    let mut groups: std::collections::BTreeMap<
+                        String,
+                        Vec<&crate::history::SearchResultItem>,
+                    > = std::collections::BTreeMap::new();
+                    for item in &items {
+                        groups
+                            .entry(item.jid_remote.clone())
+                            .or_default()
+                            .push(item);
+                    }
+
+                    let mut output_lines: Vec<String> = Vec::new();
+                    let query_str = query.as_deref().unwrap_or("?");
+                    output_lines.push(format!(
+                        "🔍 Search results for '{query_str}' ({}):",
+                        items.len()
+                    ));
+                    output_lines.push(String::new());
+
+                    let total_groups = groups.len();
+                    for (gidx, (jid, group_items)) in groups.iter().enumerate() {
+                        output_lines.push(format!("── {} ({}) ──", jid, group_items.len()));
+                        for item in group_items {
+                            // Контекст до
+                            for ctx in &item.context_before {
+                                output_lines.push(ctx.clone());
+                            }
+                            // Совпадение
+                            let dir = match item.direction {
+                                crate::history::Direction::Incoming => "→",
+                                crate::history::Direction::Outgoing => "←",
+                            };
+                            let ts = self.format_stamp(item.timestamp);
+                            output_lines.push(format!("  {dir} [{ts}] {}", item.body));
+                            // Контекст после
+                            for ctx in &item.context_after {
+                                output_lines.push(ctx.clone());
+                            }
+                            // Пустая строка между результатами (кроме последнего в группе)
+                            output_lines.push(String::new());
+                        }
+                        // Пустая строка между группами
+                        if gidx + 1 < total_groups {
+                            output_lines.push(String::new());
+                        }
+                    }
+
+                    let buf = &mut self.buffers.buffers[idx];
+                    buf.clear_lines();
+                    for line in output_lines {
+                        buf.push(line);
+                    }
+                    self.search_result_items.insert(idx, items);
+                } else if !lines.is_empty() {
+                    // Текстовые строки (MAM-ошибки с query: None идут в статус-буфер)
+                    for line in &lines {
+                        self.buffers.push_message(idx, line.clone());
+                    }
+                }
+            }
+            XmppEvent::MamFinished {
+                complete,
+                target,
+                rsm_after,
+                rsm_first,
+            } => {
+                if let Some(ref target) = target {
+                    let key = target.to_bare().to_string();
+                    let buf_msg_count = self
+                        .buffers
+                        .find_by_jid(&key)
+                        .map(|idx| self.buffers.buffers[idx].messages.len())
+                        .unwrap_or(0);
+
+                    let result = self.mam_engine.on_finished(
+                        target,
+                        complete,
+                        rsm_after,
+                        rsm_first,
+                        buf_msg_count,
+                    );
+
+                    // Показываем статус пользователю (в буфер контакта, не активный)
+                    for event in &result.events {
+                        match event {
+                            MamEvent::Progress { jid, message }
+                            | MamEvent::Complete { jid, message } => {
+                                tracing::info!("MAM: {jid} — {message}");
+                                if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
+                                    self.buffers.buffers[buf_idx].push(message.clone().into());
+                                }
+                            }
+                            MamEvent::SessionDone { jid } => {
+                                tracing::debug!("MAM session done: {jid}");
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    // Отправляем команды (RSM-продолжение, следующий чанк и т.д.)
+                    self.send_commands(result.commands);
+                }
+            }
+            XmppEvent::BookmarksUpdated { items } => {
+                tracing::debug!("Bookmarks updated: {} items", items.len());
+                self.bookmarks = items;
+                // Если буфер букмарков открыт — обновляем его содержимое.
+                if let Some(b_idx) = self
+                    .buffers
+                    .buffers
+                    .iter()
+                    .position(|b| b.kind == crate::buffer::BufferKind::Bookmarks)
+                {
+                    let save_active = self.buffers.active;
+                    self.buffers.activate(b_idx);
+                    self.populate_bookmarks_buffer();
+                    self.buffers.activate(save_active);
+                }
+            }
+        }
+    }
+
+    /// Вызывается при каждом нажатии клавиши в поле ввода.
+    pub fn on_typed(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+        self.last_typed = Instant::now();
+        if !self.composing_sent {
+            self.composing_sent = true;
+            // Тот же адрес, что у `send_chat`, `check_composing_timer` и ветки
+            // FocusLost — `current_target`, а не `active_jid()`. Иначе после
+            // `/msg` или клика по JID «composing» уходит в старый буфер, а
+            // «paused» по настоящему адресу, и у первого собеседника индикатор
+            // «печатает…» остаётся навсегда.
+            if let Some(target) = self.current_target.clone() {
+                if let Ok(to) = target.parse::<Jid>() {
+                    let groupchat = conversation_is_a_room(self, &to);
+                    let _ = cmd_tx.send(XmppCommand::SendChatState {
+                        to,
+                        state: "composing".into(),
+                        groupchat,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Проверяет, не пора ли отправить paused.
+    pub(crate) fn check_composing_timer(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+        if self.composing_sent && self.last_typed.elapsed() > Duration::from_secs(2) {
+            self.composing_sent = false;
+            if let Some(target) = &self.current_target {
+                if let Ok(to) = target.parse::<Jid>() {
+                    let groupchat = conversation_is_a_room(self, &to);
+                    let _ = cmd_tx.send(XmppCommand::SendChatState {
+                        to,
+                        state: "paused".into(),
+                        groupchat,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Запомнить или снять отметку «печатает» для адресата: голого JID
+    /// контакта в 1-на-1 и полного — у участника комнаты.
+    ///
+    /// `now` передаётся извне, а не берётся внутри: иначе срок годности
+    /// отметки нельзя было бы проверить нигде, кроме как проспав минуту.
+    /// Заодно чистит протухшие отметки — иначе список рос бы на каждый
+    /// приходящий `composing` до конца сессии.
+    fn set_typing(&mut self, jid: &str, typing: bool, now: Instant) {
+        self.typing.retain(|(other, _)| other != jid);
+        if typing {
+            self.typing.push((jid.to_string(), now));
+        }
+        self.typing
+            .retain(|(_, at)| now.saturating_duration_since(*at) < TYPING_TIMEOUT);
+    }
+
+    /// Печатает ли владелец этого разговора. Ключ отметки — адресат приехавшей
+    /// станции, а спрашивается она адресом открытого буфера; в комнате это разные
+    /// адреса (`room@conf/nick` против `room@conf`), поэтому сравниваются голые
+    /// JID. Знак «кто-то в комнате печатает» держится, пока печать свежа у
+    /// любого участника, и гаснет вместе с последней свежей отметкой, а не с
+    /// первым чужим `paused`.
+    pub fn is_typing(&self, jid: &str, now: Instant) -> bool {
+        self.typing.iter().any(|(key, at)| {
+            same_conversation(key, jid) && now.saturating_duration_since(*at) < TYPING_TIMEOUT
+        })
+    }
+
+    /// Обновить подсветку ошибок в строке ввода.
+    pub fn update_spell_highlights(&mut self) {
+        let checker = match &self.spell_checker {
+            Some(c) if c.is_available() => c,
+            _ => return,
+        };
+
+        // Собираем подсветки, чтобы избежать borrow conflict с self.input
+        let mut highlights: Vec<((usize, usize), (usize, usize))> = Vec::new();
+        let error_style = self.theme.error_style();
+
+        // Пересчёт — только когда изменился ввод или тема: цикл рисования
+        // зовёт эту функцию на каждом витке, а без проверки на длинной строке
+        // словарь перебирался бы по несколько раз за нажатие клавиши.
+        let key = (self.input.lines().to_vec(), error_style);
+        if self.spell_highlights_for.as_ref() == Some(&key) {
+            return;
+        }
+
+        for (row, line) in self.input.lines().iter().enumerate() {
+            let results = checker.check_line(line);
+            for (_word, start, end, result) in &results {
+                if matches!(result, crate::spell::SpellCheckResult::Misspelled) {
+                    highlights.push(((row, *start), (row, *end)));
+                }
+            }
+        }
+
+        // Очищаем старые и применяем новые подсветки
+        self.input.clear_custom_highlight();
+        for (range_start, range_end) in highlights {
+            self.input
+                .custom_highlight((range_start, range_end), error_style, 1);
+        }
+        self.spell_highlights_for = Some(key);
+    }
+}

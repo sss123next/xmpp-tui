@@ -1,0 +1,1422 @@
+//! Диспетчер команд: `/slash`-обработка, COMMAND_HELP, отправка сообщений.
+//!
+//! Подмодуль `app`: вызывается из `app::handle_command` и App-методов.
+
+use super::*;
+use crate::xmpp::XmppCommand;
+use tokio::sync::mpsc;
+
+pub fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
+    if max_bytes == 0 || text.len() <= max_bytes {
+        return vec![text.to_string()];
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    let mut start = 0;
+    let mut last_break = 0;
+    let mut byte_len = 0;
+
+    for (i, c) in text.char_indices() {
+        let c_len = c.len_utf8();
+        if byte_len + c_len > max_bytes {
+            // Фиксируем чанк от start до i
+            chunks.push(text[start..i].to_string());
+            start = i;
+            byte_len = 0;
+            last_break = i;
+        }
+        byte_len += c_len;
+    }
+    // Остаток
+    if start < text.len() {
+        chunks.push(text[start..].to_string());
+    }
+    chunks
+}
+
+/// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
+/// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
+/// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
+/// означает молча потерянное сообщение.
+pub fn send_to_target(
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+    target: &str,
+    body: String,
+) -> bool {
+    // Тело из одних пробелов — не сообщение: такая станция выглядит у
+    // собеседника пустым пузырём, а в комнате читается как спам. Проверка здесь,
+    // а не в ветках диспетчера: сюда сходятся Enter, `/say` и `/msg`, так что
+    // «одна дорога» не разъезжается на три по-разному проверяющих правила.
+    if body.trim().is_empty() {
+        tracing::debug!("Пустое тело для '{target}' — не отправляем");
+        active_chat_log_mut(app).push(format!("⚠ Not sent to '{target}': empty message"));
+        return false;
+    }
+    match target.parse::<xmpp_parsers::jid::Jid>() {
+        Ok(to) => {
+            let groupchat = conversation_is_a_room(app, &to);
+
+            // Авторазбивка длинных сообщений
+            let max_size = app.ui.max_message_size;
+            let chunks = if max_size > 0 && body.len() > max_size {
+                let chunks = split_message(&body, max_size);
+                active_chat_log_mut(app).push(format!(
+                    "✂ Message too long ({len} > {max} bytes), splitting into {n} parts",
+                    len = body.len(),
+                    max = max_size,
+                    n = chunks.len()
+                ));
+                chunks
+            } else {
+                vec![body]
+            };
+
+            for (i, chunk) in chunks.iter().enumerate() {
+                let part_suffix = if chunks.len() > 1 {
+                    format!(" (part {}/{})", i + 1, chunks.len())
+                } else {
+                    String::new()
+                };
+                let echo_body = format!("{chunk}{part_suffix}");
+
+                let _ = cmd_tx.send(XmppCommand::SendMessage {
+                    to: to.clone(),
+                    body: chunk.clone(),
+                    groupchat,
+                });
+
+                // Локальное эхо для каждой части
+                let key = conversation_key(&app.buffers, &to);
+                let buf_idx = app.buffers.get_or_create_chat(&key);
+                let ts = app.now_formatted();
+                app.buffers
+                    .push_message(buf_idx, format!("[{ts}] <me> {echo_body}"));
+            }
+            true
+        }
+        Err(e) => {
+            tracing::error!("Invalid target JID '{target}': {e}");
+            active_chat_log_mut(app).push(format!("⚠ Not sent to '{target}': not a JID ({e})"));
+            false
+        }
+    }
+}
+
+pub fn send_chat(input: String, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+    match app.current_target.clone() {
+        Some(target) => {
+            send_to_target(app, cmd_tx, &target, input);
+        }
+        None => {
+            tracing::warn!("No target set — use /msg <jid> first");
+            active_chat_log_mut(app).push("ℹ No target set — use /msg <jid> <text>".into());
+        }
+    }
+}
+
+/// Отправить то, что стоит во вводной зоне: одна дорога для Enter.
+///
+/// Пробельный ввод — не сообщение. Он не уходит наружу (см. [`send_to_target`])
+/// и не попадает в историю: `push_history` при переполнении сдвигает голову, и
+/// несколько пустых строк вытеснили бы настоящие записи, оставив вместо истории
+/// мусор, который ещё и листается стрелками вверх/вниз.
+pub fn submit_input(app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+    let text = app.input.lines().join("\n");
+    if !text.trim().is_empty() {
+        app.push_history(&text);
+        if text.starts_with('/') {
+            handle_command(&text, app, cmd_tx);
+        } else {
+            send_chat(text, app, cmd_tx);
+        }
+    }
+    app.input.clear();
+}
+
+/// Справка об одной команде: строка для `/help` и подсказка для вызова без
+/// аргументов.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandHelp {
+    /// Имя без ведущего `/` — им же ищется совпадение со списком Tab-дополнения.
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub about: &'static str,
+    /// Обязательны ли аргументы: если да, вызов без них приходит в ветку `_`.
+    pub requires_args: bool,
+}
+
+/// Единственный список команд — и для `/help`, и для подсказки «команда без
+/// аргументов», и для `/config example`.
+///
+/// Раньше справка была набором литералов внутри ветки `/help`, а подсказка —
+/// отдельными ветками `/search` и `/topic`, то есть только там, где автор о ней
+/// вспомнил. Команды с guard'ом `!args.is_empty()` (`/say`, `/target`, `/join`,
+/// `/leave`, `/theme`) без аргументов проваливались в `_` и человек читал
+/// «Unknown: /theme. Try /help» о команде, которую диспетчер знает. Теперь обе
+/// ветки читают эту таблицу: расходиться нечему.
+pub const COMMAND_HELP: &[CommandHelp] = &[
+    CommandHelp {
+        name: "msg",
+        usage: "/msg <jid> <text>",
+        about: "send to JID",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "target",
+        usage: "/target <jid>",
+        about: "set current target",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "say",
+        usage: "/say <text>",
+        about: "send to current target",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "search",
+        usage: "/search <query>",
+        about: "search message history",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "join",
+        usage: "/join <room> [nick]",
+        about: "join MUC",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "leave",
+        usage: "/leave <room>",
+        about: "leave MUC",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "topic",
+        usage: "/topic <text>",
+        about: "set room topic",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "mood",
+        usage: "/mood [name] [text]",
+        about: "show/set mood (XEP-0107)",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "bookmarks",
+        usage: "/bookmarks",
+        about: "list PEP bookmarks (XEP-0402)",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "bookmark",
+        usage: "/bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]",
+        about: "add/update/remove bookmark (--remove room)",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "ox",
+        usage: "/ox [status|publish|fingerprint|key|help]",
+        about: "OX (XEP-0373) status & key management",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "clear",
+        usage: "/clear",
+        about: "clear buffer",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "copy",
+        usage: "/copy",
+        about: "enter copy mode to select and copy messages",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "close",
+        usage: "/close",
+        about: "close current buffer",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "remove",
+        usage: "/remove <jid>",
+        about: "remove contact from roster and archive",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "mam",
+        usage: "/mam <history|more|fillgaps>",
+        about: "MAM archive subcommands",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "occupants",
+        usage: "/occupants",
+        about: "show MUC occupants",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "theme",
+        usage: "/theme <name>",
+        about: "switch color theme",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "config",
+        usage: "/config [example]",
+        about: "print/set config",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "quit",
+        usage: "/quit",
+        about: "exit",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "memory",
+        usage: "/memory",
+        about: "show memory usage of key collections",
+        requires_args: false,
+    },
+];
+
+/// Команда из справочника, которую вызвали без обязательных аргументов: её
+/// ветка отфильтрована guard'ом, так что в `_` она попала не потому, что её не
+/// знают.
+pub fn command_without_args(cmd: &str) -> Option<&'static CommandHelp> {
+    let name = cmd.strip_prefix('/')?;
+    COMMAND_HELP
+        .iter()
+        .find(|c| c.name == name && c.requires_args)
+}
+
+pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+    let parts: Vec<&str> = input.splitn(2, ' ').collect();
+    let cmd = parts[0].to_lowercase();
+    let args = parts.get(1).copied().unwrap_or("");
+
+    match cmd.as_str() {
+        "/quit" | "/q" => {
+            let _ = cmd_tx.send(XmppCommand::Disconnect);
+            // Только просьба выйти: `process::exit` минует `TerminalGuard`
+            // (ни `restore`, ни `Drop` не идут) — терминал остаётся в raw mode и
+            // alternate screen, а шелл после клиента inherits подавленное эхо.
+            app.quit_requested = true;
+        }
+        // /say — ровно то же, что Enter с непустым current_target: одна дорога,
+        // чтобы ветки не разъезжались в обработке ошибок отправки.
+        "/say" if !args.is_empty() => send_chat(args.to_string(), app, cmd_tx),
+        "/msg" => {
+            let parts: Vec<&str> = args.splitn(2, ' ').collect();
+            if parts.len() == 2 {
+                let jid = parts[0].to_string();
+                let body = parts[1].to_string();
+                // Адрес меняем только если он валиден: иначе одна опечатка в JID
+                // перенацеливает и все последующие сообщения (`/say`, Enter).
+                if send_to_target(app, cmd_tx, &jid, body) {
+                    // Станция ушла адресу с ресурсом, а целью остаётся
+                    // контакт: `current_target` сверяется с `Buffer::jid` и
+                    // `RosterEntry::jid`, а те всегда голые и в нижнем
+                    // регистре (`canonical_bare_jid`).
+                    app.current_target = canonical_bare_jid(&jid).ok();
+                }
+            } else {
+                active_chat_log_mut(app).push("Usage: /msg <jid> <text>".into());
+            }
+        }
+        "/target" if !args.is_empty() => {
+            // Адрес проверяется здесь, а не в момент отправки: команда успевала
+            // завести буфер и отрапортовать об успехе, а отказывало следующее
+            // сообщение — уже с мусорным адресатом в `current_target`.
+            match canonical_bare_jid(args) {
+                Err(reason) => active_chat_log_mut(app).push(format!(
+                    "⚠ '{args}' is not a JID ({reason}) — target unchanged"
+                )),
+                Ok(peer) => {
+                    // Переключиться на буфер с указанным JID или создать новый.
+                    // Ключ — канонический адрес: события `xmpp.rs` ключуются
+                    // `from.to_bare()`, так что по напечатанной строке вкладка
+                    // не увидела бы ни входящих, ни собственного эха.
+                    let idx = app.buffers.get_or_create_chat(&peer);
+                    app.activate_buffer(idx);
+                    active_chat_log_mut(app).push(format!("→ Target set to {peer}"));
+                }
+            }
+        }
+        "/join" if !args.is_empty() => {
+            let parts: Vec<&str> = args.splitn(2, ' ').collect();
+            let room = parts[0];
+            let nick: Option<&str> = parts.get(1).copied();
+            // Комнату называет парсер, а не человек: по напечатанному ключу
+            // вкладка и список участников разошлись бы с ключом события.
+            let (room, rejection) = match canonical_bare_jid(room) {
+                Ok(room) => (room, None),
+                Err(reason) => (room.to_string(), Some(reason)),
+            };
+            // Проверяем ровно то, о чём можем судить: с названным ником —
+            // полный MUC-JID (иначе вкладка и «→ Joining» были бы нарисованы
+            // при неверном нике), без ника — только комнату. Ник по умолчанию
+            // разрешает соединение: `[account] nick` TUI не виден.
+            let rejection = rejection.or_else(|| {
+                nick.map(|n| format!("{room}/{n}"))
+                    .and_then(|t| jid_rejection(&t))
+            });
+            match rejection {
+                Some(reason) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot join '{room}' ({reason})"))
+                }
+                None => {
+                    let _ = cmd_tx.send(XmppCommand::JoinRoom {
+                        room: room.clone(),
+                        nick: nick.map(str::to_string),
+                    });
+                    // Создаём/переключаемся на буфер комнаты
+                    let idx = app.buffers.get_or_create_muc(&room);
+                    app.activate_buffer(idx);
+                    match nick {
+                        Some(n) => {
+                            active_chat_log_mut(app).push(format!("→ Joining {room} as {n}"))
+                        }
+                        None => active_chat_log_mut(app).push(format!("→ Joining {room}")),
+                    }
+                }
+            }
+        }
+        "/leave" if !args.is_empty() => {
+            match canonical_bare_jid(args) {
+                Err(reason) => active_chat_log_mut(app)
+                    .push(format!("⚠ Cannot leave '{args}' ({reason}) — not a JID")),
+                Ok(room) => {
+                    let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: room.clone() });
+                    // Список участников больше не актуален: из комнаты вышли, её
+                    // вещание перестали получать. Ключ — канонический JID, тот
+                    // же, что у `/join` и у событий комнаты: по напечатанной
+                    // строке `/leave ROOM@conf.test` записи не находил, и
+                    // собранный в прошлый вход список переживал выход.
+                    app.room_occupants.remove(&room);
+                    active_chat_log_mut(app).push(format!("→ Leaving {room}"));
+                }
+            }
+        }
+        "/search" if !args.is_empty() => {
+            // `search_buffer_for` и чистит старый ответ, и заводит буфер: правило
+            // живёт в одном месте, потому что результат может прийти и из сокета,
+            // где этой ветки нет.
+            let buf_idx = app.search_buffer_for(args);
+            app.activate_buffer(buf_idx);
+            app.buffers
+                .push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
+            let _ = cmd_tx.send(XmppCommand::Search {
+                query: args.to_string(),
+            });
+        }
+        "/mam" => {
+            // Подкоманды управления MAM-архивом.
+            let sub = args.trim();
+            if sub.is_empty() {
+                active_chat_log_mut(app).push("ℹ Usage: /mam <history|more|fillgaps>".into());
+                return;
+            }
+            let sub_parts: Vec<&str> = sub.splitn(2, ' ').collect();
+            let sub_cmd = sub_parts[0];
+            let sub_args = sub_parts.get(1).copied().unwrap_or("");
+            match sub_cmd {
+                "history" => {
+                    // /mam history [jid|N|--all] — показать/синхронизировать историю
+                    let active_jid = app.buffers.active().jid.clone();
+                    if let Ok(n) = sub_args.parse::<usize>() {
+                        let Some(ref jid) = active_jid else {
+                            active_chat_log_mut(app)
+                                .push("ℹ Нет адреса для показа истории (буфер без JID)".into());
+                            return;
+                        };
+                        let (count, _newest_loaded) =
+                            app.load_history_at_offset(jid, app.buffers.active, n, 0);
+                        if count == 0 {
+                            active_chat_log_mut(app)
+                                .push(format!("ℹ Сообщений с {jid} в истории нет."));
+                        } else {
+                            active_chat_log_mut(app)
+                                .push(format!("📜 Показано {count} сообщений из истории."));
+                        }
+                        return;
+                    }
+
+                    let full_sync = sub_args == "--all" || sub_args == "-a";
+                    let target_str = if full_sync {
+                        app.buffers.active().jid.clone()
+                    } else if sub_args.is_empty() {
+                        app.buffers.active().jid.clone()
+                    } else {
+                        Some(sub_args.to_string())
+                    };
+                    match target_str.and_then(|s| s.parse::<Jid>().ok()) {
+                        Some(jid) => {
+                            let buf_idx = app.buffers.active;
+                            let groupchat = conversation_is_a_room(app, &jid);
+                            if full_sync {
+                                if app.mam_sync_pending == Some(buf_idx) {
+                                    // Подтверждено: запускаем полную синхронизацию
+                                    app.mam_sync_pending = None;
+                                    let result = app
+                                        .mam_engine
+                                        .handle_command(MamUserCmd::SyncAll { jid, groupchat });
+                                    for event in &result.events {
+                                        if let MamEvent::Progress { message, .. }
+                                        | MamEvent::Complete { message, .. } = event
+                                        {
+                                            active_chat_log_mut(app).push(message.clone().into());
+                                        }
+                                    }
+                                    for cmd in result.commands {
+                                        let _ = cmd_tx.send(cmd);
+                                    }
+                                    active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
+                                } else {
+                                    // Первый запрос: предупреждение
+                                    app.mam_sync_pending = Some(buf_idx);
+                                    let key = jid.to_bare().to_string();
+                                    active_chat_log_mut(app).push(format!("⚠ Полная синхронизация архива с {key} может загрузить много сообщений и занять время."));
+                                    active_chat_log_mut(app).push(
+                                        "  Для подтверждения введите /mam history --all ещё раз."
+                                            .into(),
+                                    );
+                                }
+                            } else {
+                                let end = if sub_args.is_empty() {
+                                    app.buffers.active().oldest_stamp
+                                } else {
+                                    None
+                                };
+                                let result = app.mam_engine.handle_command(MamUserCmd::Latest {
+                                    jid,
+                                    until: end,
+                                    groupchat,
+                                });
+                                for event in &result.events {
+                                    if let MamEvent::Progress { message, .. }
+                                    | MamEvent::Complete { message, .. } = event
+                                    {
+                                        active_chat_log_mut(app).push(message.clone().into());
+                                    }
+                                }
+                                if !result.commands.is_empty() {
+                                    active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
+                                }
+                                for cmd in result.commands {
+                                    let _ = cmd_tx.send(cmd);
+                                }
+                            }
+                        }
+                        None => active_chat_log_mut(app)
+                            .push("ℹ Нет адреса для запроса архива (буфер без JID)".into()),
+                    }
+                }
+                "more" => {
+                    // /mam more — подгрузка более старых сообщений
+                    let (jid, oldest_stamp) = {
+                        let active = app.buffers.active();
+                        (active.jid.clone(), active.oldest_stamp)
+                    };
+                    let Some(ref jid) = jid else {
+                        active_chat_log_mut(app)
+                            .push("ℹ No JID for this buffer — cannot load history.".into());
+                        return;
+                    };
+                    let loaded = app.buffers.active().messages.len();
+                    let limit = 50;
+                    let (loaded, _newest_loaded) =
+                        app.load_history_at_offset(jid, app.buffers.active, limit, loaded);
+                    if loaded < limit as u64 {
+                        if let Some(end) = oldest_stamp {
+                            match jid.parse::<Jid>().ok() {
+                                Some(to) => {
+                                    let groupchat = conversation_is_a_room(app, &to);
+                                    let result = app.mam_engine.handle_command(MamUserCmd::Older {
+                                        jid: to,
+                                        from: end,
+                                        groupchat,
+                                    });
+                                    for event in &result.events {
+                                        if let MamEvent::Progress { message, .. }
+                                        | MamEvent::Complete { message, .. } = event
+                                        {
+                                            // Показываем статус, но для /mam more
+                                            // он уже выведен выше
+                                            if !message.ends_with("…") {
+                                                active_chat_log_mut(app)
+                                                    .push(message.clone().into());
+                                            }
+                                        }
+                                    }
+                                    if result.commands.is_empty() {
+                                        active_chat_log_mut(app)
+                                            .push("→ Запрашиваю архив сервера…".into());
+                                    }
+                                    for cmd in result.commands {
+                                        let _ = cmd_tx.send(cmd);
+                                    }
+                                }
+                                None => active_chat_log_mut(app)
+                                    .push("ℹ Невалидный JID — MAM-запрос невозможен.".into()),
+                            }
+                        } else {
+                            active_chat_log_mut(app)
+                                .push("ℹ Архивные сообщения закончились.".into());
+                        }
+                    }
+                }
+                "fillgaps" => {
+                    // /mam fillgaps — догрузка пробела через MamEngine
+                    let buf_idx = app.buffers.active;
+                    let jid = {
+                        let buf = &app.buffers.buffers[buf_idx];
+                        buf.jid.clone()
+                    };
+                    let Some(ref jid) = jid else {
+                        active_chat_log_mut(app)
+                            .push("ℹ No JID for this buffer — cannot fill gaps.".into());
+                        return;
+                    };
+                    let oldest = {
+                        let buf = &app.buffers.buffers[buf_idx];
+                        buf.oldest_stamp
+                    };
+                    match (jid.parse::<Jid>().ok(), oldest) {
+                        (Some(to), Some(oldest_ts)) => {
+                            let groupchat = conversation_is_a_room(app, &to);
+                            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                            let result = app.mam_engine.handle_command(MamUserCmd::FillGaps {
+                                jid: to,
+                                oldest: oldest_ts,
+                                now,
+                                groupchat,
+                            });
+                            for event in &result.events {
+                                if let MamEvent::Progress { message, .. }
+                                | MamEvent::Complete { message, .. } = event
+                                {
+                                    active_chat_log_mut(app).push(message.clone().into());
+                                }
+                            }
+                            if result.commands.is_empty() {
+                                active_chat_log_mut(app)
+                                    .push("ℹ Старшая метка >= сейчас — дыры нет.".into());
+                            } else {
+                                active_chat_log_mut(app)
+                                    .push("→ Запрашиваю пропущенные сообщения…".into());
+                            }
+                            for cmd in result.commands {
+                                let _ = cmd_tx.send(cmd);
+                            }
+                        }
+                        (Some(to), None) => {
+                            // Нет oldest_stamp (пустой буфер) — RSM <before/>
+                            let groupchat = conversation_is_a_room(app, &to);
+                            let result = app
+                                .mam_engine
+                                .handle_command(MamUserCmd::FillGapsAll { jid: to, groupchat });
+                            for event in &result.events {
+                                if let MamEvent::Progress { message, .. }
+                                | MamEvent::Complete { message, .. } = event
+                                {
+                                    active_chat_log_mut(app).push(message.clone().into());
+                                }
+                            }
+                            if result.commands.is_empty() {
+                                active_chat_log_mut(app)
+                                    .push("→ Запрашиваю последние сообщения…".into());
+                            }
+                            for cmd in result.commands {
+                                let _ = cmd_tx.send(cmd);
+                            }
+                        }
+                        _ => active_chat_log_mut(app)
+                            .push("ℹ Невалидный JID — gap-fill невозможен.".into()),
+                    }
+                }
+                _ => {
+                    active_chat_log_mut(app).push(
+                        format!(
+                            "ℹ Unknown MAM subcommand '{sub_cmd}'. Use: history, more, fillgaps"
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        "/clear" => {
+            // Строки, окно и счётчик непрочитанного — одно состояние: `Buffer::push`
+            // считает всё, что пришло ниже окна, а при фокусе счётчик сбрасывается
+            // только у неактивного буфера, так что активный звал бы на строки,
+            // которых больше нет.
+            app.buffers.active_mut().clear_lines();
+        }
+        "/copy" => {
+            app.enter_copy_mode();
+            active_chat_log_mut(app).push("📋 Copy mode: j/k=scroll, space=toggle, a=all, c=copy (fmt), p=copy (raw), Esc/q=exit".into());
+        }
+        "/close" => {
+            let idx = app.buffers.active;
+            let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
+            let is_muc = kind == Some(BufferKind::Muc);
+            let room_jid = app.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
+
+            // Сбрасываем MAM-состояние для закрываемого JID, чтобы при
+            // повторном открытии слался свежий Latest.
+            if let Some(jid) = room_jid
+                .clone()
+                .or_else(|| app.buffers.buffers.get(idx).and_then(|b| b.jid.clone()))
+            {
+                app.mam_engine.clear_jid_state(&jid);
+            }
+
+            if app.buffers.remove(idx) {
+                // Для MUC — шлём LeaveRoom на сервер
+                if is_muc {
+                    if let Some(room) = room_jid {
+                        let _ = cmd_tx.send(XmppCommand::LeaveRoom { room });
+                    }
+                }
+                active_chat_log_mut(app).push("← Buffer closed.".into());
+            } else {
+                active_chat_log_mut(app).push("ℹ Cannot close this buffer (system buffer).".into());
+            }
+        }
+        "/remove" => {
+            let jid = match args.split_whitespace().next() {
+                Some(j) if !j.is_empty() => j.trim().to_string(),
+                _ => {
+                    // Без аргумента — удаляем текущий буфер
+                    match app.buffers.active().jid.clone() {
+                        Some(j) => j,
+                        None => {
+                            active_chat_log_mut(app)
+                                .push("ℹ No JID for current buffer — cannot remove.".into());
+                            return;
+                        }
+                    }
+                }
+            };
+            // Не даём удалить системные буферы через /remove без JID
+            // (с JID они не будут найдены, так что до сюда не дойдут)
+            if let Some(idx) = app.buffers.find_by_jid(&jid) {
+                let kind = app.buffers.buffers[idx].kind;
+                if matches!(
+                    kind,
+                    BufferKind::Status | BufferKind::Roster | BufferKind::Debug
+                ) {
+                    active_chat_log_mut(app).push("ℹ Cannot remove system buffer.".into());
+                    return;
+                }
+            }
+            // Закрываем буфер, если он открыт
+            if let Some(idx) = app.buffers.find_by_jid(&jid) {
+                let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
+                let is_muc = kind == Some(BufferKind::Muc);
+                app.buffers.remove(idx);
+                if is_muc {
+                    let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: jid.clone() });
+                }
+            }
+            // Удаляем из ростера
+            if let Ok(j) = jid.parse::<Jid>() {
+                let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
+                active_chat_log_mut(app).push(format!("→ Removing {jid} from roster and history…"));
+            } else {
+                active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
+            }
+        }
+        "/occupants" | "/who" => {
+            // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
+            // `jid` заполнен и у чатов — по нему `/occupants` врал в личном чате.
+            let (is_muc, room) = {
+                let active = app.buffers.active();
+                (active.kind == BufferKind::Muc, active.jid.clone())
+            };
+            if !is_muc {
+                active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
+            } else {
+                let mut occupants = room
+                    .as_ref()
+                    .and_then(|r| app.room_occupants.get(r))
+                    .cloned()
+                    .unwrap_or_default();
+                if occupants.is_empty() {
+                    active_chat_log_mut(app)
+                        .push("ℹ No occupant info available for this room.".into());
+                } else {
+                    // Порядок прихода presence'ей произволен — показываем по нику.
+                    occupants.sort_by_key(|o| o.nick.to_lowercase());
+                    active_chat_log_mut(app).push(format!("👥 {} occupants:", occupants.len()));
+                    for o in &occupants {
+                        // `@affiliation` — постоянная связь с комнатой, role —
+                        // текущая. `none` не печатаем: это то же самое, что ничего.
+                        let mut tags: Vec<String> = Vec::new();
+                        if let Some(ref a) = o.affiliation {
+                            if a != "none" {
+                                tags.push(format!("@{a}"));
+                            }
+                        }
+                        if let Some(ref r) = o.role {
+                            if r != "none" {
+                                tags.push(r.clone());
+                            }
+                        }
+                        if let Some(ref j) = o.jid {
+                            tags.push(j.clone());
+                        }
+                        let suffix = if tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", tags.join(", "))
+                        };
+                        active_chat_log_mut(app).push(format!("  • {}{}", o.nick, suffix));
+                    }
+                }
+            }
+        }
+        "/theme" if !args.is_empty() => {
+            match crate::theme::Theme::from_name(args) {
+                Some(new_theme) => {
+                    let theme_name = new_theme.name.to_string();
+                    app.theme = new_theme;
+                    // Поле ввода красится напрямую, а не через виджет — обновляем вручную.
+                    app.input
+                        .set_style(Style::default().fg(app.theme.input_text));
+                    active_chat_log_mut(app).push(format!("🎨 Theme switched to '{theme_name}'"));
+                }
+                None => {
+                    let names: Vec<&str> = crate::theme::ThemeName::all()
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect();
+                    active_chat_log_mut(app).push(format!(
+                        "Unknown theme '{}'. Available: {}",
+                        args,
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+        "/config" => {
+            if args == "example" {
+                let example = include_str!("../../xmpp-tui.example.toml");
+                active_chat_log_mut(app)
+                    .push("── Example config ──────────────────────────".into());
+                for line in example.lines() {
+                    active_chat_log_mut(app).push(line.into());
+                }
+            } else {
+                // Показ текущего пути конфига
+                match crate::config::config_path() {
+                    Ok(p) => active_chat_log_mut(app).push(format!("Config path: {}", p.display())),
+                    Err(e) => active_chat_log_mut(app)
+                        .push(format!("⚠ Cannot determine config path: {e}")),
+                }
+            }
+        }
+        "/upload" if !args.is_empty() => {
+            // /upload <filepath> [--jid JID] [--mime MIME]
+            let mut filepath = String::new();
+            let mut target_jid: Option<String> = None;
+            let mut mime_override: Option<String> = None;
+
+            let tokens: Vec<&str> = args.split_whitespace().collect();
+            let mut i = 0;
+            while i < tokens.len() {
+                match tokens[i] {
+                    "--jid" | "-j" => {
+                        i += 1;
+                        if i < tokens.len() {
+                            target_jid = Some(tokens[i].to_string());
+                        }
+                    }
+                    "--mime" | "-m" => {
+                        i += 1;
+                        if i < tokens.len() {
+                            mime_override = Some(tokens[i].to_string());
+                        }
+                    }
+                    token if filepath.is_empty() => {
+                        filepath = token.to_string();
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+
+            if filepath.is_empty() {
+                active_chat_log_mut(app)
+                    .push("Usage: /upload <file> [--jid JID] [--mime MIME]".into());
+                return;
+            }
+
+            let path = std::path::Path::new(&filepath);
+            if !path.exists() {
+                active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+                return;
+            }
+            if !path.is_file() {
+                active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+                return;
+            }
+
+            let file_size = match std::fs::metadata(path) {
+                Ok(m) => m.len(),
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot read file metadata: {e}"));
+                    return;
+                }
+            };
+
+            if file_size == 0 {
+                active_chat_log_mut(app).push("⚠ Cannot upload an empty file.".into());
+                return;
+            }
+
+            let filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+
+            let mime_type = match mime_override {
+                Some(m) => m,
+                None => {
+                    // Пытаемся угадать MIME по расширению
+                    mime_guess::from_path(path)
+                        .first_or_octet_stream()
+                        .to_string()
+                }
+            };
+
+            // Определяем, кому отправить ссылку
+            let peer: Option<xmpp_parsers::jid::Jid> = match target_jid {
+                Some(j) => j.parse::<xmpp_parsers::jid::Jid>().ok(),
+                None => app
+                    .current_target
+                    .clone()
+                    .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok()),
+            };
+
+            // Читаем файл в память
+            let data = match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot read file: {e}"));
+                    return;
+                }
+            };
+
+            if file_size > 50 * 1024 * 1024 {
+                active_chat_log_mut(app).push(
+                    "⚠ File is larger than 50 MiB; reading into memory may cause high memory usage.".into()
+                );
+            }
+
+            let id = format!(
+                "upload-{}",
+                UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+
+            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot {
+                id: id.clone(),
+                filename,
+                file_size,
+                mime_type,
+                data: std::sync::Arc::new(data),
+                peer,
+            });
+
+            let _ = cmd_tx.send(cmd);
+            active_chat_log_mut(app).push(format!("→ Requesting upload slot (id={id})…"));
+        }
+        "/ft-status" | "/ft" => {
+            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus);
+            let _ = cmd_tx.send(cmd);
+            active_chat_log_mut(app).push("→ Querying file transfer status…".into());
+        }
+        "/ibb" => {
+            // /ibb <jid> <file>
+            let tokens: Vec<&str> = args.split_whitespace().collect();
+            if tokens.len() < 2 {
+                active_chat_log_mut(app).push("Usage: /ibb <jid> <file>".into());
+                return;
+            }
+            let target_jid = tokens[0];
+            let filepath = tokens[1];
+
+            let jid = match target_jid.parse::<xmpp_parsers::jid::Jid>() {
+                Ok(j) => j,
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Invalid JID '{target_jid}': {e}"));
+                    return;
+                }
+            };
+
+            let path = std::path::Path::new(filepath);
+            if !path.exists() {
+                active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+                return;
+            }
+            if !path.is_file() {
+                active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+                return;
+            }
+
+            let data = match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot read file: {e}"));
+                    return;
+                }
+            };
+
+            let filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+
+            let block_size = 4096;
+
+            if data.len() > 10 * 1024 * 1024 {
+                active_chat_log_mut(app).push(
+                    "⚠ File is larger than 10 MiB; IBB may be slow. Consider HTTP Upload instead."
+                        .into(),
+                );
+            }
+
+            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSend {
+                peer: jid,
+                data,
+                filename,
+                block_size,
+            });
+            let _ = cmd_tx.send(cmd);
+            active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {target_jid}…"));
+        }
+        "/mood" => {
+            if args.is_empty() {
+                // Показать текущее настроение
+                let msg = match &app.own_mood {
+                    Some(m) => format!("🎭 Current mood: {m}"),
+                    None => "🎭 No mood set. Use /mood <name> [text]".into(),
+                };
+                active_chat_log_mut(app).push(msg);
+                if !app.ui.send_mood {
+                    active_chat_log_mut(app).push(
+                        "ℹ Mood sending is disabled. Set [ui] send_mood = true in config.".into(),
+                    );
+                }
+            } else if !app.ui.send_mood {
+                active_chat_log_mut(app).push("✋ Mood sending is disabled in config ([ui] send_mood = true). Receiving works always.".into());
+            } else {
+                let (mood_name, mood_text) = match args.split_once(' ') {
+                    Some((name, rest)) => (name, Some(rest.to_string())),
+                    None => (args, None),
+                };
+                if mood_name == "none" {
+                    // Сброс настроения
+                    let _ = cmd_tx.send(XmppCommand::SetMood {
+                        mood: None,
+                        text: None,
+                    });
+                    app.own_mood = None;
+                    active_chat_log_mut(app).push("🎭 Mood cleared.".into());
+                } else {
+                    let _ = cmd_tx.send(XmppCommand::SetMood {
+                        mood: Some(mood_name.to_string()),
+                        text: mood_text.clone(),
+                    });
+                    app.own_mood = match mood_text {
+                        Some(t) if !t.is_empty() => Some(format!("{mood_name} ({t})")),
+                        _ => Some(mood_name.to_string()),
+                    };
+                    let msg = format!(
+                        "🎭 Mood set to: {}",
+                        app.own_mood.as_deref().unwrap_or("none")
+                    );
+                    active_chat_log_mut(app).push(msg);
+                }
+            }
+        }
+        "/ox" => {
+            let sub = args.trim();
+            if sub.is_empty() || sub == "status" {
+                // Собираем данные заранее, чтобы избежать borrow conflicts
+                let lines: Vec<String> = if !app.ox_active {
+                    vec!["🔑 OX (XEP-0373): disabled".into()]
+                } else {
+                    let mut lines = vec!["🔑 OX (XEP-0373): enabled".into()];
+                    match &app.ox_fingerprint {
+                        Some(fpr) => lines.push(format!("   Fingerprint: {fpr}")),
+                        None => lines.push("   Fingerprint: unknown (not connected)".into()),
+                    }
+                    let n = app.ox_cached_keys.len();
+                    lines.push(format!("   Cached keys: {n} contact(s)"));
+                    if n > 0 {
+                        // Клонируем ключи, чтобы не бороться с borrow checker'ом
+                        let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
+                        for (jid, fpr) in &keys {
+                            lines.push(format!("     {jid}  …{fpr:.16}"));
+                        }
+                    }
+                    lines
+                };
+                let log = active_chat_log_mut(app);
+                for line in &lines {
+                    log.push(line.clone());
+                }
+            } else if sub == "publish" {
+                if let Some(ref cmd_tx) = app.cmd_tx {
+                    let _ = cmd_tx.send(XmppCommand::PublishOxKey);
+                    active_chat_log_mut(app).push("→ Publishing OX public key via PEP…".into());
+                } else {
+                    active_chat_log_mut(app).push("⚠ Not connected — cannot publish key.".into());
+                }
+            } else if sub == "fingerprint" {
+                let msg = match &app.ox_fingerprint {
+                    Some(fpr) => format!("🔑 OX fingerprint: {fpr}"),
+                    None => "🔑 OX fingerprint: unknown (OX disabled or not connected)".into(),
+                };
+                active_chat_log_mut(app).push(msg);
+            } else if sub == "key" || sub.starts_with("key ") {
+                let jid_query = sub.strip_prefix("key ").unwrap_or("").trim();
+                if jid_query.is_empty() {
+                    // Показать все
+                    let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
+                    if keys.is_empty() {
+                        active_chat_log_mut(app)
+                            .push("ℹ No OX keys cached. Keys arrive via PEP notifications when contacts publish them.".into());
+                    } else {
+                        let log = active_chat_log_mut(app);
+                        log.push(format!("🔑 Cached OX keys ({}):", keys.len()));
+                        for (jid, fpr) in &keys {
+                            log.push(format!("  {jid}  …{fpr:.16}"));
+                        }
+                    }
+                } else {
+                    // Ищем конкретный JID
+                    let jid_normalized = roster_key(jid_query);
+                    let found: Option<(String, String)> = app
+                        .ox_cached_keys
+                        .iter()
+                        .find(|(j, _)| roster_key(j) == jid_normalized)
+                        .map(|(j, f)| (j.clone(), f.clone()));
+                    match found {
+                        Some((jid, fpr)) => {
+                            active_chat_log_mut(app).push(format!("🔑 {jid}: …{fpr:.16}"))
+                        }
+                        None => active_chat_log_mut(app)
+                            .push(format!("ℹ No OX key cached for '{jid_query}'")),
+                    }
+                }
+            } else if sub == "help" || sub == "--help" || sub == "-h" {
+                let log = active_chat_log_mut(app);
+                log.push("── OX commands ─────────────────────────".into());
+                log.push("  /ox                   — краткий статус".into());
+                log.push("  /ox status            — полный статус".into());
+                log.push("  /ox publish           — опубликовать ключ через PEP".into());
+                log.push("  /ox fingerprint       — показать свой отпечаток".into());
+                log.push("  /ox key [jid]         — показать кэшированные ключи".into());
+                log.push("  /ox help              — эта справка".into());
+            } else {
+                active_chat_log_mut(app)
+                    .push(format!("ℹ Unknown OX subcommand '{sub}'. Try /ox help").into());
+            }
+        }
+        "/bookmarks" => {
+            // Запрашиваем свежий список букмарков с сервера и показываем буфер.
+            let idx = app.populate_bookmarks_buffer();
+            app.activate_buffer(idx);
+            let _ = cmd_tx.send(XmppCommand::RequestBookmarks);
+        }
+        "/bookmark" if !args.is_empty() => {
+            // /bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]
+            // /bookmark --remove <room>
+            let args_str = args.trim();
+            if args_str.starts_with("--remove") || args_str.starts_with("-r") {
+                let room = args_str.split_whitespace().last().unwrap_or("").to_string();
+                if room.is_empty() || room.starts_with('-') {
+                    active_chat_log_mut(app).push("Usage: /bookmark --remove <room>".into());
+                } else {
+                    let clean_room = canonical_bare_jid(&room).unwrap_or(room);
+                    let _ = cmd_tx.send(XmppCommand::RetractBookmark {
+                        room: clean_room.clone(),
+                    });
+                    active_chat_log_mut(app).push(format!("🗑 Removing bookmark for {clean_room}…"));
+                }
+            } else {
+                // Парсим позиционные и именованные аргументы
+                let tokens: Vec<&str> = args_str.split_whitespace().collect();
+                let mut room = String::new();
+                let mut name: Option<String> = None;
+                let mut nick: Option<String> = None;
+                let mut password: Option<String> = None;
+                let mut autojoin = true;
+
+                let mut i = 0;
+                while i < tokens.len() {
+                    match tokens[i] {
+                        "--name" | "-n" => {
+                            i += 1;
+                            if i < tokens.len() {
+                                name = Some(tokens[i].to_string());
+                            }
+                        }
+                        "--nick" => {
+                            i += 1;
+                            if i < tokens.len() {
+                                nick = Some(tokens[i].to_string());
+                            }
+                        }
+                        "--password" | "-p" => {
+                            i += 1;
+                            if i < tokens.len() {
+                                password = Some(tokens[i].to_string());
+                            }
+                        }
+                        "--autojoin" | "-a" => {
+                            i += 1;
+                            if i < tokens.len() {
+                                autojoin = matches!(tokens[i], "yes" | "true" | "1");
+                            }
+                        }
+                        token if room.is_empty() => {
+                            room = token.to_string();
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+
+                if room.is_empty() {
+                    active_chat_log_mut(app).push(
+                        "Usage: /bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]".into()
+                    );
+                } else {
+                    let clean_room = canonical_bare_jid(&room).unwrap_or(room);
+                    let _ = cmd_tx.send(XmppCommand::PublishBookmark {
+                        room: clean_room.clone(),
+                        name,
+                        nick,
+                        password,
+                        autojoin,
+                    });
+                    active_chat_log_mut(app)
+                        .push(format!("📑 Publishing bookmark for {clean_room}…"));
+                }
+            }
+        }
+        "/topic" if !args.is_empty() => {
+            // Комнату отличает тип буфера — тот же признак, что у `/occupants`:
+            // JID заполнен и у личного чата. Менять тему в переписке один-на-один
+            // негде, а молча проглотить команду — значит соврать пользователю.
+            let (is_muc, room) = {
+                let active = app.buffers.active();
+                (active.kind == BufferKind::Muc, active.jid.clone())
+            };
+            match (is_muc, room) {
+                (true, Some(room)) => {
+                    let topic = args.to_string();
+                    let _ = cmd_tx.send(XmppCommand::SetTopic {
+                        room: room.clone(),
+                        topic: topic.clone(),
+                    });
+                    // Локально — только факт отправки. Настоящая смена темы
+                    // приходит эхом от сервера (`RoomTopic`): если сервер её не
+                    // принял, подтверждение не появится и обман вскроется.
+                    active_chat_log_mut(app).push(format!("📋 Topic sent to {room}: {topic}"));
+                }
+                _ => {
+                    active_chat_log_mut(app).push("ℹ Not a MUC room — no topic to set.".into());
+                }
+            }
+        }
+        "/help" | "/h" => {
+            let log = active_chat_log_mut(app);
+            log.push("── Commands ──────────────────────────────".into());
+            for c in COMMAND_HELP {
+                log.push(format!("  {:<21}— {}", c.usage, c.about));
+            }
+            log.push("".into());
+            log.push("── Keys ──────────────────────────────────".into());
+            const KEYS: &[(&str, &str)] = &[
+                ("Enter", "send message to current target"),
+                ("Tab / Shift+Tab", "complete JID or command"),
+                ("Esc", "toggle focus: Input ↔ Roster"),
+                ("Up / Down (Input)", "input history"),
+                ("Up / Down (Roster)", "select contact"),
+                ("Enter (Roster)", "open chat with contact"),
+                ("Home / End (Roster)", "first / last contact"),
+                ("PageUp / PageDown", "scroll chat"),
+                ("Home / End", "jump to top / bottom of buffer"),
+                ("Ctrl+F", "search within buffer (Esc to exit)"),
+                ("Alt+N / Alt+P", "next / previous buffer"),
+                ("Ctrl+Tab / Ctrl+PgDn", "next buffer"),
+                ("Ctrl+Shift+Tab / Ctrl+PgUp", "previous buffer"),
+                ("Menu / F10", "context menu on current message"),
+                ("Ctrl+q (empty input)", "quit"),
+                ("Mouse scroll", "scroll roster / chat"),
+                ("Left click (roster)", "open chat"),
+                ("Right click", "context menu"),
+            ];
+            for (key, desc) in KEYS {
+                log.push(format!("  {:<21}— {}", key, desc));
+            }
+            log.push("".into());
+            log.push("Just type to send to current target".into());
+        }
+        "/memory" => {
+            report_memory(app);
+        }
+        // Команда из справочника, у которой ветка отфильтрована guard'ом
+        // `!args.is_empty()`, — это неполный вызов, а не неизвестная команда.
+        _ => match command_without_args(&cmd) {
+            Some(c) => active_chat_log_mut(app).push(format!("Usage: {}", c.usage)),
+            None => active_chat_log_mut(app).push(format!("Unknown: {cmd}. Try /help")),
+        },
+    }
+}
+
+/// Показать потребление памяти ключевыми коллекциями.
+pub fn report_memory(app: &mut App) {
+    // Собираем метрики с App (immutable)
+    let rss_kb = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| {
+            let page_count: usize = s.split_whitespace().nth(1)?.parse().ok()?;
+            Some(page_count * 4096 / 1024)
+        });
+    let buf_count = app.buffers.buffers.len();
+    let total_msgs: usize = app.buffers.buffers.iter().map(|b| b.messages.len()).sum();
+    let total_stamps: usize = app.buffers.buffers.iter().map(|b| b.stamps.len()).sum();
+    let msg_bytes: usize = app
+        .buffers
+        .buffers
+        .iter()
+        .flat_map(|b| b.messages.iter())
+        .map(|s| s.capacity())
+        .sum();
+    let string_sz = std::mem::size_of::<String>();
+    let vec_overhead: usize = app
+        .buffers
+        .buffers
+        .iter()
+        .map(|b| {
+            b.messages.capacity() * string_sz
+                + b.stamps.capacity() * std::mem::size_of::<Option<i64>>()
+        })
+        .sum();
+
+    let mut buf_details: Vec<(String, usize, usize)> = Vec::new();
+    for buf in &app.buffers.buffers {
+        if buf.messages.len() > 10 {
+            let jid = buf.jid.as_deref().unwrap_or(&buf.title).to_string();
+            let content: usize = buf.messages.iter().map(|s| s.capacity()).sum();
+            buf_details.push((jid, buf.messages.len(), content));
+        }
+    }
+
+    let roster_entries = app.roster.len();
+    let roster_jid_bytes: usize = app
+        .roster
+        .values()
+        .map(|e| e.jid.capacity() + e.display.capacity())
+        .sum();
+    let roster_groups: usize = app
+        .roster
+        .values()
+        .map(|e| e.groups.iter().map(|g| g.capacity()).sum::<usize>())
+        .sum();
+    let res_entries = app.contact_resources.len();
+    let res_cnt: usize = app.contact_resources.values().map(|v| v.len()).sum();
+    let occ_rooms = app.room_occupants.len();
+    let occ_cnt: usize = app.room_occupants.values().map(|v| v.len()).sum();
+    let hist_len = app.input_history.len();
+    let input_cap: usize = app.input_history.iter().map(|s| s.capacity()).sum();
+
+    let mut kind_counts: Vec<(BufferKind, usize, usize)> = Vec::new();
+    for kind in &[
+        BufferKind::Chat,
+        BufferKind::Muc,
+        BufferKind::Status,
+        BufferKind::Roster,
+        BufferKind::Search,
+        BufferKind::Bookmarks,
+    ] {
+        let cnt = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == *kind)
+            .count();
+        let msgs: usize = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == *kind)
+            .map(|b| b.messages.len())
+            .sum();
+        if cnt > 0 {
+            kind_counts.push((*kind, cnt, msgs));
+        }
+    }
+
+    // Читаем значения до mutable borrow
+    let mam_page_size = app.mam_engine.config().page_size;
+    // Печатаем в буфер (mutable)
+    let log = active_chat_log_mut(app);
+    log.push(format!("── Memory ── PID {}", std::process::id()));
+    if let Some(kb) = rss_kb {
+        log.push(format!(
+            "  RSS:          {kb:>8} KB  ({:.1} MB)",
+            kb as f64 / 1024.0
+        ));
+    }
+
+    log.push("── Buffers ──".into());
+    log.push(format!("  buffers:      {:>8}", buf_count));
+    log.push(format!("  messages:     {:>8}", total_msgs));
+    log.push(format!("  stamps:       {:>8}", total_stamps));
+    log.push(format!("  msg content:  {:>8} KB", msg_bytes / 1024));
+    log.push(format!(
+        "  vec overhead: {:>8} KB",
+        (msg_bytes + vec_overhead) / 1024
+    ));
+    for (jid, n, bytes) in &buf_details {
+        log.push(format!("    {jid:30} {n:>5} msg {:>6} KB", bytes / 1024));
+    }
+
+    log.push("── Roster ──".into());
+    log.push(format!("  entries:      {:>8}", roster_entries));
+    log.push(format!(
+        "  jid+display:  {:>8} KB",
+        (roster_jid_bytes + roster_groups) / 1024
+    ));
+
+    log.push("── Contact resources ──".into());
+    log.push(format!("  entries:      {:>8}", res_entries));
+    log.push(format!("  resources:    {:>8}", res_cnt));
+
+    log.push("── MUC occupants ──".into());
+    log.push(format!("  rooms:        {:>8}", occ_rooms));
+    log.push(format!("  occupants:    {:>8}", occ_cnt));
+
+    log.push("── MAM state ──".into());
+    log.push(format!("  page size:    {:>8}", mam_page_size));
+
+    log.push("── Other ──".into());
+    log.push(format!("  input hist:   {:>8}", hist_len));
+    log.push(format!("  input hist KB:{:>8} KB", input_cap / 1024));
+
+    log.push("── Buffer types ──".into());
+    for (kind, cnt, msgs) in &kind_counts {
+        log.push(format!("  {kind:?}: {cnt} bufs, {msgs} msgs"));
+    }
+}

@@ -1,19 +1,22 @@
-pub mod mam;
-pub mod bookmarks;
+pub mod app;
 pub mod buffer;
 pub mod completion;
 pub mod config;
 pub mod control;
 pub mod history;
-pub mod omemo;
-pub mod openpgp;
+pub mod mam;
 pub mod secret;
 pub mod spell;
 pub mod terminal;
 pub mod theme;
-pub mod ft;
+pub mod tofu;
 pub mod tui;
-pub mod tls_pin;
+pub mod ui;
+pub mod xep_0313;
+pub mod xep_0363;
+pub mod xep_0373;
+pub mod xep_0384;
+pub mod xep_0402;
 pub mod xmpp;
 
 use std::path::PathBuf;
@@ -69,8 +72,7 @@ pub fn xdg_dir_from(
 pub(crate) struct EnvGuard(
     // Значение поля не читает никто — в этом и смысл RAII-хранителя: guard
     // держит lock до `Drop`. Компилатор этого не знает и считает поле мёртвым.
-    #[allow(dead_code)]
-    std::sync::MutexGuard<'static, ()>,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
 );
 
 #[cfg(test)]
@@ -99,8 +101,16 @@ mod tests {
             Some(std::path::PathBuf::from("/srv/xdg-data"))
         );
 
-        if let Some(v) = saved_var { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_var {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     /// То же правило без окружения: пустое значение ≠ заданное, пустой
@@ -123,7 +133,11 @@ mod tests {
             Some(std::path::Path::new("/home/tester/.local/share")),
             "пустая переменная обязана уступать HOME"
         );
-        assert_eq!(xdg_dir_from(missing, empty, ".config"), None, "пустой HOME — не дом");
+        assert_eq!(
+            xdg_dir_from(missing, empty, ".config"),
+            None,
+            "пустой HOME — не дом"
+        );
         assert_eq!(xdg_dir_from(missing, missing, ".config"), None);
     }
 
@@ -145,8 +159,16 @@ mod tests {
             "пустая переменная обязана означать «используй $HOME»"
         );
 
-        if let Some(v) = saved_var { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_var {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     /// Пустой `$HOME` — то же самое, что отсутствующий: путь `xmpp-tui/...`
@@ -164,8 +186,15 @@ mod tests {
         std::env::remove_var("HOME");
         assert_eq!(xdg_dir("XDG_STATE_HOME", ".local/state"), None);
 
-        if let Some(v) = saved_var { std::env::set_var("XDG_STATE_HOME", v); } else { std::env::remove_var("XDG_STATE_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_var {
+            std::env::set_var("XDG_STATE_HOME", v);
+        } else {
+            std::env::remove_var("XDG_STATE_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 }
-

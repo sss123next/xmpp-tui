@@ -1,0 +1,2455 @@
+//! Приложение: App, команды, скролл, рендер.
+//!
+//! Выделено из `tui.rs` в ходе рефакторинга Phase 3.
+
+use crate::buffer::{BufferKind, BufferManager};
+use crate::completion::{self, TabState};
+use crate::config::UiConfig;
+use crate::history::{self, History};
+use crate::mam::{MamConfig, MamEngine, MamEvent, MamUserCmd};
+use crate::spell::SpellChecker;
+use crate::terminal::{notify_osc777, render_with_sync, TerminalCapabilities};
+use crate::theme::Theme;
+use crate::ui::ui;
+use crate::ui::{
+    build_grouped_roster, canonical_bare_jid, conversation_is_a_room, conversation_key,
+    copy_to_clipboard, execute_menu_action, handle_context_menu_click, handle_mouse, jid_rejection,
+    line_text, line_to_message_key, menu_rect, same_conversation, screen_layout, show_context_menu,
+    strip_markdown, BACKFILL_MARK,
+};
+use crate::xmpp::bare_key;
+use crate::xmpp::{XmppCommand, XmppEvent};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Margin, Position, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    Terminal,
+};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::process::Command as StdCommand;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
+use tui_textarea::{CursorMove, TextArea};
+use xmpp_parsers::jid::Jid;
+
+pub mod commands;
+pub use commands::*;
+pub mod event;
+pub use event::*;
+pub mod scroll;
+pub use scroll::*;
+
+/// Высота строки ввода (строк).
+/// Минимальная высота поля ввода (строк).
+pub const INPUT_HEIGHT: u16 = 3;
+
+/// Вычислить высоту поля ввода: не меньше INPUT_HEIGHT, не больше
+/// input_expand_pct% от высоты терминала. Расширяется под содержимое.
+pub fn input_lines_to_height(lines: usize, expand_pct: u16, total_height: u16) -> u16 {
+    let min_h = INPUT_HEIGHT;
+    let max_h = (total_height as u16 * expand_pct.min(99).max(1) / 100).max(min_h);
+    let want = lines as u16 + 1; // +1 for widget border/padding
+    want.clamp(min_h, max_h)
+}
+
+#[cfg(test)]
+mod tests_input_height {
+    use super::*;
+
+    #[test]
+    fn test_input_lines_to_height_few_lines_stays_at_minimum() {
+        // 2 строки в терминале 40 строк — должно быть INPUT_HEIGHT (3)
+        let h = input_lines_to_height(2, 30, 40);
+        assert_eq!(h, 3, "мало строк → минимальная высота");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_many_lines_expands_up_to_pct() {
+        // 50 строк в терминале 40 строк, 30% = 12 → clamp(3, 12, 51) = 12
+        let h = input_lines_to_height(50, 30, 40);
+        assert_eq!(h, 12, "30% от 40 = 12");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_pct_clamped_99_and_1() {
+        // 0% → принудительно 1%: 1% от 100 = 1, но max_h >= min_h (3)
+        let h = input_lines_to_height(5, 0, 100);
+        assert_eq!(h, 3, "pct < 1 зажимается в 1%, но min_h=3");
+        // 200% → принудительно 99%: 99% от 100 = 99
+        let h = input_lines_to_height(200, 200, 100);
+        assert_eq!(h, 99, "pct > 99 зажимается в 99%");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_small_terminal() {
+        // Терминал 5 строк, 30% → 1, но min_h=3
+        let h = input_lines_to_height(10, 30, 5);
+        assert_eq!(h, 3, "даже на маленьком экране не меньше INPUT_HEIGHT");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_want_less_than_min() {
+        // 1 строка текста → want=2, но min_h=3
+        let h = input_lines_to_height(1, 50, 100);
+        assert_eq!(h, 3, "want меньше min → min");
+    }
+}
+/// Высота строки статуса.
+pub const STATUS_HEIGHT: u16 = 1;
+
+/// Сколько молчания гасит индикатор «печатает» (XEP-0085).
+///
+/// Клиент, который печатает, обязан повторять `composing` не реже раза в
+/// полминуты, поэтому отметка старше минуты означает «молчит», а не «забыл
+/// прислать `paused`». Ждать `paused` без срока нельзя: у собеседника могли
+/// убить процесс или оборвать соединение, и «печатает…» висело бы до конца
+/// сессии.
+pub const TYPING_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Счётчик для уникальных ID upload-запросов.
+static UPLOAD_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Статус присутствия в ростере.
+///
+/// Порядок вариантов — не «слабше → сильнее», а «мало тревоги → много
+/// тревоги»: ростер показывает самое настойчивое из состояний живых
+/// ресурсов контакта, и `Dnd` обязан перекрывать `Online` (человек на
+/// встрече, даже если второй девайс бодр). `Offline` — младший: он
+/// означает «живых ресурсов не осталось», то есть пустой список.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RosterPresence {
+    Offline,
+    Online,
+    Xa,
+    Away,
+    Dnd,
+}
+
+/// Иконка присутствия перед ником.
+pub fn presence_icon(p: RosterPresence) -> &'static str {
+    match p {
+        RosterPresence::Online => "● ",
+        RosterPresence::Away => "○ ",
+        RosterPresence::Dnd => "⛔ ",
+        RosterPresence::Xa => "◐ ",
+        RosterPresence::Offline => "– ",
+    }
+}
+
+/// Имя `@type` presence-станции на языке протокола — для журнала. `Debug`
+/// выдал бы `Subscribed` там, где на проводе `subscribed`.
+pub fn presence_type_name(t: &xmpp_parsers::presence::Type) -> &'static str {
+    use xmpp_parsers::presence::Type;
+    match t {
+        Type::None => "available",
+        Type::Error => "error",
+        Type::Probe => "probe",
+        Type::Subscribe => "subscribe",
+        Type::Subscribed => "subscribed",
+        Type::Unavailable => "unavailable",
+        Type::Unsubscribe => "unsubscribe",
+        Type::Unsubscribed => "unsubscribed",
+    }
+}
+
+/// Причина отказа из `<error/>`: поля для ошибки у `Presence` нет, станция
+/// несёт её в `payloads`. Конфликт ника (`conflict`, XEP-0045 §7.3) обязан
+/// называться своим именем — «presence error» без условия человеку не говорит
+/// ничего, а разбирать `StanzaError` нельзя: он падает на станции, где сервер
+/// добавил что-то не то, а ронять из-за этого приём событий нельзя.
+pub fn presence_error_text(pres: &xmpp_parsers::presence::Presence) -> String {
+    const STANZA_NS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
+    let Some(err) = pres.payloads.iter().find(|el| el.name() == "error") else {
+        return "no <error/> payload".to_string();
+    };
+    let condition = err
+        .children()
+        .find(|c| c.ns() == STANZA_NS && c.name() != "text")
+        .map(|c| c.name().to_string());
+    let note = err
+        .children()
+        .find(|c| c.name() == "text")
+        .map(|c| c.text())
+        .unwrap_or_default();
+    let note = note.trim();
+    match (condition, note.is_empty()) {
+        (Some(c), true) => c,
+        (Some(c), false) => format!("{c}: {note}"),
+        (None, true) => "undefined condition".to_string(),
+        (None, false) => note.to_string(),
+    }
+}
+
+/// Запись в ростере: отображаемое имя + JID для отправки.
+#[derive(Debug, Clone)]
+pub struct RosterEntry {
+    pub jid: String,
+    pub display: String,
+    pub presence: RosterPresence,
+    /// Группы контакта из IQ-ростера (RFC 6121).
+    pub groups: Vec<String>,
+    /// Читаемое имя из ростера (RFC 6121 §2.1.1). Если не задано — вместо
+    /// него используется узел JID.
+    pub roster_name: Option<String>,
+}
+
+/// Нормализовать голый JID: нижний регистр для localpart и домена
+/// (RFC 7622 §3.1 — case-insensitive comparison). Ключ ростера
+/// строится через эту функцию, чтобы `RIM@example.org` и `rim@example.org`
+/// не плодили дубли.
+pub fn roster_key(jid: &str) -> String {
+    jid.to_lowercase()
+}
+
+/// Участник MUC-комнаты: ник и то, что сообщил `<item/>` в последнем
+/// присутствии (XEP-0045 §8.5). Поля `None`, если сервер их не раскрыл — в
+/// анонимной комнате `jid` не видит никто, кроме модераторов, а `role`
+/// отсутствует у ушедших.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Occupant {
+    pub nick: String,
+    pub jid: Option<String>,
+    pub affiliation: Option<String>,
+    pub role: Option<String>,
+}
+
+/// Элемент контекстного меню.
+#[derive(Debug, Clone)]
+pub struct MenuItem {
+    pub label: &'static str,
+    pub action: MenuAction,
+}
+
+/// Действие контекстного меню.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    CopyFormatted,
+    CopyRaw,
+    Reply,
+    Quote,
+    OpenUrl,
+}
+
+/// Контекстное меню (правый клик).
+#[derive(Debug)]
+pub struct ContextMenu {
+    pub visible: bool,
+    pub items: Vec<MenuItem>,
+    pub selected: usize,
+    pub x: u16,
+    pub y: u16,
+    /// JID/URL под курсором, если есть.
+    pub target: Option<String>,
+    /// Текст кликнутой строки лога без метки времени. Нужен для «Quote»: без
+    /// него цитировалось только то, что под курсором (JID/URL), а на обычном
+    /// сообщении — то есть почти всегда — поле ввода оставалось пустым.
+    pub line: Option<String>,
+}
+
+impl ContextMenu {
+    pub fn new() -> Self {
+        Self {
+            visible: false,
+            items: Vec::new(),
+            selected: 0,
+            x: 0,
+            y: 0,
+            target: None,
+            line: None,
+        }
+    }
+}
+
+/// Куда направлен фокус клавиатуры.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusTarget {
+    Roster,
+    Input,
+}
+
+/// Параметры MAM-запроса для RSM-продолжения (хранятся на время пагинации).
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct MamLastParams {
+    max: u32,
+    start: Option<i64>,
+    end: Option<i64>,
+    groupchat: bool,
+    no_with_filter: bool,
+    /// None → нет `before`.
+    /// Some("") → `<before/>` (последняя страница).
+    /// Some(cursor) → `<before>cursor</before>` (назад от курсора).
+    rsm_before: Option<String>,
+}
+
+/// Приложение TUI.
+pub struct App {
+    pub buffers: BufferManager,
+    pub roster: HashMap<String, RosterEntry>,
+    pub input: TextArea<'static>,
+    pub connected: bool,
+    /// SQLite история сообщений. `None` — хранилище не открылось (старт без
+    /// истории возможен, но `/search`, подгрузка `recent` и команды истории
+    /// тогда просто молчат). Хранилище thread-safe через Mutex, снаружи
+    /// XMPP-задачи — только чтение.
+    pub history: Option<Arc<Mutex<History>>>,
+    pub jid: String,
+    pub current_target: Option<String>,
+    pub roster_offset: usize,
+    /// Высота ростера в строках на последнем рендере (для авто-скролла).
+    pub roster_visible_height: Cell<usize>,
+    /// Какой элемент ростера выделен (индекс в сгруппированном списке).
+    pub roster_selected: usize,
+    /// Фокус ввода: ростер или поле ввода.
+    pub focus: FocusTarget,
+    pub last_typed: Instant,
+    pub composing_sent: bool,
+    /// Кто из контактов печатает прямо сейчас (XEP-0085 `composing`) и когда
+    /// это заметили, по голому JID.
+    ///
+    /// Индикатор, а не строка в буфере: «печатает…» описывает текущую минуту
+    /// разговора, а не событие, которое стоит перечитывать через неделю.
+    pub typing: Vec<(String, Instant)>,
+    pub spell_checker: Option<SpellChecker>,
+    /// Текст и стиль, на которых последний раз считалась подсветка
+    /// орфографии (`None` — ещё не считалась). `update_spell_highlights`
+    /// зовётся каждым витком цикла рисования — на каждый тик, каждое событие
+    /// XMPP и каждый сигнал, — а ответ зависит только от этих двух величин.
+    pub spell_highlights_for: Option<(Vec<String>, Style)>,
+    /// Настройки `[ui]`: ширина ростера, tab bar, мышь, send_mood.
+    pub ui: UiConfig,
+    pub context_menu: ContextMenu,
+    /// Терминал в фокусе (для нотификаций).
+    pub focused: bool,
+    /// Участники комнат MUC (room_jid → список участников в порядке появления).
+    pub room_occupants: std::collections::HashMap<String, Vec<Occupant>>,
+    /// Текущая цветовая тема.
+    pub theme: Theme,
+    /// История отправленных сообщений (ring buffer).
+    pub input_history: Vec<String>,
+    /// Текущая позиция в истории (None = свежий ввод).
+    pub history_pos: Option<usize>,
+    /// Состояние Tab-completion.
+    pub tab_state: Option<TabState>,
+    /// JID-кандидаты для автодополнения (ростер + недавние).
+    pub jid_candidates: Vec<String>,
+    /// Настроения контактов (XEP-0107). Ключ — голый JID, как у
+    /// `RosterEntry::jid`: `mood` приходит с ресурсом, а настроение у
+    /// человека одно, и ростер ищет именно по голому адресу.
+    /// Живые ресурсы контактов: голый JID → список `(ресурс, состояние)` в
+    /// порядке прихода. Ростер ключуется голым JID, а presence приходит с
+    /// ресурсом — без этой таблицы уход одного девайса гасил контакт целиком,
+    /// а `show` умершего ресурса вечно висел на строке. См. [`App::presence_of`].
+    pub contact_resources: std::collections::HashMap<String, Vec<(String, RosterPresence)>>,
+    pub contact_moods: std::collections::HashMap<String, String>,
+    /// Текущее собственное настроение (XEP-0107).
+    pub own_mood: Option<String>,
+    /// Stream Management (XEP-0198) активен.
+    pub sm_active: bool,
+    /// Последнее подключение через SM resume.
+    pub sm_resumed: bool,
+    /// OX (XEP-0373) — подпись сообщений активна.
+    pub ox_active: bool,
+    /// OX (XEP-0373) — отпечаток собственного публичного ключа.
+    pub ox_fingerprint: Option<String>,
+    /// OX (XEP-0373) — кэшированные ключи контактов: (jid, fingerprint).
+    pub ox_cached_keys: Vec<(String, String)>,
+    /// OX (XEP-0373) — результат последней проверки подписи по JID отправителя.
+    /// Используется для показа 🔑/⚠ на сообщениях в чате.
+    pub ox_sig_status: std::collections::HashMap<String, bool>,
+    /// Команда `/quit` попросила завершиться. Цикл `run_loop` смотрит на этот
+    /// флаг и выходит штатно, через `TerminalGuard::restore`: `process::exit`
+    /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
+    /// screen.
+    pub quit_requested: bool,
+    /// Канал для отправки команд в XMPP-задачу. `None` — до первого вызова
+    /// `run_loop`; после инициализации живёт всё время сессии.
+    pub cmd_tx: Option<mpsc::UnboundedSender<XmppCommand>>,
+    /// MAM-движок: управляет RSM-пагинацией, чанкованием, расширением.
+    pub mam_engine: MamEngine,
+    /// TOFU: ожидание подтверждения сертификата сервера.
+    /// `Some((host, fingerprint))` — диалог в процессе; main loop обрабатывает
+    /// `y`/`n`/`Esc` для отправки TofuResponse.
+    pub tofu_challenge: Option<(String, String)>,
+    /// PEP-букмарки (XEP-0402). Обновляется из `XmppEvent::BookmarksUpdated`.
+    pub bookmarks: Vec<crate::xep_0402::Bookmark>,
+    /// Ожидание подтверждения `/mam history --all` (полная синхронизация).
+    /// `Some(buf_idx)` — пользователь набрал команду, ждёт того же снова.
+    /// При втором вводе — начинаем синхронизацию.
+    pub mam_sync_pending: Option<usize>,
+    /// Режим поиска по буферу (Ctrl+F).
+    pub search_active: bool,
+    /// Текущий поисковый запрос.
+    pub search_query: String,
+    /// Индексы сообщений в активном буфере, совпадающих с запросом.
+    pub search_matches: Vec<usize>,
+    /// Текущая позиция в списке совпадений (индекс в `search_matches`).
+    pub search_match_pos: Option<usize>,
+    /// Поиск Ctrl+F: флаг отложенного пересчёта (debounce).
+    pub search_pending: bool,
+    /// Поиск Ctrl+F: момент последнего изменения запроса.
+    pub search_last_edit: Option<Instant>,
+    /// Структурированные результаты поиска по FTS5 (для рендера с подсветкой).
+    /// Ключ — индекс search-буфера в `buffers.buffers`.
+    pub search_result_items: HashMap<usize, Vec<crate::history::SearchResultItem>>,
+    /// Режим копирования (выбор нескольких сообщений для копирования).
+    pub copy_mode: bool,
+    /// Индексы выбранных сообщений в активном буфере (для copy mode).
+    pub copy_selection: HashSet<usize>,
+}
+
+impl App {
+    pub fn new(
+        jid: String,
+        spell_checker: Option<SpellChecker>,
+        ui: UiConfig,
+        theme: Theme,
+        ox_enabled: bool,
+        history: Option<Arc<Mutex<History>>>,
+    ) -> Self {
+        let mut input = TextArea::default();
+        input.set_placeholder_text("Type a message... (Shift+Enter for new line)");
+        input.set_style(Style::default().fg(theme.input_text));
+        // Дефолт `TextArea` подчёркивает всю строку курсора — с ним подсветка
+        // опечатки не отличалась бы от обычного текста ни в одной теме.
+        input.set_cursor_line_style(Style::default());
+        let mut buffers = BufferManager::new();
+        // Стартовое приветствие в Status-буфер
+        buffers.push_message(0, format!("xmpp-tui v{}", env!("CARGO_PKG_VERSION")));
+        buffers.push_message(0, format!("jid: {jid}"));
+        buffers.push_message(0, String::new());
+        // Лимит строк буфера из конфига (0 = дефолт 2000)
+        let max_lines = if ui.max_buffer_lines == 0 {
+            2000
+        } else {
+            ui.max_buffer_lines
+        };
+        buffers.set_max_lines(max_lines);
+        // MAM-конфиг: читаем поля ui до move в Self
+        let gap_fill_days = ui.history_gap_fill_days;
+        let gap_fill_step_days = ui.history_gap_fill_step_days;
+        Self {
+            buffers,
+            roster: HashMap::new(),
+            input,
+            connected: false,
+            jid,
+            current_target: None,
+            roster_offset: 0,
+            roster_visible_height: Cell::new(5),
+            roster_selected: 0,
+            focus: FocusTarget::Input,
+            last_typed: Instant::now(),
+            composing_sent: false,
+            typing: Vec::new(),
+            spell_checker,
+            spell_highlights_for: None,
+            ui,
+            context_menu: ContextMenu::new(),
+            focused: true,
+            room_occupants: std::collections::HashMap::new(),
+            theme,
+            input_history: Vec::new(),
+            history_pos: None,
+            tab_state: None,
+            jid_candidates: Vec::new(),
+            contact_resources: std::collections::HashMap::new(),
+            contact_moods: std::collections::HashMap::new(),
+            own_mood: None,
+            sm_active: false,
+            sm_resumed: false,
+            ox_active: ox_enabled,
+            ox_fingerprint: None,
+            ox_cached_keys: Vec::new(),
+            ox_sig_status: std::collections::HashMap::new(),
+            quit_requested: false,
+            cmd_tx: None,
+            mam_engine: MamEngine::new(MamConfig {
+                page_size: 50,
+                gap_fill_days,
+                gap_fill_step_days,
+                min_messages: 0,
+                max_expand_rounds: 5,
+            }),
+            tofu_challenge: None,
+            bookmarks: Vec::new(),
+            mam_sync_pending: None,
+            search_active: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_match_pos: None,
+            search_pending: false,
+            search_last_edit: None,
+            search_result_items: HashMap::new(),
+            copy_mode: false,
+            copy_selection: HashSet::new(),
+            history,
+        }
+    }
+
+    /// Ширина ростера из `[ui] roster_width`. Ноль или пятьсот не оставляют колонок
+    /// чату, поэтому граница зажимается.
+    pub fn roster_width(&self) -> u16 {
+        self.ui.roster_width.clamp(10, 60)
+    }
+
+    /// Видим ли таб-бар: одна строка, когда вкладок больше одной и он включён.
+    /// Решение принимает [`screen_layout`], чтобы рендер и хит-тест мыши не
+    /// разматывали условие заново каждое.
+    pub fn tab_visible(&self) -> bool {
+        self.ui.tab_bar.enabled && self.buffers.len() > 1
+    }
+
+    /// Высота поля ввода с учётом содержимого и настроек.
+    pub fn input_height(&self, total_height: u16) -> u16 {
+        let lines = self.input.lines().len();
+        input_lines_to_height(lines, self.ui.input_expand_pct, total_height)
+    }
+
+    /// Отправить MAM-запрос и сохранить его параметры для RSM-продолжения.
+    /// `handle_command` обработает и разошлёт команды в XMPP.
+    fn send_commands(&self, commands: Vec<XmppCommand>) {
+        if let Some(ref cmd_tx) = self.cmd_tx {
+            for cmd in commands {
+                let _ = cmd_tx.send(cmd);
+            }
+        }
+    }
+
+    // ── File Transfer (HTTP Upload / IBB) ─────────────────────────────
+
+    /// Обработать событие файлообмена.
+    fn handle_ft_event(&mut self, event: crate::xep_0363::FtEvent) {
+        let status_idx = 0;
+        match event {
+            crate::xep_0363::FtEvent::UploadSlotFailed { id, error } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ Upload slot request failed (id={id}): {error}"),
+                );
+            }
+            crate::xep_0363::FtEvent::UploadComplete { id, get_url, peer } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("✓ Upload complete (id={id}): {get_url}"),
+                );
+
+                // Если указан peer — отправляем ссылку через XEP-0066 Out-of-Band Data
+                let jid = peer.clone().or_else(|| {
+                    self.current_target
+                        .clone()
+                        .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
+                });
+
+                if let (Some(ref cmd_tx), Some(to)) = (self.cmd_tx.as_ref(), jid) {
+                    // По XEP-0363 §7, URL рекомендуется отправлять через
+                    // Out-of-Band Data (XEP-0066): тело сообщения + OOB-элемент.
+                    // Строим полную станцию через SendStanza.
+                    let oob_xml = crate::xep_0363::build_oob_xml(&get_url);
+                    let body = get_url.clone();
+                    let target_jid = to.to_string();
+                    let groupchat = {
+                        let active = self.buffers.active();
+                        active.kind == crate::buffer::BufferKind::Muc
+                    };
+
+                    // Собираем message с body + OOB payload
+                    let mut msg = xmpp_parsers::message::Message::new(Some(to));
+                    if groupchat {
+                        msg.type_ = xmpp_parsers::message::MessageType::Groupchat;
+                    }
+                    msg.bodies
+                        .insert(xmpp_parsers::message::Lang::default(), body.clone());
+                    if let Ok(oob_el) = oob_xml.parse::<minidom::Element>() {
+                        msg.payloads.push(oob_el);
+                    }
+                    let _ = cmd_tx.send(XmppCommand::SendStanza(msg.into()));
+
+                    // Показываем в локальном чате
+                    let echo = format!("📁 sent file: {get_url}");
+                    let buf_idx = self.buffers.get_or_create_chat(&target_jid);
+                    let ts = self.now_formatted();
+                    self.buffers
+                        .push_message(buf_idx, format!("[{ts}] <me> {echo}"));
+                }
+            }
+            crate::xep_0363::FtEvent::UploadFailed { id, error } => {
+                self.buffers
+                    .push_message(status_idx, format!("⚠ Upload failed (id={id}): {error}"));
+            }
+            crate::xep_0363::FtEvent::UploadServiceDiscovered {
+                service,
+                max_file_size,
+            } => {
+                let size_msg = match max_file_size {
+                    Some(s) => format!(", max file size: {} bytes ({} MiB)", s, s / 1_048_576),
+                    None => String::new(),
+                };
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 Upload service: {service}{size_msg}"),
+                );
+            }
+            crate::xep_0363::FtEvent::UploadServiceDiscoveryFailed { error } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ Upload service discovery failed: {error}"),
+                );
+            }
+            crate::xep_0363::FtEvent::IbbSessionOpened {
+                sid,
+                from,
+                block_size,
+            } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!(
+                        "📁 IBB session opened (sid={sid}) from {from}, block-size={block_size}"
+                    ),
+                );
+            }
+            crate::xep_0363::FtEvent::IbbData {
+                sid,
+                seq,
+                received,
+                total,
+            } => {
+                let total_str = total.map(|t| format!(" / {t}")).unwrap_or_default();
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 IBB {sid}: chunk {seq} ({received}{total_str} bytes)"),
+                );
+            }
+            crate::xep_0363::FtEvent::IbbSessionClosed { sid, from, data } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!(
+                        "📁 IBB session closed (sid={sid}) from {from}, {} bytes received",
+                        data.len()
+                    ),
+                );
+            }
+            crate::xep_0363::FtEvent::IbbSessionFailed { sid, error } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ IBB session failed (sid={sid}): {error}"),
+                );
+            }
+            crate::xep_0363::FtEvent::IbbSent { sid, peer } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("✓ IBB transfer complete (sid={sid}) to {peer}"),
+                );
+            }
+            crate::xep_0363::FtEvent::UploadPutStarted { id } => {
+                self.buffers
+                    .push_message(status_idx, format!("📤 Uploading (id={id})…"));
+            }
+            crate::xep_0363::FtEvent::StatusReport {
+                pending_slots,
+                ibb_sessions,
+                upload_service,
+                max_file_size,
+            } => {
+                let svc = upload_service.as_deref().unwrap_or("(none)");
+                let max = match max_file_size {
+                    Some(s) if s >= 1_048_576 => format!("{} MiB", s / 1_048_576),
+                    Some(s) => format!("{s} bytes"),
+                    None => "(unknown)".into(),
+                };
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 File Transfer status — service: {svc}, max: {max}"),
+                );
+                self.buffers
+                    .push_message(status_idx, format!("   Pending uploads: {pending_slots}"));
+                if ibb_sessions.is_empty() {
+                    self.buffers
+                        .push_message(status_idx, "   IBB sessions: none".into());
+                } else {
+                    for sid in &ibb_sessions {
+                        self.buffers
+                            .push_message(status_idx, format!("   IBB session: {sid}"));
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Поиск по буферу (Ctrl+F) ──────────────────────────────────────
+
+    /// Выйти из режима поиска, сбросить состояние.
+    pub(crate) fn exit_search(&mut self) {
+        if self.search_active {
+            self.search_active = false;
+            self.search_query.clear();
+            self.search_matches.clear();
+            self.search_match_pos = None;
+            self.search_pending = false;
+            self.search_last_edit = None;
+        }
+    }
+
+    /// Процитировать последнее сообщение в активном буфере: вставить
+    /// `> @sender: body` в поле ввода.
+    pub fn quote_last_message(&mut self) {
+        let msgs = &self.buffers.active().messages;
+        // Ищем последнее сообщение вида «[чч:мм] <sender> body»
+        let last_chat = msgs.iter().rev().find(|line| {
+            line.len() > 8
+                && line.as_bytes().starts_with(b"[")
+                && line.as_bytes()[6] == b']'
+                && line.as_bytes()[7] == b' '
+                && line.as_bytes().get(8) == Some(&b'<')
+        });
+        match last_chat {
+            Some(line) => {
+                // Снимаем метку времени: line_text даёт «<sender> body»
+                let content = line_text(line);
+                if let Some(rest) = content.strip_prefix('<') {
+                    if let Some((sender, body)) = rest.split_once('>') {
+                        let body = body.trim();
+                        let quoted = if body.is_empty() {
+                            format!("> @{sender}")
+                        } else {
+                            format!("> @{sender}: {body}")
+                        };
+                        self.input.insert_str(&quoted);
+                        return;
+                    }
+                }
+                // Не смогли разобрать — цитируем весь текст без метки
+                self.input.insert_str(&format!("> {content}"));
+            }
+            None => {
+                let status_idx = 0;
+                self.buffers.push_message(
+                    status_idx,
+                    "ℹ Nothing to quote — no messages in this buffer".into(),
+                );
+            }
+        }
+    }
+
+    /// Перестроить список совпадений по `search_query` в активном буфере.
+    fn rebuild_search_matches(&mut self) {
+        self.search_matches.clear();
+        self.search_match_pos = None;
+        if self.search_query.is_empty() {
+            return;
+        }
+        let q = self.search_query.to_lowercase();
+        let msgs = &self.buffers.active().messages;
+        for (i, msg) in msgs.iter().enumerate() {
+            let matches = if self.search_query.is_ascii() && msg.is_ascii() {
+                // ASCII fast path: без аллокаций, byte-level сравнение
+                let q_bytes = self.search_query.as_bytes();
+                msg.as_bytes()
+                    .windows(q_bytes.len())
+                    .any(|w| w.eq_ignore_ascii_case(q_bytes))
+                    || line_text(msg)
+                        .as_bytes()
+                        .windows(q_bytes.len())
+                        .any(|w| w.eq_ignore_ascii_case(q_bytes))
+            } else {
+                let text = msg.to_lowercase();
+                text.contains(&q) || line_text(msg).to_lowercase().contains(&q)
+            };
+            if matches {
+                self.search_matches.push(i);
+            }
+        }
+        if !self.search_matches.is_empty() {
+            self.search_match_pos = Some(0);
+            self.scroll_to_match();
+        }
+    }
+
+    /// Прокрутить буфер к текущему совпадению.
+    fn scroll_to_match(&mut self) {
+        let Some(pos) = self.search_match_pos else {
+            return;
+        };
+        let Some(&msg_idx) = self.search_matches.get(pos) else {
+            return;
+        };
+        self.buffers.active_mut().set_scroll(msg_idx + 1);
+    }
+
+    /// Перейти к следующему совпадению.
+    fn search_next_match(&mut self) {
+        if self.search_matches.is_empty() {
+            return;
+        }
+        let pos = self.search_match_pos.map_or(0, |p| {
+            if p + 1 < self.search_matches.len() {
+                p + 1
+            } else {
+                0
+            }
+        });
+        self.search_match_pos = Some(pos);
+        self.scroll_to_match();
+    }
+
+    /// Найти индекс элемента поискового результата на который «указывает»
+    /// текущая позиция скролла (середина видимого окна).
+    fn search_item_at_scroll(&self) -> Option<(String, i64)> {
+        let active = self.buffers.active();
+        let items = self.search_result_items.get(&self.buffers.active)?;
+
+        // Вычисляем центральную строку видимого окна
+        let total_visible = active.messages.len().min(active.scroll);
+        let center = if total_visible > 0 {
+            active.scroll.saturating_sub(total_visible / 2)
+        } else {
+            active.scroll
+        };
+
+        // Сканируем от центра вниз в поисках строки с результатом
+        for abs in center..active.messages.len() {
+            let msg = &active.messages[abs];
+            if msg.starts_with("  →") || msg.starts_with("  ←") {
+                // Извлекаем body (после ": ") и ищем item с таким body
+                if let Some(body) = msg.split(": ").nth(1) {
+                    for item in items {
+                        if item.body == body {
+                            return Some((item.jid_remote.clone(), item.timestamp));
+                        }
+                    }
+                }
+            }
+        }
+        // Сканируем от центра вверх
+        for abs in (0..center).rev() {
+            let msg = &active.messages[abs];
+            if msg.starts_with("  →") || msg.starts_with("  ←") {
+                if let Some(body) = msg.split(": ").nth(1) {
+                    for item in items {
+                        if item.body == body {
+                            return Some((item.jid_remote.clone(), item.timestamp));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Прыгнуть в чат по результату поиска: активировать буфер контакта,
+    /// прокрутить к найденному сообщению, переключить фокус на ввод.
+    fn jump_to_search_result(&mut self, jid_remote: &str, timestamp: i64) {
+        let buf_idx = self.buffers.get_or_create_chat(jid_remote);
+        self.activate_buffer(buf_idx);
+
+        // Пытаемся найти сообщение в буфере по timestamp
+        if let Some(pos) = self.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .rposition(|s| *s == Some(timestamp))
+        {
+            self.buffers.buffers[buf_idx].set_scroll(pos + 1);
+        }
+
+        self.focus = FocusTarget::Input;
+    }
+
+    /// Перейти к предыдущему совпадению.
+    fn search_prev_match(&mut self) {
+        if self.search_matches.is_empty() {
+            return;
+        }
+        let pos = self
+            .search_match_pos
+            .map_or(self.search_matches.len() - 1, |p| {
+                if p > 0 {
+                    p - 1
+                } else {
+                    self.search_matches.len() - 1
+                }
+            });
+        self.search_match_pos = Some(pos);
+        self.scroll_to_match();
+    }
+
+    // ── Copy mode ─────────────────────────────────────────────────────────
+
+    /// Войти в режим копирования: сбросить выделение, установить флаг.
+    pub fn enter_copy_mode(&mut self) {
+        self.copy_mode = true;
+        self.copy_selection.clear();
+        self.focus = FocusTarget::Input; // курсор на чат
+    }
+
+    /// Выйти из режима копирования.
+    pub fn exit_copy_mode(&mut self) {
+        self.copy_mode = false;
+        self.copy_selection.clear();
+    }
+
+    /// Переключить выделение текущего сообщения (под курсором-строкой).
+    pub fn toggle_copy_selection(&mut self, msg_idx: usize) {
+        if !self.copy_selection.remove(&msg_idx) {
+            self.copy_selection.insert(msg_idx);
+        }
+    }
+
+    /// Скопировать все выбранные сообщения в буфер обмена.
+    /// `formatted` — если true, markdown-разметка удаляется (чистый текст);
+    /// если false — копируется как есть.
+    pub fn copy_selected(&self, formatted: bool) {
+        let buf = self.buffers.active();
+        let mut parts: Vec<&str> = self
+            .copy_selection
+            .iter()
+            .filter_map(|&idx| buf.messages.get(idx).map(|s| s.as_str()))
+            .collect();
+        parts.sort_by_key(|s| {
+            // Сортируем по положению в буфере (индексы уже отфильтрованы)
+            buf.messages
+                .iter()
+                .position(|m| m.as_str() == *s)
+                .unwrap_or(usize::MAX)
+        });
+        let text = parts.join("\n---\n");
+        if text.is_empty() {
+            return;
+        }
+        if formatted {
+            copy_to_clipboard(&strip_markdown(&text));
+        } else {
+            copy_to_clipboard(&text);
+        }
+    }
+
+    /// Активировать буфер и обновить current_target.
+    pub fn activate_buffer(&mut self, idx: usize) {
+        // При смене буфера сбрасываем поиск: совпадения относятся к старому.
+        self.exit_search();
+        let jid = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone());
+        self.buffers.activate(idx);
+        self.current_target = self.buffers.active().jid.clone();
+        // Подгружаем историю из SQLite. Всегда, а не только когда буфер пуст:
+        // при race-условии MAM-сообщения от предыдущей сессии могут успеть
+        // заполнить буфер ДО activate_buffer, и SQLite останется не загружен —
+        // самые свежие сообщения (полученные live, ещё не в MAM) пропадут.
+        if let Some(ref jid) = jid {
+            self.load_history_for_buffer(jid, idx, 50);
+        }
+        // Всегда пытаемся загрузить свежие сообщения из MAM-архива,
+        // если нет активной сессии и JID не исчерпан.
+        // Это нужно в двух случаях:
+        //   а) буфер пуст  — первая загрузка;
+        //   б) буфер непуст — после рестарта в SQLite есть старые сообщения,
+        //      но новые (из MAM) ещё не догружены.
+        if let Some(ref jid) = jid {
+            if let Ok(to) = jid.parse::<Jid>() {
+                let jid_key = to.to_bare().to_string();
+                if !self.mam_engine.has_session(&jid_key) && !self.mam_engine.is_exhausted(&jid_key)
+                {
+                    let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                    let result = self.mam_engine.handle_command(MamUserCmd::Latest {
+                        jid: to,
+                        until: None,
+                        groupchat,
+                    });
+                    self.send_commands(result.commands);
+                }
+            }
+        }
+        // Автоподгрузка по временному диапазону, если настроено
+        if self.ui.history_auto_load_minutes > 0 {
+            if let Some(ref jid) = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone()) {
+                self.load_history_since(idx, &jid, self.ui.history_auto_load_minutes);
+            }
+        }
+        // Forward-fill: догрузка пробела через MamEngine.
+        if self.mam_engine.config().gap_fill_days > 0 {
+            let (oldest, groupchat, jid_str) = {
+                let buf = &self.buffers.buffers[idx];
+                (
+                    buf.oldest_stamp,
+                    buf.kind == BufferKind::Muc,
+                    buf.jid.clone(),
+                )
+            };
+            if let (Some(oldest), Some(ref jid)) = (oldest, jid_str) {
+                let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                let threshold = (self.mam_engine.config().gap_fill_days as i64) * 86400;
+                if now - oldest > threshold
+                    && !self.mam_engine.has_session(jid)
+                    && !self.mam_engine.is_exhausted(jid)
+                {
+                    if let Ok(to) = jid.parse::<Jid>() {
+                        // FillGaps тянет сегменты от now до oldest. Чтобы
+                        // gap_fill_days был лимитом, а не триггером, обрезаем
+                        // нижнюю границу до now - gap_fill_days.
+                        let fill_oldest = oldest.max(now - threshold);
+                        let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
+                            jid: to,
+                            oldest: fill_oldest,
+                            now,
+                            groupchat,
+                        });
+                        self.send_commands(result.commands);
+                        for event in &result.events {
+                            if let MamEvent::Progress { message, .. }
+                            | MamEvent::Complete { message, .. } = event
+                            {
+                                active_chat_log_mut(self).push(message.clone().into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Загрузить историю из SQLite в буфер, если он пуст (новая беседа).
+    pub fn load_history_if_empty(&mut self, buf_idx: usize) {
+        if self.buffers.buffers[buf_idx].messages.is_empty() {
+            if let Some(ref jid) = self.buffers.buffers[buf_idx].jid.clone() {
+                self.load_history_for_buffer(jid, buf_idx, 50);
+            }
+        }
+    }
+
+    /// Загрузить последние N сообщений из SQLite-истории в начало буфера (без offset).
+    fn load_history_for_buffer(&mut self, jid: &str, buf_idx: usize, limit: usize) {
+        let _ = self.load_history_at_offset(jid, buf_idx, limit, 0);
+    }
+
+    fn load_history_since(&mut self, buf_idx: usize, jid: &str, minutes: u64) {
+        let history = match self.history {
+            Some(ref h) => h,
+            None => return,
+        };
+        let now_ts = time::OffsetDateTime::now_utc().unix_timestamp();
+        let until = if self.buffers.buffers[buf_idx].messages.is_empty() {
+            now_ts
+        } else {
+            history
+                .lock()
+                .ok()
+                .and_then(|h| h.recent_with_offset(jid, 1, 0).ok())
+                .and_then(|msgs| msgs.first().map(|m| m.timestamp))
+                .unwrap_or(now_ts)
+        };
+        let since = until.saturating_sub((minutes * 60) as i64);
+        let limit = 2000;
+        let msgs = match history.lock() {
+            Ok(h) => h.recent_since(jid, since, limit).unwrap_or_default(),
+            Err(_) => return,
+        };
+        if msgs.is_empty() {
+            return;
+        }
+        // Обновляем oldest_stamp
+        if let Some(oldest) = msgs.last().map(|m| m.timestamp) {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if buf.oldest_stamp.is_none_or(|old| oldest < old) {
+                buf.oldest_stamp = Some(oldest);
+            }
+        }
+        // Собираем ключи уже показанных строк: (0, direction_jid, body).
+        // Используем 0 как заглушку timestamp — для дедупа по from+body
+        // (два сообщения с одинаковым from+body считаем одним, даже если
+        // timestamps разные). Сами stamps в буфере есть, но парсить их из
+        // форматированной строки — сложно, а 0-заглушка достаточна, чтобы
+        // не вставлять заново весь набор, уже загруженный из SQLite шагом 1.
+        let mut seen: std::collections::HashSet<(i64, String, String)> =
+            std::collections::HashSet::new();
+        for line in &self.buffers.buffers[buf_idx].messages {
+            let line = line.trim_start();
+            let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
+            if let Some(rest) = line.strip_prefix('[') {
+                if let Some(close) = rest.find(']') {
+                    let after = &rest[close + 1..];
+                    if let Some(from_end) = after.find('>') {
+                        let from_part = &after[2..from_end];
+                        let body_part = after[from_end + 2..].to_string();
+                        seen.insert((0, from_part.to_string(), body_part));
+                    }
+                }
+            }
+        }
+
+        let mut insert_at = 0usize;
+        for msg in msgs.into_iter().rev() {
+            let direction_key = match msg.direction {
+                history::Direction::Incoming => msg.jid_remote.clone(),
+                history::Direction::Outgoing => "me".to_string(),
+            };
+            // Key-формат должен совпадать с seen.insert выше: (0, direction, body)
+            let key = (0i64, direction_key.clone(), msg.body.clone());
+            if seen.contains(&key) {
+                continue;
+            }
+            let direction = match msg.direction {
+                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Outgoing => "<me>".into(),
+            };
+            let ts = self.format_stamp(msg.timestamp);
+            let line = format!("[{ts}] {direction} {}", msg.body);
+            self.buffers.buffers[buf_idx]
+                .messages
+                .insert(insert_at, line);
+            self.buffers.buffers[buf_idx]
+                .stamps
+                .insert(insert_at, Some(msg.timestamp));
+            insert_at += 1;
+        }
+    }
+
+    /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
+    /// Возвращает количество загруженных строк (меньше limit = история кончилась).
+    pub fn load_history_at_offset(
+        &mut self,
+        jid: &str,
+        buf_idx: usize,
+        limit: usize,
+        offset: usize,
+    ) -> (u64, Option<i64>) {
+        let history = match self.history {
+            Some(ref h) => h,
+            None => return (0, None),
+        };
+        let msgs = match history.lock() {
+            Ok(h) => h.recent_with_offset(jid, limit, offset).unwrap_or_default(),
+            Err(_) => return (0, None),
+        };
+        let count = msgs.len() as u64;
+        if msgs.is_empty() {
+            return (count, None);
+        }
+        // Самое свежее из загруженного — первый в результате (новые-first).
+        let newest_loaded = msgs.first().map(|m| m.timestamp);
+        // Обновляем oldest_stamp по самому старому загруженному сообщению.
+        if let Some(oldest_loaded) = msgs.last().map(|m| m.timestamp) {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if buf.oldest_stamp.is_none_or(|old| oldest_loaded < old) {
+                buf.oldest_stamp = Some(oldest_loaded);
+            }
+        }
+        // Строим seen-множество по (direction_bare, body) — чтобы не вставлять
+        // сообщения, уже показанные в буфере (дубли после MAM-race).
+        // Нормализуем sender до bare JID, чтобы MAM-строка с ресурсом
+        // совпала с SQLite-строкой без ресурса.
+        // Формат строки: [ts] 🕰️? <sender> body. <sender> может быть
+        // после эмодзи, поэтому ищем '<' динамически, а не через [2..].
+        let mut seen: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for line in &self.buffers.buffers[buf_idx].messages {
+            let line = line.trim_start();
+            let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
+            if let Some(rest) = line.strip_prefix('[') {
+                if let Some(close) = rest.find(']') {
+                    let after_bracket = &rest[close + 1..];
+                    // Ищем позицию '<' — через неё определяем sender.
+                    if let Some(open_angle) = after_bracket.find('<') {
+                        if let Some(close_angle) = after_bracket.find('>') {
+                            if close_angle > open_angle {
+                                let from_with_resource =
+                                    &after_bracket[open_angle + 1..close_angle];
+                                let bare = bare_key(from_with_resource);
+                                let body_part = after_bracket[close_angle + 2..].to_string();
+                                seen.insert((bare, body_part));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // История отдана от свежих к старым; в буфер кладём от старых к свежим.
+        let mut insert_at = 0usize;
+        for msg in msgs.into_iter().rev() {
+            // direction_key нормализуем до bare JID (как в seen).
+            let direction_key = match msg.direction {
+                history::Direction::Incoming => bare_key(&msg.jid_remote),
+                history::Direction::Outgoing => "me".to_string(),
+            };
+            if seen.contains(&(direction_key, msg.body.clone())) {
+                continue;
+            }
+            let direction = match msg.direction {
+                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Outgoing => "<me>".into(),
+            };
+            let ts = self.format_stamp(msg.timestamp);
+            let line = format!("[{ts}] {direction} {}", msg.body);
+            self.buffers.buffers[buf_idx]
+                .messages
+                .insert(insert_at, line);
+            self.buffers.buffers[buf_idx]
+                .stamps
+                .insert(insert_at, Some(msg.timestamp));
+            insert_at += 1;
+        }
+        (count, newest_loaded)
+    }
+
+    /// Автоматически подгрузить ещё истории, если скролл достиг верха буфера.
+    /// Вызывается после PageUp / ScrollUp в чате. Использует `self.cmd_tx`
+    /// для отправки MAM-запроса при исчерпании локальной истории.
+    pub fn try_auto_load_more(&mut self, chat_height: Option<usize>) {
+        let (scroll, msg_len, jid, kind) = {
+            let buf = &self.buffers.buffers[self.buffers.active];
+            (buf.scroll, buf.messages.len(), buf.jid.clone(), buf.kind)
+        };
+        // Срабатывает, когда scroll у верхней границы.
+        // scroll_chat ограничивает scroll = max(0, msg_len - height).
+        // Если сообщений меньше высоты чата, scroll всегда 0 и пользователь
+        // не может докрутить до msg_len-1 — в этом случае считаем, что он
+        // уже наверху.
+        let max_scroll = match chat_height {
+            Some(h) => msg_len.saturating_sub(h),
+            None => msg_len.saturating_sub(1),
+        };
+        if scroll + 3 < max_scroll {
+            return; // не на самом верху
+        }
+        let Some(ref jid) = jid else { return };
+        let buf_idx = self.buffers.active;
+        let pre_load_oldest = self.buffers.buffers[buf_idx].oldest_stamp;
+        let limit = 50;
+        let (count, newest_loaded) = self.load_history_at_offset(jid, buf_idx, limit, msg_len);
+
+        // Gap detection: если между newest_loaded (самое свежее из загруженного)
+        // и pre_load_oldest (самое старое из уже бывшего в буфере) есть пробел
+        // больше gap_fill_days — заполняем его MAM-запросом.
+        if count > 0 {
+            if let (Some(newest), Some(oldest)) = (newest_loaded, pre_load_oldest) {
+                let gap = oldest - newest;
+                if gap > (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400 {
+                    // Guard: не слать MAM, пока активна сессия для этого JID
+                    // или архив исчерпан (сервер подтвердил, что больше нет).
+                    if self.mam_engine.has_session(jid) || self.mam_engine.is_exhausted(jid) {
+                        return;
+                    }
+                    tracing::debug!(
+                        "AUTO_LOAD_MORE GAP: buf={buf_idx} gap={gap}s newest_loaded={newest} pre_load_oldest={oldest}",
+                    );
+                    if self.cmd_tx.is_some() {
+                        if let Ok(to) = jid.parse::<Jid>() {
+                            let groupchat = kind == BufferKind::Muc;
+                            let result = self.mam_engine.handle_command(MamUserCmd::Expand {
+                                jid: to,
+                                newest,
+                                oldest,
+                                groupchat,
+                            });
+                            self.send_commands(result.commands);
+                        }
+                    }
+                    return; // MAM в полёте — выходим, не лезем в exhausted-ветку
+                }
+            }
+        }
+
+        if count < limit as u64 {
+            // Локальная история кончилась — пробуем MAM.
+            // Guard: не слать MAM, пока активна сессия для этого JID.
+            if self.mam_engine.has_session(jid) {
+                return;
+            }
+            let oldest_stamp = self.buffers.buffers[buf_idx].oldest_stamp;
+            tracing::debug!(
+                "AUTO_LOAD_MORE: msg_len={} local_loaded={} oldest_stamp={:?}",
+                msg_len,
+                count,
+                oldest_stamp,
+            );
+            if self.cmd_tx.is_some() {
+                if let Ok(to) = jid.parse::<Jid>() {
+                    let groupchat = kind == BufferKind::Muc;
+                    let result = match oldest_stamp {
+                        Some(os) => {
+                            let window_size =
+                                (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400;
+                            let from = os.saturating_sub(window_size);
+                            self.mam_engine.handle_command(MamUserCmd::Expand {
+                                jid: to,
+                                newest: from,
+                                oldest: os,
+                                groupchat,
+                            })
+                        }
+                        None => self.mam_engine.handle_command(MamUserCmd::Older {
+                            jid: to,
+                            from: 0,
+                            groupchat,
+                        }),
+                    };
+                    self.send_commands(result.commands);
+                }
+            }
+        }
+    }
+
+    /// Буфер с результатами поиска по `query`; создаётся, если его ещё нет —
+    /// запрос мог прийти не из TUI (`/search` через управляющий сокет).
+    /// Адрес буфера (`search:<query>`) и есть связь «запрос → ответ», поэтому
+    /// отдельная таблица соответствий была бы лишней.
+    ///
+    /// Сюда же входит и правило «в буфере только последний ответ»: зовут его
+    /// обе двери — и ветка `/search`, и обработчик результата, — так что
+    /// очистка обязана жить здесь, а не в одной из веток.
+    pub fn search_buffer_for(&mut self, query: &str) -> usize {
+        let idx = self.buffers.get_or_create_chat(&format!("search:{query}"));
+        let buf = &mut self.buffers.buffers[idx];
+        buf.kind = crate::buffer::BufferKind::Search;
+        buf.title = format!("Search: {query}");
+        buf.clear_lines();
+        idx
+    }
+
+    /// Найти или создать буфер букмарков, очистить его и наполнить из
+    /// `self.bookmarks`. Используется при `/bookmarks` и при обновлении
+    /// букмарков с сервера.
+    fn populate_bookmarks_buffer(&mut self) -> usize {
+        let idx = self.buffers.get_or_create_chat("bookmarks:main");
+        let buf = &mut self.buffers.buffers[idx];
+        buf.kind = crate::buffer::BufferKind::Bookmarks;
+        buf.title = "Bookmarks".into();
+        buf.clear_lines();
+        if self.bookmarks.is_empty() {
+            buf.push("📑 No bookmarks stored on server.".into());
+        } else {
+            buf.push(format!("📑 {} bookmark(s):", self.bookmarks.len()));
+            buf.push(String::new());
+            for (i, bm) in self.bookmarks.iter().enumerate() {
+                let room = bm.room.to_string();
+                let name = bm.name.as_deref().unwrap_or("");
+                let auto = if bm.autojoin { " [autojoin]" } else { "" };
+                let nick = bm
+                    .nick
+                    .as_deref()
+                    .map(|n| format!(" nick={n}"))
+                    .unwrap_or_default();
+                let pw = bm
+                    .password
+                    .as_ref()
+                    .map(|_| " [password set]")
+                    .unwrap_or_default();
+                let line = if name.is_empty() {
+                    format!("{}. {}{}{}{}", i + 1, room, auto, nick, pw)
+                } else {
+                    format!("{}. {} ({}){}{}{}", i + 1, name, room, auto, nick, pw)
+                };
+                buf.push(line);
+            }
+        }
+        idx
+    }
+
+    /// Перейти к предыдущему сообщению в истории.
+    pub fn history_previous(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        let pos = match self.history_pos {
+            Some(p) if p > 0 => p - 1,
+            None => self.input_history.len() - 1,
+            _ => return,
+        };
+        self.history_pos = Some(pos);
+        let text = self.input_history[pos].clone();
+        // Строка меняется целиком — цикл Tab-дополнения относится к прежней.
+        self.tab_state = None;
+        self.input.clear();
+        self.input.insert_str(&text);
+    }
+
+    /// Перейти к следующему сообщению в истории.
+    pub fn history_next(&mut self) {
+        match self.history_pos {
+            Some(p) if p + 1 < self.input_history.len() => {
+                let pos = p + 1;
+                self.history_pos = Some(pos);
+                let text = self.input_history[pos].clone();
+                self.tab_state = None;
+                self.input.clear();
+                self.input.insert_str(&text);
+            }
+            Some(_) => {
+                // В конце истории — показываем пустой ввод
+                self.history_pos = None;
+                self.tab_state = None;
+                self.input.clear();
+            }
+            None => {}
+        }
+    }
+
+    /// Форматировать Unix timestamp с учётом настроек UI (show_dates, date_format).
+    pub fn format_stamp(&self, ts: i64) -> String {
+        format_ts_config(ts, self.ui.show_dates, &self.ui.date_format)
+    }
+
+    /// Текущее время, отформатированное с учётом настроек UI.
+    pub fn now_formatted(&self) -> String {
+        let ts = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.format_stamp(ts)
+    }
+
+    /// Добавить сообщение в историю (без дубликатов, макс. 50).
+    pub fn push_history(&mut self, text: &str) {
+        let text = text.to_string();
+        // Не дублировать последнюю запись
+        if self.input_history.last() == Some(&text) {
+            return;
+        }
+        self.input_history.push(text);
+        if self.input_history.len() > 50 {
+            self.input_history.remove(0);
+        }
+        self.history_pos = None;
+    }
+
+    /// Обновить список JID-кандидатов для автодополнения.
+    fn update_jid_candidates(&mut self) {
+        let mut candidates: Vec<String> = Vec::new();
+        // Из ростера
+        for entry in self.roster.values() {
+            if !candidates.contains(&entry.jid) {
+                candidates.push(entry.jid.clone());
+            }
+        }
+        // Из буферов чата/MUC (исключая специальные)
+        for buf in self.buffers.buffers.iter() {
+            if buf.kind == crate::buffer::BufferKind::Search {
+                continue;
+            }
+            if buf.kind == crate::buffer::BufferKind::Status {
+                continue;
+            }
+            if buf.kind == crate::buffer::BufferKind::Debug {
+                continue;
+            }
+            if buf.kind == crate::buffer::BufferKind::Bookmarks {
+                continue;
+            }
+            if let Some(jid) = &buf.jid {
+                if !candidates.contains(jid) {
+                    candidates.push(jid.clone());
+                }
+            }
+        }
+        self.jid_candidates = candidates;
+    }
+
+    /// Обработать Tab (циклическое дополнение).
+    pub fn handle_tab(&mut self, shift: bool) {
+        let line = self.input.lines().join("\n");
+        if line.is_empty() && self.tab_state.is_none() {
+            return;
+        }
+
+        let (row, col) = self.input.cursor();
+        // `cursor()` считает символы внутри своей строки, а `line` — весь буфер,
+        // склеенный переводом строк: каждая предыдущая строка стоит своих
+        // символов плюс сам перевод. Без этого смещения Tab на второй строке
+        // дополнял слово из первой.
+        let col = self
+            .input
+            .lines()
+            .iter()
+            .take(row)
+            .map(|l| l.chars().count() + 1)
+            .sum::<usize>()
+            + col;
+
+        // Если уже циклируем — берём prefix/suffix до мутации
+        if let Some(state) = &mut self.tab_state {
+            let prefix = state.prefix.clone();
+            let suffix = state.suffix.clone();
+            let next = if shift {
+                completion::cycle_shift_tab(state)
+            } else {
+                completion::cycle_tab(state)
+            };
+            if let Some(candidate) = next {
+                let final_line = format!("{prefix}{candidate}{suffix}");
+                let head = format!("{prefix}{candidate}");
+                self.input.clear();
+                self.input.insert_str(&final_line);
+                self.place_cursor_after(&head);
+            }
+            return;
+        }
+
+        // Первый Tab — ищем слово и кандидатов
+        let bounds = completion::word_bounds(&line, col);
+        let word = &line[bounds.0..bounds.1];
+        let prefix = line[..bounds.0].to_string();
+
+        self.update_jid_candidates();
+        let candidates = completion::find_candidates(word, &self.jid_candidates, Some(&prefix));
+
+        if let Some(cands) = candidates {
+            if cands.is_empty() {
+                return;
+            }
+            let candidate = cands[0].clone();
+            let n = cands.len();
+            self.tab_state = Some(TabState {
+                candidates: cands,
+                // «Первый уже применили»: индекс должен ссылаться на
+                // существующий элемент, поэтому при единственном кандидате это
+                // 0, а не 1 (иначе второй Tab читал candidates[1] при len == 1).
+                current: 1 % n,
+                prefix: prefix.clone(),
+                suffix: line[bounds.1..].to_string(),
+            });
+            let final_line = completion::apply_completion(&line, bounds, &candidate);
+            let head = format!("{prefix}{candidate}");
+            self.input.clear();
+            self.input.insert_str(&final_line);
+            self.place_cursor_after(&head);
+        }
+    }
+
+    /// Поставить курсор на конец подставленного кандидата.
+    ///
+    /// `clear()` + `insert_str()` иначе всегда оставляют каретку в конце
+    /// строки: Tab в середине фразы перекидывал её через хвост, и следующие
+    /// символы вписывались в конец. `Jump` считает в символах — как и всё
+    /// вокруг, включая [`completion::cursor_after`].
+    fn place_cursor_after(&mut self, head: &str) {
+        let (row, col) = completion::cursor_after(head);
+        self.input.move_cursor(CursorMove::Jump(
+            u16::try_from(row).unwrap_or(u16::MAX),
+            u16::try_from(col).unwrap_or(u16::MAX),
+        ));
+    }
+}
+
+/// Текущее время как HH:MM (локальное). Используется для статусных строк,
+/// где полная дата не нужна.
+pub fn now() -> String {
+    use time::OffsetDateTime;
+    let local = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// Форматировать Unix timestamp (i64) как HH:MM (UTC fallback).
+/// Для чатов используйте [`format_ts_config`] или метод `App::format_stamp`.
+pub fn format_ts_unix(ts: i64) -> String {
+    if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
+        format!("{:02}:{:02}", dt.hour(), dt.minute())
+    } else {
+        "??:??".into()
+    }
+}
+
+/// Формат временной метки для отображения в чате с учётом настроек.
+///
+/// * `ts` — Unix timestamp (i64).
+/// * `show_date` — показывать ли дату (поле `show_dates`).
+/// * `fmt` — строковый формат: `"time"`, `"datetime"`, `"date"`, `"iso"`, `"relative"`.
+pub fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
+    let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) else {
+        return "??:??".into();
+    };
+
+    // Пробуем локальный пояс, иначе UTC
+    let local = time::OffsetDateTime::now_local()
+        .ok()
+        .map(|now| {
+            let offset = now.offset();
+            dt.to_offset(offset)
+        })
+        .unwrap_or(dt);
+
+    // Базовый «всегда время»
+    let time_str = if fmt == "iso" {
+        // ISO 8601 / RFC 3339 — всегда UTC
+        return dt
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "??:??".into());
+    } else {
+        format!("{:02}:{:02}", local.hour(), local.minute())
+    };
+
+    if !show_date {
+        return time_str;
+    }
+
+    match fmt {
+        "time" => time_str,
+        "datetime" => {
+            format!(
+                "{:04}-{:02}-{:02} {}",
+                local.year(),
+                local.month() as u8,
+                local.day(),
+                time_str,
+            )
+        }
+        "date" => {
+            format!(
+                "{:04}-{:02}-{:02}",
+                local.year(),
+                local.month() as u8,
+                local.day()
+            )
+        }
+        "relative" => {
+            let today = time::OffsetDateTime::now_local()
+                .ok()
+                .map(|n| n.date())
+                .unwrap_or_else(|| dt.date());
+            let msg_date = local.date();
+            if msg_date == today {
+                time_str
+            } else if msg_date == today.previous_day().unwrap_or(today) {
+                format!("Yesterday {}", time_str)
+            } else {
+                // Если в пределах недели — день недели
+                let days_diff = (today - msg_date).whole_days();
+                if days_diff < 7 {
+                    let day_name = match msg_date.weekday() {
+                        time::Weekday::Monday => "Mon",
+                        time::Weekday::Tuesday => "Tue",
+                        time::Weekday::Wednesday => "Wed",
+                        time::Weekday::Thursday => "Thu",
+                        time::Weekday::Friday => "Fri",
+                        time::Weekday::Saturday => "Sat",
+                        time::Weekday::Sunday => "Sun",
+                    };
+                    format!("{day_name} {time_str}")
+                } else {
+                    format!(
+                        "{:04}-{:02}-{:02} {}",
+                        local.year(),
+                        local.month() as u8,
+                        local.day(),
+                        time_str
+                    )
+                }
+            }
+        }
+        _ => {
+            // Неизвестный формат — fallback на time
+            time_str
+        }
+    }
+}
+
+/// Запустить TUI.
+pub async fn run_tui(
+    jid: String,
+    xmpp_event_rx: &mut mpsc::UnboundedReceiver<XmppEvent>,
+    xmpp_cmd_tx: mpsc::UnboundedSender<XmppCommand>,
+    spell_checker: Option<SpellChecker>,
+    ui: UiConfig,
+    theme: Theme,
+    ox_enabled: bool,
+    history: Option<Arc<Mutex<History>>>,
+    mam_min_messages: u32,
+) -> color_eyre::Result<()> {
+    // Инициализация ratatui
+    crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+    // Guard заводится сразу после входа в alternate screen: любая ошибка ниже
+    // (raw mode, детект возможностей, enable_all) обязана вернуть терминал, а
+    // не бросить пользователя в альтернативном экране с включённым курсором.
+    let mut guard = TerminalGuard::new();
+    crossterm::terminal::enable_raw_mode()?;
+
+    // Terminal capabilities detection + enable advanced protocols
+    let mut caps = TerminalCapabilities::detect()?;
+    // Захват мыши — только когда она включена в конфиге. Иначе терминал
+    // перестаёт отдавать колесо в собственный скролл-экран и перестаёт
+    // выделять текст, а `handle_mouse` всё равно игнорирует каждое событие:
+    // пользователь получает меньше, чем терминал без поддержки мыши.
+    caps.mouse_capture = ui.mouse.enabled;
+    caps.enable_all(&mut std::io::stdout())?;
+    guard.arm(&caps);
+
+    let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+
+    let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled, history);
+    app.mam_engine.set_min_messages(mam_min_messages);
+    run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx).await?;
+
+    // Восстановление (идемпотентно: Drop после него — пустой)
+    guard.restore()?;
+    Ok(())
+}
+
+/// Guard: восстанавливает протоколы ввода и терминал при выходе или панике.
+pub struct TerminalGuard {
+    /// Включённые протоколы ввода. `None` — пока `enable_all` не отработал:
+    /// выключать тогда нечего, но экран и raw mode всё равно возвращаем.
+    caps: Option<TerminalCapabilities>,
+    restored: bool,
+}
+
+impl TerminalGuard {
+    pub fn new() -> Self {
+        Self {
+            caps: None,
+            restored: false,
+        }
+    }
+
+    /// Запомнить, что продвинутые протоколы включены — их надо выключить.
+    pub fn arm(&mut self, caps: &TerminalCapabilities) {
+        self.caps = Some(caps.clone());
+    }
+
+    /// Вернуть терминал в исходное состояние. Идемпотентно.
+    ///
+    /// Все шаги выполняются всегда, даже если предыдущий вернул ошибку:
+    /// терминал надо возвращать к жизни до конца. Ошибку отдаём наружу, но не
+    /// вместо остальных шагов.
+    pub fn restore(&mut self) -> std::io::Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+        self.restored = true;
+        let protocols = match &self.caps {
+            Some(caps) => caps.disable_all(&mut std::io::stdout()),
+            None => Ok(()),
+        };
+        let raw = crossterm::terminal::disable_raw_mode();
+        let screen =
+            crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+        protocols.and(raw).and(screen)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        // На штатном пути restore() уже вызван; здесь остаётся только паника
+        // и ранний выход по `?`.
+        let _ = self.restore();
+    }
+}
+
+/// Сигналы, по которым TUI обязан закрыться штатно.
+///
+/// Без обработчика SIGHUP и SIGTERM убивают процесс дефолтным действием:
+/// терминал остаётся в alternate screen с включённым raw mode, mouse capture и
+/// kitty-флагами, а XMPP-задача не успевает отослать `unavailable`. Обработчик
+/// превращает сигнал в тот же путь, что и `q` на пустой строке: Disconnect в
+/// командный канал и обычный teardown.
+pub struct Signals {
+    #[cfg(unix)]
+    pub streams: Vec<(&'static str, tokio::signal::unix::Signal)>,
+}
+
+impl Signals {
+    /// Зарегистрировать обработчики. Сигнал, который в этом окружении
+    /// зарегистрировать не вышло, не роняет клиент — он просто остаётся без
+    /// обработчика (ошибка в журнал).
+    #[cfg(unix)]
+    pub fn new() -> Self {
+        use tokio::signal::unix::SignalKind;
+        let mut streams = Vec::new();
+        for (name, kind) in [
+            ("SIGHUP", SignalKind::hangup()),
+            ("SIGINT", SignalKind::interrupt()),
+            ("SIGTERM", SignalKind::terminate()),
+        ] {
+            match tokio::signal::unix::signal(kind) {
+                Ok(signal) => streams.push((name, signal)),
+                Err(e) => tracing::warn!("no handler for {name}: {e}"),
+            }
+        }
+        Self { streams }
+    }
+
+    /// Имя первого пришедшего сигнала.
+    #[cfg(unix)]
+    pub async fn recv(&mut self) -> Option<&'static str> {
+        use std::task::Poll;
+        std::future::poll_fn(|cx| {
+            for (name, signal) in self.streams.iter_mut() {
+                if let Poll::Ready(Some(())) = signal.poll_recv(cx) {
+                    return Poll::Ready(Some(*name));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    #[cfg(not(unix))]
+    pub fn new() -> Self {
+        Self {}
+    }
+
+    /// На не-Unix ветка select'а должна никогда не срабатывать.
+    #[cfg(not(unix))]
+    pub async fn recv(&mut self) -> Option<&'static str> {
+        std::future::pending::<()>().await;
+        None
+    }
+}
+
+/// Означает ли результат `xmpp_event_rx.recv()`, что XMPP-задачи больше нет.
+///
+/// `None` приходит, когда канал событий закрыт, а его единственный держатель
+/// живёт внутри XMPP-задачи (`XmppClient` наружу отдаёт только канал команд).
+/// После `XmppCommand::Disconnect` задача возвращает `Ok(())` навсегда —
+/// реконнекта не будет, а каждый последующий ввод TUI уйдёт в закрытый канал
+/// команд и исчезнет молча. Продолжать цикл значит держать живую мёртвую
+/// оболочку с бегающим курсором.
+///
+/// `Disconnected` аргументом не является: его шлёт и обрыв потока перед
+/// переподключением, поэтому на него выходить нельзя.
+pub fn xmpp_task_gone(event: Option<&XmppEvent>) -> bool {
+    event.is_none()
+}
+
+/// Нажатие, которое завершает клиента: `Ctrl+q` на пустой вводной зоне
+/// (`/quit` тоже работает).
+///
+/// Вынесено из `run_loop`: ветка внутри цикла событий недоступна тесту — а
+/// именно в ней и прятался дефект.
+pub fn is_quit_key(key: &KeyEvent, input: &TextArea<'static>) -> bool {
+    matches!(key.code, KeyCode::Char('q'))
+        && key.modifiers == KeyModifiers::CONTROL
+        && input.lines().iter().all(|line| line.trim().is_empty())
+}
+
+async fn run_loop(
+    caps: &TerminalCapabilities,
+    terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    app: &mut App,
+    xmpp_event_rx: &mut mpsc::UnboundedReceiver<XmppEvent>,
+    xmpp_cmd_tx: mpsc::UnboundedSender<XmppCommand>,
+) -> color_eyre::Result<()> {
+    let mut should_quit = false;
+    let mut signals = Signals::new();
+    // Флаг «есть что перерисовать»: взводится при любом XMPP-событии или
+    // действии пользователя; снимается после рендера. Позволяет не дёргать
+    // `terminal.draw()` впустую, что и было главной причиной 20% CPU.
+    let mut dirty = true;
+    // Момент последнего рендера. Когда `dirty == false`, а время ушло дальше
+    // `render_idle_ms`, рендер всё равно происходит — для обновления
+    // composing-индикаторов, курсора и прочего, что должно тикать само.
+    let mut last_render = tokio::time::Instant::now();
+
+    // Сохраняем cmd_tx в App для автоподгрузки истории и других нужд
+    app.cmd_tx = Some(xmpp_cmd_tx.clone());
+
+    /// Максимум XMPP-событий за один кадр: больше — меньше задержка ввода,
+    /// меньше — дольше разгребается лавина (MAM/Carbons). 5 — разумный
+    /// компромисс: события мелкие (форматирование строки, push в буфер).
+    const MAX_EVENTS_PER_TICK: usize = 5;
+
+    loop {
+        // 1. Неблокирующий приём XMPP-событий — до N за кадр.
+        for _ in 0..MAX_EVENTS_PER_TICK {
+            match xmpp_event_rx.try_recv() {
+                Ok(event) => {
+                    dirty = true;
+                    if xmpp_task_gone(Some(&event)) {
+                        tracing::info!(
+                            "канал XMPP-событий закрыт — задача завершилась, выхожу из цикла"
+                        );
+                        should_quit = true;
+                        break;
+                    }
+                    app.handle_xmpp_event(event);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    should_quit = true;
+                    break;
+                }
+            }
+        }
+        if should_quit || app.quit_requested {
+            break;
+        }
+
+        // 1b. Debounce для Ctrl+F: если поисковый запрос менялся менее 100 мс
+        //     назад — ждём тишины, иначе пересчитываем совпадения.
+        if app.search_pending {
+            if let Some(last) = app.search_last_edit {
+                if last.elapsed() >= Duration::from_millis(100) {
+                    app.rebuild_search_matches();
+                    app.search_pending = false;
+                    app.search_last_edit = None;
+                    dirty = true;
+                }
+            }
+        }
+
+        // 2. Рендер — только если есть изменения (dirty) или истёк idle-таймер
+        //    (force_render, для обновления composing-индикаторов, курсора и пр.).
+        // idle_ms: частота рендера в простое. При фокусе — из конфига (мин. 50 мс),
+        // без фокуса — ×10 (1000–5000 мс). 50 мс снизу — чтобы пульс composing
+        // (50 мс tick_rate по XEP-0085) не терял такты.
+        let idle_ms = if app.focused {
+            app.ui.render_idle_ms.max(50)
+        } else {
+            (app.ui.render_idle_ms * 10).min(5000).max(1000)
+        };
+        let force_render = last_render.elapsed() >= tokio::time::Duration::from_millis(idle_ms);
+        if dirty || force_render {
+            app.update_spell_highlights();
+            render_with_sync(caps, terminal, |f| ui(f, app))?;
+            // check_composing_timer живёт здесь, а не на отдельном тике:
+            // после любого ввода рендер взводит dirty, так что таймер сработает;
+            // в простое — force_render подхватит.
+            app.check_composing_timer(&xmpp_cmd_tx);
+            last_render = tokio::time::Instant::now();
+            dirty = false;
+        }
+
+        // 3. Ввод — блокирующий `poll(idle_ms)` вместо старого 5-мс busy-poll.
+        //    Пока нет событий, поток просто спит — 0% CPU. Когда клавиша
+        //    нажата, poll возвращается мгновенно, и мы обрабатываем ввод.
+        if crossterm::event::poll(tokio::time::Duration::from_millis(idle_ms))? {
+            let crossterm_event = crossterm::event::read()?;
+            dirty = true;
+            match crossterm_event {
+                Event::Key(key) => {
+                    if key.kind == KeyEventKind::Press {
+                        // ── TOFU challenge: y/n/Esc ────────────────────────
+                        if let Some((ref host, _)) = app.tofu_challenge {
+                            // Захватываем клавиши, пока ждём ответа
+                            match key.code {
+                                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                    let _ = xmpp_cmd_tx.send(XmppCommand::TofuResponse {
+                                        host: host.clone(),
+                                        accept: true,
+                                    });
+                                    app.buffers.push_message(
+                                        0,
+                                        "✓ TOFU: certificate accepted".to_string(),
+                                    );
+                                    app.tofu_challenge = None;
+                                    continue;
+                                }
+                                KeyCode::Char('n') | KeyCode::Char('N') => {
+                                    let _ = xmpp_cmd_tx.send(XmppCommand::TofuResponse {
+                                        host: host.clone(),
+                                        accept: false,
+                                    });
+                                    app.buffers.push_message(
+                                        0,
+                                        "✗ TOFU: certificate rejected".to_string(),
+                                    );
+                                    app.tofu_challenge = None;
+                                    continue;
+                                }
+                                KeyCode::Esc => {
+                                    let _ = xmpp_cmd_tx.send(XmppCommand::TofuResponse {
+                                        host: host.clone(),
+                                        accept: false,
+                                    });
+                                    app.buffers.push_message(
+                                        0,
+                                        "TOFU: confirmation skipped (Esc)".to_string(),
+                                    );
+                                    app.tofu_challenge = None;
+                                    continue;
+                                }
+                                _ => continue, // игнорируем другие клавиши
+                            }
+                        }
+
+                        // Если открыто контекстное меню — обрабатываем навигацию в нём
+                        if app.context_menu.visible {
+                            match key.code {
+                                KeyCode::Up => {
+                                    app.context_menu.selected =
+                                        app.context_menu.selected.saturating_sub(1);
+                                }
+                                KeyCode::Down => {
+                                    let max = app.context_menu.items.len().saturating_sub(1);
+                                    app.context_menu.selected =
+                                        usize::min(app.context_menu.selected + 1, max);
+                                }
+                                KeyCode::Enter => {
+                                    let action =
+                                        app.context_menu.items[app.context_menu.selected].action;
+                                    app.context_menu.visible = false;
+                                    execute_menu_action(action, app);
+                                }
+                                KeyCode::Esc => {
+                                    app.context_menu.visible = false;
+                                }
+                                _ => {
+                                    // Любая другая клавиша закрывает меню
+                                    app.context_menu.visible = false;
+                                }
+                            }
+                            continue;
+                        }
+
+                        // Режим поиска по буферу (Ctrl+F). Клавиши поиска
+                        // перехватываются, навигация (скролл, Menu) падает
+                        // в основной хендлер — пользователь может крутить
+                        // чат, не выходя из поиска.
+                        if app.search_active {
+                            let consumed = match key.code {
+                                KeyCode::Esc => {
+                                    app.exit_search();
+                                    true
+                                }
+                                KeyCode::Enter if key.modifiers.bits() == 0 => {
+                                    if app.search_query.is_empty() {
+                                        app.exit_search();
+                                    } else {
+                                        app.search_next_match();
+                                    }
+                                    true
+                                }
+                                KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                    app.search_prev_match();
+                                    true
+                                }
+                                KeyCode::Backspace => {
+                                    app.search_query.pop();
+                                    app.search_pending = true;
+                                    app.search_last_edit = Some(Instant::now());
+                                    true
+                                }
+                                KeyCode::Char(c) => {
+                                    app.search_query.push(c);
+                                    app.search_pending = true;
+                                    app.search_last_edit = Some(Instant::now());
+                                    true
+                                }
+                                // PageUp/PageDown/Home/End/Menu/F10 — не consumed,
+                                // пусть обработаются основным хендлером
+                                KeyCode::PageUp
+                                | KeyCode::PageDown
+                                | KeyCode::Home
+                                | KeyCode::End
+                                | KeyCode::Menu
+                                | KeyCode::F(10) => false,
+                                // Все остальные клавиши в режиме поиска глушим
+                                _ => true,
+                            };
+                            if consumed {
+                                continue;
+                            }
+                            // fall through — скролл, меню и т.п.
+                        }
+
+                        // Режим копирования (выбор нескольких сообщений).
+                        if app.copy_mode {
+                            match key.code {
+                                KeyCode::Esc | KeyCode::Char('q') => {
+                                    app.exit_copy_mode();
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        scroll_chat(app, &screen, -1);
+                                    }
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        scroll_chat(app, &screen, 1);
+                                    }
+                                }
+                                KeyCode::Char(' ') | KeyCode::Enter => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        let buf = app.buffers.active();
+                                        let h = screen.chat_inner.height as usize;
+                                        let (start, _) = buf.visible_window(h);
+                                        app.toggle_copy_selection(start);
+                                    }
+                                }
+                                KeyCode::Char('a') => {
+                                    let buf = app.buffers.active();
+                                    for i in 0..buf.messages.len() {
+                                        app.copy_selection.insert(i);
+                                    }
+                                }
+                                KeyCode::Char('c') => {
+                                    app.copy_selected(true);
+                                    let n = app.copy_selection.len();
+                                    app.exit_copy_mode();
+                                    app.buffers.push_message(
+                                        0,
+                                        format!("✓ Скопировано {n} сообщений (с форматированием)"),
+                                    );
+                                }
+                                KeyCode::Char('p') => {
+                                    app.copy_selected(false);
+                                    let n = app.copy_selection.len();
+                                    app.exit_copy_mode();
+                                    app.buffers.push_message(
+                                        0,
+                                        format!("✓ Скопировано {n} сообщений (без форматирования)"),
+                                    );
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
+
+                        // Фокус на ростере — навигация по списку контактов
+                        if app.focus == FocusTarget::Roster {
+                            match key.code {
+                                KeyCode::Up => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 {
+                                        continue;
+                                    }
+                                    let mut sel = app.roster_selected.saturating_sub(1);
+                                    // Пропускаем заголовки групп (None в idx)
+                                    while sel > 0
+                                        && idx.get(sel).is_some_and(|inner| inner.is_none())
+                                    {
+                                        sel = sel.saturating_sub(1);
+                                    }
+                                    // sel может стать 0, и это может быть заголовок — проверяем
+                                    if idx.get(sel).is_some_and(|inner| inner.is_some()) {
+                                        app.roster_selected = sel;
+                                        // Авто-скролл вверх
+                                        if sel < app.roster_offset {
+                                            app.roster_offset = sel;
+                                        }
+                                    }
+                                }
+                                KeyCode::Down => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 {
+                                        continue;
+                                    }
+                                    if app.roster_selected + 1 < total {
+                                        let mut sel = app.roster_selected + 1;
+                                        while sel < total
+                                            && idx.get(sel).is_some_and(|inner| inner.is_none())
+                                        {
+                                            sel += 1;
+                                        }
+                                        if sel < total
+                                            && idx.get(sel).is_some_and(|inner| inner.is_some())
+                                        {
+                                            app.roster_selected = sel;
+                                            // Авто-скролл вниз
+                                            let vis = app.roster_visible_height.get();
+                                            if vis > 0 && sel >= app.roster_offset + vis {
+                                                let new_off =
+                                                    sel.saturating_add(1).saturating_sub(vis);
+                                                app.roster_offset =
+                                                    new_off.min(total.saturating_sub(vis).max(1));
+                                            }
+                                        }
+                                    }
+                                }
+                                // Home/End в ростере — прыжок к первому/последнему контакту
+                                KeyCode::Home => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 {
+                                        continue;
+                                    }
+                                    // Ищем первый контакт (не заголовок)
+                                    let first = (0..total).find(|&i| idx[i].is_some()).unwrap_or(0);
+                                    app.roster_selected = first;
+                                    app.roster_offset = 0;
+                                }
+                                KeyCode::End => {
+                                    let (grouped, idx) = build_grouped_roster(app);
+                                    let total = grouped.len();
+                                    if total == 0 {
+                                        continue;
+                                    }
+                                    // Ищем последний контакт (не заголовок)
+                                    let last =
+                                        (0..total).rev().find(|&i| idx[i].is_some()).unwrap_or(0);
+                                    app.roster_selected = last;
+                                    // Авто-скролл вниз
+                                    let vis = app.roster_visible_height.get().max(1);
+                                    let vis = if vis >= total { 0 } else { total - vis };
+                                    app.roster_offset = if last < vis {
+                                        0
+                                    } else {
+                                        last.saturating_add(1).saturating_sub(vis)
+                                    };
+                                }
+                                KeyCode::Enter => {
+                                    let (_, idx) = build_grouped_roster(app);
+                                    if let Some(Some(key)) = idx.get(app.roster_selected) {
+                                        if let Some(entry) = app.roster.get(key.as_str()) {
+                                            let jid = entry.jid.clone();
+                                            let buf_idx = app.buffers.get_or_create_chat(&jid);
+                                            app.activate_buffer(buf_idx);
+                                            active_chat_log_mut(app)
+                                                .push(format!("→ Target set to {jid}"));
+                                        }
+                                    }
+                                    app.focus = FocusTarget::Input;
+                                }
+                                KeyCode::Esc | KeyCode::Tab => {
+                                    app.focus = FocusTarget::Input;
+                                }
+                                _ => {
+                                    app.focus = FocusTarget::Input;
+                                    app.input.input(key);
+                                    app.on_typed(&xmpp_cmd_tx);
+                                }
+                            }
+                            continue;
+                        }
+
+                        match key.code {
+                            // Quit (только когда поле ввода пусто)
+                            _ if is_quit_key(&key, &app.input) => {
+                                let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
+                                should_quit = true;
+                            }
+                            // Enter без модификаторов → отправить сообщение
+                            // (в search-буфере — прыгнуть в чат)
+                            KeyCode::Enter if key.modifiers.bits() == 0 => {
+                                if app.buffers.active().kind == crate::buffer::BufferKind::Search {
+                                    if let Some((jid, ts)) = app.search_item_at_scroll() {
+                                        app.jump_to_search_result(&jid, ts);
+                                        continue;
+                                    }
+                                }
+                                submit_input(app, &xmpp_cmd_tx);
+                                // После отправки → active, сбрасываем composing
+                                app.composing_sent = false;
+                                app.last_typed = Instant::now();
+                                if let Some(target) = &app.current_target {
+                                    if let Ok(to) = target.parse::<Jid>() {
+                                        let groupchat = conversation_is_a_room(app, &to);
+                                        let _ = xmpp_cmd_tx.send(XmppCommand::SendChatState {
+                                            to,
+                                            state: "active".into(),
+                                            groupchat,
+                                        });
+                                    }
+                                }
+                            }
+                            // Alt+Enter → отправить (альтернатива)
+                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                                submit_input(app, &xmpp_cmd_tx);
+                            }
+                            // Shift+Enter → новая строка
+                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                app.input.input(key);
+                                app.tab_state = None;
+                                app.on_typed(&xmpp_cmd_tx);
+                            }
+                            // Переключение буферов (Ctrl+Tab / Ctrl+PgUp-Dn / Alt+N/P)
+                            // ДО скролла — Ctrl+PageUp/PageDown должны
+                            // переключать буферы, а не скроллить чат.
+                            KeyCode::Tab
+                                if key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                            {
+                                app.exit_search();
+                                app.buffers.next(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::BackTab if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.exit_search();
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::Tab
+                                if key.modifiers
+                                    == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) =>
+                            {
+                                app.exit_search();
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::PageDown if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.exit_search();
+                                app.buffers.next(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::PageUp if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.exit_search();
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.exit_search();
+                                app.buffers.next(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.exit_search();
+                                app.buffers.prev(false);
+                                app.current_target = app.buffers.active().jid.clone();
+                            }
+                            // Скролл
+                            KeyCode::PageUp => {
+                                let chat_height = if let Some(screen) = app_screen(terminal, app) {
+                                    scroll_chat(app, &screen, 10);
+                                    Some(screen.chat_inner.height as usize)
+                                } else {
+                                    None
+                                };
+                                app.try_auto_load_more(chat_height);
+                            }
+                            KeyCode::PageDown => {
+                                if let Some(screen) = app_screen(terminal, app) {
+                                    scroll_chat(app, &screen, -10);
+                                }
+                            }
+                            // Home/End — прыжок в начало/конец буфера
+                            KeyCode::Home => {
+                                let top = active_chat_log(app).len().saturating_sub(1);
+                                app.buffers.active_mut().set_scroll(top);
+                            }
+                            KeyCode::End => {
+                                app.buffers.active_mut().scroll_to_bottom();
+                            }
+                            // Навигация по истории ввода
+                            KeyCode::Up => {
+                                app.history_previous();
+                            }
+                            KeyCode::Down => {
+                                app.history_next();
+                            }
+                            // Esc — фокус на ростер
+                            KeyCode::Esc if app.focus == FocusTarget::Input => {
+                                app.focus = FocusTarget::Roster;
+                            }
+                            // Menu / Shift+F10 — контекстное меню с клавиатуры
+                            // на первом видимом сообщении чата.
+                            KeyCode::Menu | KeyCode::F(10) => {
+                                if let Ok(size) = terminal.size() {
+                                    let area = Rect::new(0, 0, size.width, size.height);
+                                    let screen = screen_layout(
+                                        area,
+                                        app.tab_visible(),
+                                        app.roster_width(),
+                                        app.input_height(area.height),
+                                    );
+                                    // Открываем меню в правом верхнем углу
+                                    // области сообщений: первое видимое
+                                    // сообщение — самое логичное, над ним
+                                    // обычно и хотим Copy/Reply/Quote.
+                                    let x = screen.chat_inner.right().saturating_sub(2);
+                                    let y = screen.chat_inner.top();
+                                    show_context_menu(x, y, app, area);
+                                }
+                            }
+                            // Ctrl+F — поиск по буферу
+                            KeyCode::Char('f')
+                                if key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !app.search_active =>
+                            {
+                                app.search_active = true;
+                                app.search_query.clear();
+                                app.search_matches.clear();
+                                app.search_match_pos = None;
+                                app.rebuild_search_matches();
+                            }
+                            // Alt+Q — процитировать последнее сообщение
+                            KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::ALT) => {
+                                app.quote_last_message();
+                            }
+                            // Tab-completion
+                            KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                app.handle_tab(false);
+                            }
+                            KeyCode::Tab => {
+                                app.handle_tab(true); // Shift+Tab
+                            }
+                            // Всё остальное → textarea
+                            _ => {
+                                app.tab_state = None;
+                                app.input.input(key);
+                                app.on_typed(&xmpp_cmd_tx);
+                            }
+                        }
+                    }
+                }
+                Event::Paste(text) => {
+                    if app.search_active {
+                        // В режиме поиска текст вставки идёт в запрос
+                        app.search_query.push_str(&text);
+                        app.rebuild_search_matches();
+                    } else {
+                        app.tab_state = None;
+                        app.input.insert_str(&text);
+                        app.on_typed(&xmpp_cmd_tx);
+                    }
+                }
+                Event::FocusGained => {
+                    app.focused = true;
+                    tracing::debug!("Focus gained");
+                    // Возможно переотправить presence
+                }
+                Event::FocusLost => {
+                    app.focused = false;
+                    tracing::debug!("Focus lost");
+                    // При потере фокуса → paused
+                    if app.composing_sent {
+                        app.composing_sent = false;
+                        if let Some(target) = &app.current_target {
+                            if let Ok(to) = target.parse::<Jid>() {
+                                let groupchat = conversation_is_a_room(app, &to);
+                                let _ = xmpp_cmd_tx.send(XmppCommand::SendChatState {
+                                    to,
+                                    state: "paused".into(),
+                                    groupchat,
+                                });
+                            }
+                        }
+                    }
+                }
+                Event::Resize(_, _) => {
+                    // Обрабатывается crossterm автоматически; принудительный redraw не нужен
+                }
+                Event::Mouse(m) => {
+                    let area = terminal.get_frame().area();
+                    handle_mouse(m, app, area);
+                }
+            }
+        }
+
+        // 5. Yield + signal check (единственный блокирующий await в цикле)
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+            Some(name) = signals.recv() => {
+                tracing::info!("{name} received, exiting");
+                let _ = xmpp_cmd_tx.send(XmppCommand::Disconnect);
+                should_quit = true;
+            }
+        }
+
+        if should_quit || app.quit_requested {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Прямоугольники экранной раскладки. Считает их одна функция — [`screen_layout`]
+/// — которой пользуются и рендер, и хит-тест мыши. Раньше `handle_mouse` выводил
+/// геометрию сам (`main_height - 2`, окно «из 200 строк», ростер без учёта
+/// рамки) и промахивался: клик открывал не то сообщение либо не открывал ничего.
+#[derive(Debug, Clone, Copy)]
+pub struct Screen {
+    /// Строка таб-бара; нулевой высоты, когда таб-бара нет.
+    pub tab: Rect,
+    /// Ростер вместе с рамкой.
+    pub roster: Rect,
+    /// Ростер за рамкой — строки контактов.
+    pub roster_inner: Rect,
+    /// Чат вместе с рамкой.
+    pub chat: Rect,
+    /// Чат за рамкой — строки сообщений.
+    pub chat_inner: Rect,
+    pub input: Rect,
+    pub status: Rect,
+}

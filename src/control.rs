@@ -63,8 +63,9 @@ impl ControlServer {
 
         // Убедимся, что родительская директория существует
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await
-                .map_err(|e| color_eyre::eyre::eyre!("Cannot create socket directory {parent:?}: {e}"))?;
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                color_eyre::eyre::eyre!("Cannot create socket directory {parent:?}: {e}")
+            })?;
         }
 
         let listener = UnixListener::bind(path)
@@ -231,9 +232,7 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
             }))
         }
         // /quit — отключиться
-        "/quit" | "/q" | "/exit" => {
-            Ok(Some(XmppCommand::Disconnect))
-        }
+        "/quit" | "/q" | "/exit" => Ok(Some(XmppCommand::Disconnect)),
         _ => Err(format!("Unknown command or missing arguments: '{line}'")),
     }
 }
@@ -249,8 +248,7 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
 /// директории нельзя: сокет, которого «нет», лучше сокета, который возник там,
 /// где его не ждали.
 pub fn default_socket_path() -> Option<PathBuf> {
-    crate::xdg_dir("XDG_DATA_HOME", ".local/share")
-        .map(|base| base.join("xmpp-tui").join("socket"))
+    crate::xdg_dir("XDG_DATA_HOME", ".local/share").map(|base| base.join("xmpp-tui").join("socket"))
 }
 
 // ---------------------------------------------------------------------------
@@ -267,9 +265,15 @@ mod tests {
 
     #[test]
     fn test_parse_msg() {
-        let cmd = parse_command("/msg user@example.org Hello!").unwrap().unwrap();
+        let cmd = parse_command("/msg user@example.org Hello!")
+            .unwrap()
+            .unwrap();
         match cmd {
-            XmppCommand::SendMessage { to, body, groupchat } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat,
+            } => {
                 assert_eq!(to.to_string(), "user@example.org");
                 assert_eq!(body, "Hello!");
                 assert!(!groupchat, "сокет не видит буферов — комната ему неведома");
@@ -280,9 +284,15 @@ mod tests {
 
     #[test]
     fn test_parse_say() {
-        let cmd = parse_command("/say work@example.com Привет").unwrap().unwrap();
+        let cmd = parse_command("/say work@example.com Привет")
+            .unwrap()
+            .unwrap();
         match cmd {
-            XmppCommand::SendMessage { to, body, groupchat: _ } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat: _,
+            } => {
                 assert_eq!(to.to_string(), "work@example.com");
                 assert_eq!(body, "Привет");
             }
@@ -310,7 +320,9 @@ mod tests {
 
     #[test]
     fn test_parse_join() {
-        let cmd = parse_command("/join room@conference.example").unwrap().unwrap();
+        let cmd = parse_command("/join room@conference.example")
+            .unwrap()
+            .unwrap();
         match cmd {
             XmppCommand::JoinRoom { room, nick } => {
                 assert_eq!(room, "room@conference.example");
@@ -325,7 +337,9 @@ mod tests {
 
     #[test]
     fn test_parse_join_with_nick() {
-        let cmd = parse_command("/join room@conf.example mynick").unwrap().unwrap();
+        let cmd = parse_command("/join room@conf.example mynick")
+            .unwrap()
+            .unwrap();
         match cmd {
             XmppCommand::JoinRoom { room, nick } => {
                 assert_eq!(room, "room@conf.example");
@@ -424,8 +438,11 @@ mod tests {
         let p = default_socket_path().expect("база есть — путь обязан построиться");
         assert_eq!(p, std::path::PathBuf::from("/tmp/xdg-data/xmpp-tui/socket"));
 
-        if let Some(v) = saved { std::env::set_var("XDG_DATA_HOME", v); }
-        else { std::env::remove_var("XDG_DATA_HOME"); }
+        if let Some(v) = saved {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
     }
 
     #[test]
@@ -437,12 +454,21 @@ mod tests {
         std::env::set_var("HOME", "/home/testuser");
 
         let p = default_socket_path().expect("база есть — путь обязан построиться");
-        assert_eq!(p, std::path::PathBuf::from("/home/testuser/.local/share/xmpp-tui/socket"));
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/home/testuser/.local/share/xmpp-tui/socket")
+        );
 
-        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); }
-        else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
-        else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_data {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     /// Ни переменной, ни HOME — строить не из чего. Раньше возвращалось
@@ -458,12 +484,22 @@ mod tests {
         std::env::remove_var("XDG_DATA_HOME");
         std::env::remove_var("HOME");
 
-        assert_eq!(default_socket_path(), None, "без базы путь обязан не строиться");
+        assert_eq!(
+            default_socket_path(),
+            None,
+            "без базы путь обязан не строиться"
+        );
 
-        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); }
-        else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
-        else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_data {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -528,14 +564,21 @@ mod tests {
         let client_path = socket_path.clone();
         tokio::spawn(async move {
             let mut stream = tokio::net::UnixStream::connect(&client_path).await.unwrap();
-            stream.write_all(b"/say buddy@test.org Hello via socket!\n").await.unwrap();
+            stream
+                .write_all(b"/say buddy@test.org Hello via socket!\n")
+                .await
+                .unwrap();
             stream.shutdown().await.unwrap();
         });
 
         // Ждём команду
         let received = timeout(Duration::from_secs(5), cmd_rx.recv()).await;
         match received {
-            Ok(Some(XmppCommand::SendMessage { to, body, groupchat: _ })) => {
+            Ok(Some(XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat: _,
+            })) => {
                 assert_eq!(to.to_string(), "buddy@test.org");
                 assert_eq!(body, "Hello via socket!");
             }
@@ -564,8 +607,16 @@ mod tests {
             "пустой XDG_DATA_HOME обязан означать «используй HOME»"
         );
 
-        if let Some(v) = saved_data { std::env::set_var("XDG_DATA_HOME", v); } else { std::env::remove_var("XDG_DATA_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_data {
+            std::env::set_var("XDG_DATA_HOME", v);
+        } else {
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -590,9 +641,9 @@ mod tests {
         let taken = timeout(Duration::from_secs(2), ControlServer::listen(&path, cmd_tx)).await;
 
         let err = match taken {
-            Err(_elapsed) => panic!(
-                "второй клиент не отказал, а встал в accept: сокет отобран у первого"
-            ),
+            Err(_elapsed) => {
+                panic!("второй клиент не отказал, а встал в accept: сокет отобран у первого")
+            }
             Ok(Err(e)) => e,
             Ok(Ok(())) => panic!("`listen` обязан вернуть ошибку, а не завершаться"),
         };

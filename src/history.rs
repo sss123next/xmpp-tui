@@ -12,7 +12,7 @@
 //! переподключение, carbon-копия дублирует сообщение с чужого ресурса, а без
 //! ключа всё это умножается в строках (`test_replay_is_idempotent`).
 
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
 /// Фильтры для поиска, извлекаемые из строки запроса.
@@ -153,6 +153,73 @@ pub struct SearchResultItem {
 }
 
 /// Результат поиска с контекстными строками вокруг совпадения.
+// ---------------------------------------------------------------------------
+// HistoryStore trait — тестируемость через реализацию
+// ---------------------------------------------------------------------------
+
+/// Хранилище истории сообщений.
+///
+/// Позволяет подменять SQLite-реализацию на `MockHistory` в тестах.
+/// Все методы принимают `&self`; конкретные реализации используют внутреннюю
+/// мутабельность (Mutex / SQLite).
+pub trait HistoryStore: std::fmt::Debug + Send {
+    /// Вставить сообщение, пропустив уже известную станзу (дедупликация).
+    /// Возвращает `Some(row_id)` для новой строки, `None` — дубликат.
+    fn insert_with_ids(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>>;
+
+    /// Самый свежий timestamp в истории (нижняя граница MAM-докачки).
+    fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>>;
+
+    /// Количество строк в истории (для тестов и отладки).
+    fn count(&self) -> Result<i64, Box<dyn std::error::Error>>;
+
+    /// Сообщения с контактом с пагинацией (limit + offset).
+    fn recent_with_offset(
+        &self,
+        jid_remote: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>>;
+
+    /// Сообщения с контактом от `since` (timestamp) до новейших.
+    fn recent_since(
+        &self,
+        jid_remote: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>>;
+
+    /// Знает ли история станзу с таким идентификатором?
+    fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>>;
+
+    /// Поиск по FTS5 с контекстом (N строк до/после совпадения).
+    fn search_with_context(
+        &self,
+        query: &str,
+        limit: usize,
+        context_lines: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>>;
+
+    /// Удалить все сообщения для контакта (jid_remote).
+    fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>>;
+
+    /// Получить сохранённый отпечаток TLS-сертификата (TOFU).
+    fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>>;
+
+    /// Сохранить отпечаток TLS-сертификата (TOFU).
+    fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>>;
+}
+
+/// Результат поиска с контекстными строками вокруг совпадения.
 #[derive(Debug, Clone)]
 pub struct SearchResultWithContext {
     /// Совпавшее сообщение.
@@ -219,8 +286,8 @@ pub struct History {
 impl History {
     /// Открыть или создать БД истории в стандартной директории.
     pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = config_dir()
-            .ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — истории негде жить")?;
+        let dir =
+            config_dir().ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — истории негде жить")?;
         std::fs::create_dir_all(&dir)?;
         Self::open_at(&dir)
     }
@@ -236,7 +303,7 @@ impl History {
         // минус значит «страниц», а не «байт»). По дефолту SQLite резервирует
         // 2000 страниц (~8 МБ), что для истории чата — перебор.
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-500;"
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-500;",
         )?;
 
         conn.execute_batch(
@@ -310,7 +377,7 @@ impl History {
                 host        TEXT PRIMARY KEY,
                 fingerprint TEXT NOT NULL,
                 updated_at  INTEGER NOT NULL
-            );"
+            );",
         )?;
 
         migrate_dedup(&conn)?;
@@ -404,19 +471,19 @@ impl History {
     /// (`xmpp.rs::mam_start`). `None` на пустой базе: тогда окно берётся по
     /// умолчанию, а не «весь архив с начала времён».
     pub fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
-        let ts = self.conn.query_row(
-            "SELECT MAX(timestamp) FROM messages",
-            params![],
-            |row| row.get::<_, Option<i64>>(0),
-        )?;
+        let ts = self
+            .conn
+            .query_row("SELECT MAX(timestamp) FROM messages", params![], |row| {
+                row.get::<_, Option<i64>>(0)
+            })?;
         Ok(ts)
     }
 
     /// Всего строк в истории (для тестов и отладки).
     pub fn count(&self) -> Result<i64, Box<dyn std::error::Error>> {
-        let n = self.conn.query_row("SELECT COUNT(*) FROM messages", params![], |row| {
-            row.get(0)
-        })?;
+        let n = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM messages", params![], |row| row.get(0))?;
         Ok(n)
     }
 
@@ -442,11 +509,7 @@ impl History {
 
     /// Дописать `mam_id` (id записи в архиве) уже сохранённой строке.
     /// Вызывающих нет — по той же причине, что у [`Self::set_stanza_id`].
-    pub fn set_mam_id(
-        &self,
-        id: i64,
-        mam_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn set_mam_id(&self, id: i64, mam_id: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.conn.execute(
             "UPDATE messages SET mam_id = ?1 WHERE id = ?2",
             params![mam_id, id],
@@ -469,7 +532,12 @@ impl History {
         Ok(found.is_some())
     }
 
-    fn register_id(&self, sid: &str, kind: IdKind, message_id: i64) -> Result<(), Box<dyn std::error::Error>> {
+    fn register_id(
+        &self,
+        sid: &str,
+        kind: IdKind,
+        message_id: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.conn.execute(
             "INSERT OR IGNORE INTO message_ids (sid, kind, message_id) VALUES (?1, ?2, ?3)",
             params![sid, kind.as_str(), message_id],
@@ -498,7 +566,7 @@ impl History {
              JOIN messages m ON f.rowid = m.id
              WHERE messages_fts MATCH ?1
              ORDER BY m.timestamp DESC
-             LIMIT ?2"
+             LIMIT ?2",
         )?;
 
         let rows = stmt.query_map(params![expression, limit], |row| {
@@ -557,31 +625,39 @@ impl History {
                AND (?4 IS NULL OR m.timestamp <= ?4)
                AND (?5 IS NULL OR m.direction = ?5)
              ORDER BY m.timestamp DESC
-             LIMIT ?6"
+             LIMIT ?6",
         )?;
 
         let rows = stmt.query_map(
-            params![expression, filter.from_jid, filter.after, filter.before, filter.direction, limit],
+            params![
+                expression,
+                filter.from_jid,
+                filter.after,
+                filter.before,
+                filter.direction,
+                limit
+            ],
             |row| {
-            let body_hl: String = row.get::<_, String>(3)?;
-            let body = body_hl.replace('\x01', "").replace('\x02', "");
-            Ok(SearchResultItem {
-                id: row.get(0)?,
-                jid_local: row.get(1)?,
-                jid_remote: row.get(2)?,
-                body_hl,
-                body,
-                direction: match row.get::<_, String>(4)?.as_str() {
-                    "out" => Direction::Outgoing,
-                    _ => Direction::Incoming,
-                },
-                timestamp: row.get(5)?,
-                stanza_id: row.get(6)?,
-                mam_id: row.get(7)?,
-                context_before: vec![],
-                context_after: vec![],
-            })
-        })?;
+                let body_hl: String = row.get::<_, String>(3)?;
+                let body = body_hl.replace('\x01', "").replace('\x02', "");
+                Ok(SearchResultItem {
+                    id: row.get(0)?,
+                    jid_local: row.get(1)?,
+                    jid_remote: row.get(2)?,
+                    body_hl,
+                    body,
+                    direction: match row.get::<_, String>(4)?.as_str() {
+                        "out" => Direction::Outgoing,
+                        _ => Direction::Incoming,
+                    },
+                    timestamp: row.get(5)?,
+                    stanza_id: row.get(6)?,
+                    mam_id: row.get(7)?,
+                    context_before: vec![],
+                    context_after: vec![],
+                })
+            },
+        )?;
 
         let mut results = Vec::new();
         for row in rows {
@@ -612,14 +688,14 @@ impl History {
              WHERE jid_remote = ?1 AND jid_local = ?2
                AND timestamp < ?3
              ORDER BY timestamp DESC
-             LIMIT ?4"
+             LIMIT ?4",
         )?;
         let mut after_stmt = self.conn.prepare(
             "SELECT body, timestamp, direction FROM messages
              WHERE jid_remote = ?1 AND jid_local = ?2
                AND timestamp > ?3
              ORDER BY timestamp ASC
-             LIMIT ?4"
+             LIMIT ?4",
         )?;
 
         for item in &mut items {
@@ -637,19 +713,23 @@ impl History {
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            item.context_before = before_rows.into_iter().rev().map(|(body, ts, dir)| {
-                let arrow = match dir {
-                    Direction::Outgoing => "←",
-                    Direction::Incoming => "→",
-                };
-                // Формат: "┊ {arrow} [{HH:MM}] body"
-                let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
-                    format!("{:02}:{:02}", dt.hour(), dt.minute())
-                } else {
-                    "--:--".into()
-                };
-                format!("┊ {arrow} [{hhmm}] {body}")
-            }).collect();
+            item.context_before = before_rows
+                .into_iter()
+                .rev()
+                .map(|(body, ts, dir)| {
+                    let arrow = match dir {
+                        Direction::Outgoing => "←",
+                        Direction::Incoming => "→",
+                    };
+                    // Формат: "┊ {arrow} [{HH:MM}] body"
+                    let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
+                        format!("{:02}:{:02}", dt.hour(), dt.minute())
+                    } else {
+                        "--:--".into()
+                    };
+                    format!("┊ {arrow} [{hhmm}] {body}")
+                })
+                .collect();
 
             // Контекст после
             let after_rows: Vec<(String, i64, Direction)> = after_stmt
@@ -665,18 +745,21 @@ impl History {
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            item.context_after = after_rows.iter().map(|(body, ts, dir)| {
-                let arrow = match dir {
-                    Direction::Outgoing => "←",
-                    Direction::Incoming => "→",
-                };
-                let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(*ts) {
-                    format!("{:02}:{:02}", dt.hour(), dt.minute())
-                } else {
-                    "--:--".into()
-                };
-                format!("┊ {arrow} [{hhmm}] {body}")
-            }).collect();
+            item.context_after = after_rows
+                .iter()
+                .map(|(body, ts, dir)| {
+                    let arrow = match dir {
+                        Direction::Outgoing => "←",
+                        Direction::Incoming => "→",
+                    };
+                    let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(*ts) {
+                        format!("{:02}:{:02}", dt.hour(), dt.minute())
+                    } else {
+                        "--:--".into()
+                    };
+                    format!("┊ {arrow} [{hhmm}] {body}")
+                })
+                .collect();
         }
         Ok(items)
     }
@@ -709,7 +792,7 @@ impl History {
              FROM messages
              WHERE jid_remote = ?1
              ORDER BY timestamp DESC
-             LIMIT ?2 OFFSET ?3"
+             LIMIT ?2 OFFSET ?3",
         )?;
 
         let rows = stmt.query_map(params![jid_remote, limit, offset], |row| {
@@ -751,7 +834,7 @@ impl History {
              FROM messages
              WHERE jid_remote = ?1 AND timestamp >= ?2
              ORDER BY timestamp DESC
-             LIMIT ?3"
+             LIMIT ?3",
         )?;
 
         let rows = stmt.query_map(params![jid_remote, since, limit], |row| {
@@ -783,7 +866,7 @@ impl History {
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
                     timestamp, stanza_id, mam_id
-             FROM messages WHERE id = ?1"
+             FROM messages WHERE id = ?1",
         )?;
 
         let mut rows = stmt.query_map(params![id], |row| {
@@ -832,10 +915,13 @@ impl History {
     }
 
     /// Загрузить SM state для аккаунта.
-    pub fn load_sm_state(&self, account: &str) -> Result<Option<SmState>, Box<dyn std::error::Error>> {
+    pub fn load_sm_state(
+        &self,
+        account: &str,
+    ) -> Result<Option<SmState>, Box<dyn std::error::Error>> {
         let mut stmt = self.conn.prepare(
             "SELECT account, previd, h, acked_to, resumed, updated_at
-             FROM stream_state WHERE account = ?1"
+             FROM stream_state WHERE account = ?1",
         )?;
 
         let mut rows = stmt.query_map(params![account], |row| {
@@ -884,9 +970,9 @@ impl History {
 
     /// Получить сохранённый отпечаток TLS-сертификата для хоста (TOFU).
     pub fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT fingerprint FROM tls_pins WHERE host = ?1"
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT fingerprint FROM tls_pins WHERE host = ?1")?;
         match stmt.query_row(params![host], |row| row.get(0)) {
             Ok(pin) => Ok(Some(pin)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -896,15 +982,285 @@ impl History {
 
     /// Сохранить отпечаток TLS-сертификата для хоста (TOFU).
     /// Если отпечаток уже есть — обновляет.
-    pub fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn set_tls_pin(
+        &self,
+        host: &str,
+        fingerprint: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
         self.conn.execute(
             "INSERT INTO tls_pins (host, fingerprint, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(host) DO UPDATE SET fingerprint = ?2, updated_at = ?3",
             params![host, fingerprint, now],
         )?;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HistoryStore impl — делегирование существующим методам
+// ---------------------------------------------------------------------------
+
+impl HistoryStore for History {
+    fn insert_with_ids(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        self.insert_with_ids(jid_local, jid_remote, body, direction, timestamp, ids)
+    }
+
+    fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        self.last_timestamp()
+    }
+
+    fn count(&self) -> Result<i64, Box<dyn std::error::Error>> {
+        self.count()
+    }
+
+    fn recent_with_offset(
+        &self,
+        jid_remote: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        self.recent_with_offset(jid_remote, limit, offset)
+    }
+
+    fn recent_since(
+        &self,
+        jid_remote: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        self.recent_since(jid_remote, since, limit)
+    }
+
+    fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        self.knows_id(sid)
+    }
+
+    fn search_with_context(
+        &self,
+        query: &str,
+        limit: usize,
+        context_lines: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+        self.search_with_context(query, limit, context_lines, filter)
+    }
+
+    fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.delete_thread(jid_remote)
+    }
+
+    fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        self.get_tls_pin(host)
+    }
+
+    fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.set_tls_pin(host, fingerprint)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MockHistory — in-memory реализация для тестов
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+pub(crate) mod mock {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// In-memory хранилище истории для тестов.
+    #[derive(Debug, Default)]
+    pub struct MockHistory {
+        inner: Mutex<MockInner>,
+    }
+
+    #[derive(Debug, Default)]
+    struct MockInner {
+        messages: HashMap<String, Vec<HistoryMessage>>,
+        known_ids: HashMap<String, i64>,
+        next_id: i64,
+        tls_pins: HashMap<String, String>,
+    }
+
+    impl MockHistory {
+        pub fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl HistoryStore for MockHistory {
+        fn insert_with_ids(
+            &self,
+            jid_local: &str,
+            jid_remote: &str,
+            body: &str,
+            direction: Direction,
+            timestamp: i64,
+            ids: &[MessageId<'_>],
+        ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+
+            for id in ids {
+                if inner.known_ids.contains_key(id.value) {
+                    return Ok(None);
+                }
+            }
+
+            let row_id = inner.next_id;
+            inner.next_id += 1;
+
+            let stanza_id = ids
+                .iter()
+                .find(|m| m.kind != IdKind::Result)
+                .map(|m| m.value.to_string());
+            let mam_id = ids
+                .iter()
+                .find(|m| m.kind == IdKind::Result)
+                .map(|m| m.value.to_string());
+
+            let msg = HistoryMessage {
+                id: row_id,
+                jid_local: jid_local.to_string(),
+                jid_remote: jid_remote.to_string(),
+                body: body.to_string(),
+                direction,
+                timestamp,
+                stanza_id,
+                mam_id,
+            };
+
+            inner
+                .messages
+                .entry(jid_remote.to_string())
+                .or_default()
+                .push(msg);
+
+            for id in ids {
+                inner.known_ids.insert(id.value.to_string(), row_id);
+            }
+
+            Ok(Some(row_id))
+        }
+
+        fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.messages.values().flatten().map(|m| m.timestamp).max())
+        }
+
+        fn count(&self) -> Result<i64, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.messages.values().map(|v| v.len() as i64).sum())
+        }
+
+        fn recent_with_offset(
+            &self,
+            jid_remote: &str,
+            limit: usize,
+            offset: usize,
+        ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            let mut msgs = inner.messages.get(jid_remote).cloned().unwrap_or_default();
+            msgs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+            let msgs: Vec<HistoryMessage> = msgs.into_iter().skip(offset).take(limit).collect();
+            Ok(msgs)
+        }
+
+        fn recent_since(
+            &self,
+            jid_remote: &str,
+            since: i64,
+            limit: usize,
+        ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            let mut msgs = inner.messages.get(jid_remote).cloned().unwrap_or_default();
+            msgs.retain(|m| m.timestamp >= since);
+            msgs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+            msgs.truncate(limit);
+            Ok(msgs)
+        }
+
+        fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.known_ids.contains_key(sid))
+        }
+
+        fn search_with_context(
+            &self,
+            query: &str,
+            _limit: usize,
+            _context_lines: usize,
+            _filter: &SearchFilter,
+        ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            let query_lower = query.to_lowercase();
+            let mut items = Vec::new();
+            for msgs in inner.messages.values() {
+                for msg in msgs {
+                    if msg.body.to_lowercase().contains(&query_lower) {
+                        items.push(SearchResultItem {
+                            id: msg.id,
+                            jid_local: msg.jid_local.clone(),
+                            jid_remote: msg.jid_remote.clone(),
+                            body: msg.body.clone(),
+                            body_hl: msg.body.clone(),
+                            direction: msg.direction,
+                            timestamp: msg.timestamp,
+                            stanza_id: msg.stanza_id.clone(),
+                            mam_id: msg.mam_id.clone(),
+                            context_before: vec![],
+                            context_after: vec![],
+                        });
+                    }
+                }
+            }
+            items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            Ok(items)
+        }
+
+        fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(msgs) = inner.messages.remove(jid_remote) {
+                for msg in msgs {
+                    if let Some(ref sid) = msg.stanza_id {
+                        inner.known_ids.remove(sid);
+                    }
+                    if let Some(ref mid) = msg.mam_id {
+                        inner.known_ids.remove(mid);
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.tls_pins.get(host).cloned())
+        }
+
+        fn set_tls_pin(
+            &self,
+            host: &str,
+            fingerprint: &str,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+            inner
+                .tls_pins
+                .insert(host.to_string(), fingerprint.to_string());
+            Ok(())
+        }
     }
 }
 
@@ -1014,10 +1370,31 @@ mod tests {
     fn test_insert_and_recent() {
         let (history, _dir) = open_test_db("insert_recent");
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@test", "friend@test", "hello!", Direction::Incoming, now).unwrap();
-        history.insert("me@test", "friend@test", "how are you?", Direction::Outgoing, now + 1).unwrap();
-        history.insert("me@test", "other@test", "different conversation", Direction::Incoming, now + 2).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@test", "friend@test", "hello!", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert(
+                "me@test",
+                "friend@test",
+                "how are you?",
+                Direction::Outgoing,
+                now + 1,
+            )
+            .unwrap();
+        history
+            .insert(
+                "me@test",
+                "other@test",
+                "different conversation",
+                Direction::Incoming,
+                now + 2,
+            )
+            .unwrap();
 
         // recent для friend
         let msgs = history.recent("friend@test", 10).unwrap();
@@ -1034,9 +1411,16 @@ mod tests {
     fn test_insert_direction() {
         let (history, _dir) = open_test_db("direction");
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "them@t", "incoming", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "them@t", "outgoing", Direction::Outgoing, now + 1).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@t", "them@t", "incoming", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "outgoing", Direction::Outgoing, now + 1)
+            .unwrap();
 
         let msgs = history.recent("them@t", 10).unwrap();
         assert_eq!(msgs.len(), 2);
@@ -1048,10 +1432,37 @@ mod tests {
     fn test_search_fts() {
         let (history, _dir) = open_test_db("search_fts");
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "alice@t", "Hello, how are you?", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "bob@t", "I'm fine, thanks!", Direction::Outgoing, now + 1).unwrap();
-        history.insert("me@t", "alice@t", "Meeting at 3pm tomorrow", Direction::Incoming, now + 2).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert(
+                "me@t",
+                "alice@t",
+                "Hello, how are you?",
+                Direction::Incoming,
+                now,
+            )
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "bob@t",
+                "I'm fine, thanks!",
+                Direction::Outgoing,
+                now + 1,
+            )
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "alice@t",
+                "Meeting at 3pm tomorrow",
+                Direction::Incoming,
+                now + 2,
+            )
+            .unwrap();
 
         // FTS5 search
         let results = history.search("hello", 10).unwrap();
@@ -1066,8 +1477,13 @@ mod tests {
     #[test]
     fn test_search_no_results() {
         let (history, _dir) = open_test_db("search_none");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "x@t", "nothing relevant", Direction::Incoming, now).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@t", "x@t", "nothing relevant", Direction::Incoming, now)
+            .unwrap();
 
         let results = history.search("zzzzz_nonexistent", 10).unwrap();
         assert!(results.is_empty());
@@ -1081,12 +1497,27 @@ mod tests {
     #[test]
     fn test_search_survives_fts5_syntax_characters() {
         let (history, _dir) = open_test_db("search_syntax");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         history
-            .insert("me@t", "x@t", "смотри https://example.org/a?b=1&c=2", Direction::Incoming, now)
+            .insert(
+                "me@t",
+                "x@t",
+                "смотри https://example.org/a?b=1&c=2",
+                Direction::Incoming,
+                now,
+            )
             .unwrap();
         history
-            .insert("me@t", "x@t", "сказал \"привет\" и ушёл", Direction::Incoming, now + 1)
+            .insert(
+                "me@t",
+                "x@t",
+                "сказал \"привет\" и ушёл",
+                Direction::Incoming,
+                now + 1,
+            )
             .unwrap();
 
         for query in [
@@ -1100,11 +1531,16 @@ mod tests {
             let found = history
                 .search(query, 10)
                 .unwrap_or_else(|e| panic!("запрос {query:?} обязан работать, а вернул: {e}"));
-            assert!(found.len() <= 2, "запрос {query:?} не должен возвращать всю базу");
+            assert!(
+                found.len() <= 2,
+                "запрос {query:?} не должен возвращать всю базу"
+            );
         }
 
         // И при этом поиск остаётся по содержимому, а не «всё подряд».
-        let found = history.search("example org", 10).expect("AND по двум словам");
+        let found = history
+            .search("example org", 10)
+            .expect("AND по двум словам");
         assert_eq!(found.len(), 1, "оба слова только в первой строке");
         assert!(found[0].body.contains("https://example.org"));
         let found = history.search("привет ушёл", 10).expect("AND по кириллице");
@@ -1115,8 +1551,13 @@ mod tests {
     #[test]
     fn test_search_empty_query_returns_nothing() {
         let (history, _dir) = open_test_db("search_empty");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "x@t", "что-то", Direction::Incoming, now).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@t", "x@t", "что-то", Direction::Incoming, now)
+            .unwrap();
         assert!(history.search("", 10).unwrap().is_empty());
         assert!(history.search("   ", 10).unwrap().is_empty());
     }
@@ -1124,10 +1565,21 @@ mod tests {
     #[test]
     fn test_recent_limit() {
         let (history, _dir) = open_test_db("recent_limit");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
 
         for i in 0..10 {
-            history.insert("me@t", "friend@t", &format!("msg {i}"), Direction::Incoming, now + i).unwrap();
+            history
+                .insert(
+                    "me@t",
+                    "friend@t",
+                    &format!("msg {i}"),
+                    Direction::Incoming,
+                    now + i,
+                )
+                .unwrap();
         }
 
         let msgs = history.recent("friend@t", 3).unwrap();
@@ -1139,9 +1591,14 @@ mod tests {
     #[test]
     fn test_stanza_id() {
         let (history, _dir) = open_test_db("stanza_id");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
 
-        history.insert("me@t", "them@t", "test", Direction::Incoming, now).unwrap();
+        history
+            .insert("me@t", "them@t", "test", Direction::Incoming, now)
+            .unwrap();
 
         // get last inserted id
         let msgs = history.recent("them@t", 1).unwrap();
@@ -1188,7 +1645,14 @@ mod tests {
         ];
         assert_eq!(
             history
-                .insert_with_ids("me@t", "them@t", "hello", Direction::Incoming, now, &archived)
+                .insert_with_ids(
+                    "me@t",
+                    "them@t",
+                    "hello",
+                    Direction::Incoming,
+                    now,
+                    &archived
+                )
                 .unwrap(),
             None,
             "переподключение не должно плодить строки"
@@ -1213,15 +1677,17 @@ mod tests {
 
         let row = history.get_by_id(first.unwrap()).unwrap().unwrap();
         assert_eq!(row.stanza_id.as_deref(), Some("S-2"));
-        assert_eq!(row.mam_id.as_deref(), Some("R-8"), "result-id едет в свою колонку");
+        assert_eq!(
+            row.mam_id.as_deref(),
+            Some("R-8"),
+            "result-id едет в свою колонку"
+        );
 
         let live = [MessageId::new("S-2", IdKind::Stanza)];
-        assert!(
-            history
-                .insert_with_ids("me@t", "them@t", "hi", Direction::Incoming, now, &live)
-                .unwrap()
-                .is_none()
-        );
+        assert!(history
+            .insert_with_ids("me@t", "them@t", "hi", Direction::Incoming, now, &live)
+            .unwrap()
+            .is_none());
         assert_eq!(history.count().unwrap(), 1);
     }
 
@@ -1234,7 +1700,14 @@ mod tests {
 
         let sent = [MessageId::new("xtui-42", IdKind::Origin)];
         assert!(history
-            .insert_with_ids("me@t", "them@t", "written here", Direction::Outgoing, now, &sent)
+            .insert_with_ids(
+                "me@t",
+                "them@t",
+                "written here",
+                Direction::Outgoing,
+                now,
+                &sent
+            )
             .unwrap()
             .is_some());
 
@@ -1282,8 +1755,12 @@ mod tests {
         let (history, _dir) = open_test_db("no_ids");
         let now = 1_700_000_000;
 
-        history.insert("me@t", "them@t", "ping", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "them@t", "ping", Direction::Incoming, now).unwrap();
+        history
+            .insert("me@t", "them@t", "ping", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "ping", Direction::Incoming, now)
+            .unwrap();
         assert_eq!(history.count().unwrap(), 2);
     }
 
@@ -1293,18 +1770,30 @@ mod tests {
         let (history, dir) = open_test_db("reopen");
         let ids = [MessageId::new("S-7", IdKind::Stanza)];
         history
-            .insert_with_ids("me@t", "them@t", "before restart", Direction::Incoming, 1, &ids)
+            .insert_with_ids(
+                "me@t",
+                "them@t",
+                "before restart",
+                Direction::Incoming,
+                1,
+                &ids,
+            )
             .unwrap();
         drop(history);
 
         let reopened = History::open_at(dir.path()).expect("reopen history");
         assert!(reopened.knows_id("S-7").unwrap());
-        assert!(
-            reopened
-                .insert_with_ids("me@t", "them@t", "before restart", Direction::Incoming, 1, &ids)
-                .unwrap()
-                .is_none()
-        );
+        assert!(reopened
+            .insert_with_ids(
+                "me@t",
+                "them@t",
+                "before restart",
+                Direction::Incoming,
+                1,
+                &ids
+            )
+            .unwrap()
+            .is_none());
         assert_eq!(reopened.count().unwrap(), 1);
     }
 
@@ -1325,7 +1814,9 @@ mod tests {
         // Три одинаковых вставки без id — ровно то, что оставляла повторная
         // выкладка архива в старых версиях.
         for _ in 0..3 {
-            history.insert("me@t", "them@t", "old replay", Direction::Incoming, 777).unwrap();
+            history
+                .insert("me@t", "them@t", "old replay", Direction::Incoming, 777)
+                .unwrap();
         }
         assert_eq!(history.count().unwrap(), 3);
         drop(history);
@@ -1339,9 +1830,15 @@ mod tests {
     #[test]
     fn test_migration_keeps_distinct_messages() {
         let (history, dir) = open_test_db("migration_keeps");
-        history.insert("me@t", "them@t", "ok", Direction::Incoming, 100).unwrap();
-        history.insert("me@t", "them@t", "ok", Direction::Incoming, 101).unwrap();
-        history.insert("me@t", "other@t", "ok", Direction::Incoming, 100).unwrap();
+        history
+            .insert("me@t", "them@t", "ok", Direction::Incoming, 100)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "ok", Direction::Incoming, 101)
+            .unwrap();
+        history
+            .insert("me@t", "other@t", "ok", Direction::Incoming, 100)
+            .unwrap();
         drop(history);
         rewind_to_legacy(dir.path());
 
@@ -1352,10 +1849,18 @@ mod tests {
     #[test]
     fn test_last_timestamp() {
         let (history, _dir) = open_test_db("last_ts");
-        assert_eq!(history.last_timestamp().unwrap(), None, "на пустой базе — None");
+        assert_eq!(
+            history.last_timestamp().unwrap(),
+            None,
+            "на пустой базе — None"
+        );
 
-        history.insert("me@t", "them@t", "old", Direction::Incoming, 100).unwrap();
-        history.insert("me@t", "them@t", "new", Direction::Incoming, 300).unwrap();
+        history
+            .insert("me@t", "them@t", "old", Direction::Incoming, 100)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "new", Direction::Incoming, 300)
+            .unwrap();
         assert_eq!(history.last_timestamp().unwrap(), Some(300));
     }
 
@@ -1385,7 +1890,12 @@ mod tests {
 
         // Upsert по account, а не вторая строка на тот же аккаунт.
         history
-            .save_sm_state(&SmState { previd: "prev-2".into(), h: 42, resumed: true, ..state })
+            .save_sm_state(&SmState {
+                previd: "prev-2".into(),
+                h: 42,
+                resumed: true,
+                ..state
+            })
             .unwrap();
         let again = history.load_sm_state("me@example.org").unwrap().unwrap();
         assert_eq!(again.previd, "prev-2");
@@ -1447,8 +1957,16 @@ mod tests {
             "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
         );
 
-        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_xdg {
+            std::env::set_var("XDG_CONFIG_HOME", v);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     /// Повтор одного текста в одну секунду — законное сообщение: у строк без
@@ -1460,8 +1978,12 @@ mod tests {
     #[test]
     fn test_identical_repeats_survive_a_restart() {
         let (history, dir) = open_test_db("repeat_survives");
-        history.insert("me@t", "them@t", "ок", Direction::Incoming, 777).unwrap();
-        history.insert("me@t", "them@t", "ок", Direction::Incoming, 777).unwrap();
+        history
+            .insert("me@t", "them@t", "ок", Direction::Incoming, 777)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "ок", Direction::Incoming, 777)
+            .unwrap();
         assert_eq!(history.count().unwrap(), 2);
         drop(history);
 
@@ -1479,15 +2001,25 @@ mod tests {
     fn test_legacy_migration_runs_once_and_never_again() {
         let (history, dir) = open_test_db("migration_once");
         for _ in 0..3 {
-            history.insert("me@t", "them@t", "old replay", Direction::Incoming, 777).unwrap();
+            history
+                .insert("me@t", "them@t", "old replay", Direction::Incoming, 777)
+                .unwrap();
         }
         drop(history);
         rewind_to_legacy(dir.path());
 
         let migrated = History::open_at(dir.path()).expect("reopen migrated");
-        assert_eq!(migrated.count().unwrap(), 1, "старая база обязана схлопнуться");
-        migrated.insert("me@t", "them@t", "ок", Direction::Incoming, 999).unwrap();
-        migrated.insert("me@t", "them@t", "ок", Direction::Incoming, 999).unwrap();
+        assert_eq!(
+            migrated.count().unwrap(),
+            1,
+            "старая база обязана схлопнуться"
+        );
+        migrated
+            .insert("me@t", "them@t", "ок", Direction::Incoming, 999)
+            .unwrap();
+        migrated
+            .insert("me@t", "them@t", "ок", Direction::Incoming, 999)
+            .unwrap();
         drop(migrated);
 
         let again = History::open_at(dir.path()).expect("reopen after migration");
@@ -1501,26 +2033,60 @@ mod tests {
     #[test]
     fn test_search_highlight_returns_markers() {
         let (history, _dir) = open_test_db("hl_markers");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "them@t", "hello world search test", Direction::Incoming, now).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert(
+                "me@t",
+                "them@t",
+                "hello world search test",
+                Direction::Incoming,
+                now,
+            )
+            .unwrap();
 
         let items = history.search_with_highlight("search", 10).unwrap();
         assert_eq!(items.len(), 1);
         // body_hl содержит \x01 вокруг совпадения
-        assert!(items[0].body_hl.contains('\x01'), "должен быть открывающий маркер");
-        assert!(items[0].body_hl.contains('\x02'), "должен быть закрывающий маркер");
-        assert!(items[0].body_hl.contains("search"), "тело содержит искомый текст");
+        assert!(
+            items[0].body_hl.contains('\x01'),
+            "должен быть открывающий маркер"
+        );
+        assert!(
+            items[0].body_hl.contains('\x02'),
+            "должен быть закрывающий маркер"
+        );
+        assert!(
+            items[0].body_hl.contains("search"),
+            "тело содержит искомый текст"
+        );
         // Чистое тело без маркеров
         assert!(!items[0].body.contains('\x01'), "clean body без маркеров");
         assert!(!items[0].body.contains('\x02'), "clean body без маркеров");
-        assert_eq!(items[0].body, "hello world search test", "body не изменилось");
+        assert_eq!(
+            items[0].body, "hello world search test",
+            "body не изменилось"
+        );
     }
 
     #[test]
     fn test_search_highlight_multiple_matches() {
         let (history, _dir) = open_test_db("hl_multi");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "them@t", "test this test and that test", Direction::Incoming, now).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert(
+                "me@t",
+                "them@t",
+                "test this test and that test",
+                Direction::Incoming,
+                now,
+            )
+            .unwrap();
 
         let items = history.search_with_highlight("test", 10).unwrap();
         assert_eq!(items.len(), 1);
@@ -1538,37 +2104,82 @@ mod tests {
     #[test]
     fn test_search_context_returns_surrounding_lines() {
         let (history, _dir) = open_test_db("ctx_around");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         // Пишем 5 сообщений в один диалог; матч — третье
-        history.insert("me@t", "them@t", "first", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "them@t", "second", Direction::Outgoing, now + 1).unwrap();
-        history.insert("me@t", "them@t", "TARGET match", Direction::Incoming, now + 2).unwrap();
-        history.insert("me@t", "them@t", "fourth", Direction::Outgoing, now + 3).unwrap();
-        history.insert("me@t", "them@t", "fifth", Direction::Incoming, now + 4).unwrap();
+        history
+            .insert("me@t", "them@t", "first", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "second", Direction::Outgoing, now + 1)
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "them@t",
+                "TARGET match",
+                Direction::Incoming,
+                now + 2,
+            )
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "fourth", Direction::Outgoing, now + 3)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "fifth", Direction::Incoming, now + 4)
+            .unwrap();
 
-        let items = history.search_with_context("TARGET", 10, 5, &SearchFilter::default()).unwrap();
+        let items = history
+            .search_with_context("TARGET", 10, 5, &SearchFilter::default())
+            .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].context_before.len(), 2, "два сообщения до матча");
         assert_eq!(items[0].context_after.len(), 2, "два сообщения после матча");
 
         // Проверяем содержимое контекста (префикс ┊, хронологический порядок)
-        assert!(items[0].context_before[0].contains("first"), "самый старый контекст до: first");
-        assert!(items[0].context_before[1].contains("second"), "сразу перед матчем: second");
-        assert!(items[0].context_after[0].contains("fourth"), "сразу после матча: fourth");
-        assert!(items[0].context_after[1].contains("fifth"), "самый новый контекст после: fifth");
+        assert!(
+            items[0].context_before[0].contains("first"),
+            "самый старый контекст до: first"
+        );
+        assert!(
+            items[0].context_before[1].contains("second"),
+            "сразу перед матчем: second"
+        );
+        assert!(
+            items[0].context_after[0].contains("fourth"),
+            "сразу после матча: fourth"
+        );
+        assert!(
+            items[0].context_after[1].contains("fifth"),
+            "самый новый контекст после: fifth"
+        );
     }
 
     #[test]
     fn test_search_context_at_buffer_edges() {
         let (history, _dir) = open_test_db("ctx_edge");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         // Матч — первое сообщение (нет контекста до)
-        history.insert("me@t", "them@t", "MATCH here", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "them@t", "after", Direction::Outgoing, now + 1).unwrap();
+        history
+            .insert("me@t", "them@t", "MATCH here", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "them@t", "after", Direction::Outgoing, now + 1)
+            .unwrap();
 
-        let items = history.search_with_context("MATCH", 10, 5, &SearchFilter::default()).unwrap();
+        let items = history
+            .search_with_context("MATCH", 10, 5, &SearchFilter::default())
+            .unwrap();
         assert_eq!(items.len(), 1);
-        assert!(items[0].context_before.is_empty(), "нет сообщений до — пустой before");
+        assert!(
+            items[0].context_before.is_empty(),
+            "нет сообщений до — пустой before"
+        );
         assert_eq!(items[0].context_after.len(), 1, "одно сообщение после");
     }
 
@@ -1588,7 +2199,9 @@ mod tests {
 
     #[test]
     fn test_parse_search_query_after_before() {
-        let (text, filter) = parse_search_query("from:bob@test after:2026-12-01 before:2026-12-14 dir:out test query");
+        let (text, filter) = parse_search_query(
+            "from:bob@test after:2026-12-01 before:2026-12-14 dir:out test query",
+        );
         assert_eq!(text, "test query");
         assert_eq!(filter.from_jid.as_deref(), Some("bob@test"));
         assert!(filter.after.is_some(), "after должен распарситься");
@@ -1619,12 +2232,36 @@ mod tests {
     #[test]
     fn test_search_filter_from_filters_by_jid() {
         let (history, _dir) = open_test_db("filter_from");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "alice@t", "hello from alice", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "bob@t", "hello from bob", Direction::Incoming, now + 1).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert(
+                "me@t",
+                "alice@t",
+                "hello from alice",
+                Direction::Incoming,
+                now,
+            )
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "bob@t",
+                "hello from bob",
+                Direction::Incoming,
+                now + 1,
+            )
+            .unwrap();
 
-        let filter = SearchFilter { from_jid: Some("alice@t".into()), ..Default::default() };
-        let items = history.search_with_context("hello", 10, 1, &filter).unwrap();
+        let filter = SearchFilter {
+            from_jid: Some("alice@t".into()),
+            ..Default::default()
+        };
+        let items = history
+            .search_with_context("hello", 10, 1, &filter)
+            .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].jid_remote, "alice@t");
     }
@@ -1632,11 +2269,27 @@ mod tests {
     #[test]
     fn test_search_filter_dir_in() {
         let (history, _dir) = open_test_db("filter_dir");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "them@t", "incoming msg", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "them@t", "outgoing msg", Direction::Outgoing, now + 1).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@t", "them@t", "incoming msg", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "them@t",
+                "outgoing msg",
+                Direction::Outgoing,
+                now + 1,
+            )
+            .unwrap();
 
-        let filter = SearchFilter { direction: Some("in".into()), ..Default::default() };
+        let filter = SearchFilter {
+            direction: Some("in".into()),
+            ..Default::default()
+        };
         let items = history.search_with_context("msg", 10, 1, &filter).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].direction, Direction::Incoming);
@@ -1645,17 +2298,46 @@ mod tests {
     #[test]
     fn test_search_filter_combined() {
         let (history, _dir) = open_test_db("filter_combined");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        history.insert("me@t", "alice@t", "meeting at noon", Direction::Incoming, now).unwrap();
-        history.insert("me@t", "alice@t", "meeting at 3pm", Direction::Outgoing, now + 2).unwrap();
-        history.insert("me@t", "bob@t", "meeting tomorrow", Direction::Incoming, now + 1).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert(
+                "me@t",
+                "alice@t",
+                "meeting at noon",
+                Direction::Incoming,
+                now,
+            )
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "alice@t",
+                "meeting at 3pm",
+                Direction::Outgoing,
+                now + 2,
+            )
+            .unwrap();
+        history
+            .insert(
+                "me@t",
+                "bob@t",
+                "meeting tomorrow",
+                Direction::Incoming,
+                now + 1,
+            )
+            .unwrap();
 
         let filter = SearchFilter {
             from_jid: Some("alice@t".into()),
             direction: Some("in".into()),
             ..Default::default()
         };
-        let items = history.search_with_context("meeting", 10, 1, &filter).unwrap();
+        let items = history
+            .search_with_context("meeting", 10, 1, &filter)
+            .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].jid_remote, "alice@t");
         assert_eq!(items[0].direction, Direction::Incoming);

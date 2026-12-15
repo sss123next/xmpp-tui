@@ -319,7 +319,9 @@ impl BufferManager {
 
     /// Найти буфер по JID.
     pub fn find_by_jid(&self, jid: &str) -> Option<usize> {
-        self.buffers.iter().position(|b| b.jid.as_deref() == Some(jid))
+        self.buffers
+            .iter()
+            .position(|b| b.jid.as_deref() == Some(jid))
     }
 
     /// Найти или создать буфер для JID.
@@ -372,7 +374,9 @@ impl BufferManager {
     /// Переключиться на следующий буфер (с unread, если skip_read=true).
     pub fn next(&mut self, skip_read: bool) {
         let n = self.buffers.len();
-        if n <= 1 { return; }
+        if n <= 1 {
+            return;
+        }
         for i in 1..n {
             let idx = (self.active + i) % n;
             if !skip_read || self.buffers[idx].unread > 0 {
@@ -385,7 +389,9 @@ impl BufferManager {
     /// Переключиться на предыдущий буфер.
     pub fn prev(&mut self, skip_read: bool) {
         let n = self.buffers.len();
-        if n <= 1 { return; }
+        if n <= 1 {
+            return;
+        }
         for i in 1..n {
             let idx = (self.active + n - i) % n;
             if !skip_read || self.buffers[idx].unread > 0 {
@@ -425,7 +431,10 @@ impl BufferManager {
         }
         // Запрещаем удаление системных буферов
         let kind = self.buffers[idx].kind;
-        if matches!(kind, BufferKind::Status | BufferKind::Roster | BufferKind::Debug) {
+        if matches!(
+            kind,
+            BufferKind::Status | BufferKind::Roster | BufferKind::Debug
+        ) {
             return false;
         }
         self.buffers.remove(idx);
@@ -509,14 +518,25 @@ mod tests {
     #[test]
     fn test_default_matches_new_and_is_not_empty() {
         let def = BufferManager::default();
-        assert_eq!(def.len(), BufferManager::new().len(), "`Default` обязан совпадать с `new`");
-        assert!(!def.is_empty(), "менеджер пуст не бывает: `new` сеет Status и Roster");
+        assert_eq!(
+            def.len(),
+            BufferManager::new().len(),
+            "`Default` обязан совпадать с `new`"
+        );
+        assert!(
+            !def.is_empty(),
+            "менеджер пуст не бывает: `new` сеет Status и Roster"
+        );
     }
 
     #[test]
     fn test_add_buffer() {
         let mut bm = BufferManager::new();
-        let idx = bm.add(BufferKind::Chat, Some("user@example.org".into()), "user@example.org".into());
+        let idx = bm.add(
+            BufferKind::Chat,
+            Some("user@example.org".into()),
+            "user@example.org".into(),
+        );
         assert_eq!(idx, 2);
         assert_eq!(bm.len(), 3);
         assert_eq!(bm.buffers[idx].jid.as_deref(), Some("user@example.org"));
@@ -525,8 +545,16 @@ mod tests {
     #[test]
     fn test_find_by_jid() {
         let mut bm = BufferManager::new();
-        bm.add(BufferKind::Chat, Some("alice@example.org".into()), "alice".into());
-        bm.add(BufferKind::Chat, Some("bob@example.org".into()), "bob".into());
+        bm.add(
+            BufferKind::Chat,
+            Some("alice@example.org".into()),
+            "alice".into(),
+        );
+        bm.add(
+            BufferKind::Chat,
+            Some("bob@example.org".into()),
+            "bob".into(),
+        );
         assert!(bm.find_by_jid("alice@example.org").is_some());
         assert!(bm.find_by_jid("bob@example.org").is_some());
         assert!(bm.find_by_jid("carol@example.org").is_none());
@@ -558,8 +586,11 @@ mod tests {
         let muc = bm.get_or_create_muc("room@conf.test");
         let again = bm.get_or_create_chat("room@conf.test");
         assert_eq!(muc, again);
-        assert_eq!(bm.buffers[again].kind, BufferKind::Muc,
-                   "чат не понижает комнату: tab bar потерял бы `#`");
+        assert_eq!(
+            bm.buffers[again].kind,
+            BufferKind::Muc,
+            "чат не понижает комнату: tab bar потерял бы `#`"
+        );
     }
 
     #[test]
@@ -574,7 +605,11 @@ mod tests {
     #[test]
     fn test_unread() {
         let mut bm = BufferManager::new();
-        let chat = bm.add(BufferKind::Chat, Some("buddy@test.org".into()), "buddy".into());
+        let chat = bm.add(
+            BufferKind::Chat,
+            Some("buddy@test.org".into()),
+            "buddy".into(),
+        );
 
         // Сообщение в активный буфер (Status — индекс 0) — unread не увеличивается
         bm.push_message(0, "status message".into());
@@ -616,7 +651,12 @@ mod tests {
 
     #[test]
     fn test_visible_window() {
-        let mut buf = Buffer::new(0, BufferKind::Chat, Some("test@test.org".into()), "Test".into());
+        let mut buf = Buffer::new(
+            0,
+            BufferKind::Chat,
+            Some("test@test.org".into()),
+            "Test".into(),
+        );
         buf.push("line 1".into());
         buf.push("line 2".into());
         buf.push("line 3".into());
@@ -695,7 +735,11 @@ mod tests {
         bm.push_message(chat, "l1".into());
         assert_eq!(bm.buffers[chat].unread, 1, "на вкладке видно");
         bm.push_message(1, "в ростер".into());
-        assert_eq!(bm.total_unread(), 1, "открытый буфер в общий счётчик не идёт");
+        assert_eq!(
+            bm.total_unread(),
+            1,
+            "открытый буфер в общий счётчик не идёт"
+        );
     }
 
     /// Одна приходящая строка — одна единица unread. Счётчик имеют два
@@ -708,7 +752,10 @@ mod tests {
         let chat = bm.get_or_create_chat("a@t.org");
         // Активен Status (индекс 0), чат работает в фоне.
         bm.push_message(chat, "первая".into());
-        assert_eq!(bm.buffers[chat].unread, 1, "фоновый буфер: одна строка — одна единица");
+        assert_eq!(
+            bm.buffers[chat].unread, 1,
+            "фоновый буфер: одна строка — одна единица"
+        );
         for i in 0..5 {
             bm.push_message(chat, format!("l{i}"));
         }
@@ -721,7 +768,11 @@ mod tests {
             bm.buffers[chat].unread, 7,
             "строка ниже окна уже посчитана — вторая единица неоткуда взяться"
         );
-        assert_eq!(bm.total_unread(), 7, "общий счётчик в строке состояния тоже не удваивается");
+        assert_eq!(
+            bm.total_unread(),
+            7,
+            "общий счётчик в строке состояния тоже не удваивается"
+        );
     }
 
     /// Потолок строк на буфер: без него MUC с оживлённым трафиком или
@@ -732,13 +783,27 @@ mod tests {
         for i in 0..MAX_BUFFER_LINES + 250 {
             buf.push(format!("line {i}"));
         }
-        assert_eq!(buf.messages.len(), MAX_BUFFER_LINES, "память буфера конечна");
-        assert_eq!(buf.messages.first().unwrap(), "line 250", "режется голова, не хвост");
-        assert_eq!(buf.messages.last().unwrap(), &format!("line {}", MAX_BUFFER_LINES + 249));
+        assert_eq!(
+            buf.messages.len(),
+            MAX_BUFFER_LINES,
+            "память буфера конечна"
+        );
+        assert_eq!(
+            buf.messages.first().unwrap(),
+            "line 250",
+            "режется голова, не хвост"
+        );
+        assert_eq!(
+            buf.messages.last().unwrap(),
+            &format!("line {}", MAX_BUFFER_LINES + 249)
+        );
 
         buf.scroll = MAX_BUFFER_LINES * 3;
         buf.push("ещё".into());
-        assert!(buf.scroll <= buf.messages.len(), "scroll за начало рисует пустой чат");
+        assert!(
+            buf.scroll <= buf.messages.len(),
+            "scroll за начало рисует пустой чат"
+        );
     }
 
     /// Окно — одна функция для рендера и хит-теста мыши; две копии арифметики
@@ -751,7 +816,11 @@ mod tests {
         }
         assert_eq!(buf.visible_window(4), (6, 10));
         buf.scroll = 99;
-        assert_eq!(buf.visible_window(4), (0, 0), "за начало — пусто, без паники");
+        assert_eq!(
+            buf.visible_window(4),
+            (0, 0),
+            "за начало — пусто, без паники"
+        );
     }
 
     /// `unread` определён как «строки ниже окна», и `set_scroll` — единственная
@@ -771,10 +840,16 @@ mod tests {
         assert_eq!(bm.buffers[chat].unread, 1, "строка осталась ниже окна");
 
         bm.buffers[chat].set_scroll(2);
-        assert_eq!(bm.buffers[chat].unread, 1, "окно ещё не дошло до нового конца");
+        assert_eq!(
+            bm.buffers[chat].unread, 1,
+            "окно ещё не дошло до нового конца"
+        );
 
         bm.buffers[chat].set_scroll(0);
-        assert_eq!(bm.buffers[chat].unread, 0, "окно на новом конце — читать нечего");
+        assert_eq!(
+            bm.buffers[chat].unread, 0,
+            "окно на новом конце — читать нечего"
+        );
     }
 
     // ===================================================================
@@ -789,14 +864,18 @@ mod tests {
             let pos = buf.find_insert_pos(ts);
             buf.insert_at(pos, format!("msg {ts}"), Some(ts));
         }
-        assert_eq!(buf.stamps.iter().filter_map(|s| *s).collect::<Vec<_>>(),
-            vec![10, 10, 20, 20]);
+        assert_eq!(
+            buf.stamps.iter().filter_map(|s| *s).collect::<Vec<_>>(),
+            vec![10, 10, 20, 20]
+        );
         // Вставка 15 — между последним 10 и первым 20
         let pos = buf.find_insert_pos(15);
         assert_eq!(pos, 2, "15 must land at index 2 (after both 10s)");
         buf.insert_at(pos, "msg 15".into(), Some(15));
-        assert_eq!(buf.stamps.iter().filter_map(|s| *s).collect::<Vec<_>>(),
-            vec![10, 10, 15, 20, 20]);
+        assert_eq!(
+            buf.stamps.iter().filter_map(|s| *s).collect::<Vec<_>>(),
+            vec![10, 10, 15, 20, 20]
+        );
     }
 
     #[test]
@@ -845,7 +924,7 @@ mod tests {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.push("a".into());
         buf.push("b".into()); // stamps = [None, None]
-        // pos = 0 (перед всеми)
+                              // pos = 0 (перед всеми)
         buf.insert_at(0, "front".into(), Some(1));
         assert_eq!(buf.messages[0], "front");
         assert_eq!(buf.stamps[0], Some(1));
@@ -879,8 +958,13 @@ mod tests {
         for i in 1..50 {
             let prev_ts = buf.stamps[i - 1].unwrap();
             let curr_ts = buf.stamps[i].unwrap();
-            assert!(prev_ts >= curr_ts,
-                "prepend gives descending order: {} < {} at idx {}", prev_ts, curr_ts, i);
+            assert!(
+                prev_ts >= curr_ts,
+                "prepend gives descending order: {} < {} at idx {}",
+                prev_ts,
+                curr_ts,
+                i
+            );
         }
     }
 
@@ -894,10 +978,14 @@ mod tests {
         }
         assert_eq!(buf.messages.len(), 10);
         // prepend 24 — последний, на позиции 0; prepend 0 — самый первый, ушёл
-        assert!(buf.messages.iter().any(|m| m.contains("pre 24")),
-            "newest pre 24 must survive");
-        assert!(!buf.messages.iter().any(|m| m.contains("pre 0")),
-            "oldest pre 0 must be truncated");
+        assert!(
+            buf.messages.iter().any(|m| m.contains("pre 24")),
+            "newest pre 24 must survive"
+        );
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("pre 0")),
+            "oldest pre 0 must be truncated"
+        );
         // Первые 5 — pre 24..=20, последние 5 — pre 15..=9
         // Хвост pre 14..=0 отрезан
     }
@@ -978,8 +1066,14 @@ mod tests {
         }
         // После prepend: mam_old 4, mam_old 3, ..., mam_old 0, live 0, live 1, ..., live 4
         assert_eq!(buf.messages.len(), 10);
-        assert!(buf.messages[0].contains("mam_old 4"), "newest prepend at front");
-        assert!(buf.messages[5].contains("live 0"), "live after all prepends");
+        assert!(
+            buf.messages[0].contains("mam_old 4"),
+            "newest prepend at front"
+        );
+        assert!(
+            buf.messages[5].contains("live 0"),
+            "live after all prepends"
+        );
 
         // 3. InsertAt MAM-свежих между mam_old и live
         // mam_old имеют stamp 100-104, живые — None
@@ -1032,20 +1126,34 @@ mod tests {
 
         // Первые 3 MAM (0,1,2) drain'улись — они вставлялись первыми и оказались
         // в голове вектора. MAM 3,4 и все живые выжили.
-        assert!(!buf.messages.iter().any(|m| m.contains("mam 0")),
-            "mam 0 drained (at front)");
-        assert!(!buf.messages.iter().any(|m| m.contains("mam 1")),
-            "mam 1 drained");
-        assert!(!buf.messages.iter().any(|m| m.contains("mam 2")),
-            "mam 2 drained");
-        assert!(buf.messages.iter().any(|m| m.contains("mam 3")),
-            "mam 3 survives");
-        assert!(buf.messages.iter().any(|m| m.contains("mam 4")),
-            "mam 4 survives");
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("mam 0")),
+            "mam 0 drained (at front)"
+        );
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("mam 1")),
+            "mam 1 drained"
+        );
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("mam 2")),
+            "mam 2 drained"
+        );
+        assert!(
+            buf.messages.iter().any(|m| m.contains("mam 3")),
+            "mam 3 survives"
+        );
+        assert!(
+            buf.messages.iter().any(|m| m.contains("mam 4")),
+            "mam 4 survives"
+        );
         // Все live выжили — они в хвосте, drain режет голову
         for i in 0..8 {
-            assert!(buf.messages.iter().any(|m| m.contains(&format!("live {i}"))),
-                "live {i} survives (in tail)");
+            assert!(
+                buf.messages
+                    .iter()
+                    .any(|m| m.contains(&format!("live {i}"))),
+                "live {i} survives (in tail)"
+            );
         }
     }
 
@@ -1070,9 +1178,13 @@ mod tests {
         assert_eq!(buf.messages.len(), 5);
         // После 4 prepend: pre 3, pre 2, pre 1, pre 0, live 0, live 1, live 2
         // truncate(5): pre 3, pre 2, pre 1, pre 0, live 0 — живые 1,2 ушли
-        assert!(buf.messages.iter().any(|m| m.contains("live 0")),
-            "live 0 survives (last live)");
-        assert!(buf.messages.iter().any(|m| m.contains("pre 3")),
-            "pre 3 survives (newest prepend)");
+        assert!(
+            buf.messages.iter().any(|m| m.contains("live 0")),
+            "live 0 survives (last live)"
+        );
+        assert!(
+            buf.messages.iter().any(|m| m.contains("pre 3")),
+            "pre 3 survives (newest prepend)"
+        );
     }
 }

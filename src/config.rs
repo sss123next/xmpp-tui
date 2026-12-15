@@ -1,7 +1,7 @@
 //! Конфигурация приложения — TOML со strict-валидацией.
 
-use std::path::PathBuf;
 use serde::Deserialize;
+use std::path::PathBuf;
 
 /// Корневая конфигурация.
 #[derive(Debug, Deserialize)]
@@ -102,18 +102,38 @@ impl Default for UiConfig {
     }
 }
 
-fn default_input_expand_pct() -> u16 { 30 }
+fn default_input_expand_pct() -> u16 {
+    30
+}
 
-fn default_show_dates() -> bool { true }
-fn default_date_format() -> String { "iso".into() }
-fn default_history_auto_load() -> u64 { 0 }
-fn default_history_gap_fill_days() -> u64 { 7 }
-fn default_history_gap_fill_step_days() -> u64 { 1 }
-fn default_render_idle_ms() -> u64 { 200 }
-fn default_max_buffer_lines() -> usize { 2000 }
-fn default_max_message_size() -> usize { 50_000 }  // 50 KiB
+fn default_show_dates() -> bool {
+    true
+}
+fn default_date_format() -> String {
+    "iso".into()
+}
+fn default_history_auto_load() -> u64 {
+    0
+}
+fn default_history_gap_fill_days() -> u64 {
+    7
+}
+fn default_history_gap_fill_step_days() -> u64 {
+    1
+}
+fn default_render_idle_ms() -> u64 {
+    200
+}
+fn default_max_buffer_lines() -> usize {
+    2000
+}
+fn default_max_message_size() -> usize {
+    50_000
+} // 50 KiB
 
-fn default_theme() -> String { "edge".into() }
+fn default_theme() -> String {
+    "edge".into()
+}
 
 /// Настройки мыши.
 #[derive(Debug, Deserialize, Clone)]
@@ -144,9 +164,15 @@ impl Default for MouseConfig {
     }
 }
 
-fn default_mouse_enabled() -> bool { true }
-fn default_mouse_scroll_lines() -> u16 { 3 }
-fn default_mouse_right_click_menu() -> bool { true }
+fn default_mouse_enabled() -> bool {
+    true
+}
+fn default_mouse_scroll_lines() -> u16 {
+    3
+}
+fn default_mouse_right_click_menu() -> bool {
+    true
+}
 
 /// Настройки tab bar.
 #[derive(Debug, Clone, Deserialize)]
@@ -159,13 +185,19 @@ pub struct TabBarConfig {
 
 impl Default for TabBarConfig {
     fn default() -> Self {
-        Self { enabled: default_tab_bar_enabled() }
+        Self {
+            enabled: default_tab_bar_enabled(),
+        }
     }
 }
 
-fn default_tab_bar_enabled() -> bool { true }
+fn default_tab_bar_enabled() -> bool {
+    true
+}
 
-fn default_roster_width() -> u16 { 26 }
+fn default_roster_width() -> u16 {
+    26
+}
 
 /// Настройки управляющего сокета.
 #[derive(Debug, Deserialize)]
@@ -188,7 +220,9 @@ impl Default for ControlConfig {
     }
 }
 
-fn default_control_enabled() -> bool { false }
+fn default_control_enabled() -> bool {
+    false
+}
 
 /// Настройки спелл-чекера.
 #[derive(Debug, Clone, Deserialize)]
@@ -215,10 +249,18 @@ impl Default for SpellingConfig {
     }
 }
 
-fn default_spelling_enabled() -> bool { false }
-fn default_spelling_lang() -> String { "en_US".into() }
-fn default_spelling_custom_dict() -> bool { true }
-fn default_spelling_check_commands() -> bool { false }
+fn default_spelling_enabled() -> bool {
+    false
+}
+fn default_spelling_lang() -> String {
+    "en_US".into()
+}
+fn default_spelling_custom_dict() -> bool {
+    true
+}
+fn default_spelling_check_commands() -> bool {
+    false
+}
 
 /// Аккаунт XMPP.
 ///
@@ -286,9 +328,15 @@ impl Default for UploadConfig {
     }
 }
 
-fn default_upload_enabled() -> bool { true }
-fn default_ibb_block_size() -> u16 { 4096 }
-fn default_ibb_max_size() -> u64 { 10_485_760 } // 10 MiB
+fn default_upload_enabled() -> bool {
+    true
+}
+fn default_ibb_block_size() -> u16 {
+    4096
+}
+fn default_ibb_max_size() -> u64 {
+    10_485_760
+} // 10 MiB
 
 /// Параметры сети.
 #[derive(Debug, Deserialize)]
@@ -321,7 +369,13 @@ pub struct NetworkConfig {
 
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self { server: None, port: None, tls: default_tls(), tls_pins: Vec::new(), tls_tofu: false }
+        Self {
+            server: None,
+            port: None,
+            tls: default_tls(),
+            tls_pins: Vec::new(),
+            tls_tofu: false,
+        }
     }
 }
 
@@ -343,7 +397,9 @@ pub enum TlsPolicy {
     Disabled,
 }
 
-fn default_tls() -> TlsPolicy { TlsPolicy::Required }
+fn default_tls() -> TlsPolicy {
+    TlsPolicy::Required
+}
 
 /// Настройки MAM (XEP-0313).
 #[derive(Debug, Deserialize)]
@@ -389,10 +445,18 @@ impl Default for MamConfig {
     }
 }
 
-fn default_mam_enabled() -> bool { true }
-fn default_mam_max() -> u32 { 1000 }
-fn default_mam_overlap() -> u32 { 30 }
-fn default_mam_log_muc() -> bool { false }
+fn default_mam_enabled() -> bool {
+    true
+}
+fn default_mam_max() -> u32 {
+    1000
+}
+fn default_mam_overlap() -> u32 {
+    30
+}
+fn default_mam_log_muc() -> bool {
+    false
+}
 
 /// Настройки OpenPGP (XEP-0373).
 #[derive(Debug, Default, Deserialize)]
@@ -423,7 +487,9 @@ impl Default for BookmarksConfig {
     }
 }
 
-fn default_bookmarks_autojoin() -> bool { true }
+fn default_bookmarks_autojoin() -> bool {
+    true
+}
 
 /// Настройки хранилища секретов.
 #[derive(Debug, Deserialize)]
@@ -444,7 +510,9 @@ impl Default for SecretsConfig {
     }
 }
 
-fn default_secrets_store() -> String { "auto".into() }
+fn default_secrets_store() -> String {
+    "auto".into()
+}
 
 impl Config {
     /// Загрузить конфиг из стандартного пути.
@@ -471,7 +539,9 @@ pub fn config_path() -> color_eyre::Result<PathBuf> {
 }
 
 /// Внутренняя версия с возможностью переопределить XDG_CONFIG_HOME (для тестов).
-pub(crate) fn config_path_inner(override_xdg: Option<&std::path::Path>) -> color_eyre::Result<PathBuf> {
+pub(crate) fn config_path_inner(
+    override_xdg: Option<&std::path::Path>,
+) -> color_eyre::Result<PathBuf> {
     if let Some(base) = override_xdg {
         return Ok(base.join("xmpp-tui").join("config.toml"));
     }
@@ -506,7 +576,10 @@ password_command = ["secret-tool", "lookup", "xmpp", "user"]
         let cfg: Config = toml::from_str(toml_str).expect("valid minimal config");
         assert_eq!(cfg.account.len(), 1);
         assert_eq!(cfg.account[0].jid, "user@example.org");
-        assert_eq!(cfg.account[0].password_command, vec!["secret-tool", "lookup", "xmpp", "user"]);
+        assert_eq!(
+            cfg.account[0].password_command,
+            vec!["secret-tool", "lookup", "xmpp", "user"]
+        );
         // Default values
         assert_eq!(cfg.ui.roster_width, 26);
         assert!(cfg.account[0].resource.is_none());
@@ -632,19 +705,26 @@ tls = "super-duper"
     #[test]
     fn test_tab_bar_config_enabled() {
         #[derive(Deserialize)]
-        struct W { ui: UiConfig }
-        let w: W = toml::from_str(r#"
+        struct W {
+            ui: UiConfig,
+        }
+        let w: W = toml::from_str(
+            r#"
         [ui]
         [ui.tab_bar]
         enabled = false
-        "#).expect("tab_bar config");
+        "#,
+        )
+        .expect("tab_bar config");
         assert!(!w.ui.tab_bar.enabled);
     }
 
     #[test]
     fn test_tab_bar_config_default() {
         #[derive(Deserialize)]
-        struct W { ui: UiConfig }
+        struct W {
+            ui: UiConfig,
+        }
         let w: W = toml::from_str("[ui]").expect("ui defaults");
         assert!(w.ui.tab_bar.enabled);
     }
@@ -652,15 +732,20 @@ tls = "super-duper"
     #[test]
     fn test_spelling_config() {
         #[derive(Deserialize)]
-        struct W { ui: UiConfig }
-        let w: W = toml::from_str(r#"
+        struct W {
+            ui: UiConfig,
+        }
+        let w: W = toml::from_str(
+            r#"
         [ui]
         [ui.spelling]
         enabled = true
         lang = "ru_RU"
         custom_dict = false
         check_commands = true
-        "#).expect("spelling config");
+        "#,
+        )
+        .expect("spelling config");
         assert!(w.ui.spelling.enabled);
         assert_eq!(w.ui.spelling.lang, "ru_RU");
         assert!(!w.ui.spelling.custom_dict);
@@ -670,7 +755,9 @@ tls = "super-duper"
     #[test]
     fn test_spelling_config_defaults() {
         #[derive(Deserialize)]
-        struct W { ui: UiConfig }
+        struct W {
+            ui: UiConfig,
+        }
         let w: W = toml::from_str("[ui]").expect("empty ui");
         assert!(!w.ui.spelling.enabled);
         assert_eq!(w.ui.spelling.lang, "en_US");
@@ -691,15 +778,17 @@ tls = "super-duper"
         // Порядок SASL-механизмов выбирает tokio-xmpp — ключ в схеме был ручкой,
         // которая ничего не двигала. Теперь её наличие ломает старт, а не
         // обещает настройку.
-        let err = toml::from_str::<Config>(r#"
+        let err = toml::from_str::<Config>(
+            r#"
         [[account]]
         jid = "u@h"
         password_command = ["cmd"]
 
         [account.auth]
         sasl_mechanisms = ["plain"]
-        "#)
-            .expect_err("auth section must not parse");
+        "#,
+        )
+        .expect_err("auth section must not parse");
         assert!(err.to_string().contains("auth"), "{err}");
     }
 
@@ -707,7 +796,8 @@ tls = "super-duper"
     fn test_sm_section_is_rejected() {
         // SM включает библиотека; `enabled`/`max_resume_time` ни на что не
         // влияли, а max_time — атрибут ответа сервера.
-        let err = toml::from_str::<Config>(r#"
+        let err = toml::from_str::<Config>(
+            r#"
         [[account]]
         jid = "u@h"
         password_command = ["cmd"]
@@ -715,8 +805,9 @@ tls = "super-duper"
         [account.sm]
         enabled = false
         max_resume_time = 600
-        "#)
-            .expect_err("sm section must not parse");
+        "#,
+        )
+        .expect_err("sm section must not parse");
         assert!(err.to_string().contains("sm"), "{err}");
     }
 
@@ -724,7 +815,9 @@ tls = "super-duper"
     fn test_tls_policy_deser_required() {
         // TOML требует структуру, не голое значение; тестируем в контексте поля
         #[derive(Deserialize)]
-        struct Wrapper { tls: TlsPolicy }
+        struct Wrapper {
+            tls: TlsPolicy,
+        }
         let w: Wrapper = toml::from_str("tls = \"required\"").expect("required");
         assert!(matches!(w.tls, TlsPolicy::Required));
     }
@@ -732,7 +825,9 @@ tls = "super-duper"
     #[test]
     fn test_tls_policy_deser_opportunistic() {
         #[derive(Deserialize)]
-        struct Wrapper { tls: TlsPolicy }
+        struct Wrapper {
+            tls: TlsPolicy,
+        }
         let w: Wrapper = toml::from_str("tls = \"opportunistic\"").expect("opportunistic");
         assert!(matches!(w.tls, TlsPolicy::Opportunistic));
     }
@@ -740,7 +835,9 @@ tls = "super-duper"
     #[test]
     fn test_tls_policy_deser_disabled() {
         #[derive(Deserialize)]
-        struct Wrapper { tls: TlsPolicy }
+        struct Wrapper {
+            tls: TlsPolicy,
+        }
         let w: Wrapper = toml::from_str("tls = \"disabled\"").expect("disabled");
         assert!(matches!(w.tls, TlsPolicy::Disabled));
     }
@@ -771,12 +868,21 @@ tls = "super-duper"
         std::env::set_var("HOME", &home);
         let p = config_path().expect("path with HOME");
 
-        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
-        else { std::env::remove_var("XDG_CONFIG_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
-        else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_xdg {
+            std::env::set_var("XDG_CONFIG_HOME", v);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
 
-        assert_eq!(p, std::path::PathBuf::from(format!("{home}/.config/xmpp-tui/config.toml")));
+        assert_eq!(
+            p,
+            std::path::PathBuf::from(format!("{home}/.config/xmpp-tui/config.toml"))
+        );
     }
 
     #[test]
@@ -789,13 +895,22 @@ tls = "super-duper"
         std::env::remove_var("HOME");
         let r = config_path();
 
-        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); }
-        else { std::env::remove_var("XDG_CONFIG_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); }
-        else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_xdg {
+            std::env::set_var("XDG_CONFIG_HOME", v);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
 
         assert!(r.is_err());
-        assert!(r.unwrap_err().to_string().contains("HOME"), "error should mention $HOME");
+        assert!(
+            r.unwrap_err().to_string().contains("HOME"),
+            "error should mention $HOME"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -813,11 +928,20 @@ tls = "super-duper"
 
         let result = Config::load();
 
-        if let Some(v) = saved { std::env::set_var("XDG_CONFIG_HOME", v); }
-        else { std::env::remove_var("XDG_CONFIG_HOME"); }
+        if let Some(v) = saved {
+            std::env::set_var("XDG_CONFIG_HOME", v);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
 
-        assert!(result.is_ok(), "Config::load should return Ok(None) when no config exists");
-        assert!(result.unwrap().is_none(), "should be None when no config file");
+        assert!(
+            result.is_ok(),
+            "Config::load should return Ok(None) when no config exists"
+        );
+        assert!(
+            result.unwrap().is_none(),
+            "should be None when no config file"
+        );
     }
 
     /// Пустая `XDG_CONFIG_HOME` для XDG Base Directory — то же самое, что
@@ -839,8 +963,16 @@ tls = "super-duper"
             "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
         );
 
-        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_xdg {
+            std::env::set_var("XDG_CONFIG_HOME", v);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     // --- Документированный «полный пример» конфига (§8 OPTIONS.md) ---
@@ -856,7 +988,12 @@ tls = "super-duper"
     /// другая, то есть путь лист, а не таблица.
     fn fields_from_error(msg: &str) -> Option<Vec<String>> {
         let tail = msg.split_once("unknown field")?.1;
-        let quoted: Vec<String> = tail.split('`').skip(1).step_by(2).map(str::to_string).collect();
+        let quoted: Vec<String> = tail
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect();
         // Первое имя — сама проба, оно схеме неизвестна по определению.
         Some(quoted.into_iter().skip(1).collect())
     }
@@ -865,7 +1002,10 @@ tls = "super-duper"
     fn fields_of(doc: &str) -> Option<Vec<String>> {
         match toml::from_str::<Config>(&format!("{doc}xtui_probe = 1")) {
             Err(e) => fields_from_error(&e.to_string()),
-            Ok(_) => panic!("схема приняла неизвестный ключ после `{}` — секция без `deny_unknown_fields`", doc.replace('\n', " ")),
+            Ok(_) => panic!(
+                "схема приняла неизвестный ключ после `{}` — секция без `deny_unknown_fields`",
+                doc.replace('\n', " ")
+            ),
         }
     }
 
@@ -875,7 +1015,11 @@ tls = "super-duper"
     fn schema_leaves(prefix: &str, prologue: &str, fields: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for f in fields {
-            let path = if prefix.is_empty() { f.clone() } else { format!("{prefix}.{f}") };
+            let path = if prefix.is_empty() {
+                f.clone()
+            } else {
+                format!("{prefix}.{f}")
+            };
             let table = format!("{prologue}[{path}]\n");
             let array = format!("{prologue}[[{path}]]\n");
             if let Some(inner) = fields_of(&table) {
@@ -894,7 +1038,11 @@ tls = "super-duper"
         match value {
             toml::Value::Table(t) => {
                 for (k, v) in t {
-                    let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                    let path = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
                     match v {
                         toml::Value::Table(_) | toml::Value::Array(_) => dotted_keys(v, &path, out),
                         _ => out.push(path),
@@ -903,7 +1051,9 @@ tls = "super-duper"
             }
             toml::Value::Array(items) => {
                 // Пустой массив — всё равно документированный ключ: `url_open_cmd = []`.
-                if items.is_empty() { out.push(prefix.to_string()); }
+                if items.is_empty() {
+                    out.push(prefix.to_string());
+                }
                 for item in items {
                     dotted_keys(item, prefix, out);
                 }
@@ -927,7 +1077,8 @@ tls = "super-duper"
         let doc = std::fs::read_to_string("docs/design/OPTIONS.md")
             .expect("OPTIONS.md читается из корня пакета");
         let block = toml_block(&doc, "## 8.").expect("в §8 есть ```toml-блок с примером");
-        let _: Config = toml::from_str(&block).expect("пример из §8 обязан разбираться реальной схемой");
+        let _: Config =
+            toml::from_str(&block).expect("пример из §8 обязан разбираться реальной схемой");
 
         let value: toml::Value = toml::from_str(&block).expect("пример — валидный TOML");
         let mut example = Vec::new();
