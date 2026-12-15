@@ -74,10 +74,8 @@ impl OxManager {
     /// Загрузить ключи с диска.
     fn load_keys(
         dir: &Path,
-    ) -> Result<
-        (Option<SignedSecretKey>, Option<SignedPublicKey>),
-        Box<dyn std::error::Error>,
-    > {
+    ) -> Result<(Option<SignedSecretKey>, Option<SignedPublicKey>), Box<dyn std::error::Error>>
+    {
         let sec_path = dir.join("secret.key");
         let pub_path = dir.join("public.key");
 
@@ -144,17 +142,13 @@ impl OxManager {
             .preferred_symmetric_algorithms(smallvec![SymmetricKeyAlgorithm::AES128])
             .preferred_hash_algorithms(smallvec![HashAlgorithm::Sha256])
             .preferred_compression_algorithms(smallvec![])
-            .subkeys(vec![
-                SubkeyParamsBuilder::default()
-                    .key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy))
-                    .can_encrypt(EncryptionCaps::All)
-                    .build()
-                    .map_err(|e| format!("subkey params: {e}"))?,
-            ]);
+            .subkeys(vec![SubkeyParamsBuilder::default()
+                .key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy))
+                .can_encrypt(EncryptionCaps::All)
+                .build()
+                .map_err(|e| format!("subkey params: {e}"))?]);
 
-        let secret_key_params = key_params
-            .build()
-            .map_err(|e| format!("key params: {e}"))?;
+        let secret_key_params = key_params.build().map_err(|e| format!("key params: {e}"))?;
 
         let signed_secret_key: SignedSecretKey = secret_key_params
             .generate(rng)
@@ -302,9 +296,7 @@ pub fn build_ox_element(payload_bytes: &[u8]) -> minidom::Element {
 /// Извлечь payload из `<openpgp>` элемента в сообщении.
 ///
 /// Возвращает `Some(decoded_bytes)` если найден валидный `<openpgp>` с payload.
-pub fn extract_ox_payload(
-    msg: &xmpp_parsers::message::Message,
-) -> Option<Vec<u8>> {
+pub fn extract_ox_payload(msg: &xmpp_parsers::message::Message) -> Option<Vec<u8>> {
     use base64::Engine;
 
     for el in &msg.payloads {
@@ -346,9 +338,7 @@ pub fn extract_ox_payload(
 /// Имя узла отправитель выбирает сам, поэтому возвращаем пару только когда
 /// названный в узле отпечаток совпадает с отпечатком самого ключа — иначе в
 /// кэш легла бы связка «jid → чужой ключ».
-pub fn extract_pep_public_key(
-    msg: &xmpp_parsers::message::Message,
-) -> Option<(String, String)> {
+pub fn extract_pep_public_key(msg: &xmpp_parsers::message::Message) -> Option<(String, String)> {
     use xmpp_parsers::ns;
 
     let prefix = format!("{}:", ns::OX_PUBKEYS);
@@ -360,8 +350,12 @@ pub fn extract_pep_public_key(
             if !items.is("items", ns::PUBSUB_EVENT) {
                 continue;
             }
-            let Some(node) = items.attr("node") else { continue };
-            let Some(claimed) = node.strip_prefix(&prefix) else { continue };
+            let Some(node) = items.attr("node") else {
+                continue;
+            };
+            let Some(claimed) = node.strip_prefix(&prefix) else {
+                continue;
+            };
             for item in items.children() {
                 if !item.is("item", ns::PUBSUB_EVENT) {
                     continue;
@@ -533,8 +527,7 @@ mod tests {
         let signature = mgr.sign(data).expect("sign");
 
         let pub_armored = mgr.public_key_armored().expect("get armored");
-        let valid =
-            OxManager::verify(&pub_armored, b"Wrong data", &signature).expect("verify");
+        let valid = OxManager::verify(&pub_armored, b"Wrong data", &signature).expect("verify");
         assert!(!valid, "signature should NOT verify wrong data");
     }
 
@@ -609,8 +602,16 @@ mod tests {
             "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
         );
 
-        if let Some(v) = saved_xdg { std::env::set_var("XDG_CONFIG_HOME", v); } else { std::env::remove_var("XDG_CONFIG_HOME"); }
-        if let Some(v) = saved_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
+        if let Some(v) = saved_xdg {
+            std::env::set_var("XDG_CONFIG_HOME", v);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        if let Some(v) = saved_home {
+            std::env::set_var("HOME", v);
+        } else {
+            std::env::remove_var("HOME");
+        }
     }
 
     /// Станция уведомления PEP о публичном ключе (XEP-0373 §3): именно так к
@@ -628,7 +629,8 @@ mod tests {
             ox = xmpp_parsers::ns::OX,
         );
         let mut msg = Message::new(Some(Jid::from_str("alice@example.org").unwrap()));
-        msg.payloads.push(xml.parse::<minidom::Element>().expect("станция PEP"));
+        msg.payloads
+            .push(xml.parse::<minidom::Element>().expect("станция PEP"));
         msg
     }
 
@@ -643,8 +645,8 @@ mod tests {
         let fpr = mgr.fingerprint().expect("fingerprint");
 
         let msg = pep_key_notification(&fpr, &armored);
-        let (node_fpr, key) = extract_pep_public_key(&msg)
-            .expect("уведомление PEP о ключе обязано разбираться");
+        let (node_fpr, key) =
+            extract_pep_public_key(&msg).expect("уведомление PEP о ключе обязано разбираться");
         assert_eq!(node_fpr, fpr, "отпечаток узла и есть ключ разговора");
         // Armor из `public_key_armored` заканчивается переводом строки, а
         // содержимое XML-узла тримается: сервер вправе обернуть его как хочет.

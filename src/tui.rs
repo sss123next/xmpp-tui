@@ -7,32 +7,35 @@
 pub use crate::app::*;
 
 // Re-exports for tests (use super::* in mod tests picks these up)
-pub use std::collections::HashMap;
-pub use std::sync::{Arc, Mutex};
-pub use std::time::{Duration, Instant};
-pub use tokio::sync::mpsc;
 pub use crate::buffer::BufferKind;
-pub use tui_textarea::CursorMove;
 pub use crate::config::UiConfig;
 pub use crate::mam::{MamEvent, MamUserCmd};
-pub use crate::terminal::{TerminalCapabilities, render_with_sync};
+pub use crate::terminal::{render_with_sync, TerminalCapabilities};
 pub use crate::theme::Theme;
+pub use crate::ui::ui;
+pub use crate::ui::*;
 pub use crate::xmpp::{XmppCommand, XmppEvent};
-pub use crossterm::event::{self, KeyCode, KeyModifiers, KeyEvent, MouseButton, MouseEventKind};
+pub use crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 pub use ratatui::layout::{Margin, Rect};
 pub use ratatui::style::{Modifier, Style};
 pub use ratatui::text::Span;
 pub use ratatui::Terminal;
+pub use std::collections::HashMap;
+pub use std::sync::{Arc, Mutex};
+pub use std::time::{Duration, Instant};
+pub use tokio::sync::mpsc;
+pub use tui_textarea::CursorMove;
 pub use tui_textarea::TextArea;
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
     use std::str::FromStr;
     use tempfile::TempDir;
-    use xmpp_parsers::jid::Jid;
     use xmpp_parsers::jid::BareJid;
+    use xmpp_parsers::jid::Jid;
 
     /// Проверяет, что Jid::to_bare().to_string() и BareJid::from_str().to_string()
     /// дают одинаковый результат — иначе HashMap ключи разойдутся.
@@ -53,8 +56,10 @@ mod tests {
             "b0ris\\40jabber.ru@xmpp2.dark-alexandr.net",
         ];
         for raw in cases {
-            let from_jid = Jid::from_str(raw).unwrap_or_else(|e| panic!("Jid::from_str({raw}): {e}"));
-            let from_bare = BareJid::from_str(raw).unwrap_or_else(|e| panic!("BareJid::from_str({raw}): {e}"));
+            let from_jid =
+                Jid::from_str(raw).unwrap_or_else(|e| panic!("Jid::from_str({raw}): {e}"));
+            let from_bare =
+                BareJid::from_str(raw).unwrap_or_else(|e| panic!("BareJid::from_str({raw}): {e}"));
             let via_jid = from_jid.to_bare().to_string();
             let via_bare = from_bare.to_string();
             assert_eq!(
@@ -62,14 +67,19 @@ mod tests {
                 "normalisation mismatch for '{raw}': Jid→'{via_jid}' vs BareJid→'{via_bare}'"
             );
             // Оба должны быть lowercase
-            assert_eq!(via_jid, via_jid.to_lowercase(),
-                "Jid→'{via_jid}' не в нижнем регистре");
+            assert_eq!(
+                via_jid,
+                via_jid.to_lowercase(),
+                "Jid→'{via_jid}' не в нижнем регистре"
+            );
 
             // roster_key на обоих путях даёт одинаковый ключ
             let key_jid = roster_key(&via_jid);
             let key_bare = roster_key(&via_bare);
-            assert_eq!(key_jid, key_bare,
-                "roster_key mismatch for '{raw}': Jid→'{key_jid}' vs BareJid→'{key_bare}'");
+            assert_eq!(
+                key_jid, key_bare,
+                "roster_key mismatch for '{raw}': Jid→'{key_jid}' vs BareJid→'{key_bare}'"
+            );
         }
     }
 
@@ -78,7 +88,14 @@ mod tests {
         let mut ui = UiConfig::default();
         // В конфиге tab bar по умолчанию включён, но тесты layout'а считают высоты без него.
         ui.tab_bar.enabled = false;
-        App::new("test@example.org".into(), None, ui, crate::theme::Theme::edge(), false, None)
+        App::new(
+            "test@example.org".into(),
+            None,
+            ui,
+            crate::theme::Theme::edge(),
+            false,
+            None,
+        )
     }
 
     fn make_msg_event(body: &str, from: &str) -> XmppEvent {
@@ -88,7 +105,8 @@ mod tests {
                 .expect("valid test JID")
         });
         let mut msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
-        msg.bodies.insert(xmpp_parsers::message::Lang::default(), body.to_string());
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), body.to_string());
         XmppEvent::Message(msg, jid, None)
     }
 
@@ -197,7 +215,9 @@ mod tests {
     #[test]
     fn test_handle_connected() {
         let mut app = make_app();
-        app.handle_xmpp_event(XmppEvent::Connected { jid: "full@example.org/res".into() });
+        app.handle_xmpp_event(XmppEvent::Connected {
+            jid: "full@example.org/res".into(),
+        });
         assert!(app.connected);
         let last = app.buffers.active().messages.last().unwrap();
         assert!(last.contains("Connected"));
@@ -230,32 +250,50 @@ mod tests {
         app.handle_xmpp_event(ev);
 
         // Сообщение должно быть в буфере отправителя, а не в активном (Status)
-        let buf_idx = app.buffers.find_by_jid("friend@example.org")
+        let buf_idx = app
+            .buffers
+            .find_by_jid("friend@example.org")
             .expect("buffer for sender should exist");
         let last = app.buffers.buffers[buf_idx].messages.last().unwrap();
-        assert!(last.contains("friend@example.org"), "buffer should contain from: {last}");
-        assert!(last.contains("hello world"), "buffer should contain body: {last}");
+        assert!(
+            last.contains("friend@example.org"),
+            "buffer should contain from: {last}"
+        );
+        assert!(
+            last.contains("hello world"),
+            "buffer should contain body: {last}"
+        );
 
         // current_target не меняется (сообщение не активирует буфер)
-        assert!(app.current_target.is_none(), "current_target should remain unchanged");
+        assert!(
+            app.current_target.is_none(),
+            "current_target should remain unchanged"
+        );
     }
 
     #[test]
     fn test_handle_message_empty_body() {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("test@example.org")
-            .map(Jid::from).unwrap();
+            .map(Jid::from)
+            .unwrap();
         // Пустое <body/> — не ошибка, но рисовать нечего: ни реплики, ни
         // уведомления, ни вкладки. Станция без <body/> разбирается в
         // test_a_stanza_without_a_body_says_nothing.
         let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg.bodies.insert(xmpp_parsers::message::Lang::default(), String::new());
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), String::new());
         app.handle_xmpp_event(XmppEvent::Message(msg, from, None));
         // Буфер для отправителя не создаётся: пустое тело — не реплика
-        assert!(app.buffers.find_by_jid("test@example.org").is_none(),
-                "empty body should not create a buffer");
+        assert!(
+            app.buffers.find_by_jid("test@example.org").is_none(),
+            "empty body should not create a buffer"
+        );
         // current_target не меняется
-        assert!(app.current_target.is_none(), "current_target should remain unchanged");
+        assert!(
+            app.current_target.is_none(),
+            "current_target should remain unchanged"
+        );
     }
 
     #[test]
@@ -264,17 +302,25 @@ mod tests {
         // Первый отправитель — сообщение в его буфер
         let ev1 = make_msg_event("first", "alice@example.org");
         app.handle_xmpp_event(ev1);
-        assert!(app.buffers.find_by_jid("alice@example.org").is_some(),
-                "buffer for alice should exist");
+        assert!(
+            app.buffers.find_by_jid("alice@example.org").is_some(),
+            "buffer for alice should exist"
+        );
 
         // Второй отправитель — сообщение в его буфер
         let ev2 = make_msg_event("second", "bob@example.org");
         app.handle_xmpp_event(ev2);
-        assert!(app.buffers.find_by_jid("bob@example.org").is_some(),
-                "buffer for bob should exist");
+        assert!(
+            app.buffers.find_by_jid("bob@example.org").is_some(),
+            "buffer for bob should exist"
+        );
 
         // Оба буфера существуют
-        assert_eq!(app.buffers.len(), 4, "should have Status, Roster, alice, bob");
+        assert_eq!(
+            app.buffers.len(),
+            4,
+            "should have Status, Roster, alice, bob"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -285,25 +331,31 @@ mod tests {
     fn test_handle_presence_available() {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
-            .map(Jid::from).unwrap();
-        let pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+            .map(Jid::from)
+            .unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         app.handle_xmpp_event(XmppEvent::Presence(pres, from));
 
         // Должен появиться в ростере
         assert!(!app.roster.is_empty(), "roster should have entry");
-        assert!(app.roster.values().next().unwrap().display.contains("buddy"), "roster should contain nick");
+        assert!(
+            app.roster
+                .values()
+                .next()
+                .unwrap()
+                .display
+                .contains("buddy"),
+            "roster should contain nick"
+        );
     }
 
     #[test]
     fn test_handle_presence_away() {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("friend@example.org")
-            .map(Jid::from).unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+            .map(Jid::from)
+            .unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(pres, from));
         assert!(!app.roster.is_empty());
@@ -313,41 +365,42 @@ mod tests {
     fn test_handle_presence_offline() {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("ghost@example.org")
-            .map(Jid::from).unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::Unavailable,
-        );
+            .map(Jid::from)
+            .unwrap();
+        let mut pres =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable);
         // show в unavailable-станзе может быть что угодно — важен только type_
         pres.show = Some(xmpp_parsers::presence::Show::Chat);
         app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
 
         assert_eq!(app.roster.len(), 1);
-        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Offline,
-                   "type=unavailable не должен оставаться «онлайн»");
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "type=unavailable не должен оставаться «онлайн»"
+        );
 
         // Возврат в сеть
-        let back = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let back = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         app.handle_xmpp_event(XmppEvent::Presence(back, from));
-        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Online);
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Online
+        );
     }
 
     #[test]
     fn test_handle_presence_duplicate_not_added() {
         let mut app = make_app();
         let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
-            .map(Jid::from).unwrap();
+            .map(Jid::from)
+            .unwrap();
 
-        let pres1 = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let pres1 = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         app.handle_xmpp_event(XmppEvent::Presence(pres1, from.clone()));
         assert_eq!(app.roster.len(), 1);
 
-        let pres2 = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let pres2 = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         app.handle_xmpp_event(XmppEvent::Presence(pres2, from));
         // Тот же nick — второй раз не добавляем
         assert_eq!(app.roster.len(), 1);
@@ -360,12 +413,14 @@ mod tests {
         let mut app = make_app();
         for res in ["phone", "laptop"] {
             let from = Jid::from_str(&format!("multi@example.org/{res}")).unwrap();
-            let pres = xmpp_parsers::presence::Presence::new(
-                xmpp_parsers::presence::Type::None,
-            );
+            let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
             app.handle_xmpp_event(XmppEvent::Presence(pres, from));
         }
-        assert_eq!(app.roster.len(), 1, "девайсы контакта — одна строка ростера");
+        assert_eq!(
+            app.roster.len(),
+            1,
+            "девайсы контакта — одна строка ростера"
+        );
         assert_eq!(app.roster.values().next().unwrap().jid, "multi@example.org");
     }
 
@@ -387,12 +442,13 @@ mod tests {
         };
         app.roster.insert(roster_key(&bare), roster_entry);
         assert_eq!(app.roster.len(), 1);
-        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Offline);
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline
+        );
 
         // Отправляем Away — должен обновить существующую запись
-        let mut away = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut away = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         away.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(away, from));
 
@@ -401,10 +457,17 @@ mod tests {
         eprintln!("JID in roster:    '{}'", entry.jid);
         eprintln!("Bare from JID:    '{bare}'");
         eprintln!("JIDs equal:       {}", entry.jid == bare);
-        assert_eq!(entry.presence, RosterPresence::Away,
-            "presence=Away после show=Away, got: {:?}", entry.presence);
-        assert!(entry.display.starts_with("○ "),
-            "иконка Away, got: '{}'", entry.display);
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Away,
+            "presence=Away после show=Away, got: {:?}",
+            entry.presence
+        );
+        assert!(
+            entry.display.starts_with("○ "),
+            "иконка Away, got: '{}'",
+            entry.display
+        );
 
         // Проверяем статус-буфер
         let status = &app.buffers.buffers[0];
@@ -422,37 +485,47 @@ mod tests {
 
         // Roster IQ с контактами в произвольном регистре
         let items = vec![
-            RosterItem { jid: "RIM@netlab.dhis.org".into(), name: None, groups: vec![] },
-            RosterItem { jid: "alice@Example.ORG".into(), name: Some("Alice".into()), groups: vec!["Friends".into()] },
-            RosterItem { jid: "bob@example.org".into(), name: None, groups: vec![] },
+            RosterItem {
+                jid: "RIM@netlab.dhis.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "alice@Example.ORG".into(),
+                name: Some("Alice".into()),
+                groups: vec!["Friends".into()],
+            },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
         ];
         app.handle_xmpp_event(XmppEvent::Roster { items });
         assert_eq!(app.roster.len(), 3, "три контакта из ростера");
 
         // Все пока Offline — presence ещё не было
         for entry in app.roster.values() {
-            assert_eq!(entry.presence, RosterPresence::Offline,
-                "{} ещё не прислал presence", entry.jid);
+            assert_eq!(
+                entry.presence,
+                RosterPresence::Offline,
+                "{} ещё не прислал presence",
+                entry.jid
+            );
         }
 
         // Приходят presences с ресурсами
         let rim = Jid::from_str("RIM@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         app.handle_xmpp_event(XmppEvent::Presence(pres, rim));
 
         let alice = Jid::from_str("alice@example.org/Smack").unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(pres, alice));
 
         let bob = Jid::from_str("bob@example.org/pidgin").unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres.show = Some(xmpp_parsers::presence::Show::Dnd);
         app.handle_xmpp_event(XmppEvent::Presence(pres, bob));
 
@@ -461,9 +534,13 @@ mod tests {
 
         // Проверяем, что все обновились и никто не остался Offline
         for entry in app.roster.values() {
-            assert_ne!(entry.presence, RosterPresence::Offline,
+            assert_ne!(
+                entry.presence,
+                RosterPresence::Offline,
                 "{} обязан быть не Offline после presence, got: {:?}",
-                entry.jid, entry.presence);
+                entry.jid,
+                entry.presence
+            );
         }
 
         // Проверяем конкретные значения
@@ -499,11 +576,23 @@ mod tests {
     #[test]
     fn test_room_presence_updates_occupant_instead_of_duplicating() {
         let mut app = make_app();
-        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("participant")));
-        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("moderator")));
+        app.handle_xmpp_event(room_join_event(
+            "room@conf.test",
+            "alice",
+            Some("participant"),
+        ));
+        app.handle_xmpp_event(room_join_event(
+            "room@conf.test",
+            "alice",
+            Some("moderator"),
+        ));
         let occ = &app.room_occupants["room@conf.test"];
         assert_eq!(occ.len(), 1, "повторное presence'е того же ника — не дубль");
-        assert_eq!(occ[0].role.as_deref(), Some("moderator"), "роль обновляется");
+        assert_eq!(
+            occ[0].role.as_deref(),
+            Some("moderator"),
+            "роль обновляется"
+        );
     }
 
     #[test]
@@ -520,7 +609,10 @@ mod tests {
             role: None,
         });
         let occ = &app.room_occupants["room@conf.test"];
-        assert_eq!(occ.iter().map(|o| o.nick.as_str()).collect::<Vec<_>>(), vec!["bob"]);
+        assert_eq!(
+            occ.iter().map(|o| o.nick.as_str()).collect::<Vec<_>>(),
+            vec!["bob"]
+        );
     }
 
     #[test]
@@ -529,7 +621,10 @@ mod tests {
         // `#` в tab bar, и честный ответ /occupants.
         let mut app = make_app();
         app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
-        let idx = app.buffers.find_by_jid("room@conf.test").expect("буфер комнаты");
+        let idx = app
+            .buffers
+            .find_by_jid("room@conf.test")
+            .expect("буфер комнаты");
         assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
     }
 
@@ -556,8 +651,14 @@ mod tests {
         handle_command("/target friend@example.org", &mut app, &cmd_tx);
         handle_command("/occupants", &mut app, &cmd_tx);
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("Not a MUC room"), "личный чат — не комната: {log}");
-        assert!(!log.contains("for this room"), "комнатную фразу печатать не надо: {log}");
+        assert!(
+            log.contains("Not a MUC room"),
+            "личный чат — не комната: {log}"
+        );
+        assert!(
+            !log.contains("for this room"),
+            "комнатную фразу печатать не надо: {log}"
+        );
     }
 
     #[test]
@@ -566,8 +667,14 @@ mod tests {
         let (cmd_tx, _) = mpsc::unbounded_channel();
         handle_command("/who", &mut app, &cmd_tx);
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("Not a MUC room"), "/who — алиас /occupants: {log}");
-        assert!(!log.contains("Unknown"), "алиас не должен сваливаться в неизвестные: {log}");
+        assert!(
+            log.contains("Not a MUC room"),
+            "/who — алиас /occupants: {log}"
+        );
+        assert!(
+            !log.contains("Unknown"),
+            "алиас не должен сваливаться в неизвестные: {log}"
+        );
     }
 
     /// Слить всё, что команда успела положить в канал.
@@ -654,7 +761,10 @@ mod tests {
         let got = drain_commands(&mut cmd_rx);
         assert!(got.is_empty(), "в личный чат тему слать некуда: {got:?}");
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("Not a MUC room"), "отказ обязан быть явным: {log}");
+        assert!(
+            log.contains("Not a MUC room"),
+            "отказ обязан быть явным: {log}"
+        );
     }
 
     /// `/topic` без аргументов — это usage, а не «Unknown command»: команда
@@ -667,9 +777,15 @@ mod tests {
         drain_commands(&mut cmd_rx);
 
         handle_command("/topic", &mut app, &cmd_tx);
-        assert!(drain_commands(&mut cmd_rx).is_empty(), "пустая тема — не команда");
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "пустая тема — не команда"
+        );
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("Usage: /topic"), "ожидается usage, а не Unknown: {log}");
+        assert!(
+            log.contains("Usage: /topic"),
+            "ожидается usage, а не Unknown: {log}"
+        );
         assert!(!log.contains("Unknown"), "команда известная: {log}");
     }
 
@@ -687,10 +803,18 @@ mod tests {
             "отправлено то, чего обещано не было"
         );
         let log = app.buffers.active().messages.join("\n");
-        assert!(!log.contains("Target set to"), "обещания быть не должно: {log}");
-        assert!(log.contains("not a JID"), "отказ обязан называть причину: {log}");
         assert!(
-            app.buffers.find_by_jid("https://example.org/docs").is_none(),
+            !log.contains("Target set to"),
+            "обещания быть не должно: {log}"
+        );
+        assert!(
+            log.contains("not a JID"),
+            "отказ обязан называть причину: {log}"
+        );
+        assert!(
+            app.buffers
+                .find_by_jid("https://example.org/docs")
+                .is_none(),
             "буфер-призрак под неразборный адрес не заводится"
         );
     }
@@ -715,8 +839,14 @@ mod tests {
             "presence на неразборный MUC-JID уехать не должен"
         );
         let log = app.buffers.active().messages.join("\n");
-        assert!(!log.contains("Joining"), "нельзя рапортовать о несделанном: {log}");
-        assert!(log.contains("Cannot join"), "отказ обязан быть явным: {log}");
+        assert!(
+            !log.contains("Joining"),
+            "нельзя рапортовать о несделанном: {log}"
+        );
+        assert!(
+            log.contains("Cannot join"),
+            "отказ обязан быть явным: {log}"
+        );
         assert!(
             app.buffers.find_by_jid("@conf.example").is_none(),
             "вкладка комнаты, к которой не подключались, не создаётся"
@@ -731,10 +861,19 @@ mod tests {
         let mut app = make_app();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/leave room@conf@other", &mut app, &cmd_tx);
-        assert!(drain_commands(&mut cmd_rx).is_empty(), "presence-отказ не уезжает");
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "presence-отказ не уезжает"
+        );
         let log = app.buffers.active().messages.join("\n");
-        assert!(!log.contains("Leaving room@conf@other"), "без обещаний: {log}");
-        assert!(log.contains("Cannot leave"), "отказ обязан быть явным: {log}");
+        assert!(
+            !log.contains("Leaving room@conf@other"),
+            "без обещаний: {log}"
+        );
+        assert!(
+            log.contains("Cannot leave"),
+            "отказ обязан быть явным: {log}"
+        );
     }
 
     /// Экран тестов: геометрию берём из того же `screen_layout`, что и хит-тест.
@@ -750,7 +889,12 @@ mod tests {
         app.activate_buffer(idx);
         app.buffers.push_message(idx, "встретимся в 18:00".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
         show_context_menu(
             layout.chat_inner.x,
             layout.chat_inner.top(),
@@ -773,12 +917,22 @@ mod tests {
         let idx = app.buffers.get_or_create_chat("friend@example.org");
         app.activate_buffer(idx);
         // Сообщение с меткой времени и отправителем — как в реальном чате
-        app.buffers.push_message(idx, "[12:34] <friend@example.org> привет!".into());
+        app.buffers
+            .push_message(idx, "[12:34] <friend@example.org> привет!".into());
         app.quote_last_message();
         let input = app.input.lines().join("\n");
-        assert!(input.contains("@friend@example.org"), "цитата должна содержать адресата: {input:?}");
-        assert!(input.contains("привет!"), "цитата должна содержать текст: {input:?}");
-        assert!(input.starts_with(">"), "цитата должна начинаться с >: {input:?}");
+        assert!(
+            input.contains("@friend@example.org"),
+            "цитата должна содержать адресата: {input:?}"
+        );
+        assert!(
+            input.contains("привет!"),
+            "цитата должна содержать текст: {input:?}"
+        );
+        assert!(
+            input.starts_with(">"),
+            "цитата должна начинаться с >: {input:?}"
+        );
     }
 
     #[test]
@@ -803,7 +957,12 @@ mod tests {
         app.buffers
             .push_message(idx, "смотри https://example.org/docs".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
         // Колонка на ссылку: после «смотри » она начинается с 8-й колонки контента.
         show_context_menu(
             layout.chat_inner.x + 9,
@@ -822,7 +981,9 @@ mod tests {
             Some("friend@example.org"),
             "Reply по ссылке не имеет права менять адресата на URL"
         );
-        let last = active_chat_log(&app).last().expect("отказ обязан быть в логе");
+        let last = active_chat_log(&app)
+            .last()
+            .expect("отказ обязан быть в логе");
         assert!(
             last.contains("Not a JID"),
             "отказ должен называть причину, а не «таргета нет»: {last:?}"
@@ -841,7 +1002,12 @@ mod tests {
             .push_message(idx, "[12:34] <other@example.org> привет".into());
         app.current_target = Some("someone@example.org".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
         // «[12:34] » — 8 колонок, угловая скобка адреса — девятая.
         show_context_menu(
             layout.chat_inner.x + 8,
@@ -909,7 +1075,12 @@ mod tests {
         app.buffers
             .push_message(idx, "обычный текст без ссылки".into());
 
-        let layout = screen_layout(MENU_SCREEN, app.tab_visible(), app.roster_width(), INPUT_HEIGHT);
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
         show_context_menu(
             layout.chat_inner.x,
             layout.chat_inner.top(),
@@ -936,7 +1107,8 @@ mod tests {
         let mut app = make_app();
         app.buffers.get_or_create_chat("альфа@example.org");
         let word_end = "отправь аль".chars().count();
-        app.input.set_lines(vec!["отправь аль".to_string()], (0, word_end));
+        app.input
+            .set_lines(vec!["отправь аль".to_string()], (0, word_end));
         app.handle_tab(false);
         assert_eq!(app.input.lines(), ["отправь альфа@example.org"]);
     }
@@ -948,7 +1120,8 @@ mod tests {
         let mut app = make_app();
         app.buffers.get_or_create_chat("альфа@example.org");
         let word_end = "отправь аль".chars().count();
-        app.input.set_lines(vec!["отправь аль васе".to_string()], (0, word_end));
+        app.input
+            .set_lines(vec!["отправь аль васе".to_string()], (0, word_end));
         app.handle_tab(false);
         assert_eq!(app.input.lines(), ["отправь альфа@example.org васе"]);
         assert_eq!(
@@ -1022,7 +1195,11 @@ mod tests {
         app.handle_tab(false);
         assert_eq!(app.input.lines(), ["/theme"]);
         app.handle_tab(false);
-        assert_eq!(app.input.lines(), ["/theme"], "цикл из одного кандидата — он же");
+        assert_eq!(
+            app.input.lines(),
+            ["/theme"],
+            "цикл из одного кандидата — он же"
+        );
         app.handle_tab(true);
         assert_eq!(app.input.lines(), ["/theme"], "обратный цикл — тоже");
     }
@@ -1040,7 +1217,11 @@ mod tests {
         assert_eq!(app.input.lines(), ["/theme"]);
 
         app.history_previous();
-        assert_eq!(app.input.lines(), ["/theme dark"], "вызвана строка из истории");
+        assert_eq!(
+            app.input.lines(),
+            ["/theme dark"],
+            "вызвана строка из истории"
+        );
         app.handle_tab(false);
         assert_eq!(
             app.input.lines(),
@@ -1081,7 +1262,10 @@ mod tests {
         handle_command("/join room@conf.test", &mut app, &cmd_tx);
         handle_command("/occupants", &mut app, &cmd_tx);
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("No occupant info"), "пока нет presence'ей: {log}");
+        assert!(
+            log.contains("No occupant info"),
+            "пока нет presence'ей: {log}"
+        );
     }
 
     #[test]
@@ -1092,8 +1276,10 @@ mod tests {
         app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
         handle_command("/leave room@conf.test", &mut app, &cmd_tx);
         let left = app.room_occupants.get("room@conf.test");
-        assert!(left.is_none() || left.unwrap().is_empty(),
-                "после /leave списка участников быть не должно");
+        assert!(
+            left.is_none() || left.unwrap().is_empty(),
+            "после /leave списка участников быть не должно"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1128,7 +1314,12 @@ mod tests {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();
         handle_command("/h", &mut app, &cmd_tx);
-        assert!(app.buffers.active().messages.iter().any(|l| l.contains("/msg")));
+        assert!(app
+            .buffers
+            .active()
+            .messages
+            .iter()
+            .any(|l| l.contains("/msg")));
     }
 
     // -----------------------------------------------------------------------
@@ -1150,7 +1341,10 @@ mod tests {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();
         handle_command("/target", &mut app, &cmd_tx);
-        assert!(app.current_target.is_none(), "target without args should not set");
+        assert!(
+            app.current_target.is_none(),
+            "target without args should not set"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1167,7 +1361,11 @@ mod tests {
 
         // Проверяем, что команда отправлена
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body, groupchat: _ } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat: _,
+            } => {
                 assert_eq!(body, "hello there");
                 assert!(to.to_string().contains("friend@example.org"));
             }
@@ -1207,7 +1405,11 @@ mod tests {
         handle_command("/say hello", &mut app, &cmd_tx);
 
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body, groupchat: _ } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat: _,
+            } => {
                 assert_eq!(body, "hello");
                 assert!(to.to_string().contains("friend@example.org"));
             }
@@ -1223,7 +1425,12 @@ mod tests {
         handle_command("/say hello", &mut app, &cmd_tx);
 
         assert!(cmd_rx.try_recv().is_err(), "нечего отправлять без таргета");
-        let last = app.buffers.active().messages.last().expect("подсказка в логе");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("подсказка в логе");
         assert!(last.contains("No target"), "лог сказал '{last}'");
     }
 
@@ -1336,7 +1543,10 @@ mod tests {
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mood happy", &mut app, &cmd_tx);
         let last = app.buffers.active().messages.last().unwrap();
-        assert!(last.contains("disabled"), "should warn when send is disabled");
+        assert!(
+            last.contains("disabled"),
+            "should warn when send is disabled"
+        );
         assert!(app.own_mood.is_none(), "own_mood should not be set");
     }
 
@@ -1354,7 +1564,11 @@ mod tests {
 
         send_chat("hello".into(), &mut app, &cmd_tx);
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body, groupchat: _ } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat: _,
+            } => {
                 assert_eq!(body, "hello");
                 assert_eq!(to.to_string(), "friend@example.org");
             }
@@ -1369,8 +1583,16 @@ mod tests {
 
         send_chat("hello".into(), &mut app, &cmd_tx);
 
-        assert!(cmd_rx.try_recv().is_err(), "nothing may be sent without a target");
-        let last = app.buffers.active().messages.last().expect("usage hint in log");
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "nothing may be sent without a target"
+        );
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("usage hint in log");
         assert!(last.contains("No target"), "log said '{last}'");
     }
 
@@ -1388,7 +1610,12 @@ mod tests {
         send_chat("text".into(), &mut app, &cmd_tx);
 
         assert!(cmd_rx.try_recv().is_err(), "a pseudo-JID must not be sent");
-        let last = app.buffers.active().messages.last().expect("failure visible in log");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("failure visible in log");
         assert!(last.contains("Not sent"), "log said '{last}'");
     }
 
@@ -1408,7 +1635,12 @@ mod tests {
             "опечатка в JID не должна перенацеливать последующие сообщения"
         );
         assert!(cmd_rx.try_recv().is_err());
-        let last = app.buffers.active().messages.last().expect("failure visible in log");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("failure visible in log");
         assert!(last.contains("Not sent"), "log said '{last}'");
     }
 
@@ -1428,7 +1660,11 @@ mod tests {
             other => panic!("expected Search, got {other:?}"),
         }
         let buf = app.buffers.active();
-        assert!(matches!(buf.kind, crate::buffer::BufferKind::Search), "active buffer is {:?}", buf.kind);
+        assert!(
+            matches!(buf.kind, crate::buffer::BufferKind::Search),
+            "active buffer is {:?}",
+            buf.kind
+        );
         assert_eq!(buf.title, "Search: привет");
         assert_eq!(buf.jid.as_deref(), Some("search:привет"));
     }
@@ -1441,9 +1677,17 @@ mod tests {
 
         handle_command("/search", &mut app, &cmd_tx);
 
-        assert!(cmd_rx.try_recv().is_err(), "пустой запрос не должен уходить в XMPP");
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "пустой запрос не должен уходить в XMPP"
+        );
         assert_eq!(app.buffers.len(), before, "пустой запрос не создаёт буфер");
-        let last = app.buffers.active().messages.last().expect("usage hint in log");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("usage hint in log");
         assert!(last.contains("Usage"), "log said '{last}'");
     }
 
@@ -1538,7 +1782,11 @@ mod tests {
 
         handle_command("/search foo", &mut app, &cmd_tx);
 
-        assert_eq!(app.buffers.buffers.len(), count_after_first, "буфер должен переиспользоваться");
+        assert_eq!(
+            app.buffers.buffers.len(),
+            count_after_first,
+            "буфер должен переиспользоваться"
+        );
         let buf = app.buffers.active();
         assert_eq!(buf.title, "Search: foo");
         assert!(
@@ -1567,10 +1815,17 @@ mod tests {
         });
 
         // Находим search-буфер
-        let idx = app.buffers.buffers.iter().position(|b| b.kind == crate::buffer::BufferKind::Search)
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == crate::buffer::BufferKind::Search)
             .expect("search buffer should exist");
         let stored = app.search_result_items.get(&idx);
-        assert!(stored.is_some(), "items должны сохраниться в search_result_items");
+        assert!(
+            stored.is_some(),
+            "items должны сохраниться в search_result_items"
+        );
         assert_eq!(stored.unwrap().len(), 2);
     }
 
@@ -1589,15 +1844,25 @@ mod tests {
             lines: vec![],
         });
 
-        let idx = app.buffers.buffers.iter().position(|b| b.kind == crate::buffer::BufferKind::Search)
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == crate::buffer::BufferKind::Search)
             .expect("search buffer");
         let buf = &app.buffers.buffers[idx];
         let messages = &buf.messages;
         // Должен быть заголовок группы для каждого jid
         let group_lines: Vec<&String> = messages.iter().filter(|m| m.contains("──")).collect();
         assert_eq!(group_lines.len(), 2, "две группы: alice и bob");
-        assert!(group_lines.iter().any(|m| m.contains("alice@t")), "группа alice");
-        assert!(group_lines.iter().any(|m| m.contains("bob@t")), "группа bob");
+        assert!(
+            group_lines.iter().any(|m| m.contains("alice@t")),
+            "группа alice"
+        );
+        assert!(
+            group_lines.iter().any(|m| m.contains("bob@t")),
+            "группа bob"
+        );
         // В группе alice 1 результат, bob — 2
         assert!(group_lines.iter().any(|m| m.contains("(1)")), "alice: 1");
         assert!(group_lines.iter().any(|m| m.contains("(2)")), "bob: 2");
@@ -1616,10 +1881,20 @@ mod tests {
             lines: vec!["MAM: done".into()],
         });
 
-        assert!(app.buffers.buffers[0].messages.iter().any(|m| m.contains("existing status")),
-            "статусное сообщение не должно быть стёрто");
-        assert!(app.buffers.buffers[0].messages.iter().any(|m| m.contains("MAM: done")),
-            "MAM сообщение должно быть добавлено");
+        assert!(
+            app.buffers.buffers[0]
+                .messages
+                .iter()
+                .any(|m| m.contains("existing status")),
+            "статусное сообщение не должно быть стёрто"
+        );
+        assert!(
+            app.buffers.buffers[0]
+                .messages
+                .iter()
+                .any(|m| m.contains("MAM: done")),
+            "MAM сообщение должно быть добавлено"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1647,7 +1922,8 @@ mod tests {
         let spans = &line.spans;
 
         // Должно быть 3+ span: prefix + обычный текст + highlight + обычный текст
-        let hl_count = spans.iter()
+        let hl_count = spans
+            .iter()
             .filter(|s| s.style == theme.chat_search_highlight())
             .count();
         assert_eq!(hl_count, 1, "ровно один highlight-фрагмент: {spans:?}");
@@ -1705,9 +1981,17 @@ mod tests {
         let theme = Theme::edge();
         let lines = make_message_line("[12:34] <me> привет", &theme);
         assert_eq!(lines.len(), 1, "однострочное сообщение — один Line");
-        let text: String = lines[0].spans.iter().map(|s| s.content.to_string()).collect();
+        let text: String = lines[0]
+            .spans
+            .iter()
+            .map(|s| s.content.to_string())
+            .collect();
         assert_eq!(text, "[12:34] <me> привет", "краска не должна есть текст");
-        assert_eq!(lines[0].spans.len(), 2, "время отдельным span, тело — своим цветом");
+        assert_eq!(
+            lines[0].spans.len(),
+            2,
+            "время отдельным span, тело — своим цветом"
+        );
         assert_eq!(lines[0].spans[0].content.to_string(), "[12:34]");
         assert_eq!(lines[0].spans[0].style.fg, Some(theme.chat_timestamp));
         assert_eq!(lines[0].spans[1].content.to_string(), " <me> привет");
@@ -1717,7 +2001,10 @@ mod tests {
     #[test]
     fn test_message_line_colors_come_from_the_sender() {
         let theme = Theme::edge();
-        assert_ne!(theme.chat_self, theme.chat_other, "предпосылка: в edge это разные цвета");
+        assert_ne!(
+            theme.chat_self, theme.chat_other,
+            "предпосылка: в edge это разные цвета"
+        );
 
         let other = make_message_line("[12:34] <peer@example.org> привет", &theme);
         assert_eq!(other[0].spans[1].style.fg, Some(theme.chat_other));
@@ -1725,11 +2012,19 @@ mod tests {
         // Комната: своя реплика пишется без тега комнаты, так что участник с
         // ником `me` — не мы.
         let room = make_message_line("[12:34] [conf@room.example] <me> привет", &theme);
-        assert_eq!(room[0].spans[1].style.fg, Some(theme.chat_other), "ник me в комнате — не мы");
+        assert_eq!(
+            room[0].spans[1].style.fg,
+            Some(theme.chat_other),
+            "ник me в комнате — не мы"
+        );
 
         // Сообщения из архива помечены часами — собственное остаётся собственным.
         let back = make_message_line("[12:34] 🕰️ <me> привет", &theme);
-        assert_eq!(back[0].spans[1].style.fg, Some(theme.chat_self), "своё из MAM/carbon");
+        assert_eq!(
+            back[0].spans[1].style.fg,
+            Some(theme.chat_self),
+            "своё из MAM/carbon"
+        );
     }
 
     #[test]
@@ -1738,8 +2033,15 @@ mod tests {
         let lines = make_message_line("[12:34] смотри https://example.org/x", &theme);
         assert_eq!(lines.len(), 1, "однострочное сообщение");
         assert_eq!(lines[0].spans.len(), 3, "время / текст до ссылки / ссылка");
-        assert_eq!(lines[0].spans[2].content.to_string(), "https://example.org/x");
-        assert_eq!(lines[0].spans[2].style, theme.url_style(), "ссылка красится палитрой ссылок");
+        assert_eq!(
+            lines[0].spans[2].content.to_string(),
+            "https://example.org/x"
+        );
+        assert_eq!(
+            lines[0].spans[2].style,
+            theme.url_style(),
+            "ссылка красится палитрой ссылок"
+        );
 
         // Строка без времени — заголовок буфера, `✓ Connected as …`, версия.
         let bare = make_message_line("xmpp-tui v0.1.0", &theme);
@@ -1756,7 +2058,10 @@ mod tests {
         // Первая строка — с [время]
         assert!(lines[0].spans[0].content.to_string().contains("[12:34]"));
         // Вторая и третья — с отступом (без [время])
-        assert!(lines[1].spans[0].content.to_string().starts_with(' '), "продолжение с отступом");
+        assert!(
+            lines[1].spans[0].content.to_string().starts_with(' '),
+            "продолжение с отступом"
+        );
         assert_eq!(lines[1].spans[1].content.to_string(), "строка2");
         assert_eq!(lines[2].spans[1].content.to_string(), "строка3");
     }
@@ -1769,7 +2074,9 @@ mod tests {
     fn test_parse_inline_md_plain_text() {
         let body = Style::default();
         let code = Style::default().fg(Color::DarkGray);
-        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
         let spans = parse_inline_md("просто текст", body, code, url);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].content, "просто текст");
@@ -1814,7 +2121,9 @@ mod tests {
     fn test_parse_inline_md_link() {
         let body = Style::default();
         let code = Style::default();
-        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
         let spans = parse_inline_md("[click](https://example.org)", body, code, url);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].content, "click");
@@ -1826,14 +2135,19 @@ mod tests {
     fn test_parse_inline_md_mixed() {
         let body = Style::default();
         let code = Style::default().fg(Color::DarkGray);
-        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
         let spans = parse_inline_md("**bold** and *italic* and `code`", body, code, url);
         assert_eq!(spans.len(), 5);
-        assert_eq!(spans[0].content, "bold"); assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(spans[0].content, "bold");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
         assert_eq!(spans[1].content, " and ");
-        assert_eq!(spans[2].content, "italic"); assert!(spans[2].style.add_modifier.contains(Modifier::ITALIC));
+        assert_eq!(spans[2].content, "italic");
+        assert!(spans[2].style.add_modifier.contains(Modifier::ITALIC));
         assert_eq!(spans[3].content, " and ");
-        assert_eq!(spans[4].content, "code"); assert_eq!(spans[4].style.fg, Some(Color::DarkGray));
+        assert_eq!(spans[4].content, "code");
+        assert_eq!(spans[4].style.fg, Some(Color::DarkGray));
     }
 
     /// Голый URL по-прежнему подсвечивается как ссылка (было и осталось).
@@ -1841,7 +2155,9 @@ mod tests {
     fn test_parse_inline_md_bare_url() {
         let body = Style::default();
         let code = Style::default();
-        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
         let spans = parse_inline_md("смотри https://example.org/x", body, code, url);
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].content, "смотри ");
@@ -1854,19 +2170,33 @@ mod tests {
     fn test_make_message_line_code_block() {
         let theme = Theme::edge();
         let lines = make_message_line(
-            "[12:34] <me> перед\n```\ncode block\nещё строка\n```\nпосле", &theme);
+            "[12:34] <me> перед\n```\ncode block\nещё строка\n```\nпосле",
+            &theme,
+        );
         assert_eq!(lines.len(), 6, "5 строк + ```");
         // 0: перед
         assert!(lines[0].spans.iter().any(|s| s.content.contains("перед")));
         // 1: открывающий ``` — с отступом (i=1), в code_style
         let line1_joined: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(line1_joined.contains("```"), "должен быть ```: {line1_joined:?}");
+        assert!(
+            line1_joined.contains("```"),
+            "должен быть ```: {line1_joined:?}"
+        );
         // 2-3: строки внутри блока — в code_style (dim)
-        assert!(lines[2].spans.last().map_or(false, |s| s.content.contains("code block")));
-        assert!(lines[3].spans.last().map_or(false, |s| s.content.contains("ещё строка")));
+        assert!(lines[2]
+            .spans
+            .last()
+            .map_or(false, |s| s.content.contains("code block")));
+        assert!(lines[3]
+            .spans
+            .last()
+            .map_or(false, |s| s.content.contains("ещё строка")));
         // 4: закрывающий ``` — i=4, с отступом
         let line4_joined: String = lines[4].spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(line4_joined.contains("```"), "должен быть ```: {line4_joined:?}");
+        assert!(
+            line4_joined.contains("```"),
+            "должен быть ```: {line4_joined:?}"
+        );
         // 5: после
         assert!(lines[5].spans.iter().any(|s| s.content.contains("после")));
     }
@@ -1880,7 +2210,10 @@ mod tests {
         // 1: ```rust
         assert!(lines[1].spans.iter().any(|s| s.content.contains("rust")));
         // 2: строка кода
-        assert!(lines[2].spans.last().map_or(false, |s| s.content.contains("fn main")));
+        assert!(lines[2]
+            .spans
+            .last()
+            .map_or(false, |s| s.content.contains("fn main")));
     }
 
     /// THEMES.md упрекал тесты правдой: они смотрели в `Cell::symbol()` и ни разу
@@ -1891,7 +2224,8 @@ mod tests {
         let mut app = make_app();
         app.theme = Theme::edge();
         let idx = app.buffers.get_or_create_chat("peer@example.org");
-        app.buffers.push_message(idx, "[12:34] <peer@example.org> текст".into());
+        app.buffers
+            .push_message(idx, "[12:34] <peer@example.org> текст".into());
         app.activate_buffer(idx);
 
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
@@ -1918,11 +2252,26 @@ mod tests {
 
         // Проверяем, что заголовок ростера есть
         let cell_text: String = buffer.content().iter().map(|c| c.symbol()).collect();
-        assert!(cell_text.contains("Roster"), "screen should contain Roster title");
-        assert!(cell_text.contains("Chat"), "screen should contain Chat title");
-        assert!(cell_text.contains("Input"), "screen should contain Input title");
-        assert!(cell_text.contains("xmpp-tui"), "screen should contain version");
-        assert!(cell_text.contains("test@example.org"), "screen should contain JID");
+        assert!(
+            cell_text.contains("Roster"),
+            "screen should contain Roster title"
+        );
+        assert!(
+            cell_text.contains("Chat"),
+            "screen should contain Chat title"
+        );
+        assert!(
+            cell_text.contains("Input"),
+            "screen should contain Input title"
+        );
+        assert!(
+            cell_text.contains("xmpp-tui"),
+            "screen should contain version"
+        );
+        assert!(
+            cell_text.contains("test@example.org"),
+            "screen should contain JID"
+        );
     }
 
     #[test]
@@ -1967,8 +2316,26 @@ mod tests {
     fn test_ui_roster_items() {
         let app = App {
             roster: HashMap::from([
-                ("buddy@example.org".into(), RosterEntry { jid: "buddy@example.org".into(), display: "● buddy".into(), presence: RosterPresence::Online, groups: Vec::new(), roster_name: None }),
-                ("friend@example.org".into(), RosterEntry { jid: "friend@example.org".into(), display: "○ friend".into(), presence: RosterPresence::Away, groups: Vec::new(), roster_name: None }),
+                (
+                    "buddy@example.org".into(),
+                    RosterEntry {
+                        jid: "buddy@example.org".into(),
+                        display: "● buddy".into(),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                ),
+                (
+                    "friend@example.org".into(),
+                    RosterEntry {
+                        jid: "friend@example.org".into(),
+                        display: "○ friend".into(),
+                        presence: RosterPresence::Away,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                ),
             ]),
             ..make_app()
         };
@@ -1986,8 +2353,14 @@ mod tests {
     #[test]
     fn test_ui_chat_log_messages() {
         let mut app = make_app();
-        app.buffers.active_mut().messages.push("[10:30] <alice> hi there".into());
-        app.buffers.active_mut().messages.push("[10:31] <bob> hello".into());
+        app.buffers
+            .active_mut()
+            .messages
+            .push("[10:30] <alice> hi there".into());
+        app.buffers
+            .active_mut()
+            .messages
+            .push("[10:31] <bob> hello".into());
 
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -2022,15 +2395,28 @@ mod tests {
 
         // Не подключён — Disconnected
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("Disconnected"), "status should show Disconnected");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("Disconnected"),
+            "status should show Disconnected"
+        );
 
         // Подключаем
         app.connected = true;
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         assert!(text.contains("Connected"), "status should show Connected");
     }
 
@@ -2043,9 +2429,17 @@ mod tests {
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("buddy@chat.org"), "status bar should show target");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("buddy@chat.org"),
+            "status bar should show target"
+        );
     }
 
     #[test]
@@ -2054,9 +2448,17 @@ mod tests {
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("test@example.org"), "status bar should show JID");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("test@example.org"),
+            "status bar should show JID"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2069,22 +2471,37 @@ mod tests {
         let roster: HashMap<String, RosterEntry> = (0..30)
             .map(|i| {
                 let jid = format!("user{i}@host");
-                (roster_key(&jid), RosterEntry {
-                    jid,
-                    display: format!("● user{i}"),
-                    presence: RosterPresence::Online,
-                    groups: Vec::new(),
-                    roster_name: None,
-                })
+                (
+                    roster_key(&jid),
+                    RosterEntry {
+                        jid,
+                        display: format!("● user{i}"),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
             })
             .collect();
-        let app = App { roster, roster_offset: 0, ..make_app() };
+        let app = App {
+            roster,
+            roster_offset: 0,
+            ..make_app()
+        };
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("↓"), "roster should show down-indicator when items overflow");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("↓"),
+            "roster should show down-indicator when items overflow"
+        );
     }
 
     #[test]
@@ -2092,22 +2509,37 @@ mod tests {
         let roster: HashMap<String, RosterEntry> = (0..30)
             .map(|i| {
                 let jid = format!("user{i}@host");
-                (roster_key(&jid), RosterEntry {
-                    jid,
-                    display: format!("● user{i}"),
-                    presence: RosterPresence::Online,
-                    groups: Vec::new(),
-                    roster_name: None,
-                })
+                (
+                    roster_key(&jid),
+                    RosterEntry {
+                        jid,
+                        display: format!("● user{i}"),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
             })
             .collect();
-        let app = App { roster, roster_offset: 10, ..make_app() };
+        let app = App {
+            roster,
+            roster_offset: 10,
+            ..make_app()
+        };
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("↑"), "roster should show up-indicator when scrolled");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("↑"),
+            "roster should show up-indicator when scrolled"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2120,33 +2552,55 @@ mod tests {
         let mut app = make_app();
         let n = 50;
         for i in 0..n {
-            app.buffers.active_mut().messages.push(format!("Message #{i} body text"));
+            app.buffers
+                .active_mut()
+                .messages
+                .push(format!("Message #{i} body text"));
         }
         // offset=0 — внизу, должны быть строки выше
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         // Должен быть индикатор ↑ в заголовке чата
-        assert!(text.contains("↑"), "chat title should show up-indicator when chat overflows");
+        assert!(
+            text.contains("↑"),
+            "chat title should show up-indicator when chat overflows"
+        );
     }
 
     #[test]
     fn test_ui_chat_scroll_down_indicator() {
         let mut app = make_app();
         for i in 0..50 {
-            app.buffers.active_mut().messages.push(format!("Message #{i} body text"));
+            app.buffers
+                .active_mut()
+                .messages
+                .push(format!("Message #{i} body text"));
         }
         // Скроллим вверх на 10 строк
         app.buffers.active_mut().scroll = 10;
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         // Должен быть индикатор ↓ для строк ниже
-        assert!(text.contains("↓"), "chat should show down-indicator when scrolled up");
+        assert!(
+            text.contains("↓"),
+            "chat should show down-indicator when scrolled up"
+        );
     }
 
     #[test]
@@ -2156,8 +2610,13 @@ mod tests {
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal.backend().buffer().content()
-            .iter().map(|c| c.symbol()).collect();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         // Не должно быть ↑ или ↓ (всё помещается)
         assert!(!text.contains("↑"), "no up-indicator when all fit");
         assert!(!text.contains("↓"), "no down-indicator when all fit");
@@ -2170,8 +2629,16 @@ mod tests {
     #[test]
     fn test_find_url_in_line() {
         // URL "https://example.org/page" starts at index 6, ends at 28
-        assert_eq!(find_url_in_line("check https://example.org/page", 0), None, "col before URL");
-        assert_eq!(find_url_in_line("check https://example.org/page", 5), None, "col just before URL");
+        assert_eq!(
+            find_url_in_line("check https://example.org/page", 0),
+            None,
+            "col before URL"
+        );
+        assert_eq!(
+            find_url_in_line("check https://example.org/page", 5),
+            None,
+            "col just before URL"
+        );
         // At col=6 should find the URL
         let url = find_url_in_line("check https://example.org/page", 6);
         assert!(url.is_some(), "should find URL at start position");
@@ -2182,7 +2649,11 @@ mod tests {
         let url2 = find_url_in_line("check https://example.org/page", 28);
         assert!(url2.is_some(), "should find URL at end position");
         // Past the URL
-        assert_eq!(find_url_in_line("check https://example.org/page", 40), None, "col past URL");
+        assert_eq!(
+            find_url_in_line("check https://example.org/page", 40),
+            None,
+            "col past URL"
+        );
     }
 
     /// Строковый список → argv для `ui.mouse.url_open_cmd`.
@@ -2193,9 +2664,20 @@ mod tests {
     #[test]
     fn test_url_open_args_empty_cmd_uses_os_default() {
         let (program, args) = url_open_args("https://example.org", &[]);
-        let expected = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        assert_eq!(program, expected, "пустой url_open_cmd — штатный обработчик ОС");
-        assert_eq!(args, argv(&["https://example.org"]), "url — единственный аргумент");
+        let expected = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(
+            program, expected,
+            "пустой url_open_cmd — штатный обработчик ОС"
+        );
+        assert_eq!(
+            args,
+            argv(&["https://example.org"]),
+            "url — единственный аргумент"
+        );
     }
 
     #[test]
@@ -2203,7 +2685,11 @@ mod tests {
         // `url_open_cmd = [""]` из TOML не должен порождать попытку запустить
         // программу с пустым именем.
         let (program, args) = url_open_args("https://example.org", &argv(&[""]));
-        let expected = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let expected = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         assert_eq!(program, expected);
         assert_eq!(args, argv(&["https://example.org"]));
     }
@@ -2236,8 +2722,15 @@ mod tests {
     #[test]
     fn test_url_open_args_does_not_duplicate_url_after_placeholder() {
         let (_, args) = url_open_args("https://e.org", &argv(&["sh", "{url}", "--"]));
-        assert_eq!(args, argv(&["https://e.org", "--"]), "повторного url в хвосте быть не должно");
-        assert_eq!(args.iter().filter(|a| a.contains("https://e.org")).count(), 1);
+        assert_eq!(
+            args,
+            argv(&["https://e.org", "--"]),
+            "повторного url в хвосте быть не должно"
+        );
+        assert_eq!(
+            args.iter().filter(|a| a.contains("https://e.org")).count(),
+            1
+        );
     }
 
     #[test]
@@ -2255,10 +2748,24 @@ mod tests {
     fn test_find_url_in_line_multibyte_prefix() {
         let line = "привет https://example.org/x";
         // «привет» — 6 колонок (12 байт), значит ссылка начинается с колонки 7.
-        assert_eq!(find_url_in_line(line, 6).as_deref(), None, "колонка пробела");
-        assert_eq!(find_url_in_line(line, 7).as_deref(), Some("https://example.org/x"));
-        assert_eq!(find_url_in_line(line, 20).as_deref(), Some("https://example.org/x"));
-        assert_eq!(find_url_in_line(line, 28).as_deref(), None, "за концом ссылки");
+        assert_eq!(
+            find_url_in_line(line, 6).as_deref(),
+            None,
+            "колонка пробела"
+        );
+        assert_eq!(
+            find_url_in_line(line, 7).as_deref(),
+            Some("https://example.org/x")
+        );
+        assert_eq!(
+            find_url_in_line(line, 20).as_deref(),
+            Some("https://example.org/x")
+        );
+        assert_eq!(
+            find_url_in_line(line, 28).as_deref(),
+            None,
+            "за концом ссылки"
+        );
     }
 
     /// Ширина символа ≠ 1 тоже должна учитываться: CJK занимает две колонки.
@@ -2266,22 +2773,40 @@ mod tests {
     fn test_find_url_in_line_wide_chars() {
         let line = "你好 https://example.org";
         // 你好 = 4 колонки + пробел → ссылка с колонки 5.
-        assert_eq!(find_url_in_line(line, 4).as_deref(), None, "колонка пробела");
-        assert_eq!(find_url_in_line(line, 5).as_deref(), Some("https://example.org"));
+        assert_eq!(
+            find_url_in_line(line, 4).as_deref(),
+            None,
+            "колонка пробела"
+        );
+        assert_eq!(
+            find_url_in_line(line, 5).as_deref(),
+            Some("https://example.org")
+        );
     }
 
     #[test]
     fn test_find_jid_in_line_multibyte_prefix() {
         let line = "отправь user@example.org привет";
         // «отправь» = 7 колонок, пробел на 8-й, JID с 9-й (индекс 8).
-        assert_eq!(find_jid_in_line(line, 7).as_deref(), None, "колонка пробела");
-        assert_eq!(find_jid_in_line(line, 8).as_deref(), Some("user@example.org"));
+        assert_eq!(
+            find_jid_in_line(line, 7).as_deref(),
+            None,
+            "колонка пробела"
+        );
+        assert_eq!(
+            find_jid_in_line(line, 8).as_deref(),
+            Some("user@example.org")
+        );
         assert_eq!(
             find_jid_in_line(line, 23).as_deref(),
             Some("user@example.org"),
             "последняя колонка JID"
         );
-        assert_eq!(find_jid_in_line(line, 24).as_deref(), None, "пробел после JID");
+        assert_eq!(
+            find_jid_in_line(line, 24).as_deref(),
+            None,
+            "пробел после JID"
+        );
         assert_eq!(find_jid_in_line(line, 25).as_deref(), None, "уже «привет»");
     }
 
@@ -2318,14 +2843,20 @@ mod tests {
         app.buffers.buffers[0].title = "Search: привет".into();
         let buf = &app.buffers.buffers[0];
         let (label, w) = tab_label(buf, true, 100);
-        assert!(label.starts_with("▸ "), "активная вкладка помечена стрелкой");
+        assert!(
+            label.starts_with("▸ "),
+            "активная вкладка помечена стрелкой"
+        );
         assert_eq!(w, Span::raw(label.as_str()).width());
         let (_, w_inactive) = tab_label(buf, false, 100);
         assert_eq!(w, w_inactive, "▸ и два пробела — одинаковая ширина");
         // Обрезка по колонкам не должна паниковать и обязана влезать в лимит
         let (cut, cut_w) = tab_label(buf, false, 13);
         assert!(cut.ends_with(".."), "обрезанный заголовок помечен");
-        assert!(cut_w <= 13 + "  ".len() + "🔍".len(), "ширина учитывает префикс");
+        assert!(
+            cut_w <= 13 + "  ".len() + "🔍".len(),
+            "ширина учитывает префикс"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2335,8 +2866,16 @@ mod tests {
     #[test]
     fn test_tab_window_all_fit_is_untouched() {
         let widths = vec![10usize; 4]; // 4*10 + 3*3 = 49 колонок
-        assert_eq!(tab_window(&widths, 2, 60), (0, 4), "всё влезает — окно не трогаем");
-        assert_eq!(tab_window(&widths, 3, 49), (0, 4), "ровно по размеру — тоже всё и без маркеров");
+        assert_eq!(
+            tab_window(&widths, 2, 60),
+            (0, 4),
+            "всё влезает — окно не трогаем"
+        );
+        assert_eq!(
+            tab_window(&widths, 3, 49),
+            (0, 4),
+            "ровно по размеру — тоже всё и без маркеров"
+        );
         assert_eq!(
             tab_window(&widths, 0, 48),
             (0, 3),
@@ -2388,7 +2927,9 @@ mod tests {
         let mut app = make_app();
         app.ui.tab_bar.enabled = true;
         for i in 0..8 {
-            let idx = app.buffers.get_or_create_chat(&format!("user{i}@example.org"));
+            let idx = app
+                .buffers
+                .get_or_create_chat(&format!("user{i}@example.org"));
             app.buffers.buffers[idx].title = format!("user{i}");
         }
         app.activate_buffer(5);
@@ -2400,12 +2941,18 @@ mod tests {
             last - first < count,
             "тест рассчитан на переполнение: окно {first}..{last} из {count}"
         );
-        assert!(first > 0 && last < count, "нужны обрезанные края с обеих сторон");
+        assert!(
+            first > 0 && last < count,
+            "нужны обрезанные края с обеих сторон"
+        );
 
         let mut seen = vec![false; count];
         for col in 0..cols {
             if let Some(i) = tab_buffer_at(&app, col, cols) {
-                assert!((first..last).contains(&i), "клик в колонку {col} уехал за окно: {i}");
+                assert!(
+                    (first..last).contains(&i),
+                    "клик в колонку {col} уехал за окно: {i}"
+                );
                 seen[i] = true;
             }
         }
@@ -2426,7 +2973,9 @@ mod tests {
         let mut app = make_app();
         app.ui.tab_bar.enabled = true;
         for i in 0..6 {
-            let idx = app.buffers.get_or_create_chat(&format!("user{i}@example.org"));
+            let idx = app
+                .buffers
+                .get_or_create_chat(&format!("user{i}@example.org"));
             app.buffers.buffers[idx].title = format!("user{i}");
         }
         let last = app.buffers.len() - 1;
@@ -2437,11 +2986,22 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(44, 12)).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
         let buf = terminal.backend().buffer().clone();
-        let row: String = (0..44u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
-        assert!(row.contains("▸"), "активная вкладка помечена и видна: {row:?}");
-        assert!(row.contains("user5"), "активная вкладка дошла до экрана: {row:?}");
+        let row: String = (0..44u16)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(
+            row.contains("▸"),
+            "активная вкладка помечена и видна: {row:?}"
+        );
+        assert!(
+            row.contains("user5"),
+            "активная вкладка дошла до экрана: {row:?}"
+        );
         assert!(row.contains('…'), "обрезанный левый край помечен: {row:?}");
-        assert!(!row.contains("user0"), "самая левая вкладка осталась за окном: {row:?}");
+        assert!(
+            !row.contains("user0"),
+            "самая левая вкладка осталась за окном: {row:?}"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2466,13 +3026,25 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
         let buf = terminal.backend().buffer().clone();
-        assert_eq!(buf[(29u16, 1u16)].symbol(), "│", "правый край ростера на width-1");
-        assert_eq!(buf[(30u16, 1u16)].symbol(), "│", "слева от него начинается чат");
+        assert_eq!(
+            buf[(29u16, 1u16)].symbol(),
+            "│",
+            "правый край ростера на width-1"
+        );
+        assert_eq!(
+            buf[(30u16, 1u16)].symbol(),
+            "│",
+            "слева от него начинается чат"
+        );
 
         app.ui.roster_width = 10;
         terminal.draw(|f| ui(f, &app)).unwrap();
         let buf = terminal.backend().buffer().clone();
-        assert_eq!(buf[(9u16, 1u16)].symbol(), "│", "конфиг реально двигает границу");
+        assert_eq!(
+            buf[(9u16, 1u16)].symbol(),
+            "│",
+            "конфиг реально двигает границу"
+        );
         assert_eq!(buf[(10u16, 1u16)].symbol(), "│");
     }
 
@@ -2491,13 +3063,21 @@ mod tests {
 
         // Просторный терминал: заголовок влезает целиком и виден на экране.
         let wide = tab_max_title(120, app.buffers.len());
-        assert!(wide >= 18, "тест рассчитан на просторный таб-бар, вышло {wide} колонок");
+        assert!(
+            wide >= 18,
+            "тест рассчитан на просторный таб-бар, вышло {wide} колонок"
+        );
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
         let buf = terminal.backend().buffer().clone();
-        let row: String = (0..120u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        let row: String = (0..120u16)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
         assert!(row.contains("▸"), "активный таб помечается: {row:?}");
-        assert!(row.contains("привет мир"), "UTF-8 заголовок виден целиком: {row:?}");
+        assert!(
+            row.contains("привет мир"),
+            "UTF-8 заголовок виден целиком: {row:?}"
+        );
 
         // Узкий терминал: включается обрезка — именно она и паниковала. Раньше на 24
         // колонках третья вкладка не попадала в отрисованные колонки вовсе; теперь окно
@@ -2505,9 +3085,14 @@ mod tests {
         let mut narrow = Terminal::new(TestBackend::new(24, 12)).unwrap();
         narrow.draw(|f| ui(f, &app)).unwrap();
         let buf = narrow.backend().buffer().clone();
-        let row: String = (0..24u16).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        let row: String = (0..24u16)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
         assert!(row.contains(".."), "обрезка отмечена точками: {row:?}");
-        assert!(!row.contains("привет мир"), "на 24 колонках заголовку тесно: {row:?}");
+        assert!(
+            !row.contains("привет мир"),
+            "на 24 колонках заголовку тесно: {row:?}"
+        );
     }
 
     #[test]
@@ -2545,15 +3130,26 @@ mod tests {
         let rw = app.roster_width();
         let s = screen_layout(Rect::new(0, 0, 100, 30), true, rw, INPUT_HEIGHT);
         assert_eq!(s.tab, Rect::new(0, 0, 100, 1));
-        assert_eq!((s.chat.y, s.chat.height), (1, 25), "между таб-баром и вводом");
+        assert_eq!(
+            (s.chat.y, s.chat.height),
+            (1, 25),
+            "между таб-баром и вводом"
+        );
         assert_eq!(s.chat.x, rw, "чат начинается за ростером");
-        assert_eq!((s.chat_inner.x, s.chat_inner.y), (rw + 1, 2), "внутренность за рамкой");
+        assert_eq!(
+            (s.chat_inner.x, s.chat_inner.y),
+            (rw + 1, 2),
+            "внутренность за рамкой"
+        );
         assert_eq!(s.chat_inner.height, 23, "минус две строки рамки");
         assert_eq!((s.input.y, s.status.y), (26, 29));
 
         let s0 = screen_layout(Rect::new(0, 0, 100, 30), false, rw, INPUT_HEIGHT);
         assert_eq!(s0.tab.height, 0, "без таб-бара его строки нет");
-        assert_eq!((s0.chat.y, s0.chat.height, s0.chat_inner.height), (0, 26, 24));
+        assert_eq!(
+            (s0.chat.y, s0.chat.height, s0.chat_inner.height),
+            (0, 26, 24)
+        );
     }
 
     /// Хит-тест раньше брал окно «из 200 строк», отсчитывая их от таб-бара, а не
@@ -2565,21 +3161,50 @@ mod tests {
             app.buffers.active_mut().messages.push(format!("m{i}"));
         }
         // make_app выключает таб-бар → внутренность чата 24 строки, окно = [n-24..n]
-        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
+        let s = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
         assert_eq!(s.chat_inner.height, 24);
         let x = s.chat_inner.x;
         let n = app.buffers.active().messages.len();
         let top = n - s.chat_inner.height as usize;
-        assert_eq!(message_at_point(&app, &s, x, s.chat_inner.y), Some(top), "верх окна");
-        assert_eq!(message_at_point(&app, &s, x, s.chat_inner.bottom() - 1), Some(n - 1), "низ");
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat_inner.y),
+            Some(top),
+            "верх окна"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat_inner.bottom() - 1),
+            Some(n - 1),
+            "низ"
+        );
 
         app.buffers.active_mut().scroll = 10;
-        assert_eq!(message_at_point(&app, &s, x, s.chat_inner.y), Some(top - 10), "окно сдвинуто");
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat_inner.y),
+            Some(top - 10),
+            "окно сдвинуто"
+        );
         app.buffers.active_mut().scroll = 0;
 
-        assert_eq!(message_at_point(&app, &s, x, s.chat.y), None, "верхняя рамка");
-        assert_eq!(message_at_point(&app, &s, x, s.status.y), None, "строка статуса");
-        assert_eq!(message_at_point(&app, &s, s.roster.x + 1, s.chat_inner.y), None, "ростер");
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat.y),
+            None,
+            "верхняя рамка"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, x, s.status.y),
+            None,
+            "строка статуса"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, s.roster.x + 1, s.chat_inner.y),
+            None,
+            "ростер"
+        );
         assert_eq!(message_at_point(&app, &s, x, s.input.y), None, "поле ввода");
     }
 
@@ -2587,9 +3212,20 @@ mod tests {
     fn test_message_at_point_below_last_message() {
         let app = make_app();
         let n = app.buffers.active().messages.len();
-        let s = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
-        assert!(n > 0 && n < s.chat_inner.height as usize, "сообщений меньше, чем строк");
-        assert_eq!(message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y), Some(0));
+        let s = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
+        assert!(
+            n > 0 && n < s.chat_inner.height as usize,
+            "сообщений меньше, чем строк"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y),
+            Some(0)
+        );
         assert_eq!(
             message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y + n as u16),
             None,
@@ -2614,7 +3250,10 @@ mod tests {
             Some(-3),
             "колесо вниз — к новым сообщениям"
         );
-        assert_eq!(chat_scroll_delta(MouseEventKind::Down(MouseButton::Left), 3), None);
+        assert_eq!(
+            chat_scroll_delta(MouseEventKind::Down(MouseButton::Left), 3),
+            None
+        );
     }
 
     /// Прокрутка упирается в границы лога с обеих сторон. Клавиатурная ветка
@@ -2627,7 +3266,12 @@ mod tests {
         for i in 0..40 {
             app.buffers.push_message(0, format!("l{i}"));
         }
-        let screen = screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
+        let screen = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
         let h = screen.chat_inner.height as usize;
         let n = app.buffers.active().messages.len();
         assert!(n > h, "тест имеет смысл, когда что прокручивать");
@@ -2636,7 +3280,11 @@ mod tests {
         assert_eq!(app.buffers.active().scroll, 0, "ниже нового конца хода нет");
 
         scroll_chat(&mut app, &screen, 1000);
-        assert_eq!(app.buffers.active().scroll, n - h, "выше первого сообщения хода нет");
+        assert_eq!(
+            app.buffers.active().scroll,
+            n - h,
+            "выше первого сообщения хода нет"
+        );
         assert_eq!(
             app.buffers.active().visible_window(h),
             (0, h),
@@ -2675,7 +3323,11 @@ mod tests {
         // «Quote» — четвёртый пункт (0 = Copy text, 1 = Copy raw, 2 = Reply).
         click_menu_at(&mut app, screen, MENU_WIDTH - 2, 4);
         assert!(!app.context_menu.visible, "меню закрыто после выбора");
-        assert_eq!(app.input.lines()[0], "> https://example.org", "пункт выполнен");
+        assert_eq!(
+            app.input.lines()[0],
+            "> https://example.org",
+            "пункт выполнен"
+        );
     }
 
     /// Верхняя рамка раньше давала `row - y - 1` на u16: арифметическое
@@ -2713,9 +3365,17 @@ mod tests {
         show_context_menu(10, 5, &mut app, screen);
         app.context_menu.target = Some("https://stale.example".into());
         // Правый клик мимо чата (по полю ввода) — нового таргета нет.
-        let s = screen_layout(screen, app.tab_visible(), app.roster_width(), app.input_height(screen.height));
+        let s = screen_layout(
+            screen,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(screen.height),
+        );
         show_context_menu(s.input.x, s.input.y, &mut app, screen);
-        assert_eq!(app.context_menu.target, None, "старый адрес не пережил перезапуск меню");
+        assert_eq!(
+            app.context_menu.target, None,
+            "старый адрес не пережил перезапуск меню"
+        );
     }
 
     #[test]
@@ -2747,12 +3407,16 @@ mod tests {
         // raw mode и enable_all, значит падать там можно только уже под guard'ом.
         let mut guard = TerminalGuard::new();
         guard.restore().ok();
-        guard.restore().expect("повторный restore не должен ошибаться");
+        guard
+            .restore()
+            .expect("повторный restore не должен ошибаться");
 
         let mut guard = TerminalGuard::new();
         guard.arm(&caps);
         guard.restore().ok();
-        guard.restore().expect("повторный restore не должен ошибаться");
+        guard
+            .restore()
+            .expect("повторный restore не должен ошибаться");
     }
 
     /// SIGHUP/SIGINT/SIGTERM обязан перехватываться и доходить до цикла: без
@@ -2762,7 +3426,11 @@ mod tests {
     #[tokio::test]
     async fn test_signals_are_caught() {
         let mut signals = Signals::new();
-        assert_eq!(signals.streams.len(), 3, "не зарегистрированы все три сигнала");
+        assert_eq!(
+            signals.streams.len(),
+            3,
+            "не зарегистрированы все три сигнала"
+        );
 
         let pid = std::process::id();
         // `kill` тут встроенная команда шелла — отдельного бинарника в окружении нет.
@@ -2810,7 +3478,10 @@ mod tests {
         let mut app = make_app();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/quit", &mut app, &cmd_tx);
-        assert!(app.quit_requested, "/quit обязан попросить цикл выйти штатно");
+        assert!(
+            app.quit_requested,
+            "/quit обязан попросить цикл выйти штатно"
+        );
         let got = drain_commands(&mut cmd_rx);
         assert!(
             got.iter().any(|cmd| matches!(cmd, XmppCommand::Disconnect)),
@@ -2869,7 +3540,10 @@ mod tests {
         assert_eq!(sent.0, "room@conf.test");
         assert_eq!(sent.1.as_deref(), Some("bob"));
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("Joining room@conf.test as bob"), "отчёт обязан называть ник, под которым реально заходят: {log}");
+        assert!(
+            log.contains("Joining room@conf.test as bob"),
+            "отчёт обязан называть ник, под которым реально заходят: {log}"
+        );
     }
 
     /// `/clear` убирает строки — обязан убрать и счётчик, который считал ровно
@@ -2887,12 +3561,19 @@ mod tests {
             app.buffers.push_message(chat, format!("l{i}"));
         }
         app.buffers.buffers[chat].scroll = 3;
-        app.buffers.push_message(chat, "пришло, пока листали".into());
-        assert_eq!(app.buffers.buffers[chat].unread, 1, "премисса: строка ниже окна посчитана");
+        app.buffers
+            .push_message(chat, "пришло, пока листали".into());
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 1,
+            "премисса: строка ниже окна посчитана"
+        );
 
         handle_command("/clear", &mut app, &cmd_tx);
 
-        assert!(app.buffers.buffers[chat].messages.is_empty(), "строки убраны");
+        assert!(
+            app.buffers.buffers[chat].messages.is_empty(),
+            "строки убраны"
+        );
         assert_eq!(
             app.buffers.buffers[chat].unread, 0,
             "счётчик не имеет права пережить строки, которые считал"
@@ -2978,7 +3659,10 @@ mod tests {
         app.theme = Theme::dark();
         app.input.clear_custom_highlight();
         app.update_spell_highlights();
-        assert!(error_cells(&app) > 0, "после смены темы подсветка обязана вернуться");
+        assert!(
+            error_cells(&app) > 0,
+            "после смены темы подсветка обязана вернуться"
+        );
     }
     /// Сколько ячеек поля ввода нарисовано подчёркиванием.
     fn underlined_cells(app: &App) -> usize {
@@ -3107,7 +3791,10 @@ mod tests {
             handle_command(line, &mut app, &cmd_tx);
             let log = app.buffers.active().messages.join("\n");
             assert!(log.contains("Usage"), "`{line}` обязан дать usage: {log}");
-            assert!(!log.contains("Unknown"), "`{line}` не неизвестная команда: {log}");
+            assert!(
+                !log.contains("Unknown"),
+                "`{line}` не неизвестная команда: {log}"
+            );
         }
     }
 
@@ -3137,7 +3824,11 @@ mod tests {
             let (cmd_tx, _rx) = mpsc::unbounded_channel();
             handle_command(&format!("/{}", c.name), &mut app, &cmd_tx);
             let log = app.buffers.active().messages.join("\n");
-            assert!(!log.contains("Unknown"), "`/{}` описана, но неизвестна: {log}", c.name);
+            assert!(
+                !log.contains("Unknown"),
+                "`/{}` описана, но неизвестна: {log}",
+                c.name
+            );
         }
     }
 
@@ -3232,8 +3923,14 @@ mod tests {
     /// строк, ушедших за окно.
     #[test]
     fn test_chat_title_marks_a_typing_contact() {
-        assert!(chat_title(true, 0, 0, true).contains('✎'), "печатает — знак на месте");
-        assert!(!chat_title(true, 0, 0, false).contains('✎'), "без печати знака нет");
+        assert!(
+            chat_title(true, 0, 0, true).contains('✎'),
+            "печатает — знак на месте"
+        );
+        assert!(
+            !chat_title(true, 0, 0, false).contains('✎'),
+            "без печати знака нет"
+        );
         let t = chat_title(false, 12, 3, true);
         assert!(
             t.contains('○') && t.contains("↑12") && t.contains("↓3") && t.contains('✎'),
@@ -3264,7 +3961,10 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        assert!(text.contains('✎'), "индикатор не доехал до заголовка: {text}");
+        assert!(
+            text.contains('✎'),
+            "индикатор не доехал до заголовка: {text}"
+        );
 
         // Тот же кадр без печати знака не показывает.
         let mut quiet = make_app();
@@ -3280,7 +3980,10 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        assert!(!text.contains('✎'), "знак не должен появляться сам собой: {text}");
+        assert!(
+            !text.contains('✎'),
+            "знак не должен появляться сам собой: {text}"
+        );
     }
 
     // -------------------------------------------------------------------
@@ -3464,9 +4167,17 @@ mod tests {
             .filter(|b| b.kind == BufferKind::Chat)
             .map(|b| b.jid.clone().unwrap_or_default())
             .collect();
-        assert_eq!(chats, ["alice@example.org"], "у контакта не может быть двух вкладок");
+        assert_eq!(
+            chats,
+            ["alice@example.org"],
+            "у контакта не может быть двух вкладок"
+        );
         assert!(
-            app.buffers.active().messages.iter().any(|l| l.contains("привет")),
+            app.buffers
+                .active()
+                .messages
+                .iter()
+                .any(|l| l.contains("привет")),
             "входящее должно приехать в тот же буфер, что открыл /target"
         );
         assert_eq!(
@@ -3485,7 +4196,11 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/msg Alice@Example.org/laptop hello", &mut app, &cmd_tx);
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body, groupchat: _ } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat: _,
+            } => {
                 assert_eq!(body, "hello");
                 assert_eq!(to.to_string(), "alice@example.org/laptop");
             }
@@ -3497,8 +4212,11 @@ mod tests {
             "цель — контакт, а не сессия одного девайса"
         );
         assert!(
-            app.buffers.buffers.iter().any(|b| b.jid.as_deref() == Some("alice@example.org")
-                && b.messages.iter().any(|l| l.contains("hello"))),
+            app.buffers
+                .buffers
+                .iter()
+                .any(|b| b.jid.as_deref() == Some("alice@example.org")
+                    && b.messages.iter().any(|l| l.contains("hello"))),
             "эхо обязано остаться в буфере контакта"
         );
     }
@@ -3523,10 +4241,19 @@ mod tests {
     #[test]
     fn test_a_resource_going_offline_keeps_the_contact_online() {
         let mut app = make_app();
-        app.handle_xmpp_event(presence_event("alice@example.org/десктоп", xmpp_parsers::presence::Type::None));
-        app.handle_xmpp_event(presence_event("alice@example.org/телефон", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/десктоп",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/телефон",
+            xmpp_parsers::presence::Type::None,
+        ));
         assert_eq!(app.roster.len(), 1, "один контакт — одна строка ростера");
-        app.handle_xmpp_event(presence_event("alice@example.org/телефон", xmpp_parsers::presence::Type::Unavailable));
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/телефон",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
         let entry = app.roster.values().next().unwrap();
         assert_eq!(entry.jid, "alice@example.org");
         assert_eq!(
@@ -3539,7 +4266,10 @@ mod tests {
             "иконка обязана соответствовать агрегату: {entry:?}"
         );
 
-        app.handle_xmpp_event(presence_event("alice@example.org/десктоп", xmpp_parsers::presence::Type::Unavailable));
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/десктоп",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
         assert_eq!(
             app.roster.values().next().unwrap().presence,
             RosterPresence::Offline,
@@ -3554,13 +4284,23 @@ mod tests {
     #[test]
     fn test_the_busy_resource_owns_the_line_until_it_leaves() {
         let mut app = make_app();
-        app.handle_xmpp_event(presence_event("carol@example.org/работа", xmpp_parsers::presence::Type::None));
+        app.handle_xmpp_event(presence_event(
+            "carol@example.org/работа",
+            xmpp_parsers::presence::Type::None,
+        ));
         app.handle_xmpp_event(presence_with_show(
             "carol@example.org/дом",
             xmpp_parsers::presence::Show::Dnd,
         ));
-        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Dnd, "живой Dnd перекрывает Online");
-        app.handle_xmpp_event(presence_event("carol@example.org/дом", xmpp_parsers::presence::Type::Unavailable));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Dnd,
+            "живой Dnd перекрывает Online"
+        );
+        app.handle_xmpp_event(presence_event(
+            "carol@example.org/дом",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
         assert_eq!(
             app.roster.values().next().unwrap().presence,
             RosterPresence::Online,
@@ -3574,9 +4314,18 @@ mod tests {
     #[test]
     fn test_bare_unavailable_clears_every_resource() {
         let mut app = make_app();
-        app.handle_xmpp_event(presence_event("bob@example.org/ноут", xmpp_parsers::presence::Type::None));
-        app.handle_xmpp_event(presence_event("bob@example.org/телефон", xmpp_parsers::presence::Type::None));
-        app.handle_xmpp_event(presence_event("bob@example.org", xmpp_parsers::presence::Type::Unavailable));
+        app.handle_xmpp_event(presence_event(
+            "bob@example.org/ноут",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "bob@example.org/телефон",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "bob@example.org",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
         assert_eq!(
             app.roster.values().next().unwrap().presence,
             RosterPresence::Offline,
@@ -3602,17 +4351,33 @@ mod tests {
     #[test]
     fn test_a_presence_error_does_not_make_the_room_a_contact() {
         let mut app = make_app();
-        let mut pres =
-            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Error);
-        pres.payloads.push(presence_error_payload("conflict", "Nickname not allowed"));
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Error);
+        pres.payloads
+            .push(presence_error_payload("conflict", "Nickname not allowed"));
         app.handle_xmpp_event(XmppEvent::Presence(
             pres,
-            "meeting@conf.example".parse::<Jid>().expect("valid test JID"),
+            "meeting@conf.example"
+                .parse::<Jid>()
+                .expect("valid test JID"),
         ));
-        assert!(app.roster.is_empty(), "error-станция не создаёт контакт: {:?}", app.roster);
-        let line = app.buffers.buffers[0].messages.last().expect("строка в Status").clone();
-        assert!(line.contains("conflict"), "отказ обязан называться своим именем: {line}");
-        assert!(!line.contains("is available"), "error не должен читаться как «в сети»: {line}");
+        assert!(
+            app.roster.is_empty(),
+            "error-станция не создаёт контакт: {:?}",
+            app.roster
+        );
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .expect("строка в Status")
+            .clone();
+        assert!(
+            line.contains("conflict"),
+            "отказ обязан называться своим именем: {line}"
+        );
+        assert!(
+            !line.contains("is available"),
+            "error не должен читаться как «в сети»: {line}"
+        );
     }
 
     /// Просьба о подписке — не присутствие: человек, ушедший час назад, обязан
@@ -3620,16 +4385,33 @@ mod tests {
     #[test]
     fn test_a_subscribe_request_does_not_claim_the_contact_is_online() {
         let mut app = make_app();
-        app.handle_xmpp_event(presence_event("dave@example.org/laptop", xmpp_parsers::presence::Type::None));
-        app.handle_xmpp_event(presence_event("dave@example.org/laptop", xmpp_parsers::presence::Type::Unavailable));
-        assert_eq!(app.roster.values().next().unwrap().presence, RosterPresence::Offline, "контакт ушёл");
-        app.handle_xmpp_event(presence_event("dave@example.org", xmpp_parsers::presence::Type::Subscribe));
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org/laptop",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org/laptop",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "контакт ушёл"
+        );
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org",
+            xmpp_parsers::presence::Type::Subscribe,
+        ));
         assert_eq!(
             app.roster.values().next().unwrap().presence,
             RosterPresence::Offline,
             "`subscribe` не имеет права поднимать ушедшего контакта"
         );
-        let line = app.buffers.buffers[0].messages.last().expect("строка в Status").clone();
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .expect("строка в Status")
+            .clone();
         assert!(
             line.to_lowercase().contains("subscribe"),
             "просьбу о подписке терять нельзя: {line}"
@@ -3648,27 +4430,39 @@ mod tests {
         for i in 0..40 {
             app.buffers.push_message(chat, format!("old{i}"));
         }
-        let screen =
-            screen_layout(Rect::new(0, 0, 100, 30), app.tab_visible(), app.roster_width(), app.input_height(30));
+        let screen = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
         let h = screen.chat_inner.height as usize;
-        assert!(app.buffers.buffers[chat].messages.len() > h, "есть что прокручивать");
-        assert_eq!(app.buffers.buffers[chat].unread, 0, "на новом конце читать нечего");
+        assert!(
+            app.buffers.buffers[chat].messages.len() > h,
+            "есть что прокручивать"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 0,
+            "на новом конце читать нечего"
+        );
 
         scroll_chat(&mut app, &screen, 10);
         for i in 0..5 {
             app.buffers.push_message(chat, format!("new{i}"));
         }
         assert_eq!(
-            app.buffers.buffers[chat].unread,
-            5,
+            app.buffers.buffers[chat].unread, 5,
             "премисса: пять строк остались ниже окна"
         );
 
         scroll_chat(&mut app, &screen, -1000);
-        assert_eq!(app.buffers.active().scroll, 0, "окно вернулось к новому концу");
         assert_eq!(
-            app.buffers.buffers[chat].unread,
+            app.buffers.active().scroll,
             0,
+            "окно вернулось к новому концу"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 0,
             "все строки перед глазами — бейдж обязан погаснуть"
         );
     }
@@ -3782,7 +4576,11 @@ mod tests {
         app.current_target = Some("room@conf.test".into());
         send_chat("Привет всем".into(), &mut app, &cmd_tx);
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body, groupchat } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat,
+            } => {
                 assert_eq!(to.to_string(), "room@conf.test");
                 assert_eq!(body, "Привет всем");
                 assert!(
@@ -3803,14 +4601,26 @@ mod tests {
         let idx = app.buffers.get_or_create_muc("room@conf.test");
         app.buffers.activate(idx);
         assert!(
-            send_to_target(&mut app, &cmd_tx, "room@conf.test/bob", "привет лично".into()),
+            send_to_target(
+                &mut app,
+                &cmd_tx,
+                "room@conf.test/bob",
+                "привет лично".into()
+            ),
             "адрес с ресурсом — валидный JID, команда обязана уйти"
         );
         match cmd_rx.try_recv().expect("SendMessage must be queued") {
-            XmppCommand::SendMessage { to, body, groupchat } => {
+            XmppCommand::SendMessage {
+                to,
+                body,
+                groupchat,
+            } => {
                 assert_eq!(to.to_string(), "room@conf.test/bob");
                 assert_eq!(body, "привет лично");
-                assert!(!groupchat, "личное сообщение участнику — `chat` (XEP-0045 §8.3)");
+                assert!(
+                    !groupchat,
+                    "личное сообщение участнику — `chat` (XEP-0045 §8.3)"
+                );
             }
             other => panic!("expected SendMessage, got {other:?}"),
         }
@@ -3945,10 +4755,15 @@ mod tests {
         app.buffers.activate(idx);
         app.current_target = Some("alice@example.org".into());
 
-        app.input.set_lines(vec!["hello world".to_string()], (0, 11));
+        app.input
+            .set_lines(vec!["hello world".to_string()], (0, 11));
         submit_input(&mut app, &cmd_tx);
 
-        let echoed = app.buffers.active().messages.iter()
+        let echoed = app
+            .buffers
+            .active()
+            .messages
+            .iter()
             .filter(|l| l.contains("<me>"))
             .count();
         assert!(
@@ -3972,11 +4787,19 @@ mod tests {
         submit_input(&mut app, &cmd_tx);
 
         // После submit_input эхо уже в буфере
-        let echoed: Vec<&str> = app.buffers.active().messages.iter()
+        let echoed: Vec<&str> = app
+            .buffers
+            .active()
+            .messages
+            .iter()
             .filter(|l| l.contains("<me>"))
             .map(|s| s.as_str())
             .collect();
-        assert!(!echoed.is_empty(), "эхо не появилось:\n{:?}", app.buffers.active().messages);
+        assert!(
+            !echoed.is_empty(),
+            "эхо не появилось:\n{:?}",
+            app.buffers.active().messages
+        );
         assert_eq!(echoed.len(), 1, "ровно одна собственная строка: {echoed:?}");
     }
 
@@ -3994,10 +4817,17 @@ mod tests {
     #[test]
     fn test_ctrl_q_on_an_empty_input_zone_quits_the_client() {
         let app = make_app();
-        assert_eq!(app.input.lines().len(), 1, "пустой ввод — одна пустая строка");
+        assert_eq!(
+            app.input.lines().len(),
+            1,
+            "пустой ввод — одна пустая строка"
+        );
         assert!(app.input.is_empty());
         assert!(
-            is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::CONTROL), &app.input),
+            is_quit_key(
+                &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+                &app.input
+            ),
             "Ctrl+q на пустом вводе обязан завершать клиента"
         );
     }
@@ -4009,7 +4839,10 @@ mod tests {
     fn test_ctrl_q_over_a_whitespace_only_input_quits_too() {
         let mut app = make_app();
         app.input.set_lines(vec!["   ".to_string()], (0, 3));
-        assert!(is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::CONTROL), &app.input));
+        assert!(is_quit_key(
+            &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+            &app.input
+        ));
     }
 
     /// `q` с текстом — буква, а не выход; текст на второй строке — ввод не пуст;
@@ -4018,12 +4851,19 @@ mod tests {
     fn test_ctrl_q_is_required_for_quit() {
         let mut app = make_app();
         app.input.insert_str("al");
-        assert!(!is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::CONTROL), &app.input));
+        assert!(!is_quit_key(
+            &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+            &app.input
+        ));
 
         let mut app = make_app();
-        app.input.set_lines(vec![String::new(), "х".to_string()], (1, 1));
+        app.input
+            .set_lines(vec![String::new(), "х".to_string()], (1, 1));
         assert!(
-            !is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::CONTROL), &app.input),
+            !is_quit_key(
+                &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+                &app.input
+            ),
             "текст на второй строке — ввод не пуст"
         );
 
@@ -4056,20 +4896,32 @@ mod tests {
         let roster: HashMap<String, RosterEntry> = (0..30)
             .map(|i| {
                 let jid = format!("user{i}@host");
-                (roster_key(&jid), RosterEntry {
-                    jid,
-                    display: format!("● user{i}"),
-                    presence: RosterPresence::Online,
-                    groups: Vec::new(),
-                    roster_name: None,
-                })
+                (
+                    roster_key(&jid),
+                    RosterEntry {
+                        jid,
+                        display: format!("● user{i}"),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
             })
             .collect();
-        let mut app = App { roster, ..make_app() };
+        let mut app = App {
+            roster,
+            ..make_app()
+        };
         app.ui.mouse.enabled = true;
         app.ui.mouse.scroll_lines = 3;
         let area = Rect::new(0, 0, 60, 20);
-        let inner = screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height)).roster_inner;
+        let inner = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        )
+        .roster_inner;
         let (grouped, _) = build_grouped_roster(&app);
         let roster_height = inner.height.saturating_sub(3).max(1) as usize;
         let last_page = grouped.len().saturating_sub(roster_height);
@@ -4083,12 +4935,18 @@ mod tests {
         for _ in 0..3 {
             handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
         }
-        assert_eq!(app.roster_offset, 9, "один оборот колеса = scroll_lines строк");
+        assert_eq!(
+            app.roster_offset, 9,
+            "один оборот колеса = scroll_lines строк"
+        );
 
         for _ in 0..40 {
             handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
         }
-        assert_eq!(app.roster_offset, last_page, "за последний экран список не уезжает");
+        assert_eq!(
+            app.roster_offset, last_page,
+            "за последний экран список не уезжает"
+        );
 
         for _ in 0..3 {
             handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
@@ -4114,16 +4972,22 @@ mod tests {
             .iter()
             .map(|jid| {
                 let key = roster_key(jid);
-                (key, RosterEntry {
-                    jid: (*jid).into(),
-                    display: (*jid).into(),
-                    presence: RosterPresence::Online,
-                    groups: Vec::new(),
-                    roster_name: None,
-                })
+                (
+                    key,
+                    RosterEntry {
+                        jid: (*jid).into(),
+                        display: (*jid).into(),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
             })
             .collect();
-        let mut app = App { roster, ..make_app() };
+        let mut app = App {
+            roster,
+            ..make_app()
+        };
         app.ui.mouse.enabled = true;
         let a = app.buffers.get_or_create_chat("a@example.org");
         let b = app.buffers.get_or_create_chat("b@example.org");
@@ -4131,7 +4995,13 @@ mod tests {
         app.activate_buffer(a);
 
         let area = Rect::new(0, 0, 60, 20);
-        let inner = screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height)).roster_inner;
+        let inner = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        )
+        .roster_inner;
         handle_mouse(
             event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
@@ -4160,7 +5030,10 @@ mod tests {
         app.input.insert_str("hello");
         submit_input(&mut app, &cmd_tx);
         let shown = app.buffers.active().messages.join("\n");
-        assert!(shown.contains("<me> hello"), "эхо уехавшего сообщения обязано быть видно: {shown}");
+        assert!(
+            shown.contains("<me> hello"),
+            "эхо уехавшего сообщения обязано быть видно: {shown}"
+        );
     }
 
     /// Граница, а не фича: левый клик по полю ввода не двигает каретку и не
@@ -4456,12 +5329,10 @@ mod tests {
             .buffers
             .find_by_jid("room@conf.example/alfa")
             .expect("carbon привата обязан попасть в приватный буфер");
-        assert!(
-            app.buffers.buffers[priv_idx]
-                .messages
-                .iter()
-                .any(|l| l.contains("эхо из carbon"))
-        );
+        assert!(app.buffers.buffers[priv_idx]
+            .messages
+            .iter()
+            .any(|l| l.contains("эхо из carbon")));
         assert!(
             !app.buffers.buffers[room]
                 .messages
@@ -4533,7 +5404,8 @@ mod tests {
                 <item jid='bob@example.org'/>
                 <item jid='pozitron\\40jabber.ru@xmpp2.dark-alexandr.net' name='Pozitron'/>
             </query>"
-        .parse().unwrap();
+            .parse()
+            .unwrap();
         let items = crate::xmpp::parse_roster_query(&xml);
         assert_eq!(items.len(), 4);
 
@@ -4541,8 +5413,10 @@ mod tests {
         assert_eq!(items[0].jid, "rim@netlab.dhis.org", "RIM→rim");
         assert_eq!(items[1].jid, "alice@example.org", "Example→example");
         assert_eq!(items[2].jid, "bob@example.org", "bob unchanged");
-        assert_eq!(items[3].jid, "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
-            "escaped JID preserved");
+        assert_eq!(
+            items[3].jid, "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            "escaped JID preserved"
+        );
 
         // Имена сохраняются как есть
         assert_eq!(items[0].name, Some("Иван".into()));
@@ -4558,8 +5432,10 @@ mod tests {
             ("rim@netlab.dhis.org", "rim@netlab.dhis.org"),
             ("RIM@netlab.dhis.org", "rim@netlab.dhis.org"),
             ("alice@Example.ORG", "alice@example.org"),
-            ("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
-             "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"),
+            (
+                "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+                "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            ),
         ];
         for (input, expected) in cases {
             assert_eq!(roster_key(input), expected, "roster_key('{input}')");
@@ -4578,9 +5454,7 @@ mod tests {
         // 1. Presences приходят до ростера
         let from_rim = Jid::from_str("rim@netlab.dhis.org/laptop").unwrap();
         app.handle_xmpp_event(XmppEvent::Presence(
-            xmpp_parsers::presence::Presence::new(
-                xmpp_parsers::presence::Type::None,
-            ),
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
             from_rim,
         ));
         assert_eq!(app.roster.len(), 1);
@@ -4591,47 +5465,62 @@ mod tests {
         );
 
         // 2. Roster IQ с разными регистрами — должен найти существующие записи
-        let items = vec![
-            RosterItem {
-                jid: "RIM@netlab.dhis.org".into(),
-                name: Some("Иван".into()),
-                groups: vec!["Work".into()],
-            },
-        ];
+        let items = vec![RosterItem {
+            jid: "RIM@netlab.dhis.org".into(),
+            name: Some("Иван".into()),
+            groups: vec!["Work".into()],
+        }];
         app.handle_xmpp_event(XmppEvent::Roster { items });
         assert_eq!(app.roster.len(), 1, "дубли после ростера");
 
         let entry = app.roster.get("rim@netlab.dhis.org").unwrap();
-        assert_eq!(entry.presence, RosterPresence::Online,
-            "presence не должен затереться Offline");
-        assert_eq!(entry.roster_name, Some("Иван".into()),
-            "ростерное имя проставлено");
-        assert!(entry.display.starts_with("●"),
-            "иконка Online: {}", entry.display);
-        assert!(entry.display.contains("Иван"),
-            "display содержит имя: {}", entry.display);
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Online,
+            "presence не должен затереться Offline"
+        );
+        assert_eq!(
+            entry.roster_name,
+            Some("Иван".into()),
+            "ростерное имя проставлено"
+        );
+        assert!(
+            entry.display.starts_with("●"),
+            "иконка Online: {}",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Иван"),
+            "display содержит имя: {}",
+            entry.display
+        );
         assert_eq!(entry.groups, vec!["Work"], "группа проставлена");
 
         // 3. Ещё presence — не должен сбросить имя
         let from_rim2 = Jid::from_str("rim@netlab.dhis.org/phone").unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(pres, from_rim2));
         assert_eq!(app.roster.len(), 1);
 
         let entry = app.roster.get("rim@netlab.dhis.org").unwrap();
-        assert_eq!(entry.presence, RosterPresence::Away,
-            "presence=Away");
-        assert!(entry.display.starts_with("○"),
-            "иконка Away: {}", entry.display);
-        assert!(entry.display.contains("Иван"),
-            "имя сохранилось: {}", entry.display);
-        assert_eq!(entry.roster_name, Some("Иван".into()),
-            "имя не затерто presence");
-        assert_eq!(entry.groups, vec!["Work"],
-            "группы не затерты presence");
+        assert_eq!(entry.presence, RosterPresence::Away, "presence=Away");
+        assert!(
+            entry.display.starts_with("○"),
+            "иконка Away: {}",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Иван"),
+            "имя сохранилось: {}",
+            entry.display
+        );
+        assert_eq!(
+            entry.roster_name,
+            Some("Иван".into()),
+            "имя не затерто presence"
+        );
+        assert_eq!(entry.groups, vec!["Work"], "группы не затерты presence");
     }
 
     /// Roster IQ с контактами в группах → build_grouped_roster выдаёт
@@ -4642,10 +5531,26 @@ mod tests {
 
         let mut app = make_app();
         let items = vec![
-            RosterItem { jid: "alice@example.org".into(), name: Some("Alice".into()), groups: vec!["Friends".into()] },
-            RosterItem { jid: "bob@example.org".into(), name: None, groups: vec![] },
-            RosterItem { jid: "rim@netlab.dhis.org".into(), name: Some("Иван".into()), groups: vec!["Work".into()] },
-            RosterItem { jid: "carol@example.org".into(), name: Some("Carol".into()), groups: vec!["Friends".into()] },
+            RosterItem {
+                jid: "alice@example.org".into(),
+                name: Some("Alice".into()),
+                groups: vec!["Friends".into()],
+            },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "rim@netlab.dhis.org".into(),
+                name: Some("Иван".into()),
+                groups: vec!["Work".into()],
+            },
+            RosterItem {
+                jid: "carol@example.org".into(),
+                name: Some("Carol".into()),
+                groups: vec!["Friends".into()],
+            },
         ];
         app.handle_xmpp_event(XmppEvent::Roster { items });
 
@@ -4681,8 +5586,16 @@ mod tests {
 
         let mut app = make_app();
         let items = vec![
-            RosterItem { jid: "bob@example.org".into(), name: None, groups: vec![] },
-            RosterItem { jid: "alice@example.org".into(), name: None, groups: vec![] },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "alice@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
         ];
         app.handle_xmpp_event(XmppEvent::Roster { items });
 
@@ -4690,8 +5603,11 @@ mod tests {
         // General заголовок + 2 контакта
         assert_eq!(list_items.len(), 3);
         assert_eq!(roster_idx[0], None, "General");
-        assert_eq!(roster_idx[1].as_deref(), Some("alice@example.org"),
-            "alice раньше по алфавиту");
+        assert_eq!(
+            roster_idx[1].as_deref(),
+            Some("alice@example.org"),
+            "alice раньше по алфавиту"
+        );
         assert_eq!(roster_idx[2].as_deref(), Some("bob@example.org"));
     }
 
@@ -4701,21 +5617,21 @@ mod tests {
         use crate::xmpp::RosterItem;
 
         let mut app = make_app();
-        let items = vec![
-            RosterItem {
-                jid: "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into(),
-                name: Some("Pozitron".into()),
-                groups: vec!["Friends".into()],
-            },
-        ];
+        let items = vec![RosterItem {
+            jid: "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into(),
+            name: Some("Pozitron".into()),
+            groups: vec!["Friends".into()],
+        }];
         app.handle_xmpp_event(XmppEvent::Roster { items });
         assert_eq!(app.roster.len(), 1);
 
         let (list_items, roster_idx) = build_grouped_roster(&app);
         // Friends заголовок + контакт
         assert_eq!(list_items.len(), 2);
-        assert_eq!(roster_idx[1].as_deref(),
-            Some("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"));
+        assert_eq!(
+            roster_idx[1].as_deref(),
+            Some("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net")
+        );
     }
 
     /// build_grouped_roster: контакт с одним presence (без ростера).
@@ -4724,9 +5640,7 @@ mod tests {
         let mut app = make_app();
         let from = Jid::from_str("rim@netlab.dhis.org/laptop").unwrap();
         app.handle_xmpp_event(XmppEvent::Presence(
-            xmpp_parsers::presence::Presence::new(
-                xmpp_parsers::presence::Type::None,
-            ),
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
             from,
         ));
 
@@ -4735,8 +5649,10 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(roster_idx[1].as_deref(), Some("rim@netlab.dhis.org"));
         // Контакт без ростера — display = ● rim
-        assert_eq!(app.roster.get("rim@netlab.dhis.org").unwrap().display,
-            "● rim");
+        assert_eq!(
+            app.roster.get("rim@netlab.dhis.org").unwrap().display,
+            "● rim"
+        );
     }
 
     /// Полный end-to-end через parse_roster_query: реальный XML с сервера.
@@ -4759,7 +5675,8 @@ mod tests {
                     <group>Friends</group>
                 </item>
             </query>"
-        .parse().unwrap();
+            .parse()
+            .unwrap();
 
         let items = crate::xmpp::parse_roster_query(&roster_xml);
         assert_eq!(items.len(), 4);
@@ -4768,12 +5685,15 @@ mod tests {
         app.handle_xmpp_event(XmppEvent::Roster { items });
 
         // Проверяем ключи в HashMap
-        assert!(app.roster.contains_key("rim@netlab.dhis.org"),
-            "RIM нормализован в rim");
+        assert!(
+            app.roster.contains_key("rim@netlab.dhis.org"),
+            "RIM нормализован в rim"
+        );
         assert!(app.roster.contains_key("alice@example.org"));
         assert!(app.roster.contains_key("bob@example.org"));
-        assert!(app.roster.contains_key(
-            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"));
+        assert!(app
+            .roster
+            .contains_key("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"));
 
         // Все Offline — presence ещё не было
         for entry in app.roster.values() {
@@ -4783,43 +5703,57 @@ mod tests {
         // Приходят presences
         let rim = Jid::from_str("RIM@netlab.dhis.org/laptop").unwrap();
         app.handle_xmpp_event(XmppEvent::Presence(
-            xmpp_parsers::presence::Presence::new(
-                xmpp_parsers::presence::Type::None,
-            ),
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
             rim,
         ));
 
-        let poz = Jid::from_str(
-            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net/phone").unwrap();
+        let poz = Jid::from_str("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net/phone").unwrap();
         app.handle_xmpp_event(XmppEvent::Presence(
-            xmpp_parsers::presence::Presence::new(
-                xmpp_parsers::presence::Type::None,
-            ),
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
             poz,
         ));
 
         // Проверяем после presence
         let rim_entry = app.roster.get("rim@netlab.dhis.org").unwrap();
-        assert_eq!(rim_entry.presence, RosterPresence::Online,
-            "rim Online после presence");
-        assert!(rim_entry.display.starts_with("●"),
-            "rim иконка Online: {}", rim_entry.display);
-        assert!(rim_entry.display.contains("Иван"),
-            "rim display c именем: {}", rim_entry.display);
+        assert_eq!(
+            rim_entry.presence,
+            RosterPresence::Online,
+            "rim Online после presence"
+        );
+        assert!(
+            rim_entry.display.starts_with("●"),
+            "rim иконка Online: {}",
+            rim_entry.display
+        );
+        assert!(
+            rim_entry.display.contains("Иван"),
+            "rim display c именем: {}",
+            rim_entry.display
+        );
         assert_eq!(rim_entry.roster_name, Some("Иван".into()));
         assert_eq!(rim_entry.groups, vec!["Work"]);
 
-        let poz_entry = app.roster.get(
-            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net").unwrap();
-        assert_eq!(poz_entry.presence, RosterPresence::Online,
-            "Pozitron Online после presence");
-        assert!(poz_entry.display.contains("Pozitron"),
-            "Pozitron display: {}", poz_entry.display);
+        let poz_entry = app
+            .roster
+            .get("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net")
+            .unwrap();
+        assert_eq!(
+            poz_entry.presence,
+            RosterPresence::Online,
+            "Pozitron Online после presence"
+        );
+        assert!(
+            poz_entry.display.contains("Pozitron"),
+            "Pozitron display: {}",
+            poz_entry.display
+        );
 
         // build_grouped_roster после всего
         let (list_items, roster_idx) = build_grouped_roster(&app);
-        assert!(list_items.len() >= 4,
-            "как минимум 2 заголовка + 2 контакта");
+        assert!(
+            list_items.len() >= 4,
+            "как минимум 2 заголовка + 2 контакта"
+        );
 
         // Все 4 контакта есть в roster_idx
         let keys: Vec<Option<String>> = roster_idx;
@@ -4827,7 +5761,8 @@ mod tests {
         assert!(keys.contains(&Some("alice@example.org".into())));
         assert!(keys.contains(&Some("bob@example.org".into())));
         assert!(keys.contains(&Some(
-            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into())));
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into()
+        )));
     }
 
     // -----------------------------------------------------------------------
@@ -4843,7 +5778,8 @@ mod tests {
 
         // Запускаем SyncAll через engine
         let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
-            jid: jid.clone(), groupchat: false,
+            jid: jid.clone(),
+            groupchat: false,
         });
         assert_eq!(result.commands.len(), 1, "SyncAll → 1 команда");
 
@@ -4871,9 +5807,15 @@ mod tests {
         // Запускаем expand через engine (а не через app.mam_expanding)
         let jid: Jid = "friend@example.org".parse().unwrap();
         let result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 990_000, oldest: 1_000_000, groupchat: false,
+            jid: jid.clone(),
+            newest: 990_000,
+            oldest: 1_000_000,
+            groupchat: false,
         });
-        assert!(!result.commands.is_empty(), "Expand должен выдать RequestMam");
+        assert!(
+            !result.commands.is_empty(),
+            "Expand должен выдать RequestMam"
+        );
 
         // MamFinished с target=None (не относится к expand-сессии)
         // → не должно ничего сломать
@@ -4885,8 +5827,10 @@ mod tests {
         });
 
         // Сессия expand всё ещё активна
-        assert!(app.mam_engine.is_expanding("friend@example.org"),
-            "expand-сессия не должна сброситься от MamFinished с target=None");
+        assert!(
+            app.mam_engine.is_expanding("friend@example.org"),
+            "expand-сессия не должна сброситься от MamFinished с target=None"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -4934,10 +5878,14 @@ mod tests {
 
         app.try_auto_load_more(Some(30));
 
-        assert!(app.mam_engine.is_expanding("friend@example.org"), "MAM-расширение запущено");
+        assert!(
+            app.mam_engine.is_expanding("friend@example.org"),
+            "MAM-расширение запущено"
+        );
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "должен отправить MAM-запрос: {cmds:?}"
         );
     }
@@ -4990,12 +5938,18 @@ mod tests {
         app.ui.tab_bar.enabled = false;
 
         let idx = app.buffers.get_or_create_chat("friend@example.org");
-        assert!(app.buffers.buffers[idx].messages.is_empty(), "буфер пока пуст");
+        assert!(
+            app.buffers.buffers[idx].messages.is_empty(),
+            "буфер пока пуст"
+        );
 
         app.activate_buffer(idx);
 
         // После активации сообщения из истории должны быть загружены
-        assert!(!app.buffers.buffers[idx].messages.is_empty(), "история загружена в буфер");
+        assert!(
+            !app.buffers.buffers[idx].messages.is_empty(),
+            "история загружена в буфер"
+        );
         let msgs = &app.buffers.buffers[idx].messages;
         assert!(
             msgs.iter().any(|m| m.contains("hello from history")),
@@ -5034,7 +5988,8 @@ mod tests {
 
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "пустой буфер после истории → запрос MAM: {cmds:?}"
         );
     }
@@ -5133,7 +6088,10 @@ mod tests {
         assert!(app.buffers.buffers[idx].messages.is_empty());
 
         app.load_history_if_empty(idx);
-        assert!(!app.buffers.buffers[idx].messages.is_empty(), "история загружена");
+        assert!(
+            !app.buffers.buffers[idx].messages.is_empty(),
+            "история загружена"
+        );
         assert!(
             app.buffers.buffers[idx]
                 .messages
@@ -5250,21 +6208,45 @@ mod tests {
         // Проверяем начальные display-строки (иконка Offline + имя/JID node)
         //
         // rim: roster_name=None → JID node "rim"
-        assert!(app.roster.get("rim@netlab.dhis.org").unwrap().display.starts_with("– rim"),
+        assert!(
+            app.roster
+                .get("rim@netlab.dhis.org")
+                .unwrap()
+                .display
+                .starts_with("– rim"),
             "rim display (offline): {}",
-            app.roster.get("rim@netlab.dhis.org").unwrap().display);
+            app.roster.get("rim@netlab.dhis.org").unwrap().display
+        );
         // alice: roster_name=Some("Alice")
-        assert!(app.roster.get("alice@example.org").unwrap().display.starts_with("– Alice"),
+        assert!(
+            app.roster
+                .get("alice@example.org")
+                .unwrap()
+                .display
+                .starts_with("– Alice"),
             "alice display (offline): {}",
-            app.roster.get("alice@example.org").unwrap().display);
+            app.roster.get("alice@example.org").unwrap().display
+        );
         // bob: roster_name=None → JID node "bob"
-        assert!(app.roster.get("bob@example.org").unwrap().display.starts_with("– bob"),
+        assert!(
+            app.roster
+                .get("bob@example.org")
+                .unwrap()
+                .display
+                .starts_with("– bob"),
             "bob display (offline): {}",
-            app.roster.get("bob@example.org").unwrap().display);
+            app.roster.get("bob@example.org").unwrap().display
+        );
         // charlie: roster_name=Some("Charlie Brown")
-        assert!(app.roster.get("charlie@example.org").unwrap().display.starts_with("– Charlie Brown"),
+        assert!(
+            app.roster
+                .get("charlie@example.org")
+                .unwrap()
+                .display
+                .starts_with("– Charlie Brown"),
             "charlie display (offline): {}",
-            app.roster.get("charlie@example.org").unwrap().display);
+            app.roster.get("charlie@example.org").unwrap().display
+        );
 
         // === Фаза 2: Presences приходят с разных ресурсов ===
         // rim → Online (нет show)
@@ -5276,17 +6258,15 @@ mod tests {
 
         // alice → Away (show=Away)
         let alice = Jid::from_str("alice@example.org/Smack").unwrap();
-        let mut pres_alice = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres_alice =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres_alice.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(pres_alice, alice));
 
         // bob → Dnd
         let bob = Jid::from_str("bob@example.org/pidgin").unwrap();
-        let mut pres_bob = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres_bob =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres_bob.show = Some(xmpp_parsers::presence::Show::Dnd);
         app.handle_xmpp_event(XmppEvent::Presence(pres_bob, bob));
 
@@ -5304,46 +6284,74 @@ mod tests {
 
         // rim: Online → иконка "● ", JID node "rim"
         let rim_entry = app.roster.get("rim@netlab.dhis.org").unwrap();
-        eprintln!("rim display:    '{}' presence={:?}", rim_entry.display, rim_entry.presence);
-        assert!(rim_entry.display.starts_with("● "),
+        eprintln!(
+            "rim display:    '{}' presence={:?}",
+            rim_entry.display, rim_entry.presence
+        );
+        assert!(
+            rim_entry.display.starts_with("● "),
             "rim должен иметь Online-иконку '●', got: '{}'",
-            rim_entry.display);
-        assert!(rim_entry.display.contains("rim"),
+            rim_entry.display
+        );
+        assert!(
+            rim_entry.display.contains("rim"),
             "rim display должен содержать 'rim', got: '{}'",
-            rim_entry.display);
+            rim_entry.display
+        );
         assert_eq!(rim_entry.presence, RosterPresence::Online);
 
         // alice: Away → иконка "○ ", roster_name "Alice"
         let alice_entry = app.roster.get("alice@example.org").unwrap();
-        eprintln!("alice display:  '{}' presence={:?}", alice_entry.display, alice_entry.presence);
-        assert!(alice_entry.display.starts_with("○ "),
+        eprintln!(
+            "alice display:  '{}' presence={:?}",
+            alice_entry.display, alice_entry.presence
+        );
+        assert!(
+            alice_entry.display.starts_with("○ "),
             "alice должен иметь Away-иконку '○', got: '{}'",
-            alice_entry.display);
-        assert!(alice_entry.display.contains("Alice"),
+            alice_entry.display
+        );
+        assert!(
+            alice_entry.display.contains("Alice"),
             "alice display должен содержать 'Alice', got: '{}'",
-            alice_entry.display);
+            alice_entry.display
+        );
         assert_eq!(alice_entry.presence, RosterPresence::Away);
 
         // bob: Dnd → иконка "⛔ ", JID node "bob"
         let bob_entry = app.roster.get("bob@example.org").unwrap();
-        eprintln!("bob display:    '{}' presence={:?}", bob_entry.display, bob_entry.presence);
-        assert!(bob_entry.display.starts_with("⛔ "),
+        eprintln!(
+            "bob display:    '{}' presence={:?}",
+            bob_entry.display, bob_entry.presence
+        );
+        assert!(
+            bob_entry.display.starts_with("⛔ "),
             "bob должен иметь Dnd-иконку '⛔', got: '{}'",
-            bob_entry.display);
-        assert!(bob_entry.display.contains("bob"),
+            bob_entry.display
+        );
+        assert!(
+            bob_entry.display.contains("bob"),
             "bob display должен содержать 'bob', got: '{}'",
-            bob_entry.display);
+            bob_entry.display
+        );
         assert_eq!(bob_entry.presence, RosterPresence::Dnd);
 
         // charlie: Online → иконка "● ", roster_name "Charlie Brown"
         let charlie_entry = app.roster.get("charlie@example.org").unwrap();
-        eprintln!("charlie display:'{}' presence={:?}", charlie_entry.display, charlie_entry.presence);
-        assert!(charlie_entry.display.starts_with("● "),
+        eprintln!(
+            "charlie display:'{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert!(
+            charlie_entry.display.starts_with("● "),
             "charlie должен иметь Online-иконку '●', got: '{}'",
-            charlie_entry.display);
-        assert!(charlie_entry.display.contains("Charlie Brown"),
+            charlie_entry.display
+        );
+        assert!(
+            charlie_entry.display.contains("Charlie Brown"),
             "charlie display должен содержать 'Charlie Brown', got: '{}'",
-            charlie_entry.display);
+            charlie_entry.display
+        );
         assert_eq!(charlie_entry.presence, RosterPresence::Online);
 
         // === Фаза 4: charlie меняет статус на Away с другого ресурса ===
@@ -5351,22 +6359,27 @@ mod tests {
         // В priority: Dnd > Away > Xa > Online > Offline.
         // Charlie имеет Online(laptop) + Away(phone). max(Away=3, Online=1) = Away.
         let charlie2 = Jid::from_str("charlie@example.org/phone").unwrap();
-        let mut pres_charlie2 = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres_charlie2 =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres_charlie2.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(pres_charlie2, charlie2));
 
         // charlie теперь Away (Away > Online по ordinal: Away=3, Online=1)
         let charlie_entry = app.roster.get("charlie@example.org").unwrap();
-        eprintln!("charlie after Away: display='{}' presence={:?}",
-            charlie_entry.display, charlie_entry.presence);
-        assert!(charlie_entry.display.starts_with("○ "),
+        eprintln!(
+            "charlie after Away: display='{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert!(
+            charlie_entry.display.starts_with("○ "),
             "charlie должен иметь Away-иконку (Away > Online в агрегате), got: '{}'",
-            charlie_entry.display);
-        assert!(charlie_entry.display.contains("Charlie Brown"),
+            charlie_entry.display
+        );
+        assert!(
+            charlie_entry.display.contains("Charlie Brown"),
             "charlie display должен сохранить roster_name, got: '{}'",
-            charlie_entry.display);
+            charlie_entry.display
+        );
         assert_eq!(charlie_entry.presence, RosterPresence::Away);
 
         // === Фаза 5: Один девайс charlie уходит в офлайн, второй остаётся ===
@@ -5379,10 +6392,15 @@ mod tests {
 
         // Должен остаться Away (phone всё ещё Away)
         let charlie_entry = app.roster.get("charlie@example.org").unwrap();
-        eprintln!("charlie after laptop offline: display='{}' presence={:?}",
-            charlie_entry.display, charlie_entry.presence);
-        assert_eq!(charlie_entry.presence, RosterPresence::Away,
-            "charlie должен остаться Away после ухода одного из двух девайсов");
+        eprintln!(
+            "charlie after laptop offline: display='{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert_eq!(
+            charlie_entry.presence,
+            RosterPresence::Away,
+            "charlie должен остаться Away после ухода одного из двух девайсов"
+        );
 
         // === Фаза 6: Все девайсы offline → charlie Offline ===
         let charlie_phone = Jid::from_str("charlie@example.org/phone").unwrap();
@@ -5392,17 +6410,26 @@ mod tests {
         ));
 
         let charlie_entry = app.roster.get("charlie@example.org").unwrap();
-        eprintln!("charlie after all offline: display='{}' presence={:?}",
-            charlie_entry.display, charlie_entry.presence);
-        assert_eq!(charlie_entry.presence, RosterPresence::Offline,
-            "charlie должен стать Offline после ухода всех девайсов");
-        assert!(charlie_entry.display.starts_with("– "),
+        eprintln!(
+            "charlie after all offline: display='{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert_eq!(
+            charlie_entry.presence,
+            RosterPresence::Offline,
+            "charlie должен стать Offline после ухода всех девайсов"
+        );
+        assert!(
+            charlie_entry.display.starts_with("– "),
             "charlie должен иметь Offline-иконку '–', got: '{}'",
-            charlie_entry.display);
+            charlie_entry.display
+        );
         // roster_name сохраняется даже в офлайне
-        assert!(charlie_entry.display.contains("Charlie Brown"),
+        assert!(
+            charlie_entry.display.contains("Charlie Brown"),
             "charlie display должен сохранить roster_name в офлайне, got: '{}'",
-            charlie_entry.display);
+            charlie_entry.display
+        );
     }
 
     /// Тест: presence приходит ДО Roster IQ — именованные контакты создаются
@@ -5418,45 +6445,61 @@ mod tests {
 
         // === Фаза 1: Приходит presence от контакта (ещё нет в ростере) ===
         let alice = Jid::from_str("alice@example.org/Smack").unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(
-            xmpp_parsers::presence::Type::None,
-        );
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         pres.show = Some(xmpp_parsers::presence::Show::Away);
         app.handle_xmpp_event(XmppEvent::Presence(pres, alice));
 
         // Создана запись с roster_name=None, display="○ alice"
         let entry = app.roster.get("alice@example.org").unwrap();
-        eprintln!("after presence only: display='{}' roster_name={:?} presence={:?}",
-            entry.display, entry.roster_name, entry.presence);
+        eprintln!(
+            "after presence only: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
         assert_eq!(app.roster.len(), 1);
-        assert!(entry.display.starts_with("○ "),
-            "иконка Away, got: '{}'", entry.display);
-        assert!(entry.display.contains("alice"),
-            "без roster_name — JID node, got: '{}'", entry.display);
+        assert!(
+            entry.display.starts_with("○ "),
+            "иконка Away, got: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("alice"),
+            "без roster_name — JID node, got: '{}'",
+            entry.display
+        );
         assert_eq!(entry.presence, RosterPresence::Away);
         assert!(entry.roster_name.is_none(), "roster_name ещё не пришёл");
 
         // === Фаза 2: Приходит Roster IQ с именем ===
-        let items = vec![
-            RosterItem {
-                jid: "alice@example.org".into(),
-                name: Some("Алиса".into()),
-                groups: vec!["Friends".into()],
-            },
-        ];
+        let items = vec![RosterItem {
+            jid: "alice@example.org".into(),
+            name: Some("Алиса".into()),
+            groups: vec!["Friends".into()],
+        }];
         app.handle_xmpp_event(XmppEvent::Roster { items });
 
         // Запись та же, обновлён roster_name и display
         let entry = app.roster.get("alice@example.org").unwrap();
-        eprintln!("after roster IQ: display='{}' roster_name={:?} presence={:?}",
-            entry.display, entry.roster_name, entry.presence);
+        eprintln!(
+            "after roster IQ: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
         assert_eq!(app.roster.len(), 1, "никаких дублей");
-        assert!(entry.display.starts_with("○ "),
-            "иконка Away должна сохраниться, got: '{}'", entry.display);
-        assert!(entry.display.contains("Алиса"),
-            "display должен содержать roster_name, got: '{}'", entry.display);
+        assert!(
+            entry.display.starts_with("○ "),
+            "иконка Away должна сохраниться, got: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Алиса"),
+            "display должен содержать roster_name, got: '{}'",
+            entry.display
+        );
         assert_eq!(entry.roster_name.as_deref(), Some("Алиса"));
-        assert_eq!(entry.presence, RosterPresence::Away, "presence не должен потеряться");
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Away,
+            "presence не должен потеряться"
+        );
 
         // === Фаза 3: Ещё один presence (Online) — агрегат: Away > Online ===
         // Приходит Online с другого ресурса: max(Away=3, Online=1) = Away
@@ -5467,14 +6510,25 @@ mod tests {
         ));
 
         let entry = app.roster.get("alice@example.org").unwrap();
-        eprintln!("after second presence: display='{}' roster_name={:?} presence={:?}",
-            entry.display, entry.roster_name, entry.presence);
-        assert!(entry.display.starts_with("○ "),
-            "Away иконка должна сохраниться (Away > Online), got: '{}'", entry.display);
-        assert!(entry.display.contains("Алиса"),
-            "roster_name сохраняется, got: '{}'", entry.display);
-        assert_eq!(entry.presence, RosterPresence::Away,
-            "presence должен остаться Away (Away > Online)");
+        eprintln!(
+            "after second presence: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
+        assert!(
+            entry.display.starts_with("○ "),
+            "Away иконка должна сохраниться (Away > Online), got: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Алиса"),
+            "roster_name сохраняется, got: '{}'",
+            entry.display
+        );
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Away,
+            "presence должен остаться Away (Away > Online)"
+        );
         assert_eq!(entry.roster_name.as_deref(), Some("Алиса"));
 
         // === Фаза 4: Убираем оба ресурса → Offline ===
@@ -5490,12 +6544,16 @@ mod tests {
         ));
 
         let entry = app.roster.get("alice@example.org").unwrap();
-        eprintln!("after all offline: display='{}' roster_name={:?} presence={:?}",
-            entry.display, entry.roster_name, entry.presence);
+        eprintln!(
+            "after all offline: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
         assert_eq!(entry.presence, RosterPresence::Offline);
         assert!(entry.display.starts_with("– "));
-        assert!(entry.display.contains("Алиса"),
-            "roster_name сохраняется даже в офлайне");
+        assert!(
+            entry.display.contains("Алиса"),
+            "roster_name сохраняется даже в офлайне"
+        );
         assert_eq!(entry.roster_name.as_deref(), Some("Алиса"));
     }
 
@@ -5509,13 +6567,11 @@ mod tests {
         let mut app = make_app();
 
         // Roster IQ с JID в нормализованном виде (как от parse_roster_query)
-        let items = vec![
-            RosterItem {
-                jid: "uppercase@example.org".into(),
-                name: Some("Upper".into()),
-                groups: vec![],
-            },
-        ];
+        let items = vec![RosterItem {
+            jid: "uppercase@example.org".into(),
+            name: Some("Upper".into()),
+            groups: vec![],
+        }];
         app.handle_xmpp_event(XmppEvent::Roster { items });
 
         // Ключ в нижнем регистре
@@ -5530,7 +6586,11 @@ mod tests {
         ));
 
         // Всё ещё одна запись — не раздвоилась
-        assert_eq!(app.roster.len(), 1, "JID в разном регистре не должны плодить дубли");
+        assert_eq!(
+            app.roster.len(),
+            1,
+            "JID в разном регистре не должны плодить дубли"
+        );
         let entry = app.roster.get("uppercase@example.org").unwrap();
         assert_eq!(entry.presence, RosterPresence::Online);
         assert!(entry.display.starts_with("● "));
@@ -5555,22 +6615,33 @@ mod tests {
         // (именно так MAM-сообщения приходят из extract_mam_forwarded)
         let from = Jid::from_str("alice@example.org/resource").unwrap();
         let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg.bodies.insert(xmpp_parsers::message::Lang::default(), "hello from MAM".into());
+        msg.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "hello from MAM".into(),
+        );
         let mam_stamp = 1_700_000_000i64; // некий timestamp
 
         app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(mam_stamp)));
 
         // Сообщение должно быть в буфере alice
-        let alice_buf = app.buffers.find_by_jid("alice@example.org")
+        let alice_buf = app
+            .buffers
+            .find_by_jid("alice@example.org")
             .expect("buffer for alice should exist");
         let last_msg = app.buffers.buffers[alice_buf].messages.last().unwrap();
-        assert!(last_msg.contains("hello from MAM"),
-            "MAM-сообщение должно быть в буфере: {last_msg}");
+        assert!(
+            last_msg.contains("hello from MAM"),
+            "MAM-сообщение должно быть в буфере: {last_msg}"
+        );
 
         // oldest_stamp должен обновиться
         let buf = &app.buffers.buffers[alice_buf];
-        assert_eq!(buf.oldest_stamp, Some(mam_stamp),
-            "oldest_stamp должен быть {mam_stamp}, got: {:?}", buf.oldest_stamp);
+        assert_eq!(
+            buf.oldest_stamp,
+            Some(mam_stamp),
+            "oldest_stamp должен быть {mam_stamp}, got: {:?}",
+            buf.oldest_stamp
+        );
     }
 
     /// Проверяет, что /history без аргументов на пустом буфере посылает
@@ -5582,8 +6653,10 @@ mod tests {
         // Создаём и активируем буфер для контакта
         let buf_idx = app.buffers.get_or_create_chat("bob@example.org");
         app.activate_buffer(buf_idx);
-        assert!(app.buffers.buffers[buf_idx].oldest_stamp.is_none(),
-            "пустой буфер не должен иметь oldest_stamp");
+        assert!(
+            app.buffers.buffers[buf_idx].oldest_stamp.is_none(),
+            "пустой буфер не должен иметь oldest_stamp"
+        );
 
         // Выполняем /mam history
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
@@ -5591,21 +6664,41 @@ mod tests {
 
         // Проверяем, что ушёл XmppCommand::RequestMam
         let cmds = drain_commands(&mut cmd_rx);
-        let mam_cmd = cmds.iter().find(|c| matches!(c, XmppCommand::RequestMam { .. }));
-        assert!(mam_cmd.is_some(), "должен быть отправлен RequestMam: {cmds:?}");
+        let mam_cmd = cmds
+            .iter()
+            .find(|c| matches!(c, XmppCommand::RequestMam { .. }));
+        assert!(
+            mam_cmd.is_some(),
+            "должен быть отправлен RequestMam: {cmds:?}"
+        );
 
-        if let Some(XmppCommand::RequestMam { to, max, start: _, end, groupchat, no_with_filter: _, rsm_before: _, rsm_after: _ }) = mam_cmd {
+        if let Some(XmppCommand::RequestMam {
+            to,
+            max,
+            start: _,
+            end,
+            groupchat,
+            no_with_filter: _,
+            rsm_before: _,
+            rsm_after: _,
+        }) = mam_cmd
+        {
             assert_eq!(to.to_string(), "bob@example.org");
             assert_eq!(*max, 50);
-            assert!(end.is_none(), "end должен быть None для пустого буфера: {end:?}");
+            assert!(
+                end.is_none(),
+                "end должен быть None для пустого буфера: {end:?}"
+            );
             assert!(!groupchat);
         }
 
         // В активном буфере — «→ Запрашиваю архив…»
         let active = app.buffers.active().messages.join("\n");
         eprintln!("active buffer after /mam history: {active}");
-        assert!(active.contains("Запрашиваю архив"),
-            "активный буфер: {active}");
+        assert!(
+            active.contains("Запрашиваю архив"),
+            "активный буфер: {active}"
+        );
 
         // А теперь добавляем сообщение в буфер и проверяем, что /mam history
         // отправляет end = oldest_stamp
@@ -5617,12 +6710,20 @@ mod tests {
         handle_command("/mam history", &mut app, &cmd_tx2);
 
         let cmds2 = drain_commands(&mut cmd_rx2);
-        let mam_cmd2 = cmds2.iter().find(|c| matches!(c, XmppCommand::RequestMam { .. }));
-        assert!(mam_cmd2.is_some(), "/mam history на непустом буфере должен слать RequestMam");
+        let mam_cmd2 = cmds2
+            .iter()
+            .find(|c| matches!(c, XmppCommand::RequestMam { .. }));
+        assert!(
+            mam_cmd2.is_some(),
+            "/mam history на непустом буфере должен слать RequestMam"
+        );
 
         if let Some(XmppCommand::RequestMam { end, .. }) = mam_cmd2 {
-            assert_eq!(*end, Some(1_700_000_000i64),
-                "end должен быть oldest_stamp для непустого буфера");
+            assert_eq!(
+                *end,
+                Some(1_700_000_000i64),
+                "end должен быть oldest_stamp для непустого буфера"
+            );
         }
     }
 
@@ -5636,10 +6737,25 @@ mod tests {
         handle_command("/mam history alice@example.org", &mut app, &cmd_tx);
 
         let cmds = drain_commands(&mut cmd_rx);
-        let mam_cmd = cmds.iter().find(|c| matches!(c, XmppCommand::RequestMam { .. }));
-        assert!(mam_cmd.is_some(), "должен быть отправлен RequestMam: {cmds:?}");
+        let mam_cmd = cmds
+            .iter()
+            .find(|c| matches!(c, XmppCommand::RequestMam { .. }));
+        assert!(
+            mam_cmd.is_some(),
+            "должен быть отправлен RequestMam: {cmds:?}"
+        );
 
-        if let Some(XmppCommand::RequestMam { to, max, start: _, end, groupchat, no_with_filter: _, rsm_before: _, rsm_after: _ }) = mam_cmd {
+        if let Some(XmppCommand::RequestMam {
+            to,
+            max,
+            start: _,
+            end,
+            groupchat,
+            no_with_filter: _,
+            rsm_before: _,
+            rsm_after: _,
+        }) = mam_cmd
+        {
             assert_eq!(to.to_string(), "alice@example.org");
             assert_eq!(*max, 50);
             assert!(end.is_none(), "end должен быть None при указанном JID");
@@ -5647,7 +6763,10 @@ mod tests {
         }
 
         let log = app.buffers.active().messages.join("\n");
-        assert!(log.contains("Запрашиваю архив"), "/mam history alice@example.org: {log}");
+        assert!(
+            log.contains("Запрашиваю архив"),
+            "/mam history alice@example.org: {log}"
+        );
     }
 
     /// Проверяет, что `/mam fillgaps` отправляет RequestMam с
@@ -5666,36 +6785,62 @@ mod tests {
         handle_command("/mam fillgaps", &mut app, &cmd_tx);
 
         let cmds = drain_commands(&mut cmd_rx);
-        let mam_cmd = cmds.iter().find(|c| matches!(c, XmppCommand::RequestMam { .. }));
-        assert!(mam_cmd.is_some(), "/mam fillgaps должен отправить RequestMam: {cmds:?}");
+        let mam_cmd = cmds
+            .iter()
+            .find(|c| matches!(c, XmppCommand::RequestMam { .. }));
+        assert!(
+            mam_cmd.is_some(),
+            "/mam fillgaps должен отправить RequestMam: {cmds:?}"
+        );
 
-        if let Some(XmppCommand::RequestMam { to, max, start, end, groupchat, no_with_filter: _, rsm_before, rsm_after: _ }) = mam_cmd {
+        if let Some(XmppCommand::RequestMam {
+            to,
+            max,
+            start,
+            end,
+            groupchat,
+            no_with_filter: _,
+            rsm_before,
+            rsm_after: _,
+        }) = mam_cmd
+        {
             assert_eq!(to.to_string(), "bob@example.org");
             assert_eq!(*max, 50);
             // Единственный сегмент: от now-86400 до now
-            assert!(rsm_before.is_none(), "fillgaps должен использовать time-range");
+            assert!(
+                rsm_before.is_none(),
+                "fillgaps должен использовать time-range"
+            );
             let start_ts = start.expect("start должен быть Some (now - 1 day)");
             let end_ts = end.expect("end должен быть Some (now)");
-            assert!(start_ts >= 1_790_000_000i64,
-                "start (={start_ts}) должен быть около now - 1 day (>=1790000000)");
-            assert!(end_ts > start_ts,
-                "end={end_ts} > start={start_ts}");
-            assert!(end_ts - start_ts <= 86400,
-                "сегмент должен быть ≤ 1 дня, разница={}", end_ts - start_ts);
+            assert!(
+                start_ts >= 1_790_000_000i64,
+                "start (={start_ts}) должен быть около now - 1 day (>=1790000000)"
+            );
+            assert!(end_ts > start_ts, "end={end_ts} > start={start_ts}");
+            assert!(
+                end_ts - start_ts <= 86400,
+                "сегмент должен быть ≤ 1 дня, разница={}",
+                end_ts - start_ts
+            );
             assert!(!groupchat);
         }
 
         // Проверяем сообщение в буфере
         let active = app.buffers.active().messages.join("\n");
-        assert!(active.contains("Запрашиваю пропущенные сообщения"),
-            "активный буфер после /mam fillgaps: {active}");
+        assert!(
+            active.contains("Запрашиваю пропущенные сообщения"),
+            "активный буфер после /mam fillgaps: {active}"
+        );
 
         // Повторный вызов тоже отправляет запрос (guard убран)
         let (cmd_tx2, mut cmd_rx2) = mpsc::unbounded_channel();
         handle_command("/mam fillgaps", &mut app, &cmd_tx2);
         let cmds2 = drain_commands(&mut cmd_rx2);
         assert!(
-            cmds2.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds2
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "повторный /mam fillgaps должен отправить запрос: {cmds2:?}"
         );
 
@@ -5707,15 +6852,19 @@ mod tests {
             rsm_after: None,
             rsm_first: None,
         });
-        assert!(!app.mam_engine.is_filling("bob@example.org"),
-            "MamFinished очищает fill-сессию");
+        assert!(
+            !app.mam_engine.is_filling("bob@example.org"),
+            "MamFinished очищает fill-сессию"
+        );
 
         // После MamFinished новый /mam fillgaps снова работает
         let (cmd_tx3, mut cmd_rx3) = mpsc::unbounded_channel();
         handle_command("/mam fillgaps", &mut app, &cmd_tx3);
         let cmds3 = drain_commands(&mut cmd_rx3);
         assert!(
-            cmds3.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds3
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "/mam fillgaps после MamFinished: {cmds3:?}"
         );
     }
@@ -5793,8 +6942,16 @@ mod tests {
 
         let bob = app.roster.get("bob@example.org").unwrap();
         eprintln!("bob display: '{}'", bob.display);
-        assert!(bob.display.starts_with("⛔ "), "bob Dnd, got: '{}'", bob.display);
-        assert!(bob.display.contains("bob"), "bob JID node, got: '{}'", bob.display);
+        assert!(
+            bob.display.starts_with("⛔ "),
+            "bob Dnd, got: '{}'",
+            bob.display
+        );
+        assert!(
+            bob.display.contains("bob"),
+            "bob JID node, got: '{}'",
+            bob.display
+        );
 
         let charlie = app.roster.get("charlie@example.org").unwrap();
         eprintln!("charlie display: '{}'", charlie.display);
@@ -5820,12 +6977,22 @@ mod tests {
         // Первое MAM-сообщение
         let from = Jid::from_str("alice@example.org/res").unwrap();
         let mut msg1 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg1.bodies.insert(xmpp_parsers::message::Lang::default(), "first MAM msg".into());
-        app.handle_xmpp_event(XmppEvent::Message(msg1, from.clone(), Some(1_700_000_000i64)));
+        msg1.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "first MAM msg".into(),
+        );
+        app.handle_xmpp_event(XmppEvent::Message(
+            msg1,
+            from.clone(),
+            Some(1_700_000_000i64),
+        ));
 
         // Второе MAM-сообщение (другое тело, другой timestamp)
         let mut msg2 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg2.bodies.insert(xmpp_parsers::message::Lang::default(), "second MAM msg".into());
+        msg2.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "second MAM msg".into(),
+        );
         app.handle_xmpp_event(XmppEvent::Message(msg2, from, Some(1_700_000_001i64)));
 
         let alice_buf = app.buffers.find_by_jid("alice@example.org").unwrap();
@@ -5836,7 +7003,10 @@ mod tests {
         assert!(msgs.iter().any(|m| m.contains("second MAM msg")));
 
         // oldest_stamp должен быть наименьшим
-        assert_eq!(app.buffers.buffers[alice_buf].oldest_stamp, Some(1_700_000_000i64));
+        assert_eq!(
+            app.buffers.buffers[alice_buf].oldest_stamp,
+            Some(1_700_000_000i64)
+        );
     }
 
     /// Проверяет, что contacts_moods не затирает display и группировка
@@ -5848,13 +7018,11 @@ mod tests {
         let mut app = make_app();
 
         // Roster IQ
-        let items = vec![
-            RosterItem {
-                jid: "alice@example.org".into(),
-                name: Some("Alice".into()),
-                groups: vec![],
-            },
-        ];
+        let items = vec![RosterItem {
+            jid: "alice@example.org".into(),
+            name: Some("Alice".into()),
+            groups: vec![],
+        }];
         app.handle_xmpp_event(XmppEvent::Roster { items });
 
         // Presence Online
@@ -5864,7 +7032,12 @@ mod tests {
             alice,
         ));
 
-        assert!(app.roster.get("alice@example.org").unwrap().display.starts_with("● "));
+        assert!(app
+            .roster
+            .get("alice@example.org")
+            .unwrap()
+            .display
+            .starts_with("● "));
 
         // Mood
         app.handle_xmpp_event(XmppEvent::MoodReceived {
@@ -5873,17 +7046,30 @@ mod tests {
             text: None,
         });
 
-        assert_eq!(app.contact_moods.get("alice@example.org").map(|s| s.as_str()), Some("happy"));
+        assert_eq!(
+            app.contact_moods
+                .get("alice@example.org")
+                .map(|s| s.as_str()),
+            Some("happy")
+        );
 
         // build_grouped_roster не затирает display
         let (_items, keys) = build_grouped_roster(&app);
-        assert!(keys.contains(&Some("alice@example.org".to_string())),
-            "alice должна быть в списке ключей ростера");
+        assert!(
+            keys.contains(&Some("alice@example.org".to_string())),
+            "alice должна быть в списке ключей ростера"
+        );
         let entry = app.roster.get("alice@example.org").unwrap();
-        assert!(entry.display.starts_with("● "),
-            "display не должен потерять presence иконку: '{}'", entry.display);
-        assert!(entry.display.contains("Alice"),
-            "display должен содержать roster_name: '{}'", entry.display);
+        assert!(
+            entry.display.starts_with("● "),
+            "display не должен потерять presence иконку: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Alice"),
+            "display должен содержать roster_name: '{}'",
+            entry.display
+        );
     }
 
     // ===================================================================
@@ -5929,19 +7115,26 @@ mod tests {
 
         // Проверяем базовое состояние
         let buf = &app.buffers.buffers[buf_idx];
-        let data_msgs: Vec<&str> = buf.messages.iter()
+        let data_msgs: Vec<&str> = buf
+            .messages
+            .iter()
             .map(|s| s.as_str())
             .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
             .collect();
         assert_eq!(data_msgs.len(), 5, "после Latest 5 data сообщений");
-        assert!(data_msgs.last().unwrap().contains("Latest msg 4"),
-            "последнее = Latest msg 4: {}", data_msgs.last().unwrap());
+        assert!(
+            data_msgs.last().unwrap().contains("Latest msg 4"),
+            "последнее = Latest msg 4: {}",
+            data_msgs.last().unwrap()
+        );
 
         // Шаг 2: Симулируем scroll-top → try_auto_load_more
         app.buffers.buffers[buf_idx].scroll = 0;
         app.try_auto_load_more(Some(30));
-        assert!(app.mam_engine.is_expanding(jid),
-            "должен запуститься Expand");
+        assert!(
+            app.mam_engine.is_expanding(jid),
+            "должен запуститься Expand"
+        );
 
         // Шаг 3: 7 сегментов Expand, каждый со своими сообщениями
         let seg_count = 7;
@@ -5973,25 +7166,36 @@ mod tests {
 
         // Шаг 4: Проверяем что последнее ДАННОЕ сообщение — самое новое Latest
         let buf = &app.buffers.buffers[buf_idx];
-        eprintln!("\nПосле 7 сегментов Expand: {} сообщений", buf.messages.len());
+        eprintln!(
+            "\nПосле 7 сегментов Expand: {} сообщений",
+            buf.messages.len()
+        );
         for (i, m) in buf.messages.iter().enumerate() {
             eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
         }
 
-        let data_msgs: Vec<&str> = buf.messages.iter()
+        let data_msgs: Vec<&str> = buf
+            .messages
+            .iter()
             .map(|s| s.as_str())
             .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
             .collect();
         let last_data = data_msgs.last().unwrap();
-        assert!(last_data.contains("Latest msg 4"),
-            "последнее данное = Latest msg 4, а оно: {last_data}");
+        assert!(
+            last_data.contains("Latest msg 4"),
+            "последнее данное = Latest msg 4, а оно: {last_data}"
+        );
 
         // stamps строго по возрастанию
         let real_stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..real_stamps.len() {
-            assert!(real_stamps[i-1] <= real_stamps[i],
+            assert!(
+                real_stamps[i - 1] <= real_stamps[i],
                 "stamps должны по возрастанию: {} > {} at index {}",
-                real_stamps[i-1], real_stamps[i], i);
+                real_stamps[i - 1],
+                real_stamps[i],
+                i
+            );
         }
     }
 
@@ -6022,8 +7226,10 @@ mod tests {
         }
         let target = xmpp_parsers::jid::Jid::from_str(jid).ok();
         app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: true, target: target.clone(),
-            rsm_after: None, rsm_first: None,
+            complete: true,
+            target: target.clone(),
+            rsm_after: None,
+            rsm_first: None,
         });
         app.buffers.buffers[buf_idx].oldest_stamp = Some(oldest_latest);
 
@@ -6043,8 +7249,10 @@ mod tests {
                 app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
             }
             app.handle_xmpp_event(XmppEvent::MamFinished {
-                complete: true, target: target.clone(),
-                rsm_after: None, rsm_first: None,
+                complete: true,
+                target: target.clone(),
+                rsm_after: None,
+                rsm_first: None,
             });
         }
 
@@ -6064,8 +7272,10 @@ mod tests {
                 app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
             }
             app.handle_xmpp_event(XmppEvent::MamFinished {
-                complete: true, target: target.clone(),
-                rsm_after: None, rsm_first: None,
+                complete: true,
+                target: target.clone(),
+                rsm_after: None,
+                rsm_first: None,
             });
         }
 
@@ -6076,19 +7286,27 @@ mod tests {
             eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
         }
 
-        let data_msgs: Vec<&str> = buf.messages.iter()
+        let data_msgs: Vec<&str> = buf
+            .messages
+            .iter()
             .map(|s| s.as_str())
             .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
             .collect();
         let last_data = data_msgs.last().unwrap();
-        assert!(last_data.contains("Latest msg 4"),
-            "после double scroll последнее данное = Latest msg 4, а оно: {last_data}");
+        assert!(
+            last_data.contains("Latest msg 4"),
+            "после double scroll последнее данное = Latest msg 4, а оно: {last_data}"
+        );
 
         let real_stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..real_stamps.len() {
-            assert!(real_stamps[i-1] <= real_stamps[i],
+            assert!(
+                real_stamps[i - 1] <= real_stamps[i],
                 "stamps должны по возрастанию: {} > {} at index {}",
-                real_stamps[i-1], real_stamps[i], i);
+                real_stamps[i - 1],
+                real_stamps[i],
+                i
+            );
         }
     }
 
@@ -6109,26 +7327,41 @@ mod tests {
         {
             let h = history.lock().unwrap();
             h.insert_with_ids(
-                "me@test", "them@test", "sql msg 0",
-                history::Direction::Incoming, 1000,
+                "me@test",
+                "them@test",
+                "sql msg 0",
+                history::Direction::Incoming,
+                1000,
                 &[MessageId::new("id-sql-0", IdKind::Origin)],
-            ).ok();
+            )
+            .ok();
             h.insert_with_ids(
-                "me@test", "them@test", "sql msg 1",
-                history::Direction::Incoming, 2000,
+                "me@test",
+                "them@test",
+                "sql msg 1",
+                history::Direction::Incoming,
+                2000,
                 &[MessageId::new("id-sql-1", IdKind::Origin)],
-            ).ok();
+            )
+            .ok();
             h.insert_with_ids(
-                "me@test", "them@test", "sql msg 2",
-                history::Direction::Incoming, 3000,
+                "me@test",
+                "them@test",
+                "sql msg 2",
+                history::Direction::Incoming,
+                3000,
                 &[MessageId::new("id-sql-2", IdKind::Origin)],
-            ).ok();
+            )
+            .ok();
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
 
@@ -6136,16 +7369,14 @@ mod tests {
         let buf_idx = app.buffers.get_or_create_chat("them@test");
         let from: Jid = "them@test/res".parse().unwrap();
         let mam_msgs = vec![
-            (1500, "mam msg 0"),  // между sql msg 0 и sql msg 1
-            (2500, "mam msg 1"),  // между sql msg 1 и sql msg 2
-            (3500, "mam msg 2"),  // после sql msg 2
+            (1500, "mam msg 0"), // между sql msg 0 и sql msg 1
+            (2500, "mam msg 1"), // между sql msg 1 и sql msg 2
+            (3500, "mam msg 2"), // после sql msg 2
         ];
         for (ts, body) in &mam_msgs {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(
-                xmpp_parsers::message::Lang::default(),
-                body.to_string(),
-            );
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body.to_string());
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
         }
 
@@ -6160,26 +7391,42 @@ mod tests {
 
         // Проверки:
         // 1. Ни одно сообщение не потеряно (3 SQL + 3 MAM = 6)
-        assert_eq!(buf.messages.len(), 6,
-            "должно быть 6 сообщений (3 SQL + 3 MAM)");
+        assert_eq!(
+            buf.messages.len(),
+            6,
+            "должно быть 6 сообщений (3 SQL + 3 MAM)"
+        );
 
         // 2. Сообщения в хронологическом порядке
         let stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i-1] <= stamps[i],
+            assert!(
+                stamps[i - 1] <= stamps[i],
                 "stamps по возрастанию: {} > {} at idx {}",
-                stamps[i-1], stamps[i], i);
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
 
         // 3. Последнее сообщение — самое новое
-        assert!(buf.messages.last().unwrap().contains("mam msg 2"),
-            "последнее = mam msg 2: {:?}", buf.messages.last());
+        assert!(
+            buf.messages.last().unwrap().contains("mam msg 2"),
+            "последнее = mam msg 2: {:?}",
+            buf.messages.last()
+        );
 
         // 4. Самое старое — sql msg 0 (oldest stamp)
-        assert!(buf.messages.first().unwrap().contains("sql msg 0"),
-            "первое = sql msg 0: {:?}", buf.messages.first());
-        assert_eq!(buf.oldest_stamp, Some(1000),
-            "oldest_stamp должен быть 1000");
+        assert!(
+            buf.messages.first().unwrap().contains("sql msg 0"),
+            "первое = sql msg 0: {:?}",
+            buf.messages.first()
+        );
+        assert_eq!(
+            buf.oldest_stamp,
+            Some(1000),
+            "oldest_stamp должен быть 1000"
+        );
 
         // Шаг 3: имитация скролла — try_auto_load_more
         // При scroll=msg_len-1 (наверху) триггерит MAM Expand
@@ -6189,8 +7436,11 @@ mod tests {
 
         // После try_auto_load_more буфер не должен схлопнуться
         let buf = &app.buffers.buffers[buf_idx];
-        assert!(buf.messages.len() >= 6,
-            "после скролла буфер не должен уменьшиться: {}", buf.messages.len());
+        assert!(
+            buf.messages.len() >= 6,
+            "после скролла буфер не должен уменьшиться: {}",
+            buf.messages.len()
+        );
     }
 
     // ===================================================================
@@ -6225,17 +7475,24 @@ mod tests {
                 let ts = 1000 + i as i64;
                 let body = format!("sql msg {i}");
                 h.insert_with_ids(
-                    "me@test", "them@test", &body,
-                    history::Direction::Incoming, ts,
+                    "me@test",
+                    "them@test",
+                    &body,
+                    history::Direction::Incoming,
+                    ts,
                     &[MessageId::new(&format!("sql-{i}"), IdKind::Origin)],
-                ).ok();
+                )
+                .ok();
             }
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
 
@@ -6263,8 +7520,13 @@ mod tests {
             // Все сообщения в порядке возрастания timestamp
             let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
             for i in 1..stamps.len() {
-                assert!(stamps[i-1] <= stamps[i],
-                    "chrono: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+                assert!(
+                    stamps[i - 1] <= stamps[i],
+                    "chrono: {} > {} at idx {}",
+                    stamps[i - 1],
+                    stamps[i],
+                    i
+                );
             }
             assert_eq!(b.oldest_stamp, Some(1000), "oldest_stamp = 1000");
             assert_eq!(*stamps.last().unwrap(), 1019, "last sql msg stamp = 1019");
@@ -6275,9 +7537,8 @@ mod tests {
         for ts in &mam_latest_stamps {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
             let body = format!("mam latest {}", ts - 1020);
-            msg.bodies.insert(
-                xmpp_parsers::message::Lang::default(), body,
-            );
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body);
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
         }
 
@@ -6289,15 +7550,22 @@ mod tests {
             assert_eq!(b.messages.len(), 25, "20 SQL + 5 MAM Latest");
             let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
             for i in 1..stamps.len() {
-                assert!(stamps[i-1] <= stamps[i],
+                assert!(
+                    stamps[i - 1] <= stamps[i],
                     "chrono after MAM Latest: {} > {} at idx {}",
-                    stamps[i-1], stamps[i], i);
+                    stamps[i - 1],
+                    stamps[i],
+                    i
+                );
             }
             assert_eq!(*stamps.last().unwrap(), 1024, "last stamp = 1024");
             assert_eq!(b.oldest_stamp, Some(1000), "oldest_stamp still 1000");
             // Последнее сообщение — mam latest 4
-            assert!(b.messages.last().unwrap().contains("mam latest 4"),
-                "last msg = mam latest 4: {:?}", b.messages.last());
+            assert!(
+                b.messages.last().unwrap().contains("mam latest 4"),
+                "last msg = mam latest 4: {:?}",
+                b.messages.last()
+            );
         }
 
         // Шаг 3: скролл наверх
@@ -6313,9 +7581,8 @@ mod tests {
         for ts in &mam_expand_stamps {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
             let body = format!("mam expand {}", ts - 900);
-            msg.bodies.insert(
-                xmpp_parsers::message::Lang::default(), body,
-            );
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body);
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
         }
 
@@ -6327,36 +7594,54 @@ mod tests {
             let total = b.messages.len();
 
             // Должно быть 125 сообщений: 100 MAM Expand + 20 SQL + 5 MAM Latest
-            assert_eq!(total, 125,
-                "100 expand + 20 sql + 5 latest = 125, got {total}");
+            assert_eq!(
+                total, 125,
+                "100 expand + 20 sql + 5 latest = 125, got {total}"
+            );
 
             // Хронологический порядок
             let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
             // Может быть меньше stamps чем messages из-за None (live/status)
             let total_with_stamps = stamps.len();
-            assert!(total_with_stamps >= 100,
-                "as many stamps as possible: {total_with_stamps}");
+            assert!(
+                total_with_stamps >= 100,
+                "as many stamps as possible: {total_with_stamps}"
+            );
 
             for i in 1..stamps.len() {
-                assert!(stamps[i-1] <= stamps[i],
+                assert!(
+                    stamps[i - 1] <= stamps[i],
                     "FINAL chrono break: {} > {} at idx {} (stamp #{})",
-                    stamps[i-1], stamps[i], i, i);
+                    stamps[i - 1],
+                    stamps[i],
+                    i,
+                    i
+                );
             }
 
             // Последний stamp = 1024 (MAM Latest newest)
-            assert_eq!(*stamps.last().unwrap(), 1024,
+            assert_eq!(
+                *stamps.last().unwrap(),
+                1024,
                 "last stamp must be 1024 (newest MAM Latest), got {}",
-                stamps.last().unwrap());
+                stamps.last().unwrap()
+            );
 
             // Последнее сообщение = "mam latest 4"
             if let Some(last_msg) = b.messages.last() {
-                assert!(last_msg.contains("mam latest 4"),
-                    "last msg must be mam latest 4, got: {last_msg:?}");
+                assert!(
+                    last_msg.contains("mam latest 4"),
+                    "last msg must be mam latest 4, got: {last_msg:?}"
+                );
             }
 
             // oldest_stamp = 900
-            assert_eq!(b.oldest_stamp, Some(900),
-                "oldest_stamp must be 900, got {:?}", b.oldest_stamp);
+            assert_eq!(
+                b.oldest_stamp,
+                Some(900),
+                "oldest_stamp must be 900, got {:?}",
+                b.oldest_stamp
+            );
         }
 
         // Шаг 5: второй скролл — load более старых из SQLite
@@ -6368,8 +7653,11 @@ mod tests {
         dump("after second scroll (try_auto_load_more)", &app);
 
         // Буфер не должен уменьшиться
-        assert!(app.buffers.buffers[buf_idx].messages.len() >= 125,
-            "buffer must not shrink: {}", app.buffers.buffers[buf_idx].messages.len());
+        assert!(
+            app.buffers.buffers[buf_idx].messages.len() >= 125,
+            "buffer must not shrink: {}",
+            app.buffers.buffers[buf_idx].messages.len()
+        );
     }
 
     /// Проверяет, что при scroll-догрузке сообщения из SQLite не дублируются,
@@ -6399,17 +7687,24 @@ mod tests {
                 let ts = 1000 + i as i64;
                 let body = format!("dup test msg {i}");
                 h.insert_with_ids(
-                    "me@test", "them@test", &body,
-                    history::Direction::Incoming, ts,
+                    "me@test",
+                    "them@test",
+                    &body,
+                    history::Direction::Incoming,
+                    ts,
                     &[MessageId::new(&format!("dup-{i}"), IdKind::Origin)],
-                ).ok();
+                )
+                .ok();
             }
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
 
@@ -6431,16 +7726,18 @@ mod tests {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
             let idx = ts - 995;
             let body = format!("dup test msg {idx}");
-            msg.bodies.insert(
-                xmpp_parsers::message::Lang::default(), body,
-            );
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body);
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
         }
 
         eprintln!("\n--- after MAM Latest (overlap) ---");
         for (i, m) in app.buffers.buffers[buf_idx].messages.iter().enumerate() {
-            eprintln!("  [{i}] stamp={:?} {}", 
-                app.buffers.buffers[buf_idx].stamps.get(i), m);
+            eprintln!(
+                "  [{i}] stamp={:?} {}",
+                app.buffers.buffers[buf_idx].stamps.get(i),
+                m
+            );
         }
 
         // Проверка: MAM dedup при вставке фильтрует дубликаты по (bare_jid, body).
@@ -6451,20 +7748,36 @@ mod tests {
             let count_sql = msgs.iter().filter(|m| m.contains(&body_sql)).count();
             eprintln!("  body '{body_sql}': count = {count_sql}");
             // Ровно одно вхождение — SQLite-версия; MAM-дубль отфильтрован
-            assert_eq!(count_sql, 1, "body '{}' must NOT duplicate after MAM fix", body_sql);
+            assert_eq!(
+                count_sql, 1,
+                "body '{}' must NOT duplicate after MAM fix",
+                body_sql
+            );
         }
 
         // Проверка хронологии (допускаем равные stamp — дубли same timestamp)
 
         // Проверка хронологии (допускаем равные stamp — дубли same timestamp)
-        let stamps: Vec<_> = app.buffers.buffers[buf_idx].stamps
-            .iter().filter_map(|s| *s).collect();
+        let stamps: Vec<_> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i-1] <= stamps[i],
-                "chrono: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
-        assert_eq!(*stamps.last().unwrap(), 1004,
-            "last stamp = 1004, got {}", stamps.last().unwrap());
+        assert_eq!(
+            *stamps.last().unwrap(),
+            1004,
+            "last stamp = 1004, got {}",
+            stamps.last().unwrap()
+        );
 
         // Шаг 3: скролл → try_auto_load_more
         let msg_count = app.buffers.buffers[buf_idx].messages.len();
@@ -6473,24 +7786,41 @@ mod tests {
 
         eprintln!("\n--- after try_auto_load_more ---");
         for (i, m) in app.buffers.buffers[buf_idx].messages.iter().enumerate() {
-            eprintln!("  [{i}] stamp={:?} {}", 
-                app.buffers.buffers[buf_idx].stamps.get(i), m);
+            eprintln!(
+                "  [{i}] stamp={:?} {}",
+                app.buffers.buffers[buf_idx].stamps.get(i),
+                m
+            );
         }
 
         // Буфер не должен уменьшиться
-        assert!(app.buffers.buffers[buf_idx].messages.len() >= 10,
-            "buffer must not shrink: {}", app.buffers.buffers[buf_idx].messages.len());
+        assert!(
+            app.buffers.buffers[buf_idx].messages.len() >= 10,
+            "buffer must not shrink: {}",
+            app.buffers.buffers[buf_idx].messages.len()
+        );
 
         // Хронология после скролла
-        let stamps2: Vec<_> = app.buffers.buffers[buf_idx].stamps
-            .iter().filter_map(|s| *s).collect();
+        let stamps2: Vec<_> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
         for i in 1..stamps2.len() {
-            assert!(stamps2[i-1] <= stamps2[i],
+            assert!(
+                stamps2[i - 1] <= stamps2[i],
                 "chrono after scroll: {} > {} at idx {}",
-                stamps2[i-1], stamps2[i], i);
+                stamps2[i - 1],
+                stamps2[i],
+                i
+            );
         }
-        assert_eq!(*stamps2.last().unwrap(), 1004,
-            "last stamp after scroll = 1004, got {}", stamps2.last().unwrap());
+        assert_eq!(
+            *stamps2.last().unwrap(),
+            1004,
+            "last stamp after scroll = 1004, got {}",
+            stamps2.last().unwrap()
+        );
     }
 
     /// Проверяет, что статусные сообщения (MamFinished → «✓ Архив загружен»)
@@ -6513,17 +7843,24 @@ mod tests {
             let h = history.lock().unwrap();
             for i in 0..5 {
                 h.insert_with_ids(
-                    "me@test", "them@test", &format!("hist {i}"),
-                    history::Direction::Incoming, 1000 + i as i64,
+                    "me@test",
+                    "them@test",
+                    &format!("hist {i}"),
+                    history::Direction::Incoming,
+                    1000 + i as i64,
                     &[MessageId::new(&format!("h-{i}"), IdKind::Origin)],
-                ).ok();
+                )
+                .ok();
             }
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
         app.mam_engine.set_min_messages(100); // не триггерить ExpandNext
@@ -6550,7 +7887,10 @@ mod tests {
         // Создаём Expand-сессию вручную, чтобы потом получить MamFinished → статус
         let target: Jid = "them@test".parse().unwrap();
         let expand_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: target.clone(), newest: 900, oldest: 999, groupchat: false,
+            jid: target.clone(),
+            newest: 900,
+            oldest: 999,
+            groupchat: false,
         });
         if !expand_result.commands.is_empty() {
             // симулируем, что пришли результаты Expand (900-999)
@@ -6584,44 +7924,63 @@ mod tests {
         let stamped_count = all_stamps.iter().filter(|s| s.is_some()).count();
 
         // Должно быть ~110 stamped сообщений (100 expand + 5 sql + 5 latest)
-        assert!(stamped_count >= 100,
-            "expected >=100 stamped msgs, got {stamped_count}");
+        assert!(
+            stamped_count >= 100,
+            "expected >=100 stamped msgs, got {stamped_count}"
+        );
 
         // Последний Some(stamp) = 1024
         let last_some = all_stamps.iter().rev().find(|s| s.is_some());
-        assert_eq!(last_some, Some(&Some(1024)),
-            "last stamp must be 1024, got {:?}", last_some);
+        assert_eq!(
+            last_some,
+            Some(&Some(1024)),
+            "last stamp must be 1024, got {:?}",
+            last_some
+        );
 
         // Последнее stamped сообщение — latest 4
-        let last_stamped_idx = all_stamps.iter()
-            .rposition(|s| s.is_some())
-            .unwrap();
-        assert!(b.messages[last_stamped_idx].contains("latest 4"),
+        let last_stamped_idx = all_stamps.iter().rposition(|s| s.is_some()).unwrap();
+        assert!(
+            b.messages[last_stamped_idx].contains("latest 4"),
             "last stamped msg must be 'latest 4', got: {}",
-            b.messages[last_stamped_idx]);
+            b.messages[last_stamped_idx]
+        );
 
         // Есть статусное (содержит '→' или '✓')
-        let has_status = b.messages.iter().any(|m| m.contains('→') || m.contains('✓'));
+        let has_status = b
+            .messages
+            .iter()
+            .any(|m| m.contains('→') || m.contains('✓'));
         assert!(has_status, "expected status message (→ or ✓) in buffer");
 
         // Статусные сообщения после последнего stamped
         for i in (last_stamped_idx + 1)..b.messages.len() {
-            assert!(b.stamps[i].is_none(),
+            assert!(
+                b.stamps[i].is_none(),
                 "msg after last stamped must have None stamp, idx {i} has {:?}",
-                b.stamps[i]);
+                b.stamps[i]
+            );
         }
 
         // Хронология stamped
         let stamps_only: Vec<i64> = all_stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps_only.len() {
-            assert!(stamps_only[i-1] <= stamps_only[i],
+            assert!(
+                stamps_only[i - 1] <= stamps_only[i],
                 "chrono: {} > {} at idx {}",
-                stamps_only[i-1], stamps_only[i], i);
+                stamps_only[i - 1],
+                stamps_only[i],
+                i
+            );
         }
 
         // oldest_stamp = 900
-        assert_eq!(b.oldest_stamp, Some(900),
-            "oldest_stamp=900, got {:?}", b.oldest_stamp);
+        assert_eq!(
+            b.oldest_stamp,
+            Some(900),
+            "oldest_stamp=900, got {:?}",
+            b.oldest_stamp
+        );
     }
 
     // ===================================================================
@@ -6638,17 +7997,19 @@ mod tests {
 
     #[test]
     fn test_find_insert_pos_single_element() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.push_stamped("first".into(), Some(100));
         assert_eq!(buf.messages.len(), 1);
-        assert_eq!(buf.find_insert_pos(50), 0);   // before 100
-        assert_eq!(buf.find_insert_pos(100), 1);   // after equal stamp (all stamps <= 100 after it)
-        assert_eq!(buf.find_insert_pos(150), 1);   // after 100
+        assert_eq!(buf.find_insert_pos(50), 0); // before 100
+        assert_eq!(buf.find_insert_pos(100), 1); // after equal stamp (all stamps <= 100 after it)
+        assert_eq!(buf.find_insert_pos(150), 1); // after 100
     }
 
     #[test]
     fn test_find_insert_pos_all_none_stamps() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.push("live1".into());
         buf.push("live2".into());
         // All None → insert before first live (position 0)
@@ -6658,15 +8019,16 @@ mod tests {
 
     #[test]
     fn test_find_insert_pos_mixed_stamps() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.push_stamped("old".into(), Some(100));
         buf.push_stamped("mid".into(), Some(200));
-        buf.push("live".into());            // None stamp (3rd element)
-        assert_eq!(buf.find_insert_pos(50), 0);   // before 100
-        assert_eq!(buf.find_insert_pos(100), 1);  // after 100 (100 > 100 false → next)
-        assert_eq!(buf.find_insert_pos(150), 1);  // between 100 and 200
-        assert_eq!(buf.find_insert_pos(200), 2);  // after 200 (200 > 200 false → next. None → return 2)
-        assert_eq!(buf.find_insert_pos(999), 2);  // after 200, before live
+        buf.push("live".into()); // None stamp (3rd element)
+        assert_eq!(buf.find_insert_pos(50), 0); // before 100
+        assert_eq!(buf.find_insert_pos(100), 1); // after 100 (100 > 100 false → next)
+        assert_eq!(buf.find_insert_pos(150), 1); // between 100 and 200
+        assert_eq!(buf.find_insert_pos(200), 2); // after 200 (200 > 200 false → next. None → return 2)
+        assert_eq!(buf.find_insert_pos(999), 2); // after 200, before live
     }
 
     #[test]
@@ -6674,7 +8036,8 @@ mod tests {
         // Имитация рассинхрона: stamps короче messages.
         // find_insert_pos возвращает позицию по stamps.len(),
         // insert_at выравнивает и вставляет — проверяем корректность.
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.messages.push("A".into());
         buf.messages.push("B".into());
         buf.messages.push("C".into());
@@ -6701,8 +8064,11 @@ mod tests {
         // A, B, C были в messages, но после insert_at у них None stamp
         // (insert_at выровнял stamps до messages.len() вставив None)
         for i in 3..buf.messages.len() {
-            assert!(buf.stamps[i].is_none(),
-                "stamp at {i} must be None, got {:?}", buf.stamps[i]);
+            assert!(
+                buf.stamps[i].is_none(),
+                "stamp at {i} must be None, got {:?}",
+                buf.stamps[i]
+            );
         }
     }
 
@@ -6712,16 +8078,13 @@ mod tests {
 
     #[test]
     fn test_max_lines_overflow_with_mam_inserts() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.set_max_lines(10);
 
         // Вставляем 20 MAM-сообщений (0..19). После 10-го, drain удаляет с 0.
         for ts in 0i64..20 {
-            buf.insert_at(
-                buf.find_insert_pos(ts),
-                format!("mam {ts}"),
-                Some(ts),
-            );
+            buf.insert_at(buf.find_insert_pos(ts), format!("mam {ts}"), Some(ts));
         }
         // Одни из первых должны были отвалиться по max_lines=10
         assert_eq!(buf.messages.len(), 10, "max_lines=10 → 10 messages");
@@ -6729,13 +8092,17 @@ mod tests {
         let stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
         assert_eq!(*stamps.first().unwrap(), 10, "first stamp = 10");
         assert_eq!(*stamps.last().unwrap(), 19, "last stamp = 19");
-        assert!(buf.messages[0].contains("mam 10"),
-            "first msg = 'mam 10': {}", buf.messages[0]);
+        assert!(
+            buf.messages[0].contains("mam 10"),
+            "first msg = 'mam 10': {}",
+            buf.messages[0]
+        );
     }
 
     #[test]
     fn test_max_lines_interleaved_push_and_insert() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.set_max_lines(20);
 
         // Чередуем: push (live, stamp=None) + insert_at (MAM, stamp=Some)
@@ -6755,16 +8122,19 @@ mod tests {
         if let Some(idx) = last_some {
             // Всё после idx должно быть None (live или статусы)
             for j in (idx + 1)..buf.messages.len() {
-                assert!(buf.stamps[j].is_none(),
+                assert!(
+                    buf.stamps[j].is_none(),
                     "after last Some stamp must be None at {j}, got {:?}",
-                    buf.stamps[j]);
+                    buf.stamps[j]
+                );
             }
         }
     }
 
     #[test]
     fn test_max_lines_prepend_overflow() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.set_max_lines(5);
         // prepend 10 раз — после фикса truncate оставляет первые max_lines (новые).
         for i in 0..10 {
@@ -6772,11 +8142,17 @@ mod tests {
         }
         assert_eq!(buf.messages.len(), 5);
         // Последний prepend (i=9) — самый новый, на позиции 0, выжил
-        assert!(buf.messages.iter().any(|m| m.contains("pre 9")),
-            "pre 9 must survive: {:?}", buf.messages);
+        assert!(
+            buf.messages.iter().any(|m| m.contains("pre 9")),
+            "pre 9 must survive: {:?}",
+            buf.messages
+        );
         // Старые (pre 0-4) — первые prepend'нутые, ушли при truncate
-        assert!(!buf.messages.iter().any(|m| m.contains("pre 0")),
-            "pre 0 must be drained: {:?}", buf.messages);
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("pre 0")),
+            "pre 0 must be drained: {:?}",
+            buf.messages
+        );
     }
 
     // ===================================================================
@@ -6799,7 +8175,8 @@ mod tests {
         // После закрытия — MAM сообщение приходит
         let from: Jid = "bob@test/laptop".parse().unwrap();
         let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg.bodies.insert(xmpp_parsers::message::Lang::default(), "after close".into());
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "after close".into());
         // Не должно паниковать: handle_xmpp_event создаёт новый буфер через get_or_create_chat
         app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(9999)));
 
@@ -6808,8 +8185,11 @@ mod tests {
         assert!(new_idx.is_some(), "buffer must be re-created after close");
         if let Some(idx) = new_idx {
             let msgs = &app.buffers.buffers[idx].messages;
-            assert!(msgs.iter().any(|m| m.contains("after close")),
-                "MAM message after close must appear: {:?}", msgs);
+            assert!(
+                msgs.iter().any(|m| m.contains("after close")),
+                "MAM message after close must appear: {:?}",
+                msgs
+            );
         }
     }
 
@@ -6826,7 +8206,10 @@ mod tests {
         // Создаём MAM-сессию
         let jid: Jid = "carol@test".parse().unwrap();
         let _ = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 100, oldest: 200, groupchat: false,
+            jid: jid.clone(),
+            newest: 100,
+            oldest: 200,
+            groupchat: false,
         });
 
         // Close buffer
@@ -6840,8 +8223,10 @@ mod tests {
             rsm_first: None,
         });
         // Сессия должна быть завершена (finish_session удаляет сессию)
-        assert!(!app.mam_engine.has_session("carol@test"),
-            "session must be cleaned up after MamFinished");
+        assert!(
+            !app.mam_engine.has_session("carol@test"),
+            "session must be cleaned up after MamFinished"
+        );
     }
 
     // ===================================================================
@@ -6866,17 +8251,24 @@ mod tests {
             let h = history.lock().unwrap();
             for i in 0..20 {
                 h.insert_with_ids(
-                    "me@test", "them@test", &format!("sql {i}"),
-                    history::Direction::Incoming, i as i64,
+                    "me@test",
+                    "them@test",
+                    &format!("sql {i}"),
+                    history::Direction::Incoming,
+                    i as i64,
                     &[MessageId::new(&format!("sql-{i}"), IdKind::Origin)],
-                ).ok();
+                )
+                .ok();
             }
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
         app.mam_engine.set_min_messages(500);
@@ -6893,8 +8285,7 @@ mod tests {
             // Проверяем хронологию
             let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
             for i in 1..ss.len() {
-                assert!(ss[i-1] <= ss[i], "init chrono: {} > {}",
-                    ss[i-1], ss[i]);
+                assert!(ss[i - 1] <= ss[i], "init chrono: {} > {}", ss[i - 1], ss[i]);
             }
         }
 
@@ -6921,28 +8312,41 @@ mod tests {
 
             let b = &app.buffers.buffers[buf_idx];
             let expected_len = pre_len + 10; // только MAM Expand (SQLite offset пуст)
-            assert_eq!(b.messages.len(), expected_len,
+            assert_eq!(
+                b.messages.len(),
+                expected_len,
                 "cycle {cycle}: expected {expected_len} msgs, got {}",
-                b.messages.len());
+                b.messages.len()
+            );
 
             // Хронология
             let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
             for i in 1..ss.len() {
-                assert!(ss[i-1] <= ss[i],
+                assert!(
+                    ss[i - 1] <= ss[i],
                     "cycle {cycle} chrono: {} > {} at idx {}",
-                    ss[i-1], ss[i], i);
+                    ss[i - 1],
+                    ss[i],
+                    i
+                );
             }
 
             // oldest_stamp должен обновиться
             let expected_oldest = base_ts as i64;
-            assert_eq!(b.oldest_stamp, Some(expected_oldest),
+            assert_eq!(
+                b.oldest_stamp,
+                Some(expected_oldest),
                 "cycle {cycle}: oldest_stamp={expected_oldest}, got {:?}",
-                b.oldest_stamp);
+                b.oldest_stamp
+            );
 
             // Последний stamp = 19 (самый новый SQLite)
-            assert_eq!(*ss.last().unwrap(), 19,
+            assert_eq!(
+                *ss.last().unwrap(),
+                19,
                 "cycle {cycle}: last stamp must be 19, got {}",
-                ss.last().unwrap());
+                ss.last().unwrap()
+            );
         }
     }
 
@@ -6960,7 +8364,8 @@ mod tests {
 
         // 1. Живое входящее сообщение
         let mut msg = xmpp_parsers::message::Message::new(Some(peer.clone()));
-        msg.bodies.insert(xmpp_parsers::message::Lang::default(), "hello".into());
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "hello".into());
         app.handle_xmpp_event(XmppEvent::Message(msg, peer.clone(), None));
 
         // 2. Локальное эхо (собственное исходящее)
@@ -6995,9 +8400,11 @@ mod tests {
         if let Some(idx) = last_some_idx {
             // Всё после последнего Some stamp — None (live или статусы)
             for j in (idx + 1)..stamps.len() {
-                assert!(stamps[j].is_none(),
+                assert!(
+                    stamps[j].is_none(),
                     "after last stamp {idx}, all must be None, got {:?} at {j}",
-                    stamps[j]);
+                    stamps[j]
+                );
             }
         }
     }
@@ -7022,17 +8429,24 @@ mod tests {
             let h = history.lock().unwrap();
             for i in 0..10 {
                 h.insert_with_ids(
-                    "me@test", "them@test", &format!("sql {i}"),
-                    history::Direction::Incoming, i as i64,
+                    "me@test",
+                    "them@test",
+                    &format!("sql {i}"),
+                    history::Direction::Incoming,
+                    i as i64,
                     &[MessageId::new(&format!("s-{i}"), IdKind::Origin)],
-                ).ok();
+                )
+                .ok();
             }
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
         app.mam_engine.set_min_messages(500);
@@ -7054,37 +8468,45 @@ mod tests {
         // Шаг 1: Latest 20-24
         for ts in 20i64..=24 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(), format!("l1 {}", ts));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("l1 {}", ts));
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
         // Шаг 2: Live "ping"
         let mut ping = xmpp_parsers::message::Message::new(Some(from.clone()));
-        ping.bodies.insert(xmpp_parsers::message::Lang::default(), "ping".into());
+        ping.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "ping".into());
         app.handle_xmpp_event(XmppEvent::Message(ping, from.clone(), None));
 
         // Шаг 3: Latest 15-19
         for ts in 15i64..=19 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(), format!("l2 {}", ts));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("l2 {}", ts));
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
         // Шаг 4: Live "pong"
         let mut pong = xmpp_parsers::message::Message::new(Some(from.clone()));
-        pong.bodies.insert(xmpp_parsers::message::Lang::default(), "pong".into());
+        pong.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "pong".into());
         app.handle_xmpp_event(XmppEvent::Message(pong, from.clone(), None));
 
         // Шаг 5: Expand -10..-1
         for ts in -10i64..0 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(), format!("exp {}", ts));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("exp {}", ts),
+            );
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
         // Шаг 6: Live "end"
         let mut end = xmpp_parsers::message::Message::new(Some(from.clone()));
-        end.bodies.insert(xmpp_parsers::message::Lang::default(), "end".into());
+        end.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "end".into());
         app.handle_xmpp_event(XmppEvent::Message(end, from.clone(), None));
 
         // Дамп
@@ -7098,32 +8520,48 @@ mod tests {
         // 1. Хронология
         let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..ss.len() {
-            assert!(ss[i-1] <= ss[i],
+            assert!(
+                ss[i - 1] <= ss[i],
                 "interleave chrono: {} > {} at idx {}",
-                ss[i-1], ss[i], i);
+                ss[i - 1],
+                ss[i],
+                i
+            );
         }
 
         // 2. Live сообщения (stamp=None) — после всех stamped
         let last_stamped = b.stamps.iter().rposition(|s| s.is_some());
         if let Some(idx) = last_stamped {
-            assert!(idx < b.messages.len() - 1,
+            assert!(
+                idx < b.messages.len() - 1,
                 "there must be live msgs after stamped, stamped ends at {idx} of {}",
-                b.messages.len());
+                b.messages.len()
+            );
             // "ping", "pong", "end" — все с stamp=None
         }
 
         // 3. oldstamp = -10
-        assert_eq!(b.oldest_stamp, Some(-10),
-            "oldest_stamp = -10, got {:?}", b.oldest_stamp);
+        assert_eq!(
+            b.oldest_stamp,
+            Some(-10),
+            "oldest_stamp = -10, got {:?}",
+            b.oldest_stamp
+        );
 
         // 4. Последнее stamped = 24 (latest 1 newest)
         let last_stamp = b.stamps.iter().filter_map(|s| *s).last();
-        assert_eq!(last_stamp, Some(24),
-            "last stamp must be 24, got {:?}", last_stamp);
+        assert_eq!(
+            last_stamp,
+            Some(24),
+            "last stamp must be 24, got {:?}",
+            last_stamp
+        );
 
         // 5. Live сообщения в конце: "ping", "pong", "end"
         // Порядок live = порядок вставки
-        let live_msgs: Vec<&str> = b.messages.iter()
+        let live_msgs: Vec<&str> = b
+            .messages
+            .iter()
             .filter(|m| !m.contains('[')) // без timestamp → служебные/live
             .map(|m| m.as_str())
             .collect();
@@ -7147,44 +8585,59 @@ mod tests {
         // 500 MAM-сообщений с timestamps 0-499
         for ts in 0i64..500 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(
-                xmpp_parsers::message::Lang::default(),
-                format!("bulk {ts}"),
-            );
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("bulk {ts}"));
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
         // Добавляем live сообщение в конце
         let mut live = xmpp_parsers::message::Message::new(Some(from.clone()));
-        live.bodies.insert(xmpp_parsers::message::Lang::default(), "final live".into());
+        live.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "final live".into());
         app.handle_xmpp_event(XmppEvent::Message(live, from, None));
 
         let b = &app.buffers.buffers[buf_idx];
         eprintln!("\n=== Massive MAM batch ===");
-        eprintln!("total: {}, stamped: {}",
+        eprintln!(
+            "total: {}, stamped: {}",
             b.messages.len(),
-            b.stamps.iter().filter(|s| s.is_some()).count());
+            b.stamps.iter().filter(|s| s.is_some()).count()
+        );
 
         // Хронология
         let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..ss.len() {
-            assert!(ss[i-1] <= ss[i],
+            assert!(
+                ss[i - 1] <= ss[i],
                 "BULK chrono break: {} > {} at idx {}",
-                ss[i-1], ss[i], i);
+                ss[i - 1],
+                ss[i],
+                i
+            );
         }
 
         // Последний stamp = 499
-        assert_eq!(*ss.last().unwrap(), 499,
-            "last stamp = 499, got {}", ss.last().unwrap());
+        assert_eq!(
+            *ss.last().unwrap(),
+            499,
+            "last stamp = 499, got {}",
+            ss.last().unwrap()
+        );
 
         // oldest_stamp = 0 (от первого MAM сообщения)
-        assert_eq!(b.oldest_stamp, Some(0),
-            "oldest_stamp after bulk = 0, got {:?}", b.oldest_stamp);
+        assert_eq!(
+            b.oldest_stamp,
+            Some(0),
+            "oldest_stamp after bulk = 0, got {:?}",
+            b.oldest_stamp
+        );
 
         // live сообщение в конце
         let last_msg = b.messages.last().unwrap();
-        assert!(last_msg.contains("final live"),
-            "last msg must be 'final live', got: {last_msg}");
+        assert!(
+            last_msg.contains("final live"),
+            "last msg must be 'final live', got: {last_msg}"
+        );
     }
 
     // ===================================================================
@@ -7212,17 +8665,24 @@ mod tests {
             let h = history.lock().unwrap();
             for i in 0..100 {
                 h.insert_with_ids(
-                    "me@test", "them@test", &format!("sql {i}"),
-                    history::Direction::Incoming, i as i64,
+                    "me@test",
+                    "them@test",
+                    &format!("sql {i}"),
+                    history::Direction::Incoming,
+                    i as i64,
                     &[MessageId::new(&format!("s-{i}"), IdKind::Origin)],
-                ).ok();
+                )
+                .ok();
             }
         }
 
         let mut app = App::new(
-            "me@test".into(), None,
+            "me@test".into(),
+            None,
             UiConfig::default(),
-            crate::theme::Theme::edge(), false, Some(history),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
         );
         app.ui.tab_bar.enabled = false;
         app.mam_engine.set_min_messages(500);
@@ -7236,8 +8696,12 @@ mod tests {
         {
             let b = &app.buffers.buffers[buf_idx];
             eprintln!("after activate: {} msgs", b.messages.len());
-            assert_eq!(b.messages.len(), 50,
-                "activate loads 50 SQL msgs, got {}", b.messages.len());
+            assert_eq!(
+                b.messages.len(),
+                50,
+                "activate loads 50 SQL msgs, got {}",
+                b.messages.len()
+            );
         }
 
         // MAM Latest: 50 сообщений (50-99) — дубли SQLite 50-99
@@ -7256,13 +8720,19 @@ mod tests {
             let b = &app.buffers.buffers[buf_idx];
             eprintln!("after MAM Latest: {} msgs", b.messages.len());
             let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
-            eprintln!("  stamps: {}..{}, oldest={:?}",
+            eprintln!(
+                "  stamps: {}..{}, oldest={:?}",
                 ss.first().copied().unwrap_or(0),
                 ss.last().copied().unwrap_or(0),
-                b.oldest_stamp);
+                b.oldest_stamp
+            );
             // buffer: SQLite 0-49 (50) + MAM 50-104 (55) = 105
-            assert_eq!(b.messages.len(), 105,
-                "50 SQL + 55 MAM = 105, got {}", b.messages.len());
+            assert_eq!(
+                b.messages.len(),
+                105,
+                "50 SQL + 55 MAM = 105, got {}",
+                b.messages.len()
+            );
         }
 
         // Scroll: SQLite offset=105 (empty), MAM Expand -50..-1
@@ -7284,14 +8754,26 @@ mod tests {
             eprintln!("after scroll+expand: {} msgs", b.messages.len());
             let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
             for i in 1..ss.len() {
-                assert!(ss[i-1] <= ss[i],
+                assert!(
+                    ss[i - 1] <= ss[i],
                     "final chrono: {} > {} at idx {}",
-                    ss[i-1], ss[i], i);
+                    ss[i - 1],
+                    ss[i],
+                    i
+                );
             }
-            assert_eq!(*ss.last().unwrap(), 104,
-                "last stamp = 104, got {}", ss.last().unwrap());
-            assert_eq!(b.oldest_stamp, Some(-50),
-                "oldest_stamp = -50, got {:?}", b.oldest_stamp);
+            assert_eq!(
+                *ss.last().unwrap(),
+                104,
+                "last stamp = 104, got {}",
+                ss.last().unwrap()
+            );
+            assert_eq!(
+                b.oldest_stamp,
+                Some(-50),
+                "oldest_stamp = -50, got {:?}",
+                b.oldest_stamp
+            );
         }
     }
 
@@ -7440,8 +8922,11 @@ mod tests {
         }
         // Порядок: msg 0, 1, 2, 3, 4
         for i in 0..5 {
-            assert!(b.messages[i].contains(&format!("same ts msg {i}")),
-                "order: msg {i} at idx {i}: {:?}", b.messages[i]);
+            assert!(
+                b.messages[i].contains(&format!("same ts msg {i}")),
+                "order: msg {i} at idx {i}: {:?}",
+                b.messages[i]
+            );
         }
     }
 
@@ -7473,16 +8958,24 @@ mod tests {
         // Хронология не нарушена
         let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i - 1] <= stamps[i],
-                "chrono breach: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono breach: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
         assert_eq!(stamps[0], 0);
         assert_eq!(*stamps.last().unwrap(), 999);
 
         // Каждое сообщение на своём месте
         for i in 0..1000 {
-            assert!(b.messages[i].contains(&format!("massive msg {i}")),
-                "msg {i} at idx {i}: {:?}", b.messages[i]);
+            assert!(
+                b.messages[i].contains(&format!("massive msg {i}")),
+                "msg {i} at idx {i}: {:?}",
+                b.messages[i]
+            );
         }
     }
 
@@ -7503,17 +8996,25 @@ mod tests {
 
         // Первое MAM-сообщение
         let mut msg1 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg1.bodies.insert(xmpp_parsers::message::Lang::default(), "before remove".into());
+        msg1.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "before remove".into(),
+        );
         app.handle_xmpp_event(XmppEvent::Message(msg1, from.clone(), Some(100)));
 
         // Удаляем буфер
         app.buffers.remove(buf_idx);
-        assert!(app.buffers.find_by_jid("remove@test").is_none(),
-            "buffer must be removed");
+        assert!(
+            app.buffers.find_by_jid("remove@test").is_none(),
+            "buffer must be removed"
+        );
 
         // Второе MAM-сообщение — должно создать новый буфер, не паниковать
         let mut msg2 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg2.bodies.insert(xmpp_parsers::message::Lang::default(), "after remove".into());
+        msg2.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "after remove".into(),
+        );
         app.handle_xmpp_event(XmppEvent::Message(msg2, from.clone(), Some(101)));
 
         // Новый буфер создан
@@ -7523,10 +9024,14 @@ mod tests {
             let msgs = &app.buffers.buffers[idx].messages;
             // Сообщение "before remove" потеряно (было в старом буфере)
             // "after remove" — в новом
-            assert!(!msgs.iter().any(|m| m.contains("before remove")),
-                "message from old buffer not in new buffer");
-            assert!(msgs.iter().any(|m| m.contains("after remove")),
-                "message after remove must appear in new buffer");
+            assert!(
+                !msgs.iter().any(|m| m.contains("before remove")),
+                "message from old buffer not in new buffer"
+            );
+            assert!(
+                msgs.iter().any(|m| m.contains("after remove")),
+                "message after remove must appear in new buffer"
+            );
         }
     }
 
@@ -7555,11 +9060,16 @@ mod tests {
         });
 
         let new_idx = app.buffers.find_by_jid("friend@test");
-        assert!(new_idx.is_some(), "buffer must be re-created for OwnMessage");
+        assert!(
+            new_idx.is_some(),
+            "buffer must be re-created for OwnMessage"
+        );
         if let Some(idx) = new_idx {
             let msgs = &app.buffers.buffers[idx].messages;
-            assert!(msgs.iter().any(|m| m.contains("carbon after reopen")),
-                "OwnMessage must appear in new buffer");
+            assert!(
+                msgs.iter().any(|m| m.contains("carbon after reopen")),
+                "OwnMessage must appear in new buffer"
+            );
         }
     }
 
@@ -7580,30 +9090,42 @@ mod tests {
         // Пакет A: сообщения 500-504 (как MAM Latest)
         for ts in 500i64..=504 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
-                format!("batchA {}", ts - 500));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batchA {}", ts - 500),
+            );
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
         // Пакет B: сообщения 100-199 (как MAM Expand — другой диапазон, без перекрытия)
         for ts in 100i64..200 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
-                format!("batchB {}", ts - 100));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batchB {}", ts - 100),
+            );
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
         let b = &app.buffers.buffers[buf_idx];
         // Должны быть все: 100..199 + 500..504 = 105 сообщений
-        assert_eq!(b.messages.len(), 105,
-            "all messages from both batches: {}", b.messages.len());
+        assert_eq!(
+            b.messages.len(),
+            105,
+            "all messages from both batches: {}",
+            b.messages.len()
+        );
 
         // Хронология
         let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i - 1] <= stamps[i],
+            assert!(
+                stamps[i - 1] <= stamps[i],
                 "chrono with overlapping sessions: {} > {} at idx {}",
-                stamps[i-1], stamps[i], i);
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
         assert_eq!(stamps[0], 100);
         assert_eq!(*stamps.last().unwrap(), 504);
@@ -7623,22 +9145,29 @@ mod tests {
 
         // 1. Живое сообщение (без timestamp)
         let mut live = xmpp_parsers::message::Message::new(Some(from.clone()));
-        live.bodies.insert(xmpp_parsers::message::Lang::default(), "live first".into());
+        live.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "live first".into());
         app.handle_xmpp_event(XmppEvent::Message(live, from.clone(), None));
 
         // 2. MAM с timestamp 100
         let mut mam1 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        mam1.bodies.insert(xmpp_parsers::message::Lang::default(), "mam ts 100".into());
+        mam1.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "mam ts 100".into());
         app.handle_xmpp_event(XmppEvent::Message(mam1, from.clone(), Some(100)));
 
         // 3. Ещё одно живое
         let mut live2 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        live2.bodies.insert(xmpp_parsers::message::Lang::default(), "live second".into());
+        live2
+            .bodies
+            .insert(xmpp_parsers::message::Lang::default(), "live second".into());
         app.handle_xmpp_event(XmppEvent::Message(live2, from.clone(), None));
 
         // 4. MAM с тем же timestamp 100
         let mut mam2 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        mam2.bodies.insert(xmpp_parsers::message::Lang::default(), "mam ts 100 dup".into());
+        mam2.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "mam ts 100 dup".into(),
+        );
         app.handle_xmpp_event(XmppEvent::Message(mam2, from.clone(), Some(100)));
 
         // Порядок в буфере (от старых к новым):
@@ -7683,7 +9212,11 @@ mod tests {
         let count;
         {
             let b = &app.buffers.buffers[buf_idx];
-            count = b.messages.iter().filter(|m| m.contains("dedup body")).count();
+            count = b
+                .messages
+                .iter()
+                .filter(|m| m.contains("dedup body"))
+                .count();
         }
         assert_eq!(count, 1, "dedup body must appear only once");
 
@@ -7716,7 +9249,8 @@ mod tests {
 
         // 1. Входящее MAM-сообщение (stamp=100) — отфильтровано по jid != "me"
         let mut msg1 = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg1.bodies.insert(xmpp_parsers::message::Lang::default(), "cross body".into());
+        msg1.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "cross body".into());
         app.handle_xmpp_event(XmppEvent::Message(msg1, from.clone(), Some(100)));
 
         // 2. OwnMessage carbon с тем же телом — НЕ должно фильтроваться,
@@ -7728,7 +9262,11 @@ mod tests {
         });
 
         let b = &app.buffers.buffers[buf_idx];
-        let count = b.messages.iter().filter(|m| m.contains("cross body")).count();
+        let count = b
+            .messages
+            .iter()
+            .filter(|m| m.contains("cross body"))
+            .count();
         assert_eq!(count, 2,
             "incoming and own with same body are different senders — both must appear, got {count}: {:?}",
             b.messages);
@@ -7751,8 +9289,10 @@ mod tests {
         // Пачка 1: MAM с timestamps 100-104
         for ts in 100i64..=104 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
-                format!("batch1 {}", ts - 100));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batch1 {}", ts - 100),
+            );
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
@@ -7768,8 +9308,10 @@ mod tests {
         // Пачка 2: MAM с timestamps 50-99 (старше первой пачки)
         for ts in 50i64..100 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(xmpp_parsers::message::Lang::default(),
-                format!("batch2 {}", ts - 50));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batch2 {}", ts - 50),
+            );
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
         }
 
@@ -7786,9 +9328,13 @@ mod tests {
 
         // Хронология не нарушена статусными сообщениями (None stamps)
         for i in 1..stamps.len() {
-            assert!(stamps[i - 1] <= stamps[i],
+            assert!(
+                stamps[i - 1] <= stamps[i],
                 "chrono after MamFinished between batches: {} > {} at idx {}",
-                stamps[i-1], stamps[i], i);
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
         // Все MAM-сообщения присутствуют: 50..104 = 55 сообщений
         assert_eq!(stamps.len(), 55, "total stamped messages: {}", stamps.len());
@@ -7813,29 +9359,39 @@ mod tests {
         // 500 MAM-сообщений — буфер должен держаться в рамках max_lines
         for i in 0..500 {
             let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-            msg.bodies.insert(
-                xmpp_parsers::message::Lang::default(),
-                format!("flood {i}"),
-            );
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("flood {i}"));
             app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(i)));
         }
 
         let b = &app.buffers.buffers[buf_idx];
-        assert_eq!(b.messages.len(), 100,
-            "buffer must be capped at max_lines=100, got {}", b.messages.len());
+        assert_eq!(
+            b.messages.len(),
+            100,
+            "buffer must be capped at max_lines=100, got {}",
+            b.messages.len()
+        );
 
         // Выжили самые новые (400-499)
-        assert!(b.messages.iter().any(|m| m.contains("flood 499")),
-            "newest flood 499 must survive");
-        assert!(!b.messages.iter().any(|m| m.contains("flood 0")),
-            "oldest flood 0 must be drained");
+        assert!(
+            b.messages.iter().any(|m| m.contains("flood 499")),
+            "newest flood 499 must survive"
+        );
+        assert!(
+            !b.messages.iter().any(|m| m.contains("flood 0")),
+            "oldest flood 0 must be drained"
+        );
 
         // Хронология не нарушена
         let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i - 1] <= stamps[i],
+            assert!(
+                stamps[i - 1] <= stamps[i],
                 "chrono after overflow: {} > {} at idx {}",
-                stamps[i-1], stamps[i], i);
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
     }
 
@@ -7845,7 +9401,8 @@ mod tests {
 
     #[test]
     fn test_find_insert_pos_after_all_none() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        let mut buf =
+            crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         // Только живые сообщения (None stamps)
         buf.push("first".into());
         buf.push("second".into());
@@ -7885,8 +9442,12 @@ mod tests {
     fn test_split_message_utf8_boundary() {
         // «привет» — 12 байт в UTF-8
         let result = super::split_message("привет", 6);
-        assert_eq!(result, vec!["при", "вет"],
-            "разбивка по 6 байт должна делить на границе символа: {:?}", result);
+        assert_eq!(
+            result,
+            vec!["при", "вет"],
+            "разбивка по 6 байт должна делить на границе символа: {:?}",
+            result
+        );
     }
 
     #[test]
@@ -7929,7 +9490,10 @@ mod tests {
         assert!(app.copy_selection.contains(&0), "msg 0 should be selected");
 
         app.toggle_copy_selection(0);
-        assert!(!app.copy_selection.contains(&0), "msg 0 should be deselected");
+        assert!(
+            !app.copy_selection.contains(&0),
+            "msg 0 should be deselected"
+        );
 
         app.toggle_copy_selection(1);
         app.toggle_copy_selection(2);
@@ -7992,7 +9556,8 @@ mod tests {
 
     fn make_mam_msg(from: &Jid, body: &str, stamp: i64) -> XmppEvent {
         let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
-        msg.bodies.insert(xmpp_parsers::message::Lang::default(), body.to_string());
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), body.to_string());
         XmppEvent::Message(msg, from.clone(), Some(stamp))
     }
 
@@ -8029,15 +9594,25 @@ mod tests {
         let b = &app.buffers.buffers[buf_idx];
         // Должны быть ВСЕ: 10, 11, 12, 13, 100, 101, 102 = 7
         assert_eq!(
-            b.messages.len(), 7,
-            "total msg count after Expand: {} (expected 7)", b.messages.len()
+            b.messages.len(),
+            7,
+            "total msg count after Expand: {} (expected 7)",
+            b.messages.len()
         );
 
         // Каждое сообщение физически присутствует
         let expected_bodies: Vec<String> = [
-            (10, "old"), (11, "old"), (12, "old"), (13, "old"),
-            (100, "fresh"), (101, "fresh"), (102, "fresh"),
-        ].iter().map(|(ts, prefix)| format!("{prefix} {ts}")).collect();
+            (10, "old"),
+            (11, "old"),
+            (12, "old"),
+            (13, "old"),
+            (100, "fresh"),
+            (101, "fresh"),
+            (102, "fresh"),
+        ]
+        .iter()
+        .map(|(ts, prefix)| format!("{prefix} {ts}"))
+        .collect();
         for body in &expected_bodies {
             let found = b.messages.iter().any(|m| m.contains(body.as_str()));
             assert!(found, "message '{body}' must exist in buffer");
@@ -8049,7 +9624,9 @@ mod tests {
             assert!(
                 stamps[i - 1] <= stamps[i],
                 "chrono broken: {} > {} at idx {}",
-                stamps[i-1], stamps[i], i
+                stamps[i - 1],
+                stamps[i],
+                i
             );
         }
 
@@ -8060,10 +9637,9 @@ mod tests {
         app.buffers.buffers[buf_idx].set_scroll(0);
         let b2 = &app.buffers.buffers[buf_idx];
         let (start, end) = b2.visible_window(10);
-        let recent_bodies: Vec<&str> = b2.messages[start..end].iter()
-            .map(|m| {
-                m.split("> ").nth(1).unwrap_or(m)
-            })
+        let recent_bodies: Vec<&str> = b2.messages[start..end]
+            .iter()
+            .map(|m| m.split("> ").nth(1).unwrap_or(m))
             .collect();
         // Последние visible_window строк должны включать свежие сообщения
         assert!(
@@ -8109,8 +9685,10 @@ mod tests {
 
         let b = &app.buffers.buffers[buf_idx2];
         assert_eq!(
-            b.messages.len(), 3,
-            "после reopen + Latest должно быть 3, got {}", b.messages.len()
+            b.messages.len(),
+            3,
+            "после reopen + Latest должно быть 3, got {}",
+            b.messages.len()
         );
 
         let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
@@ -8142,25 +9720,36 @@ mod tests {
         app.buffers.buffers[buf_idx].set_scroll(40);
         let (start, end) = app.buffers.buffers[buf_idx].visible_window(height);
         // Проверяем, что окно не вылезло за границы
-        assert!(start < end, "visible window should be valid: {start}..{end}");
-        assert!(end <= app.buffers.buffers[buf_idx].messages.len(),
-            "visible window end {} <= msg.len {}", end, app.buffers.buffers[buf_idx].messages.len());
+        assert!(
+            start < end,
+            "visible window should be valid: {start}..{end}"
+        );
+        assert!(
+            end <= app.buffers.buffers[buf_idx].messages.len(),
+            "visible window end {} <= msg.len {}",
+            end,
+            app.buffers.buffers[buf_idx].messages.len()
+        );
 
         // Expand: 30 сообщений ДО existing (stamps 70-99)
-        for ts in (70i64..100).rev() { // newest-first, как RSM backward
+        for ts in (70i64..100).rev() {
+            // newest-first, как RSM backward
             app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
         }
 
         let b = &app.buffers.buffers[buf_idx];
         // Должно быть 80 сообщений
         assert_eq!(
-            b.messages.len(), 80,
-            "total = 50 latest + 30 expand = 80, got {}", b.messages.len()
+            b.messages.len(),
+            80,
+            "total = 50 latest + 30 expand = 80, got {}",
+            b.messages.len()
         );
 
         // scroll=40, окно height=10 — показывает что-то осмысленное
         let (start2, end2) = b.visible_window(height);
-        let win_msgs: Vec<&str> = b.messages[start2..end2].iter()
+        let win_msgs: Vec<&str> = b.messages[start2..end2]
+            .iter()
             .map(|m| m.split("> ").nth(1).unwrap_or(m))
             .collect();
 
@@ -8172,16 +9761,19 @@ mod tests {
         app.buffers.buffers[buf_idx].set_scroll(0);
         let b2 = &app.buffers.buffers[buf_idx];
         let (s3, e3) = b2.visible_window(height);
-        let tail: Vec<&str> = b2.messages[s3..e3].iter()
+        let tail: Vec<&str> = b2.messages[s3..e3]
+            .iter()
             .map(|m| m.split("> ").nth(1).unwrap_or(m))
             .collect();
         assert!(
             tail.iter().any(|s| s.contains("late 149")),
-            "scroll=0 must show the newest: {:?}", tail
+            "scroll=0 must show the newest: {:?}",
+            tail
         );
         assert!(
             tail.iter().any(|s| s.contains("late 140")),
-            "scroll=0 must include original messages: {:?}", tail
+            "scroll=0 must include original messages: {:?}",
+            tail
         );
     }
 
@@ -8233,20 +9825,27 @@ mod tests {
             app.handle_xmpp_event(make_mam_msg(&from, &format!("exp {ts}"), ts));
         }
         assert_eq!(
-            app.buffers.buffers[buf_idx].messages.len(), 8,
+            app.buffers.buffers[buf_idx].messages.len(),
+            8,
             "буфер: 5 latest + 3 expand = 8"
         );
 
         // MamFinished с complete=false и RSM-after (есть ещё страницы)
-        let fin_result = app.mam_engine.on_finished(
-            &jid, false, Some("rsm-cursor-1".into()), None, 8,
-        );
+        let fin_result =
+            app.mam_engine
+                .on_finished(&jid, false, Some("rsm-cursor-1".into()), None, 8);
         // Должно быть RSM-продолжение
-        assert_eq!(fin_result.commands.len(), 1,
-            "on_finished incomplete должен вернуть RSM-продолжение");
+        assert_eq!(
+            fin_result.commands.len(),
+            1,
+            "on_finished incomplete должен вернуть RSM-продолжение"
+        );
         if let Some(XmppCommand::RequestMam { rsm_after, .. }) = fin_result.commands.first() {
-            assert_eq!(rsm_after.as_deref(), Some("rsm-cursor-1"),
-                "RSM forward: rsm_after = cursor");
+            assert_eq!(
+                rsm_after.as_deref(),
+                Some("rsm-cursor-1"),
+                "RSM forward: rsm_after = cursor"
+            );
         } else {
             panic!("expected RequestMam с rsm_after");
         }
@@ -8256,27 +9855,36 @@ mod tests {
             app.handle_xmpp_event(make_mam_msg(&from, &format!("exp {ts}"), ts));
         }
         assert_eq!(
-            app.buffers.buffers[buf_idx].messages.len(), 10,
+            app.buffers.buffers[buf_idx].messages.len(),
+            10,
             "буфер: 5 latest + 5 expand = 10"
         );
 
-        let fin_result2 = app.mam_engine.on_finished(
-            &jid, true, None, None, 10,
-        );
+        let fin_result2 = app.mam_engine.on_finished(&jid, true, None, None, 10);
         // Должно быть Complete + SessionDone (сегмент завершён, больше нет)
         assert!(
-            fin_result2.events.iter().any(|e| matches!(e, MamEvent::Complete { .. })),
+            fin_result2
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::Complete { .. })),
             "должен быть Complete"
         );
         assert!(
-            fin_result2.events.iter().any(|e| matches!(e, MamEvent::SessionDone { .. })),
+            fin_result2
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::SessionDone { .. })),
             "должен быть SessionDone"
         );
         // Сессия должна быть удалена, JID exhausted
-        assert!(!app.mam_engine.has_session("alice@test"),
-            "сессия удалена после Complete");
-        assert!(app.mam_engine.is_exhausted("alice@test"),
-            "JID exhausted после полного Expand");
+        assert!(
+            !app.mam_engine.has_session("alice@test"),
+            "сессия удалена после Complete"
+        );
+        assert!(
+            app.mam_engine.is_exhausted("alice@test"),
+            "JID exhausted после полного Expand"
+        );
 
         // Шаг 5: проверка буфера
         let b = &app.buffers.buffers[buf_idx];
@@ -8284,8 +9892,13 @@ mod tests {
         // Хронологический порядок
         let stamps: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i-1] <= stamps[i],
-                "chrono: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
         // oldest_stamp = 55 (самое старое expand сообщение)
         assert_eq!(b.oldest_stamp, Some(55));
@@ -8298,7 +9911,8 @@ mod tests {
         let tail: Vec<&str> = b.messages[s..e].iter().map(|m| m.as_str()).collect();
         assert!(
             tail.iter().any(|m| m.contains("late 104")),
-            "scroll=0 должен показывать самые свежие: {:?}", tail
+            "scroll=0 должен показывать самые свежие: {:?}",
+            tail
         );
 
         // Шаг 6: try_auto_load_more с exhausted JID (cmd_tx=None, поэтому
@@ -8308,13 +9922,16 @@ mod tests {
             app.try_auto_load_more(Some(30));
             // После try_auto_load_more буфер не должен уменьшиться
             assert_eq!(
-                app.buffers.buffers[buf_idx].messages.len(), pre_len,
+                app.buffers.buffers[buf_idx].messages.len(),
+                pre_len,
                 "try_auto_load_more не удаляет сообщения из буфера"
             );
             // И самое свежее сообщение всё ещё на месте
             let b = &app.buffers.buffers[buf_idx];
-            assert!(b.messages.iter().any(|m| m.contains("late 104")),
-                "latest message survives try_auto_load_more");
+            assert!(
+                b.messages.iter().any(|m| m.contains("late 104")),
+                "latest message survives try_auto_load_more"
+            );
         }
     }
 
@@ -8361,7 +9978,11 @@ mod tests {
     /// Вставить N MAM-сообщений с указанной базы timestamp.
     fn insert_mam_batch(app: &mut App, from: &Jid, base_stamp: i64, count: i64, prefix: &str) {
         for i in 0..count {
-            app.handle_xmpp_event(make_mam_msg(from, &format!("{prefix} {}", base_stamp + i), base_stamp + i));
+            app.handle_xmpp_event(make_mam_msg(
+                from,
+                &format!("{prefix} {}", base_stamp + i),
+                base_stamp + i,
+            ));
         }
     }
 
@@ -8388,7 +10009,8 @@ mod tests {
 
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "activate_buffer на пустом буфере должен слать Latest: {cmds:?}"
         );
     }
@@ -8412,7 +10034,9 @@ mod tests {
         app.buffers.activate(buf_idx);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            !cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            !cmds
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "повторный activate не должен слать Latest (exhausted): {cmds:?}"
         );
     }
@@ -8438,11 +10062,15 @@ mod tests {
         let buf_idx2 = setup_mam_buffer(&mut app, jid_key);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "/close + reopen должен слать новый Latest: {cmds:?}"
         );
-        assert_eq!(app.buffers.buffers[buf_idx2].messages.len(), 0,
-            "после /close буфер пуст");
+        assert_eq!(
+            app.buffers.buffers[buf_idx2].messages.len(),
+            0,
+            "после /close буфер пуст"
+        );
     }
 
     /// Activate с непустым буфером (уже есть сообщения) — Latest не шлётся (exhausted).
@@ -8467,12 +10095,15 @@ mod tests {
         assert!(!app.mam_engine.has_session(jid_key));
         assert!(app.mam_engine.is_exhausted(jid_key));
         assert_eq!(
-            app.buffers.buffers[buf_idx].messages.len(), pre_len,
+            app.buffers.buffers[buf_idx].messages.len(),
+            pre_len,
             "сообщения не потеряны при реактивации"
         );
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            !cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            !cmds
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "непустой exhausted буфер не шлёт Latest: {cmds:?}"
         );
     }
@@ -8483,7 +10114,11 @@ mod tests {
 
     /// Вспомогательная: количество data-сообщений (с timestamp).
     fn data_count(app: &App, buf_idx: usize) -> usize {
-        app.buffers.buffers[buf_idx].stamps.iter().filter(|s| s.is_some()).count()
+        app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter(|s| s.is_some())
+            .count()
     }
 
     /// Latest normal: 5 сообщений + MamFinished complete → буфер, exhausted.
@@ -8498,8 +10133,7 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
 
         let b = &app.buffers.buffers[buf_idx];
-        assert_eq!(data_count(&app, buf_idx), 5,
-            "5 data messages");
+        assert_eq!(data_count(&app, buf_idx), 5, "5 data messages");
         assert_eq!(b.oldest_stamp, Some(100));
         assert!(app.mam_engine.is_exhausted("alice@test"));
     }
@@ -8514,7 +10148,8 @@ mod tests {
 
         // Используем SyncAll (Latest не продолжает RSM)
         let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
-            jid: jid.clone(), groupchat: false,
+            jid: jid.clone(),
+            groupchat: false,
         });
         assert_eq!(result.commands.len(), 1, "SyncAll → 1 команда");
         drain_commands(&mut cmd_rx);
@@ -8545,13 +10180,23 @@ mod tests {
             rsm_first: None,
         });
 
-        assert_eq!(data_count(&app, buf_idx), 6,
-            "6 data messages from 2 SyncAll pages");
-        let stamps: Vec<i64> = app.buffers.buffers[buf_idx].stamps.iter()
-            .filter_map(|s| *s).collect();
+        assert_eq!(
+            data_count(&app, buf_idx),
+            6,
+            "6 data messages from 2 SyncAll pages"
+        );
+        let stamps: Vec<i64> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i-1] <= stamps[i],
-                "chrono: {} > {}", stamps[i-1], stamps[i]);
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono: {} > {}",
+                stamps[i - 1],
+                stamps[i]
+            );
         }
     }
 
@@ -8566,12 +10211,15 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
 
         assert_eq!(
-            data_count(&app, buf_idx), 0,
+            data_count(&app, buf_idx),
+            0,
             "пустой ответ не добавляет data-сообщений"
         );
         assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, None);
-        assert!(app.mam_engine.is_exhausted("alice@test"),
-            "пустой ответ → exhausted");
+        assert!(
+            app.mam_engine.is_exhausted("alice@test"),
+            "пустой ответ → exhausted"
+        );
     }
 
     // ===================================================================
@@ -8597,7 +10245,8 @@ mod tests {
 
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "scroll near top должен слать Expand: {cmds:?}"
         );
         assert!(
@@ -8619,7 +10268,8 @@ mod tests {
 
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { end: Some(0), .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { end: Some(0), .. })),
             "scroll near top без oldest_stamp должен слать Older {{ from: 0 }}: {cmds:?}"
         );
     }
@@ -8663,7 +10313,10 @@ mod tests {
 
         // Запускаем Expand вручную (создаём сессию)
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         assert!(app.mam_engine.has_session(jid_key));
@@ -8699,7 +10352,10 @@ mod tests {
 
         // Expand: 3 старых сообщения
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         drain_commands(&mut cmd_rx);
@@ -8709,15 +10365,23 @@ mod tests {
 
         // 3 latest + 3 expand + 1 Complete (latest) + 1 Complete (expand) = 8 total
         assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 8);
-        assert_eq!(data_count(&app, buf_idx), 6,
-            "6 data messages: 3 latest + 3 expand");
+        assert_eq!(
+            data_count(&app, buf_idx),
+            6,
+            "6 data messages: 3 latest + 3 expand"
+        );
         // Хронология: exp 10, 11, 12, late 100, 101, 102
-        let stamps: Vec<i64> = app.buffers.buffers[buf_idx].stamps.iter()
-            .filter_map(|s| *s).collect();
+        let stamps: Vec<i64> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
         assert_eq!(stamps, vec![10, 11, 12, 100, 101, 102]);
         assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, Some(10));
-        assert!(app.mam_engine.is_exhausted("bob@test"),
-            "Expand complete → exhausted");
+        assert!(
+            app.mam_engine.is_exhausted("bob@test"),
+            "Expand complete → exhausted"
+        );
     }
 
     /// Expand multi-segment: 3 сегмента по 1 дню, ~3.5 дня диапазон.
@@ -8740,7 +10404,10 @@ mod tests {
 
         // Expand с range ~3.5 дня → 4 сегмента (step=86400)
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 1_700_000, oldest: 2_000_000, groupchat: false,
+            jid: jid.clone(),
+            newest: 1_700_000,
+            oldest: 2_000_000,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         drain_commands(&mut cmd_rx);
@@ -8750,7 +10417,8 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "после сегмента 1 должен быть сегмент 2: {cmds:?}"
         );
 
@@ -8759,7 +10427,8 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "после сегмента 2 должен быть сегмент 3: {cmds:?}"
         );
 
@@ -8768,7 +10437,8 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
             "после сегмента 3 должен быть сегмент 4: {cmds:?}"
         );
 
@@ -8776,10 +10446,15 @@ mod tests {
         insert_mam_batch(&mut app, &jid, 1_700_000, 2, "seg4");
         sim_mam_finished(&mut app, &jid, true, None);
 
-        assert_eq!(data_count(&app, buf_idx), 1 + 2 * 4,
-            "1 latest + 4 segs×2 = 9 data messages");
-        assert!(app.mam_engine.is_exhausted("bob@test"),
-            "после всех сегментов → exhausted");
+        assert_eq!(
+            data_count(&app, buf_idx),
+            1 + 2 * 4,
+            "1 latest + 4 segs×2 = 9 data messages"
+        );
+        assert!(
+            app.mam_engine.is_exhausted("bob@test"),
+            "после всех сегментов → exhausted"
+        );
     }
 
     /// Expand paginated within segment: incomplete + RSM → continuation.
@@ -8795,7 +10470,10 @@ mod tests {
         drain_commands(&mut cmd_rx);
 
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         drain_commands(&mut cmd_rx);
@@ -8805,8 +10483,10 @@ mod tests {
         sim_mam_finished(&mut app, &jid, false, Some("rsm-page2"));
         let cont = drain_commands(&mut cmd_rx);
         assert!(
-            cont.iter().any(|c| matches!(c, XmppCommand::RequestMam { rsm_after: Some(a), .. }
-                if a == "rsm-page2")),
+            cont.iter().any(
+                |c| matches!(c, XmppCommand::RequestMam { rsm_after: Some(a), .. }
+                if a == "rsm-page2")
+            ),
             "должен быть RSM continuation с rsm_after=rsm-page2: {cont:?}"
         );
 
@@ -8815,8 +10495,11 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
 
         // 3 latest + 4 expand (2 pages) + 1 Complete (latest) + 1 Complete (expand)
-        assert_eq!(data_count(&app, buf_idx), 7,
-            "3 latest + 4 expand = 7 data messages");
+        assert_eq!(
+            data_count(&app, buf_idx),
+            7,
+            "3 latest + 4 expand = 7 data messages"
+        );
     }
 
     /// Expand empty segment: MamFinished complete, 0 сообщений → exhausted.
@@ -8832,7 +10515,10 @@ mod tests {
         drain_commands(&mut cmd_rx);
 
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         drain_commands(&mut cmd_rx);
@@ -8841,10 +10527,15 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
 
         // 3 latest data + 1 Complete (latest) + 0 expand + 1 Complete (expand)
-        assert_eq!(data_count(&app, buf_idx), 3,
-            "пустой сегмент не добавляет data-сообщений");
-        assert!(app.mam_engine.is_exhausted("bob@test"),
-            "пустой Expand → exhausted");
+        assert_eq!(
+            data_count(&app, buf_idx),
+            3,
+            "пустой сегмент не добавляет data-сообщений"
+        );
+        assert!(
+            app.mam_engine.is_exhausted("bob@test"),
+            "пустой Expand → exhausted"
+        );
     }
 
     // ===================================================================
@@ -8864,7 +10555,8 @@ mod tests {
         }
 
         assert_eq!(
-            app.buffers.buffers[buf_idx].messages.len(), 1,
+            app.buffers.buffers[buf_idx].messages.len(),
+            1,
             "дубликат тела не вставляется (dedup)"
         );
     }
@@ -8880,10 +10572,14 @@ mod tests {
         {
             let h = history.lock().unwrap();
             h.insert_with_ids(
-                "me@test", "alice@test", "hello world",
-                history::Direction::Incoming, 100,
+                "me@test",
+                "alice@test",
+                "hello world",
+                history::Direction::Incoming,
+                100,
                 &[MessageId::new("sid-1", IdKind::Origin)],
-            ).ok();
+            )
+            .ok();
         }
 
         let mut app = make_app();
@@ -8897,15 +10593,18 @@ mod tests {
         let jid: Jid = "alice@test".parse().unwrap();
         app.handle_xmpp_event(make_mam_msg(&jid, "hello world", 100));
         app.handle_xmpp_event(XmppEvent::MamFinished {
-            complete: true, target: Some(jid.clone()),
-            rsm_after: None, rsm_first: None,
+            complete: true,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: None,
         });
 
         // Загружаем SQLite — dedup должен сработать
         app.load_history_at_offset("alice@test", buf_idx, 50, 0);
 
         assert_eq!(
-            data_count(&app, buf_idx), 1,
+            data_count(&app, buf_idx),
+            1,
             "MAM + SQLite dedup: одинаковое тело не дублируется"
         );
     }
@@ -8923,14 +10622,18 @@ mod tests {
 
         // Live "ping"
         let mut ping = xmpp_parsers::message::Message::new(Some(from.clone()));
-        ping.bodies.insert(xmpp_parsers::message::Lang::default(), "ping".into());
+        ping.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "ping".into());
         app.handle_xmpp_event(XmppEvent::Message(ping, from.clone(), None));
 
         // Expand: 3 старых
         app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
         let bare: Jid = from.to_bare().into();
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: bare.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: bare.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         insert_mam_batch(&mut app, &from, 10, 3, "exp");
@@ -8938,16 +10641,23 @@ mod tests {
 
         let b = &app.buffers.buffers[buf_idx];
         // 3 latest + 3 expand + 1 live + 2 Complete (latest+expand) = 9
-        assert_eq!(b.messages.len(), 9,
-            "total msgs including status: 3+3+1+2=9");
+        assert_eq!(
+            b.messages.len(),
+            9,
+            "total msgs including status: 3+3+1+2=9"
+        );
         // Live сообщение присутствует
-        assert!(b.messages.iter().any(|m| m.contains("ping")),
-            "live сообщение в конце буфера");
+        assert!(
+            b.messages.iter().any(|m| m.contains("ping")),
+            "live сообщение в конце буфера"
+        );
         // Хронология stamps: exp 10,11,12, late 100,101,102, None(live)
         let stamp_positions: Vec<Option<i64>> = b.stamps.iter().copied().collect();
         let live_idx = stamp_positions.iter().position(|s| s.is_none());
-        assert!(live_idx.is_some_and(|i| i > 0),
-            "live сообщение (stamp=None) после всех stamped");
+        assert!(
+            live_idx.is_some_and(|i| i > 0),
+            "live сообщение (stamp=None) после всех stamped"
+        );
     }
 
     /// Interleaving: MAM Expand + MAM Latest с перемежающимися timestamp.
@@ -8964,7 +10674,8 @@ mod tests {
 
         // Live ping
         let mut ping = xmpp_parsers::message::Message::new(Some(from.clone()));
-        ping.bodies.insert(xmpp_parsers::message::Lang::default(), "ping".into());
+        ping.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "ping".into());
         app.handle_xmpp_event(XmppEvent::Message(ping, from.clone(), None));
 
         // Latest 95..99 (ещё одна партия — симулируем carbon или повторный запрос)
@@ -8972,14 +10683,18 @@ mod tests {
 
         // Live pong
         let mut pong = xmpp_parsers::message::Message::new(Some(from.clone()));
-        pong.bodies.insert(xmpp_parsers::message::Lang::default(), "pong".into());
+        pong.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "pong".into());
         app.handle_xmpp_event(XmppEvent::Message(pong, from.clone(), None));
 
         // Expand 10..14
         app.buffers.buffers[buf_idx].oldest_stamp = Some(95);
         let bare2: Jid = from.to_bare().into();
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: bare2.clone(), newest: 0, oldest: 95, groupchat: false,
+            jid: bare2.clone(),
+            newest: 0,
+            oldest: 95,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
         insert_mam_batch(&mut app, &from, 10, 5, "exp");
@@ -8989,17 +10704,27 @@ mod tests {
         // Stamps in chronological order
         let stamps: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
         for i in 1..stamps.len() {
-            assert!(stamps[i-1] <= stamps[i],
-                "chrono interleaving: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono interleaving: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
         // 10 expand + 95-99 latest_2 + 100-104 latest_1 = 15 stamped
-        assert_eq!(stamps.len(), 15,
-            "все 15 stamped сообщений в хронологическом порядке");
+        assert_eq!(
+            stamps.len(),
+            15,
+            "все 15 stamped сообщений в хронологическом порядке"
+        );
         // Live/status messages after all stamped
         let last_stamped = stamps.len();
         let stamp_opts: Vec<Option<i64>> = b.stamps.iter().copied().collect();
-        assert!(stamp_opts[last_stamped..].iter().all(|s| s.is_none()),
-            "live/status после stamped");
+        assert!(
+            stamp_opts[last_stamped..].iter().all(|s| s.is_none()),
+            "live/status после stamped"
+        );
     }
 
     /// Buffer overflow: вставка > max_lines → старые отрезаны, scroll корректен.
@@ -9020,7 +10745,10 @@ mod tests {
         // Expand 8 сообщений (должно превысить max_lines)
         app.buffers.buffers[buf_idx].scroll = 8;
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!eng_result.commands.is_empty());
 
@@ -9028,14 +10756,19 @@ mod tests {
         sim_mam_finished(&mut app, &jid, true, None);
 
         let b = &app.buffers.buffers[buf_idx];
-        assert_eq!(b.messages.len(), 10,
-            "buffer capped at max_lines=10");
+        assert_eq!(b.messages.len(), 10, "buffer capped at max_lines=10");
         // После overflow scroll должен быть в [0, len]
-        assert!(b.scroll <= b.messages.len(),
-            "scroll после overflow: {} ≤ {}", b.scroll, b.messages.len());
+        assert!(
+            b.scroll <= b.messages.len(),
+            "scroll после overflow: {} ≤ {}",
+            b.scroll,
+            b.messages.len()
+        );
         // Самые свежие (late 104) должны выжить
-        assert!(b.messages.iter().any(|m| m.contains("late 104")),
-            "latest сообщение выживает после overflow");
+        assert!(
+            b.messages.iter().any(|m| m.contains("late 104")),
+            "latest сообщение выживает после overflow"
+        );
     }
 
     /// Session collision: повторный Latest перезаписывает сессию (нет guard).
@@ -9047,18 +10780,28 @@ mod tests {
         setup_mam_buffer(&mut app, jid_key);
 
         // После setup_mam_buffer должна быть активна сессия
-        assert!(app.mam_engine.has_session(jid_key),
-            "сессия создана после setup_mam_buffer");
+        assert!(
+            app.mam_engine.has_session(jid_key),
+            "сессия создана после setup_mam_buffer"
+        );
 
         // Повторный Latest — перезаписывает сессию (новый запрос)
         let result2 = app.mam_engine.handle_command(MamUserCmd::Latest {
-            jid: jid.clone(), until: None, groupchat: false,
+            jid: jid.clone(),
+            until: None,
+            groupchat: false,
         });
         // Latest НЕ проверяет has_session — перезаписывает
-        assert_eq!(result2.commands.len(), 1,
-            "повторный Latest шлёт команду (перезаписывает сессию)");
+        assert_eq!(
+            result2.commands.len(),
+            1,
+            "повторный Latest шлёт команду (перезаписывает сессию)"
+        );
         assert!(
-            result2.events.iter().any(|e| matches!(e, MamEvent::SessionStarted { .. })),
+            result2
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::SessionStarted { .. })),
             "коллизия → SessionStarted (новая сессия)"
         );
     }
@@ -9072,7 +10815,9 @@ mod tests {
 
         // Запускаем Latest
         let result = app.mam_engine.handle_command(MamUserCmd::Latest {
-            jid: jid.clone(), until: None, groupchat: false,
+            jid: jid.clone(),
+            until: None,
+            groupchat: false,
         });
         assert!(!result.commands.is_empty());
         assert!(app.mam_engine.has_session("bob@test"));
@@ -9085,8 +10830,10 @@ mod tests {
             rsm_first: None,
         });
 
-        assert!(app.mam_engine.has_session("bob@test"),
-            "MamFinished с target=None не сбрасывает сессию");
+        assert!(
+            app.mam_engine.has_session("bob@test"),
+            "MamFinished с target=None не сбрасывает сессию"
+        );
     }
 
     /// MamFinished для неактивного JID → игнорируется.
@@ -9097,7 +10844,9 @@ mod tests {
         setup_mam_buffer(&mut app, "bob@test");
 
         let result = app.mam_engine.handle_command(MamUserCmd::Latest {
-            jid: jid.clone(), until: None, groupchat: false,
+            jid: jid.clone(),
+            until: None,
+            groupchat: false,
         });
         assert!(!result.commands.is_empty());
         assert!(app.mam_engine.has_session("bob@test"));
@@ -9111,8 +10860,10 @@ mod tests {
             rsm_first: None,
         });
 
-        assert!(app.mam_engine.has_session("bob@test"),
-            "MamFinished для другого JID не сбрасывает сессию bob");
+        assert!(
+            app.mam_engine.has_session("bob@test"),
+            "MamFinished для другого JID не сбрасывает сессию bob"
+        );
     }
 
     /// clear_jid_state удаляет активную сессию (нет утечки).
@@ -9124,17 +10875,24 @@ mod tests {
         setup_mam_buffer(&mut app, jid_key);
 
         let result = app.mam_engine.handle_command(MamUserCmd::Expand {
-            jid: jid.clone(), newest: 0, oldest: 100, groupchat: false,
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
         });
         assert!(!result.commands.is_empty());
         assert!(app.mam_engine.has_session(jid_key));
 
         app.mam_engine.clear_jid_state(jid_key);
 
-        assert!(!app.mam_engine.has_session(jid_key),
-            "clear_jid_state удаляет сессию");
-        assert!(!app.mam_engine.is_exhausted(jid_key),
-            "clear_jid_state сбрасывает exhausted");
+        assert!(
+            !app.mam_engine.has_session(jid_key),
+            "clear_jid_state удаляет сессию"
+        );
+        assert!(
+            !app.mam_engine.is_exhausted(jid_key),
+            "clear_jid_state сбрасывает exhausted"
+        );
     }
 
     /// MamFinished с полным RSM-циклом: 3 страницы через backward пагинацию.
@@ -9147,10 +10905,10 @@ mod tests {
 
         // SyncAll (backward) — 3 страницы
         let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
-            jid: jid.clone(), groupchat: false,
+            jid: jid.clone(),
+            groupchat: false,
         });
-        assert_eq!(result.commands.len(), 1,
-            "SyncAll → 1 команда с <before/>");
+        assert_eq!(result.commands.len(), 1, "SyncAll → 1 команда с <before/>");
         drain_commands(&mut cmd_rx);
 
         // Страница 1: 3 сообщения + incomplete + RSM first
@@ -9163,8 +10921,10 @@ mod tests {
         });
         let cont1 = drain_commands(&mut cmd_rx);
         assert!(
-            cont1.iter().any(|c| matches!(c, XmppCommand::RequestMam { rsm_before: Some(b), .. }
-                if b == "cursor-p1")),
+            cont1.iter().any(
+                |c| matches!(c, XmppCommand::RequestMam { rsm_before: Some(b), .. }
+                if b == "cursor-p1")
+            ),
             "RSM backward: rsm_before=cursor-p1: {cont1:?}"
         );
 
@@ -9190,18 +10950,19 @@ mod tests {
 
         let b = &app.buffers.buffers[buf_idx];
         // 8 data + 1 Complete (final MamFinished) = 9
-        assert_eq!(b.messages.len(), 9,
-            "8 data + 1 Complete status = 9 total");
-        assert_eq!(data_count(&app, buf_idx), 8,
-            "3+3+2 = 8 data messages");
+        assert_eq!(b.messages.len(), 9, "8 data + 1 Complete status = 9 total");
+        assert_eq!(data_count(&app, buf_idx), 8, "3+3+2 = 8 data messages");
         let stamps: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
-        assert_eq!(stamps.first(), Some(&195),
-            "первое (самое старое) = 195");
-        assert_eq!(stamps.last(), Some(&202),
-            "последнее (самое новое) = 202");
+        assert_eq!(stamps.first(), Some(&195), "первое (самое старое) = 195");
+        assert_eq!(stamps.last(), Some(&202), "последнее (самое новое) = 202");
         for i in 1..stamps.len() {
-            assert!(stamps[i-1] <= stamps[i],
-                "chrono: {} > {} at idx {}", stamps[i-1], stamps[i], i);
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
         }
     }
 }

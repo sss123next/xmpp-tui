@@ -7,7 +7,8 @@
 /// Список известных команд (без слэша). Синхронизирован с `handle_command` в
 /// `tui.rs`: чего нет здесь, Tab не дополняет, даже если команда работает.
 const COMMANDS: &[&str] = &[
-    "help", "h",
+    "help",
+    "h",
     "msg",
     "say",
     "target",
@@ -15,7 +16,8 @@ const COMMANDS: &[&str] = &[
     "join",
     "leave",
     "topic",
-    "occupants", "who",
+    "occupants",
+    "who",
     "clear",
     "close",
     "remove",
@@ -28,9 +30,11 @@ const COMMANDS: &[&str] = &[
     "config",
     "memory",
     "upload",
-    "ft-status", "ft",
+    "ft-status",
+    "ft",
     "ox",
-    "quit", "q",
+    "quit",
+    "q",
 ];
 
 /// Состояние циклического перебора кандидатов.
@@ -68,17 +72,16 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
         return (0, 0);
     }
     // Символы → байты: дальше строка режется только по границам символов.
-    let col = line.char_indices().nth(col).map(|(i, _)| i).unwrap_or(line.len());
+    let col = line
+        .char_indices()
+        .nth(col)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
     // Идём назад от col до разделителя
-    let start = line[..col]
-        .rfind(SEPARATORS)
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let start = line[..col].rfind(SEPARATORS).map(|i| i + 1).unwrap_or(0);
     // Идём вперёд от col до разделителя
     let after = &line[col..];
-    let end = col + after
-        .find(SEPARATORS)
-        .unwrap_or(after.len());
+    let end = col + after.find(SEPARATORS).unwrap_or(after.len());
     (start, end)
 }
 
@@ -95,7 +98,11 @@ const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "he
 ///   субкоманды MAM.
 /// - Иначе — ищем JID в `jid_candidates`, где JID содержит слово.
 ///   Возвращает `None`, если кандидатов нет.
-pub fn find_candidates(word: &str, jid_candidates: &[String], prefix: Option<&str>) -> Option<Vec<String>> {
+pub fn find_candidates(
+    word: &str,
+    jid_candidates: &[String],
+    prefix: Option<&str>,
+) -> Option<Vec<String>> {
     if word.is_empty() {
         return None;
     }
@@ -134,7 +141,11 @@ pub fn find_candidates(word: &str, jid_candidates: &[String], prefix: Option<&st
             .filter(|c| c.starts_with(partial))
             .map(|c| format!("/{c}"))
             .collect();
-        if matches.is_empty() { None } else { Some(matches) }
+        if matches.is_empty() {
+            None
+        } else {
+            Some(matches)
+        }
     } else {
         let lower = word.to_lowercase();
         let matches: Vec<String> = jid_candidates
@@ -142,7 +153,11 @@ pub fn find_candidates(word: &str, jid_candidates: &[String], prefix: Option<&st
             .filter(|jid| jid.to_lowercase().contains(&lower))
             .cloned()
             .collect();
-        if matches.is_empty() { None } else { Some(matches) }
+        if matches.is_empty() {
+            None
+        } else {
+            Some(matches)
+        }
     }
 }
 
@@ -242,7 +257,10 @@ mod tests {
     fn test_word_bounds_char_column_on_multibyte() {
         let line = "/сообщение аль";
         let col = line.chars().count();
-        assert!(col < line.len(), "тест должен бить по байт/символьному расхождению");
+        assert!(
+            col < line.len(),
+            "тест должен бить по байт/символьному расхождению"
+        );
         let (s, e) = word_bounds(line, col);
         assert_eq!(&line[s..e], "аль");
 
@@ -265,7 +283,11 @@ mod tests {
         let line = "привет";
         let (s, e) = word_bounds(line, 6);
         assert_eq!(&line[s..e], "привет", "курсор в конце — слово целиком");
-        assert_eq!(word_bounds(line, 7), (0, 0), "за конец строки — пусто, без паники");
+        assert_eq!(
+            word_bounds(line, 7),
+            (0, 0),
+            "за конец строки — пусто, без паники"
+        );
     }
 
     #[test]
@@ -273,9 +295,15 @@ mod tests {
         // `/occupants` и `/who` диспетчер понимает, а в `COMMANDS` их не было —
         // Tab их не дополнял.
         let jids: Vec<String> = vec![];
-        assert_eq!(find_candidates("/occupants", &jids, None).unwrap(), vec!["/occupants"]);
+        assert_eq!(
+            find_candidates("/occupants", &jids, None).unwrap(),
+            vec!["/occupants"]
+        );
         assert_eq!(find_candidates("/who", &jids, None).unwrap(), vec!["/who"]);
-        assert_eq!(find_candidates("/occ", &jids, None).unwrap(), vec!["/occupants"]);
+        assert_eq!(
+            find_candidates("/occ", &jids, None).unwrap(),
+            vec!["/occupants"]
+        );
     }
 
     #[test]
@@ -310,7 +338,11 @@ mod tests {
 
     #[test]
     fn test_find_candidates_jid() {
-        let jids = vec!["friend@example.org".into(), "buddy@xmpp.example".into(), "other@test.org".into()];
+        let jids = vec![
+            "friend@example.org".into(),
+            "buddy@xmpp.example".into(),
+            "other@test.org".into(),
+        ];
         let r = find_candidates("friend", &jids, None).unwrap();
         assert_eq!(r, vec!["friend@example.org"]);
     }

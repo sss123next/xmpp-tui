@@ -3,8 +3,8 @@
 //! Подмодуль `app`: вызывается из `app::handle_command` и App-методов.
 
 use super::*;
-use tokio::sync::mpsc;
 use crate::xmpp::XmppCommand;
+use tokio::sync::mpsc;
 
 pub fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
     if max_bytes == 0 || text.len() <= max_bytes {
@@ -60,9 +60,12 @@ pub fn send_to_target(
             let max_size = app.ui.max_message_size;
             let chunks = if max_size > 0 && body.len() > max_size {
                 let chunks = split_message(&body, max_size);
-                active_chat_log_mut(app).push(
-                    format!("✂ Message too long ({len} > {max} bytes), splitting into {n} parts",
-                        len = body.len(), max = max_size, n = chunks.len()));
+                active_chat_log_mut(app).push(format!(
+                    "✂ Message too long ({len} > {max} bytes), splitting into {n} parts",
+                    len = body.len(),
+                    max = max_size,
+                    n = chunks.len()
+                ));
                 chunks
             } else {
                 vec![body]
@@ -86,7 +89,8 @@ pub fn send_to_target(
                 let key = conversation_key(&app.buffers, &to);
                 let buf_idx = app.buffers.get_or_create_chat(&key);
                 let ts = app.now_formatted();
-                app.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo_body}"));
+                app.buffers
+                    .push_message(buf_idx, format!("[{ts}] <me> {echo_body}"));
             }
             true
         }
@@ -151,27 +155,132 @@ pub struct CommandHelp {
 /// «Unknown: /theme. Try /help» о команде, которую диспетчер знает. Теперь обе
 /// ветки читают эту таблицу: расходиться нечему.
 pub const COMMAND_HELP: &[CommandHelp] = &[
-    CommandHelp { name: "msg", usage: "/msg <jid> <text>", about: "send to JID", requires_args: true },
-    CommandHelp { name: "target", usage: "/target <jid>", about: "set current target", requires_args: true },
-    CommandHelp { name: "say", usage: "/say <text>", about: "send to current target", requires_args: true },
-    CommandHelp { name: "search", usage: "/search <query>", about: "search message history", requires_args: true },
-    CommandHelp { name: "join", usage: "/join <room> [nick]", about: "join MUC", requires_args: true },
-    CommandHelp { name: "leave", usage: "/leave <room>", about: "leave MUC", requires_args: true },
-    CommandHelp { name: "topic", usage: "/topic <text>", about: "set room topic", requires_args: true },
-    CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
-    CommandHelp { name: "bookmarks", usage: "/bookmarks", about: "list PEP bookmarks (XEP-0402)", requires_args: false },
-    CommandHelp { name: "bookmark", usage: "/bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]", about: "add/update/remove bookmark (--remove room)", requires_args: true },
-    CommandHelp { name: "ox", usage: "/ox [status|publish|fingerprint|key|help]", about: "OX (XEP-0373) status & key management", requires_args: false },
-    CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
-    CommandHelp { name: "copy", usage: "/copy", about: "enter copy mode to select and copy messages", requires_args: false },
-    CommandHelp { name: "close", usage: "/close", about: "close current buffer", requires_args: false },
-    CommandHelp { name: "remove", usage: "/remove <jid>", about: "remove contact from roster and archive", requires_args: true },
-    CommandHelp { name: "mam", usage: "/mam <history|more|fillgaps>", about: "MAM archive subcommands", requires_args: true },
-    CommandHelp { name: "occupants", usage: "/occupants", about: "show MUC occupants", requires_args: false },
-    CommandHelp { name: "theme", usage: "/theme <name>", about: "switch color theme", requires_args: true },
-    CommandHelp { name: "config", usage: "/config [example]", about: "print/set config", requires_args: false },
-    CommandHelp { name: "quit", usage: "/quit", about: "exit", requires_args: false },
-    CommandHelp { name: "memory", usage: "/memory", about: "show memory usage of key collections", requires_args: false },
+    CommandHelp {
+        name: "msg",
+        usage: "/msg <jid> <text>",
+        about: "send to JID",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "target",
+        usage: "/target <jid>",
+        about: "set current target",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "say",
+        usage: "/say <text>",
+        about: "send to current target",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "search",
+        usage: "/search <query>",
+        about: "search message history",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "join",
+        usage: "/join <room> [nick]",
+        about: "join MUC",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "leave",
+        usage: "/leave <room>",
+        about: "leave MUC",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "topic",
+        usage: "/topic <text>",
+        about: "set room topic",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "mood",
+        usage: "/mood [name] [text]",
+        about: "show/set mood (XEP-0107)",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "bookmarks",
+        usage: "/bookmarks",
+        about: "list PEP bookmarks (XEP-0402)",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "bookmark",
+        usage: "/bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]",
+        about: "add/update/remove bookmark (--remove room)",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "ox",
+        usage: "/ox [status|publish|fingerprint|key|help]",
+        about: "OX (XEP-0373) status & key management",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "clear",
+        usage: "/clear",
+        about: "clear buffer",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "copy",
+        usage: "/copy",
+        about: "enter copy mode to select and copy messages",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "close",
+        usage: "/close",
+        about: "close current buffer",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "remove",
+        usage: "/remove <jid>",
+        about: "remove contact from roster and archive",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "mam",
+        usage: "/mam <history|more|fillgaps>",
+        about: "MAM archive subcommands",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "occupants",
+        usage: "/occupants",
+        about: "show MUC occupants",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "theme",
+        usage: "/theme <name>",
+        about: "switch color theme",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "config",
+        usage: "/config [example]",
+        about: "print/set config",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "quit",
+        usage: "/quit",
+        about: "exit",
+        requires_args: false,
+    },
+    CommandHelp {
+        name: "memory",
+        usage: "/memory",
+        about: "show memory usage of key collections",
+        requires_args: false,
+    },
 ];
 
 /// Команда из справочника, которую вызвали без обязательных аргументов: её
@@ -179,7 +288,9 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
 /// знают.
 pub fn command_without_args(cmd: &str) -> Option<&'static CommandHelp> {
     let name = cmd.strip_prefix('/')?;
-    COMMAND_HELP.iter().find(|c| c.name == name && c.requires_args)
+    COMMAND_HELP
+        .iter()
+        .find(|c| c.name == name && c.requires_args)
 }
 
 pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
@@ -221,8 +332,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // завести буфер и отрапортовать об успехе, а отказывало следующее
             // сообщение — уже с мусорным адресатом в `current_target`.
             match canonical_bare_jid(args) {
-                Err(reason) => active_chat_log_mut(app)
-                    .push(format!("⚠ '{args}' is not a JID ({reason}) — target unchanged")),
+                Err(reason) => active_chat_log_mut(app).push(format!(
+                    "⚠ '{args}' is not a JID ({reason}) — target unchanged"
+                )),
                 Ok(peer) => {
                     // Переключиться на буфер с указанным JID или создать новый.
                     // Ключ — канонический адрес: события `xmpp.rs` ключуются
@@ -248,11 +360,14 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // полный MUC-JID (иначе вкладка и «→ Joining» были бы нарисованы
             // при неверном нике), без ника — только комнату. Ник по умолчанию
             // разрешает соединение: `[account] nick` TUI не виден.
-            let rejection = rejection
-                .or_else(|| nick.map(|n| format!("{room}/{n}")).and_then(|t| jid_rejection(&t)));
+            let rejection = rejection.or_else(|| {
+                nick.map(|n| format!("{room}/{n}"))
+                    .and_then(|t| jid_rejection(&t))
+            });
             match rejection {
-                Some(reason) => active_chat_log_mut(app)
-                    .push(format!("⚠ Cannot join '{room}' ({reason})")),
+                Some(reason) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot join '{room}' ({reason})"))
+                }
                 None => {
                     let _ = cmd_tx.send(XmppCommand::JoinRoom {
                         room: room.clone(),
@@ -262,8 +377,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     let idx = app.buffers.get_or_create_muc(&room);
                     app.activate_buffer(idx);
                     match nick {
-                        Some(n) => active_chat_log_mut(app)
-                            .push(format!("→ Joining {room} as {n}")),
+                        Some(n) => {
+                            active_chat_log_mut(app).push(format!("→ Joining {room} as {n}"))
+                        }
                         None => active_chat_log_mut(app).push(format!("→ Joining {room}")),
                     }
                 }
@@ -274,9 +390,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 Err(reason) => active_chat_log_mut(app)
                     .push(format!("⚠ Cannot leave '{args}' ({reason}) — not a JID")),
                 Ok(room) => {
-                    let _ = cmd_tx.send(XmppCommand::LeaveRoom {
-                        room: room.clone(),
-                    });
+                    let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: room.clone() });
                     // Список участников больше не актуален: из комнаты вышли, её
                     // вещание перестали получать. Ключ — канонический JID, тот
                     // же, что у `/join` и у событий комнаты: по напечатанной
@@ -293,7 +407,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // где этой ветки нет.
             let buf_idx = app.search_buffer_for(args);
             app.activate_buffer(buf_idx);
-            app.buffers.push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
+            app.buffers
+                .push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
             let _ = cmd_tx.send(XmppCommand::Search {
                 query: args.to_string(),
             });
@@ -302,8 +417,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // Подкоманды управления MAM-архивом.
             let sub = args.trim();
             if sub.is_empty() {
-                active_chat_log_mut(app)
-                    .push("ℹ Usage: /mam <history|more|fillgaps>".into());
+                active_chat_log_mut(app).push("ℹ Usage: /mam <history|more|fillgaps>".into());
                 return;
             }
             let sub_parts: Vec<&str> = sub.splitn(2, ' ').collect();
@@ -319,7 +433,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 .push("ℹ Нет адреса для показа истории (буфер без JID)".into());
                             return;
                         };
-                        let (count, _newest_loaded) = app.load_history_at_offset(jid, app.buffers.active, n, 0);
+                        let (count, _newest_loaded) =
+                            app.load_history_at_offset(jid, app.buffers.active, n, 0);
                         if count == 0 {
                             active_chat_log_mut(app)
                                 .push(format!("ℹ Сообщений с {jid} в истории нет."));
@@ -346,23 +461,29 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 if app.mam_sync_pending == Some(buf_idx) {
                                     // Подтверждено: запускаем полную синхронизацию
                                     app.mam_sync_pending = None;
-                                    let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
-                                        jid, groupchat,
-                                    });
+                                    let result = app
+                                        .mam_engine
+                                        .handle_command(MamUserCmd::SyncAll { jid, groupchat });
                                     for event in &result.events {
                                         if let MamEvent::Progress { message, .. }
-                                        | MamEvent::Complete { message, .. } = event {
+                                        | MamEvent::Complete { message, .. } = event
+                                        {
                                             active_chat_log_mut(app).push(message.clone().into());
                                         }
                                     }
-                                    for cmd in result.commands { let _ = cmd_tx.send(cmd); }
+                                    for cmd in result.commands {
+                                        let _ = cmd_tx.send(cmd);
+                                    }
                                     active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
                                 } else {
                                     // Первый запрос: предупреждение
                                     app.mam_sync_pending = Some(buf_idx);
                                     let key = jid.to_bare().to_string();
                                     active_chat_log_mut(app).push(format!("⚠ Полная синхронизация архива с {key} может загрузить много сообщений и занять время."));
-                                    active_chat_log_mut(app).push("  Для подтверждения введите /mam history --all ещё раз.".into());
+                                    active_chat_log_mut(app).push(
+                                        "  Для подтверждения введите /mam history --all ещё раз."
+                                            .into(),
+                                    );
                                 }
                             } else {
                                 let end = if sub_args.is_empty() {
@@ -371,18 +492,23 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                     None
                                 };
                                 let result = app.mam_engine.handle_command(MamUserCmd::Latest {
-                                    jid, until: end, groupchat,
+                                    jid,
+                                    until: end,
+                                    groupchat,
                                 });
                                 for event in &result.events {
                                     if let MamEvent::Progress { message, .. }
-                                    | MamEvent::Complete { message, .. } = event {
+                                    | MamEvent::Complete { message, .. } = event
+                                    {
                                         active_chat_log_mut(app).push(message.clone().into());
                                     }
                                 }
                                 if !result.commands.is_empty() {
                                     active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
                                 }
-                                for cmd in result.commands { let _ = cmd_tx.send(cmd); }
+                                for cmd in result.commands {
+                                    let _ = cmd_tx.send(cmd);
+                                }
                             }
                         }
                         None => active_chat_log_mut(app)
@@ -396,27 +522,33 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         (active.jid.clone(), active.oldest_stamp)
                     };
                     let Some(ref jid) = jid else {
-                        active_chat_log_mut(app).push("ℹ No JID for this buffer — cannot load history.".into());
+                        active_chat_log_mut(app)
+                            .push("ℹ No JID for this buffer — cannot load history.".into());
                         return;
                     };
                     let loaded = app.buffers.active().messages.len();
                     let limit = 50;
-                    let (loaded, _newest_loaded) = app.load_history_at_offset(jid, app.buffers.active, limit, loaded);
+                    let (loaded, _newest_loaded) =
+                        app.load_history_at_offset(jid, app.buffers.active, limit, loaded);
                     if loaded < limit as u64 {
                         if let Some(end) = oldest_stamp {
                             match jid.parse::<Jid>().ok() {
                                 Some(to) => {
                                     let groupchat = conversation_is_a_room(app, &to);
                                     let result = app.mam_engine.handle_command(MamUserCmd::Older {
-                                        jid: to, from: end, groupchat,
+                                        jid: to,
+                                        from: end,
+                                        groupchat,
                                     });
                                     for event in &result.events {
                                         if let MamEvent::Progress { message, .. }
-                                        | MamEvent::Complete { message, .. } = event {
+                                        | MamEvent::Complete { message, .. } = event
+                                        {
                                             // Показываем статус, но для /mam more
                                             // он уже выведен выше
                                             if !message.ends_with("…") {
-                                                active_chat_log_mut(app).push(message.clone().into());
+                                                active_chat_log_mut(app)
+                                                    .push(message.clone().into());
                                             }
                                         }
                                     }
@@ -424,7 +556,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                         active_chat_log_mut(app)
                                             .push("→ Запрашиваю архив сервера…".into());
                                     }
-                                    for cmd in result.commands { let _ = cmd_tx.send(cmd); }
+                                    for cmd in result.commands {
+                                        let _ = cmd_tx.send(cmd);
+                                    }
                                 }
                                 None => active_chat_log_mut(app)
                                     .push("ℹ Невалидный JID — MAM-запрос невозможен.".into()),
@@ -443,7 +577,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         buf.jid.clone()
                     };
                     let Some(ref jid) = jid else {
-                        active_chat_log_mut(app).push("ℹ No JID for this buffer — cannot fill gaps.".into());
+                        active_chat_log_mut(app)
+                            .push("ℹ No JID for this buffer — cannot fill gaps.".into());
                         return;
                     };
                     let oldest = {
@@ -455,11 +590,15 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             let groupchat = conversation_is_a_room(app, &to);
                             let now = time::OffsetDateTime::now_utc().unix_timestamp();
                             let result = app.mam_engine.handle_command(MamUserCmd::FillGaps {
-                                jid: to, oldest: oldest_ts, now, groupchat,
+                                jid: to,
+                                oldest: oldest_ts,
+                                now,
+                                groupchat,
                             });
                             for event in &result.events {
                                 if let MamEvent::Progress { message, .. }
-                                | MamEvent::Complete { message, .. } = event {
+                                | MamEvent::Complete { message, .. } = event
+                                {
                                     active_chat_log_mut(app).push(message.clone().into());
                                 }
                             }
@@ -470,17 +609,20 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 active_chat_log_mut(app)
                                     .push("→ Запрашиваю пропущенные сообщения…".into());
                             }
-                            for cmd in result.commands { let _ = cmd_tx.send(cmd); }
+                            for cmd in result.commands {
+                                let _ = cmd_tx.send(cmd);
+                            }
                         }
                         (Some(to), None) => {
                             // Нет oldest_stamp (пустой буфер) — RSM <before/>
                             let groupchat = conversation_is_a_room(app, &to);
-                            let result = app.mam_engine.handle_command(MamUserCmd::FillGapsAll {
-                                jid: to, groupchat,
-                            });
+                            let result = app
+                                .mam_engine
+                                .handle_command(MamUserCmd::FillGapsAll { jid: to, groupchat });
                             for event in &result.events {
                                 if let MamEvent::Progress { message, .. }
-                                | MamEvent::Complete { message, .. } = event {
+                                | MamEvent::Complete { message, .. } = event
+                                {
                                     active_chat_log_mut(app).push(message.clone().into());
                                 }
                             }
@@ -488,15 +630,21 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 active_chat_log_mut(app)
                                     .push("→ Запрашиваю последние сообщения…".into());
                             }
-                            for cmd in result.commands { let _ = cmd_tx.send(cmd); }
+                            for cmd in result.commands {
+                                let _ = cmd_tx.send(cmd);
+                            }
                         }
                         _ => active_chat_log_mut(app)
                             .push("ℹ Невалидный JID — gap-fill невозможен.".into()),
                     }
                 }
                 _ => {
-                    active_chat_log_mut(app)
-                        .push(format!("ℹ Unknown MAM subcommand '{sub_cmd}'. Use: history, more, fillgaps").into());
+                    active_chat_log_mut(app).push(
+                        format!(
+                            "ℹ Unknown MAM subcommand '{sub_cmd}'. Use: history, more, fillgaps"
+                        )
+                        .into(),
+                    );
                 }
             }
         }
@@ -519,9 +667,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
 
             // Сбрасываем MAM-состояние для закрываемого JID, чтобы при
             // повторном открытии слался свежий Latest.
-            if let Some(jid) = room_jid.clone().or_else(|| {
-                app.buffers.buffers.get(idx).and_then(|b| b.jid.clone())
-            }) {
+            if let Some(jid) = room_jid
+                .clone()
+                .or_else(|| app.buffers.buffers.get(idx).and_then(|b| b.jid.clone()))
+            {
                 app.mam_engine.clear_jid_state(&jid);
             }
 
@@ -532,11 +681,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         let _ = cmd_tx.send(XmppCommand::LeaveRoom { room });
                     }
                 }
-                active_chat_log_mut(app)
-                    .push("← Buffer closed.".into());
+                active_chat_log_mut(app).push("← Buffer closed.".into());
             } else {
-                active_chat_log_mut(app)
-                    .push("ℹ Cannot close this buffer (system buffer).".into());
+                active_chat_log_mut(app).push("ℹ Cannot close this buffer (system buffer).".into());
             }
         }
         "/remove" => {
@@ -558,9 +705,11 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // (с JID они не будут найдены, так что до сюда не дойдут)
             if let Some(idx) = app.buffers.find_by_jid(&jid) {
                 let kind = app.buffers.buffers[idx].kind;
-                if matches!(kind, BufferKind::Status | BufferKind::Roster | BufferKind::Debug) {
-                    active_chat_log_mut(app)
-                        .push("ℹ Cannot remove system buffer.".into());
+                if matches!(
+                    kind,
+                    BufferKind::Status | BufferKind::Roster | BufferKind::Debug
+                ) {
+                    active_chat_log_mut(app).push("ℹ Cannot remove system buffer.".into());
                     return;
                 }
             }
@@ -576,11 +725,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // Удаляем из ростера
             if let Ok(j) = jid.parse::<Jid>() {
                 let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
-                active_chat_log_mut(app)
-                    .push(format!("→ Removing {jid} from roster and history…"));
+                active_chat_log_mut(app).push(format!("→ Removing {jid} from roster and history…"));
             } else {
-                active_chat_log_mut(app)
-                    .push(format!("ℹ Invalid JID: '{jid}'"));
+                active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
             }
         }
         "/occupants" | "/who" => {
@@ -593,12 +740,14 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             if !is_muc {
                 active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
             } else {
-                let mut occupants = room.as_ref()
+                let mut occupants = room
+                    .as_ref()
                     .and_then(|r| app.room_occupants.get(r))
                     .cloned()
                     .unwrap_or_default();
                 if occupants.is_empty() {
-                    active_chat_log_mut(app).push("ℹ No occupant info available for this room.".into());
+                    active_chat_log_mut(app)
+                        .push("ℹ No occupant info available for this room.".into());
                 } else {
                     // Порядок прихода presence'ей произволен — показываем по нику.
                     occupants.sort_by_key(|o| o.nick.to_lowercase());
@@ -608,12 +757,18 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         // текущая. `none` не печатаем: это то же самое, что ничего.
                         let mut tags: Vec<String> = Vec::new();
                         if let Some(ref a) = o.affiliation {
-                            if a != "none" { tags.push(format!("@{a}")); }
+                            if a != "none" {
+                                tags.push(format!("@{a}"));
+                            }
                         }
                         if let Some(ref r) = o.role {
-                            if r != "none" { tags.push(r.clone()); }
+                            if r != "none" {
+                                tags.push(r.clone());
+                            }
                         }
-                        if let Some(ref j) = o.jid { tags.push(j.clone()); }
+                        if let Some(ref j) = o.jid {
+                            tags.push(j.clone());
+                        }
                         let suffix = if tags.is_empty() {
                             String::new()
                         } else {
@@ -630,14 +785,19 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     let theme_name = new_theme.name.to_string();
                     app.theme = new_theme;
                     // Поле ввода красится напрямую, а не через виджет — обновляем вручную.
-                    app.input.set_style(Style::default().fg(app.theme.input_text));
+                    app.input
+                        .set_style(Style::default().fg(app.theme.input_text));
                     active_chat_log_mut(app).push(format!("🎨 Theme switched to '{theme_name}'"));
                 }
                 None => {
                     let names: Vec<&str> = crate::theme::ThemeName::all()
-                        .iter().map(|n| n.as_str()).collect();
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect();
                     active_chat_log_mut(app).push(format!(
-                        "Unknown theme '{}'. Available: {}", args, names.join(", ")
+                        "Unknown theme '{}'. Available: {}",
+                        args,
+                        names.join(", ")
                     ));
                 }
             }
@@ -645,7 +805,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
         "/config" => {
             if args == "example" {
                 let example = include_str!("../../xmpp-tui.example.toml");
-                active_chat_log_mut(app).push("── Example config ──────────────────────────".into());
+                active_chat_log_mut(app)
+                    .push("── Example config ──────────────────────────".into());
                 for line in example.lines() {
                     active_chat_log_mut(app).push(line.into());
                 }
@@ -653,7 +814,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 // Показ текущего пути конфига
                 match crate::config::config_path() {
                     Ok(p) => active_chat_log_mut(app).push(format!("Config path: {}", p.display())),
-                    Err(e) => active_chat_log_mut(app).push(format!("⚠ Cannot determine config path: {e}")),
+                    Err(e) => active_chat_log_mut(app)
+                        .push(format!("⚠ Cannot determine config path: {e}")),
                 }
             }
         }
@@ -669,11 +831,15 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 match tokens[i] {
                     "--jid" | "-j" => {
                         i += 1;
-                        if i < tokens.len() { target_jid = Some(tokens[i].to_string()); }
+                        if i < tokens.len() {
+                            target_jid = Some(tokens[i].to_string());
+                        }
                     }
                     "--mime" | "-m" => {
                         i += 1;
-                        if i < tokens.len() { mime_override = Some(tokens[i].to_string()); }
+                        if i < tokens.len() {
+                            mime_override = Some(tokens[i].to_string());
+                        }
                     }
                     token if filepath.is_empty() => {
                         filepath = token.to_string();
@@ -684,7 +850,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             }
 
             if filepath.is_empty() {
-                active_chat_log_mut(app).push("Usage: /upload <file> [--jid JID] [--mime MIME]".into());
+                active_chat_log_mut(app)
+                    .push("Usage: /upload <file> [--jid JID] [--mime MIME]".into());
                 return;
             }
 
@@ -711,7 +878,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 return;
             }
 
-            let filename = path.file_name()
+            let filename = path
+                .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("file")
                 .to_string();
@@ -729,7 +897,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // Определяем, кому отправить ссылку
             let peer: Option<xmpp_parsers::jid::Jid> = match target_jid {
                 Some(j) => j.parse::<xmpp_parsers::jid::Jid>().ok(),
-                None => app.current_target.clone()
+                None => app
+                    .current_target
+                    .clone()
                     .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok()),
             };
 
@@ -748,7 +918,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 );
             }
 
-            let id = format!("upload-{}", UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let id = format!(
+                "upload-{}",
+                UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
 
             let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot {
                 id: id.clone(),
@@ -803,7 +976,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 }
             };
 
-            let filename = path.file_name()
+            let filename = path
+                .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("file")
                 .to_string();
@@ -812,7 +986,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
 
             if data.len() > 10 * 1024 * 1024 {
                 active_chat_log_mut(app).push(
-                    "⚠ File is larger than 10 MiB; IBB may be slow. Consider HTTP Upload instead.".into()
+                    "⚠ File is larger than 10 MiB; IBB may be slow. Consider HTTP Upload instead."
+                        .into(),
                 );
             }
 
@@ -834,7 +1009,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 };
                 active_chat_log_mut(app).push(msg);
                 if !app.ui.send_mood {
-                    active_chat_log_mut(app).push("ℹ Mood sending is disabled. Set [ui] send_mood = true in config.".into());
+                    active_chat_log_mut(app).push(
+                        "ℹ Mood sending is disabled. Set [ui] send_mood = true in config.".into(),
+                    );
                 }
             } else if !app.ui.send_mood {
                 active_chat_log_mut(app).push("✋ Mood sending is disabled in config ([ui] send_mood = true). Receiving works always.".into());
@@ -845,7 +1022,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 };
                 if mood_name == "none" {
                     // Сброс настроения
-                    let _ = cmd_tx.send(XmppCommand::SetMood { mood: None, text: None });
+                    let _ = cmd_tx.send(XmppCommand::SetMood {
+                        mood: None,
+                        text: None,
+                    });
                     app.own_mood = None;
                     active_chat_log_mut(app).push("🎭 Mood cleared.".into());
                 } else {
@@ -857,7 +1037,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         Some(t) if !t.is_empty() => Some(format!("{mood_name} ({t})")),
                         _ => Some(mood_name.to_string()),
                     };
-                    let msg = format!("🎭 Mood set to: {}", app.own_mood.as_deref().unwrap_or("none"));
+                    let msg = format!(
+                        "🎭 Mood set to: {}",
+                        app.own_mood.as_deref().unwrap_or("none")
+                    );
                     active_chat_log_mut(app).push(msg);
                 }
             }
@@ -920,12 +1103,15 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 } else {
                     // Ищем конкретный JID
                     let jid_normalized = roster_key(jid_query);
-                    let found: Option<(String, String)> = app.ox_cached_keys.iter()
+                    let found: Option<(String, String)> = app
+                        .ox_cached_keys
+                        .iter()
                         .find(|(j, _)| roster_key(j) == jid_normalized)
                         .map(|(j, f)| (j.clone(), f.clone()));
                     match found {
-                        Some((jid, fpr)) => active_chat_log_mut(app)
-                            .push(format!("🔑 {jid}: …{fpr:.16}")),
+                        Some((jid, fpr)) => {
+                            active_chat_log_mut(app).push(format!("🔑 {jid}: …{fpr:.16}"))
+                        }
                         None => active_chat_log_mut(app)
                             .push(format!("ℹ No OX key cached for '{jid_query}'")),
                     }
@@ -960,7 +1146,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     active_chat_log_mut(app).push("Usage: /bookmark --remove <room>".into());
                 } else {
                     let clean_room = canonical_bare_jid(&room).unwrap_or(room);
-                    let _ = cmd_tx.send(XmppCommand::RetractBookmark { room: clean_room.clone() });
+                    let _ = cmd_tx.send(XmppCommand::RetractBookmark {
+                        room: clean_room.clone(),
+                    });
                     active_chat_log_mut(app).push(format!("🗑 Removing bookmark for {clean_room}…"));
                 }
             } else {
@@ -977,15 +1165,21 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     match tokens[i] {
                         "--name" | "-n" => {
                             i += 1;
-                            if i < tokens.len() { name = Some(tokens[i].to_string()); }
+                            if i < tokens.len() {
+                                name = Some(tokens[i].to_string());
+                            }
                         }
                         "--nick" => {
                             i += 1;
-                            if i < tokens.len() { nick = Some(tokens[i].to_string()); }
+                            if i < tokens.len() {
+                                nick = Some(tokens[i].to_string());
+                            }
                         }
                         "--password" | "-p" => {
                             i += 1;
-                            if i < tokens.len() { password = Some(tokens[i].to_string()); }
+                            if i < tokens.len() {
+                                password = Some(tokens[i].to_string());
+                            }
                         }
                         "--autojoin" | "-a" => {
                             i += 1;
@@ -1014,7 +1208,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         password,
                         autojoin,
                     });
-                    active_chat_log_mut(app).push(format!("📑 Publishing bookmark for {clean_room}…"));
+                    active_chat_log_mut(app)
+                        .push(format!("📑 Publishing bookmark for {clean_room}…"));
                 }
             }
         }
@@ -1036,12 +1231,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     // Локально — только факт отправки. Настоящая смена темы
                     // приходит эхом от сервера (`RoomTopic`): если сервер её не
                     // принял, подтверждение не появится и обман вскроется.
-                    active_chat_log_mut(app)
-                        .push(format!("📋 Topic sent to {room}: {topic}"));
+                    active_chat_log_mut(app).push(format!("📋 Topic sent to {room}: {topic}"));
                 }
                 _ => {
-                    active_chat_log_mut(app)
-                        .push("ℹ Not a MUC room — no topic to set.".into());
+                    active_chat_log_mut(app).push("ℹ Not a MUC room — no topic to set.".into());
                 }
             }
         }
@@ -1103,13 +1296,22 @@ pub fn report_memory(app: &mut App) {
     let buf_count = app.buffers.buffers.len();
     let total_msgs: usize = app.buffers.buffers.iter().map(|b| b.messages.len()).sum();
     let total_stamps: usize = app.buffers.buffers.iter().map(|b| b.stamps.len()).sum();
-    let msg_bytes: usize = app.buffers.buffers.iter()
+    let msg_bytes: usize = app
+        .buffers
+        .buffers
+        .iter()
         .flat_map(|b| b.messages.iter())
         .map(|s| s.capacity())
         .sum();
     let string_sz = std::mem::size_of::<String>();
-    let vec_overhead: usize = app.buffers.buffers.iter()
-        .map(|b| b.messages.capacity() * string_sz + b.stamps.capacity() * std::mem::size_of::<Option<i64>>())
+    let vec_overhead: usize = app
+        .buffers
+        .buffers
+        .iter()
+        .map(|b| {
+            b.messages.capacity() * string_sz
+                + b.stamps.capacity() * std::mem::size_of::<Option<i64>>()
+        })
         .sum();
 
     let mut buf_details: Vec<(String, usize, usize)> = Vec::new();
@@ -1122,8 +1324,16 @@ pub fn report_memory(app: &mut App) {
     }
 
     let roster_entries = app.roster.len();
-    let roster_jid_bytes: usize = app.roster.values().map(|e| e.jid.capacity() + e.display.capacity()).sum();
-    let roster_groups: usize = app.roster.values().map(|e| e.groups.iter().map(|g| g.capacity()).sum::<usize>()).sum();
+    let roster_jid_bytes: usize = app
+        .roster
+        .values()
+        .map(|e| e.jid.capacity() + e.display.capacity())
+        .sum();
+    let roster_groups: usize = app
+        .roster
+        .values()
+        .map(|e| e.groups.iter().map(|g| g.capacity()).sum::<usize>())
+        .sum();
     let res_entries = app.contact_resources.len();
     let res_cnt: usize = app.contact_resources.values().map(|v| v.len()).sum();
     let occ_rooms = app.room_occupants.len();
@@ -1132,9 +1342,27 @@ pub fn report_memory(app: &mut App) {
     let input_cap: usize = app.input_history.iter().map(|s| s.capacity()).sum();
 
     let mut kind_counts: Vec<(BufferKind, usize, usize)> = Vec::new();
-    for kind in &[BufferKind::Chat, BufferKind::Muc, BufferKind::Status, BufferKind::Roster, BufferKind::Search, BufferKind::Bookmarks] {
-        let cnt = app.buffers.buffers.iter().filter(|b| b.kind == *kind).count();
-        let msgs: usize = app.buffers.buffers.iter().filter(|b| b.kind == *kind).map(|b| b.messages.len()).sum();
+    for kind in &[
+        BufferKind::Chat,
+        BufferKind::Muc,
+        BufferKind::Status,
+        BufferKind::Roster,
+        BufferKind::Search,
+        BufferKind::Bookmarks,
+    ] {
+        let cnt = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == *kind)
+            .count();
+        let msgs: usize = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == *kind)
+            .map(|b| b.messages.len())
+            .sum();
         if cnt > 0 {
             kind_counts.push((*kind, cnt, msgs));
         }
@@ -1146,7 +1374,10 @@ pub fn report_memory(app: &mut App) {
     let log = active_chat_log_mut(app);
     log.push(format!("── Memory ── PID {}", std::process::id()));
     if let Some(kb) = rss_kb {
-        log.push(format!("  RSS:          {kb:>8} KB  ({:.1} MB)", kb as f64 / 1024.0));
+        log.push(format!(
+            "  RSS:          {kb:>8} KB  ({:.1} MB)",
+            kb as f64 / 1024.0
+        ));
     }
 
     log.push("── Buffers ──".into());
@@ -1154,14 +1385,20 @@ pub fn report_memory(app: &mut App) {
     log.push(format!("  messages:     {:>8}", total_msgs));
     log.push(format!("  stamps:       {:>8}", total_stamps));
     log.push(format!("  msg content:  {:>8} KB", msg_bytes / 1024));
-    log.push(format!("  vec overhead: {:>8} KB", (msg_bytes + vec_overhead) / 1024));
+    log.push(format!(
+        "  vec overhead: {:>8} KB",
+        (msg_bytes + vec_overhead) / 1024
+    ));
     for (jid, n, bytes) in &buf_details {
         log.push(format!("    {jid:30} {n:>5} msg {:>6} KB", bytes / 1024));
     }
 
     log.push("── Roster ──".into());
     log.push(format!("  entries:      {:>8}", roster_entries));
-    log.push(format!("  jid+display:  {:>8} KB", (roster_jid_bytes + roster_groups) / 1024));
+    log.push(format!(
+        "  jid+display:  {:>8} KB",
+        (roster_jid_bytes + roster_groups) / 1024
+    ));
 
     log.push("── Contact resources ──".into());
     log.push(format!("  entries:      {:>8}", res_entries));
@@ -1183,4 +1420,3 @@ pub fn report_memory(app: &mut App) {
         log.push(format!("  {kind:?}: {cnt} bufs, {msgs} msgs"));
     }
 }
-

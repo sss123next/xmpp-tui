@@ -55,10 +55,7 @@ const DEFAULT_LOG_FILTER: &str = "info";
 ///
 /// `rust_log` передаётся аргументом, а не читается из окружения, чтобы функция
 /// осталась тестируемой без гонки за процесс-глобальное состояние.
-fn log_filter(
-    explicit: Option<&str>,
-    rust_log: Option<&str>,
-) -> (EnvFilter, Option<String>) {
+fn log_filter(explicit: Option<&str>, rust_log: Option<&str>) -> (EnvFilter, Option<String>) {
     let (source, raw) = match explicit {
         Some(level) => ("--log-level", level.to_string()),
         None => match rust_log {
@@ -113,7 +110,9 @@ async fn resolve_password(
         secret::SecretRef::Command(password_command.to_vec())
     };
 
-    let secret = secrets.resolve(&secret_ref).await
+    let secret = secrets
+        .resolve(&secret_ref)
+        .await
         .map_err(|e| {
             let hint = match &secret_ref {
                 secret::SecretRef::Command(args) if !args.is_empty() => {
@@ -159,9 +158,12 @@ async fn store_secret(
     key: &str,
     value: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut secrets =
-        secret::Secrets::open_at(&cfg.secrets.store, &cfg.secrets.builtin_master_command, base_dir)
-            .await?;
+    let mut secrets = secret::Secrets::open_at(
+        &cfg.secrets.store,
+        &cfg.secrets.builtin_master_command,
+        base_dir,
+    )
+    .await?;
     secrets.builtin_set(key, value)
 }
 
@@ -281,17 +283,20 @@ async fn main_async() -> color_eyre::Result<()> {
     let jid = account.jid.clone();
 
     // Инициализация хранилища истории (SQLite + FTS5)
-    let history = Arc::new(Mutex::new(
-        history::History::open()
-            .map_err(|e| color_eyre::eyre::eyre!("Failed to open history store: {e}"))?
-    ));
+    let history =
+        Arc::new(Mutex::new(history::History::open().map_err(|e| {
+            color_eyre::eyre::eyre!("Failed to open history store: {e}")
+        })?));
     tracing::info!("History store opened");
 
     // Инициализация Secret Store и разрешение пароля
     let secrets = secret::Secrets::open(&cfg.secrets.store, &cfg.secrets.builtin_master_command)
         .await
         .map_err(|e| color_eyre::eyre::eyre!("Failed to open secret store: {e}"))?;
-    tracing::info!("Secret store opened (available={})", secrets.is_any_available());
+    tracing::info!(
+        "Secret store opened (available={})",
+        secrets.is_any_available()
+    );
 
     let password = match resolve_password(&account.password_command, &secrets).await {
         Ok(pwd) => pwd,
@@ -303,7 +308,9 @@ async fn main_async() -> color_eyre::Result<()> {
             }
             eprintln!("  ─────────────────────────────────────────────");
             eprintln!("  Check that your password_command is correct and the secret exists.");
-            eprintln!("  Tip: run `xmpp-tui secret set <key>` to store a password in the builtin store.");
+            eprintln!(
+                "  Tip: run `xmpp-tui secret set <key>` to store a password in the builtin store."
+            );
             std::process::exit(1);
         }
     };
@@ -330,7 +337,9 @@ async fn main_async() -> color_eyre::Result<()> {
                 tracing::info!("Control socket enabled at {}", socket_path.display());
                 let cmd_tx = xmpp_client.cmd_tx.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = xmpp_tui::control::ControlServer::listen(&socket_path, cmd_tx).await {
+                    if let Err(e) =
+                        xmpp_tui::control::ControlServer::listen(&socket_path, cmd_tx).await
+                    {
                         tracing::error!("Control socket error: {e}");
                     }
                 });
@@ -362,19 +371,25 @@ async fn main_async() -> color_eyre::Result<()> {
     }
 
     // Инициализация темы из конфига
-    let theme = xmpp_tui::theme::Theme::from_name(&cfg.ui.theme)
-        .unwrap_or_else(|| {
-            tracing::warn!("Unknown theme '{}', falling back to 'edge'", cfg.ui.theme);
-            xmpp_tui::theme::Theme::edge()
-        });
+    let theme = xmpp_tui::theme::Theme::from_name(&cfg.ui.theme).unwrap_or_else(|| {
+        tracing::warn!("Unknown theme '{}', falling back to 'edge'", cfg.ui.theme);
+        xmpp_tui::theme::Theme::edge()
+    });
 
     // Запуск TUI (блокирует до выхода)
     let history_for_tui = xmpp_client.history.clone();
     let res = tui::run_tui(
-        jid, &mut xmpp_event_rx, xmpp_client.cmd_tx,
-        spell_checker, cfg.ui, theme, ox_enabled,
-        Some(history_for_tui), mam_min_messages,
-    ).await;
+        jid,
+        &mut xmpp_event_rx,
+        xmpp_client.cmd_tx,
+        spell_checker,
+        cfg.ui,
+        theme,
+        ox_enabled,
+        Some(history_for_tui),
+        mam_min_messages,
+    )
+    .await;
 
     // Даём XMPP-задаче время корректно закрыться
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -425,9 +440,13 @@ mod tests {
 
     async fn test_secrets() -> (secret::Secrets, TempDir) {
         let dir = TempDir::with_prefix("xmpp-tui-main-test-").unwrap();
-        let secrets = secret::Secrets::open_at("builtin", &["echo".into(), "test-master".into()], Some(dir.path()))
-            .await
-            .expect("test secrets");
+        let secrets = secret::Secrets::open_at(
+            "builtin",
+            &["echo".into(), "test-master".into()],
+            Some(dir.path()),
+        )
+        .await
+        .expect("test secrets");
         (secrets, dir)
     }
 
@@ -440,7 +459,10 @@ mod tests {
         let cfg: config::Config = toml::from_str("[ui]\n").expect("пустой конфиг парсится");
         assert!(cfg.account.is_empty(), "аккаунтов по умолчанию нет");
         let err = select_account(cfg.account).expect_err("без аккаунта работать нечем");
-        assert!(err.to_string().contains("No accounts"), "текст ошибки: {err}");
+        assert!(
+            err.to_string().contains("No accounts"),
+            "текст ошибки: {err}"
+        );
     }
 
     /// Флаг OX относится к тому аккаунту, который реально пойдёт в клиент,
@@ -453,17 +475,19 @@ mod tests {
         .expect("два аккаунта парсятся");
         let (account, ox_enabled) = select_account(cfg.account).expect("аккаунт есть");
         assert_eq!(account.jid.as_str(), "first@example.org");
-        assert!(!ox_enabled, "OX первого аккаунта выключен, второй — не при чём");
+        assert!(
+            !ox_enabled,
+            "OX первого аккаунта выключен, второй — не при чём"
+        );
     }
 
     #[tokio::test]
     async fn test_resolve_password_command() {
         // Legacy command-style: secret-tool lookup xmpp user
         let (secrets, _dir) = test_secrets().await;
-        let pwd = resolve_password(
-            &["echo".into(), "mysecret".into()],
-            &secrets,
-        ).await.unwrap();
+        let pwd = resolve_password(&["echo".into(), "mysecret".into()], &secrets)
+            .await
+            .unwrap();
         assert_eq!(pwd, "mysecret");
     }
 
@@ -475,23 +499,22 @@ mod tests {
         // Сохраняем пароль в builtin store
         secrets.builtin_set("xmpp/password", "secret123").unwrap();
 
-        let pwd = resolve_password(
-            &["@builtin:xmpp/password".into()],
-            &secrets,
-        ).await.unwrap();
+        let pwd = resolve_password(&["@builtin:xmpp/password".into()], &secrets)
+            .await
+            .unwrap();
         assert_eq!(pwd, "secret123");
     }
 
     #[tokio::test]
     async fn test_resolve_password_invalid_ref() {
         let (secrets, _dir) = test_secrets().await;
-        let result = resolve_password(
-            &["@unknown:foo".into()],
-            &secrets,
-        ).await;
+        let result = resolve_password(&["@unknown:foo".into()], &secrets).await;
         assert!(result.is_err());
         let msg = format!("{}", result.unwrap_err());
-        assert!(msg.contains("secret"), "error should mention secret ref: {msg}");
+        assert!(
+            msg.contains("secret"),
+            "error should mention secret ref: {msg}"
+        );
     }
 
     #[tokio::test]
@@ -531,7 +554,11 @@ mod tests {
     #[test]
     fn test_log_filter_invalid_falls_back() {
         let (filter, notice) = log_filter(Some("xmpp=nosuchlevel"), None);
-        assert_eq!(filter.to_string(), "info", "невалидное значение не должно остаться в фильтре");
+        assert_eq!(
+            filter.to_string(),
+            "info",
+            "невалидное значение не должно остаться в фильтре"
+        );
         let notice = notice.expect("о невалидном значении надо сообщить");
         assert!(notice.contains("--log-level"), "notice: {notice}");
     }
@@ -551,7 +578,8 @@ mod tests {
             "пустой XDG_STATE_HOME обязан означать «используй HOME»"
         );
 
-        let dir = log_dir_in(Some(OsStr::new("/srv/state")), Some(home)).expect("переменная задана");
+        let dir =
+            log_dir_in(Some(OsStr::new("/srv/state")), Some(home)).expect("переменная задана");
         assert_eq!(dir, std::path::PathBuf::from("/srv/state/xmpp-tui"));
 
         let err = log_dir_in(None, None).unwrap_err().to_string();
@@ -654,7 +682,11 @@ mod tests {
         assert_eq!(secret_value("hunter2\r\n").unwrap(), "hunter2");
         assert_eq!(secret_value("hunter2").unwrap(), "hunter2");
         assert_eq!(secret_value("hunter 2 \n").unwrap(), "hunter 2 ");
-        assert_eq!(secret_value("   \n").unwrap(), "   ", "пробелы — это пароль, а не пустота");
+        assert_eq!(
+            secret_value("   \n").unwrap(),
+            "   ",
+            "пробелы — это пароль, а не пустота"
+        );
         let err = secret_value("\n").expect_err("пустой stdin — не пустой пароль");
         assert!(err.contains("nothing on stdin"), "текст ошибки: {err}");
         assert!(secret_value("").is_err(), "пустой stdin — не пустой пароль");
@@ -700,7 +732,10 @@ mod tests {
             .await
             .expect_err("код возврата 1 — не пароль");
         let msg = err.to_string();
-        assert!(msg.contains("exited with code 1"), "должен быть код 1: {msg}");
+        assert!(
+            msg.contains("exited with code 1"),
+            "должен быть код 1: {msg}"
+        );
         assert!(msg.contains("cancelled"), "должна быть подсказка: {msg}");
         assert!(msg.contains("Command: false"), "должна быть команда: {msg}");
     }

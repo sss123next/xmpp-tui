@@ -32,6 +32,7 @@ use xmpp_parsers::{
 
 use crate::config::AccountConfig;
 use crate::xep_0363::{self, FtCommand, FtEvent};
+use crate::xep_0313::{mam_fin_status, mam_start, stores_in_history, MAM_FIRST_RUN_WINDOW_SECS};
 use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem, parse_search_query};
 use crate::xep_0373::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
@@ -2053,88 +2054,6 @@ fn extract_muc_item(
 /// (смена темы, анонс) участником тоже не является.
 
 /// Unix-время сейчас (секунды).
-
-/// Сколько часов архива просить при пустой истории (первый запуск).
-const MAM_FIRST_RUN_WINDOW_SECS: i64 = 24 * 3600;
-
-/// Самая ранняя дата, которую сервер MAM обычно соглашается принять как
-/// `start` (2010-01-01). Нижняя граница окна в [`mam_start`] — но только пока
-/// она не оказалась позже верхней: см. кламп там же.
-const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
-
-/// Статус выгрузки архива по `<fin/>` (XEP-0313 §4); `None`, если станция к
-/// MAM отношения не имеет.
-///
-/// `<fin/>` приезжает внутри `<iq type='result'/>`, а не сообщением. Про
-/// `complete` ловушка: сервер обязан поставить `complete='true'` только на
-/// последней странице, а «страница не последняя» он вправе выразить либо
-/// `complete='false'`, либо отсутствием атрибута. Значит, отсутствующий
-/// атрибут читается как «не закончено»: оптимистичная ветка («атрибута нет,
-/// значит complete») врула бы ровно тогда, когда часть архива отрезали по
-/// размеру страницы. RSM-пагинации у клиента нет, поэтому недочитанное
-/// остаётся недочитанным — но известным.
-fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
-    if !payload.is("fin", "urn:xmpp:mam:2") {
-        return None;
-    }
-    Some(match payload.attr("complete") {
-        Some("false") => "MAM: archive replay incomplete (page limit)",
-        _ => "MAM: archive replay complete",
-    })
-}
-
-/// С какой даты просить MAM-архив (поле `start`, XEP-0082).
-///
-/// SM-resume нам недоступен (см. [`crate::history::History::save_sm_state`]),
-/// поэтому единственное средство закрыть окно офлайна — докачка из архива.
-/// Отсчитываем от последнего сохранённого сообщения с запасом
-/// `mam.overlap_minutes`: раньше граница была «последние 24 часа» и всё, что
-/// пришло за более долгий offline, молча терялось, а станции, сохранённые в
-/// последнюю секунду перед обрывом, пропадали на самой границе.
-///
-/// Пустая история — частный случай: весь архив аккаунта на первом запуске
-/// выгружать нечего, берём окно [`MAM_FIRST_RUN_WINDOW_SECS`].
-/// `mam.since`, если задан и разобран, перебивает расчёт.
-fn mam_start(cfg: &crate::config::MamConfig, last_seen: Option<i64>, now: i64) -> Option<String> {
-    use time::OffsetDateTime;
-
-    if let Some(since) = cfg.since.as_deref().map(str::trim) {
-        if !since.is_empty() {
-            match parse_xep0082_stamp(since) {
-                Some(_) => return Some(since.to_string()),
-                None => tracing::warn!(
-                    "mam.since = {since:?} не разобрано как дата XEP-0082, считаю границу сам"
-                ),
-            }
-        }
-    }
-
-    let overlap = i64::from(cfg.overlap_minutes) * 60;
-    let start = match last_seen {
-        Some(ts) => ts.saturating_sub(overlap),
-        None => now.saturating_sub(MAM_FIRST_RUN_WINDOW_SECS),
-    };
-    // Часы могли смотреть вперёд: старт в будущем сервер прочитал бы как
-    // «ничего не надо». Нижняя граница — [`MAM_QUERY_FLOOR_TS`], раньше серверы
-    // дату выборки обычно не принимают.
-    //
-    // Границы окна нельзя расставлять вразноброс: `clamp` на `min > max` не
-    // считает окно пустым, он panic'ится, а `now` — часы машины, и они вполне
-    // могут смотреть раньше 2010-го (сбитый RTC, контейнер без часов, VM,
-    // восстановленная из снапшота; `now_unix` на времени до эпохи вообще
-    // отдаёт 0). Паника досталась не вводу, а задаче соединения — ровно на
-    // `Event::Online`, где граница и считается. На таких часах верхняя
-    // граница и есть пол: отсчитывать окно не от чего, кроме «сейчас»;
-    // выборку всё равно ограничит `mam.max_stanzas`, а повторы — дедупликация
-    // в `insert_with_ids`.
-    let start = start.clamp(MAM_QUERY_FLOOR_TS.min(now), now);
-    OffsetDateTime::from_unix_timestamp(start)
-        .ok()?
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok()
-}
-
-/// Запросить MAM-архив (XEP-0313) с датой `start_str`.
 ///
 /// Формирует RSM-пагинацию (XEP-0059) если `max_stanzas > 0`.
 #[allow(dead_code)]
@@ -2280,13 +2199,6 @@ async fn request_mam_for_jid(
     client.send_stanza(iq.into()).await?;
     tracing::info!("MAM query sent for {target} (groupchat={groupchat}, start={start:?}, end={end:?})");
     Ok(())
-}
-
-/// Писать ли сообщение в историю. `mam.log_muc = false` (по умолчанию)
-/// оставляет в БД только личные: комнатный флуд занимает FTS5-индекс и
-/// всплывает в `/search` по личному разговору.
-fn stores_in_history(groupchat: bool, log_muc: bool) -> bool {
-    !groupchat || log_muc
 }
 
 /// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).

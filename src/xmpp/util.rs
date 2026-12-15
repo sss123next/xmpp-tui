@@ -55,7 +55,10 @@ pub fn now_unix() -> i64 {
 /// Разобрать JID комнаты на (bare_room, nick). Если ресурса нет — nick = "?".
 pub fn split_muc_from(from: &Jid) -> (String, String) {
     let room = from.to_bare().to_string();
-    let nick = from.resource().map(|s| s.to_string()).unwrap_or_else(|| "?".into());
+    let nick = from
+        .resource()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "?".into());
     (room, nick)
 }
 
@@ -63,21 +66,13 @@ pub fn split_muc_from(from: &Jid) -> (String, String) {
 ///
 /// Проверяет, есть ли у `from` ресурс И (есть MUC-элемент в payload ИЛИ комната
 /// уже в списке присоединённых).
-pub fn presence_is_muc(
-    from: &Jid,
-    has_muc_payload: bool,
-    joined_rooms: &HashSet<BareJid>,
-) -> bool {
-    from.resource().is_some()
-        && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
+pub fn presence_is_muc(from: &Jid, has_muc_payload: bool, joined_rooms: &HashSet<BareJid>) -> bool {
+    from.resource().is_some() && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
 }
 
 /// JID по умолчанию (для сообщений без from).
 pub fn default_jid() -> Jid {
-    Jid::from(
-        BareJid::from_str("unknown@invalid")
-            .expect("static JID is valid"),
-    )
+    Jid::from(BareJid::from_str("unknown@invalid").expect("static JID is valid"))
 }
 
 /// Форматировать timestamp в HH:MM для отображения.
@@ -92,18 +87,25 @@ pub fn format_ts(timestamp: i64) -> String {
 /// Форматировать timestamp в RFC 3339 для MAM-запроса.
 pub fn format_rfc3339(ts: i64) -> Option<String> {
     let dt = time::OffsetDateTime::from_unix_timestamp(ts).ok()?;
-    Some(dt.format(&time::format_description::well_known::Rfc3339).ok()?)
+    Some(
+        dt.format(&time::format_description::well_known::Rfc3339)
+            .ok()?,
+    )
 }
 
 /// Извлечь текст ошибки из IQ error (для disco-ошибок, подаётся как `String`).
 pub fn extract_iq_error_text(iq: &xmpp_parsers::iq::Iq) -> String {
-    if let xmpp_parsers::iq::Iq::Error { payload: Some(el), .. } = iq {
+    if let xmpp_parsers::iq::Iq::Error {
+        payload: Some(el), ..
+    } = iq
+    {
         let text = el.text();
         let clean = text.trim();
         if !clean.is_empty() {
             return clean.to_string();
         }
-        if let Some(cond) = el.children()
+        if let Some(cond) = el
+            .children()
             .find(|c| c.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && c.name() != "text")
         {
             return cond.name().to_string();
@@ -120,7 +122,10 @@ mod tests {
     fn test_bare_key_strips_resource() {
         assert_eq!(bare_key("alice@example.org/phone"), "alice@example.org");
         assert_eq!(bare_key("alice@example.org"), "alice@example.org");
-        assert_eq!(bare_key("room@conference.test/nick"), "room@conference.test");
+        assert_eq!(
+            bare_key("room@conference.test/nick"),
+            "room@conference.test"
+        );
         // Invalid JID passes through
         assert_eq!(bare_key("not a jid"), "not a jid");
     }
@@ -148,6 +153,9 @@ mod tests {
         let ts = 1_700_000_000;
         let formatted = format_ts(ts);
         assert!(!formatted.is_empty());
-        assert!(formatted.contains(':'), "HH:MM format expected, got {formatted}");
+        assert!(
+            formatted.contains(':'),
+            "HH:MM format expected, got {formatted}"
+        );
     }
 }

@@ -18,15 +18,14 @@ use tokio_rustls::TlsConnector;
 use tokio_xmpp::connect::tls_common::{TlsAsyncStream, TlsStream};
 use tokio_xmpp::connect::{DnsConfig, ServerConnector};
 use tokio_xmpp::error::{Error, ProtocolError};
-use tokio_xmpp::xmlstream::{
-    initiate_stream, ReadError, StreamHeader, Timeouts, XmppStream,
-    XmppStreamElement,
-};
 use tokio_xmpp::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio_xmpp::rustls::{
     self,
     client::{danger::ServerCertVerifier, WebPkiServerVerifier},
     ClientConfig, RootCertStore, SignatureScheme,
+};
+use tokio_xmpp::xmlstream::{
+    initiate_stream, ReadError, StreamHeader, Timeouts, XmppStream, XmppStreamElement,
 };
 use xmpp_parsers::jid::Jid;
 
@@ -45,7 +44,11 @@ pub struct PinMismatchError {
 
 impl fmt::Display for PinMismatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "server certificate fingerprint mismatch: got {}", self.got)?;
+        write!(
+            f,
+            "server certificate fingerprint mismatch: got {}",
+            self.got
+        )?;
         for pin in &self.expected {
             write!(f, ", expected {pin}")?;
         }
@@ -83,8 +86,13 @@ impl ServerCertVerifier for PinnedCertVerifier {
         now: UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         // 1. Штатная проверка цепочки доверия.
-        self.inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
 
         // 2. Проверка отпечатка.
         check_pin(end_entity, &self.pins)?;
@@ -119,7 +127,10 @@ impl ServerCertVerifier for PinnedCertVerifier {
 fn check_pin(cert: &CertificateDer<'_>, pins: &[String]) -> Result<(), rustls::Error> {
     use base64::Engine;
     let hash = Sha256::digest(cert.as_ref());
-    let got = format!("sha256:{}", base64::engine::general_purpose::STANDARD.encode(hash));
+    let got = format!(
+        "sha256:{}",
+        base64::engine::general_purpose::STANDARD.encode(hash)
+    );
 
     if pins.iter().any(|p| p == &got) {
         Ok(())
@@ -217,11 +228,12 @@ pub async fn pinned_starttls<S: TlsAsyncStream>(
             Some(Err(ReadError::SoftTimeout)) => continue,
             Some(Err(ReadError::HardError(e))) => return Err(Error::Io(e)),
             Some(Err(ReadError::ParseError(e))) => {
-                return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    e,
+                )))
             }
-            None | Some(Err(ReadError::StreamFooterReceived)) => {
-                return Err(Error::Disconnected)
-            }
+            None | Some(Err(ReadError::StreamFooterReceived)) => return Err(Error::Disconnected),
         }
     }
 
@@ -256,7 +268,10 @@ impl ServerConnector for PinnedStartTlsConnector {
         ns: &'static str,
         timeouts: Timeouts,
     ) -> Result<
-        (tokio_xmpp::xmlstream::PendingFeaturesRecv<Self::Stream>, ChannelBinding),
+        (
+            tokio_xmpp::xmlstream::PendingFeaturesRecv<Self::Stream>,
+            ChannelBinding,
+        ),
         Error,
     > {
         // 1. TCP + DNS.
@@ -323,7 +338,11 @@ impl TofuCertVerifier {
         host: String,
         history: Arc<Mutex<History>>,
     ) -> Self {
-        Self { inner, host, history }
+        Self {
+            inner,
+            host,
+            history,
+        }
     }
 }
 
@@ -337,18 +356,27 @@ impl ServerCertVerifier for TofuCertVerifier {
         now: UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         // 1. Штатная проверка цепочки доверия.
-        self.inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
 
         // 2. Вычисляем отпечаток.
         use base64::Engine;
         let hash = Sha256::digest(end_entity.as_ref());
-        let fp = format!("sha256:{}", base64::engine::general_purpose::STANDARD.encode(hash));
+        let fp = format!(
+            "sha256:{}",
+            base64::engine::general_purpose::STANDARD.encode(hash)
+        );
 
         // 3. TOFU check / store.
-        let history = self.history.lock().map_err(|_| {
-            rustls::Error::General("TOFU: history lock poisoned".into())
-        })?;
+        let history = self
+            .history
+            .lock()
+            .map_err(|_| rustls::Error::General("TOFU: history lock poisoned".into()))?;
 
         match history.get_tls_pin(&self.host) {
             Ok(Some(stored)) if stored == fp => {
@@ -431,7 +459,10 @@ impl ServerConnector for TofuStartTlsConnector {
         ns: &'static str,
         timeouts: Timeouts,
     ) -> Result<
-        (tokio_xmpp::xmlstream::PendingFeaturesRecv<Self::Stream>, ChannelBinding),
+        (
+            tokio_xmpp::xmlstream::PendingFeaturesRecv<Self::Stream>,
+            ChannelBinding,
+        ),
         Error,
     > {
         // 1. TCP + DNS.
@@ -504,11 +535,12 @@ async fn tofu_starttls<S: TlsAsyncStream>(
             Some(Err(ReadError::SoftTimeout)) => continue,
             Some(Err(ReadError::HardError(e))) => return Err(Error::Io(e)),
             Some(Err(ReadError::ParseError(e))) => {
-                return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    e,
+                )))
             }
-            None | Some(Err(ReadError::StreamFooterReceived)) => {
-                return Err(Error::Disconnected)
-            }
+            None | Some(Err(ReadError::StreamFooterReceived)) => return Err(Error::Disconnected),
         }
     }
 
@@ -552,9 +584,7 @@ async fn tofu_starttls<S: TlsAsyncStream>(
 /// Вспомогательная: построить `RootCertStore` из системных корней.
 fn root_store_from_system() -> RootCertStore {
     let mut root_store = RootCertStore::empty();
-    root_store.add_parsable_certificates(
-        rustls_native_certs::load_native_certs().certs,
-    );
+    root_store.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
     root_store
 }
 
@@ -596,8 +626,13 @@ impl ServerCertVerifier for ProbeCertVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        self.inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
         *self.captured.lock().unwrap() = Some(end_entity.to_vec());
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
@@ -682,11 +717,12 @@ pub async fn tofu_probe_fingerprint(
             Some(Err(ReadError::SoftTimeout)) => continue,
             Some(Err(ReadError::HardError(e))) => return Err(Error::Io(e)),
             Some(Err(ReadError::ParseError(e))) => {
-                return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    e,
+                )))
             }
-            None | Some(Err(ReadError::StreamFooterReceived)) => {
-                return Err(Error::Disconnected)
-            }
+            None | Some(Err(ReadError::StreamFooterReceived)) => return Err(Error::Disconnected),
         }
     }
 
@@ -713,17 +749,18 @@ pub async fn tofu_probe_fingerprint(
         .map_err(Error::Io)?;
 
     // 7. Извлекаем захваченный сертификат и считаем отпечаток.
-    let cert_der = captured
-        .lock()
-        .unwrap()
-        .take()
-        .ok_or_else(|| Error::Io(std::io::Error::new(
+    let cert_der = captured.lock().unwrap().take().ok_or_else(|| {
+        Error::Io(std::io::Error::new(
             std::io::ErrorKind::Other,
             "TOFU probe: no certificate captured during TLS handshake",
-        )))?;
+        ))
+    })?;
 
     let hash = Sha256::digest(&cert_der);
-    let fp = format!("sha256:{}", base64::engine::general_purpose::STANDARD.encode(hash));
+    let fp = format!(
+        "sha256:{}",
+        base64::engine::general_purpose::STANDARD.encode(hash)
+    );
 
     // 8. Закрываем соединение — ничего, кроме stream header и STARTTLS, не
     //    отправлено.

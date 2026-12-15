@@ -109,38 +109,38 @@ impl Theme {
         Self {
             name: ThemeName::Edge,
 
-            roster_border:   rgb(0x56, 0x5f, 0x89),
-            roster_title:    rgb(0x7a, 0xa2, 0xf7),
-            roster_item:     rgb(0xa9, 0xb1, 0xd6),
+            roster_border: rgb(0x56, 0x5f, 0x89),
+            roster_title: rgb(0x7a, 0xa2, 0xf7),
+            roster_item: rgb(0xa9, 0xb1, 0xd6),
             roster_highlight: rgb(0x7a, 0xa2, 0xf7),
             roster_group_header: rgb(0x73, 0x7c, 0x9f),
 
-            chat_border:     rgb(0x56, 0x5f, 0x89),
-            chat_title:      rgb(0x7a, 0xa2, 0xf7),
-            chat_self:       rgb(0xa9, 0xb1, 0xd6),
-            chat_other:      rgb(0xc0, 0xca, 0xf5),
-            chat_timestamp:  rgb(0x56, 0x5f, 0x89),
-            chat_url:        rgb(0x73, 0xda, 0xca),
+            chat_border: rgb(0x56, 0x5f, 0x89),
+            chat_title: rgb(0x7a, 0xa2, 0xf7),
+            chat_self: rgb(0xa9, 0xb1, 0xd6),
+            chat_other: rgb(0xc0, 0xca, 0xf5),
+            chat_timestamp: rgb(0x56, 0x5f, 0x89),
+            chat_url: rgb(0x73, 0xda, 0xca),
             chat_url_modifier: Modifier::UNDERLINED,
 
-            input_border:    rgb(0x56, 0x5f, 0x89),
-            input_title:     rgb(0x7a, 0xa2, 0xf7),
-            input_text:      rgb(0xa9, 0xb1, 0xd6),
+            input_border: rgb(0x56, 0x5f, 0x89),
+            input_title: rgb(0x7a, 0xa2, 0xf7),
+            input_text: rgb(0xa9, 0xb1, 0xd6),
 
-            status_fg:       rgb(0xa9, 0xb1, 0xd6),
-            status_connected:  rgb(0x9e, 0xce, 0x6a),
+            status_fg: rgb(0xa9, 0xb1, 0xd6),
+            status_connected: rgb(0x9e, 0xce, 0x6a),
             status_disconnected: rgb(0xf7, 0x76, 0x8e),
 
-            tab_active:      rgb(0x7a, 0xa2, 0xf7),
+            tab_active: rgb(0x7a, 0xa2, 0xf7),
             tab_active_modifier: Modifier::BOLD,
-            tab_inactive:    rgb(0x56, 0x5f, 0x89),
+            tab_inactive: rgb(0x56, 0x5f, 0x89),
 
-            menu_border:     rgb(0x56, 0x5f, 0x89),
-            menu_highlight:  rgb(0x7a, 0xa2, 0xf7),
-            menu_item:       rgb(0xa9, 0xb1, 0xd6),
+            menu_border: rgb(0x56, 0x5f, 0x89),
+            menu_highlight: rgb(0x7a, 0xa2, 0xf7),
+            menu_item: rgb(0xa9, 0xb1, 0xd6),
 
-            error:           rgb(0xf7, 0x76, 0x8e),
-            error_modifier:  Modifier::UNDERLINED,
+            error: rgb(0xf7, 0x76, 0x8e),
+            error_modifier: Modifier::UNDERLINED,
         }
     }
 
@@ -149,38 +149,38 @@ impl Theme {
         Self {
             name: ThemeName::Dark,
 
-            roster_border:    Color::DarkGray,
-            roster_title:     Color::Cyan,
-            roster_item:      Color::White,
+            roster_border: Color::DarkGray,
+            roster_title: Color::Cyan,
+            roster_item: Color::White,
             roster_highlight: Color::Cyan,
             roster_group_header: Color::DarkGray,
 
-            chat_border:      Color::DarkGray,
-            chat_title:       Color::Cyan,
-            chat_self:        Color::White,
-            chat_other:       Color::Gray,
-            chat_timestamp:   Color::DarkGray,
-            chat_url:         Color::Cyan,
+            chat_border: Color::DarkGray,
+            chat_title: Color::Cyan,
+            chat_self: Color::White,
+            chat_other: Color::Gray,
+            chat_timestamp: Color::DarkGray,
+            chat_url: Color::Cyan,
             chat_url_modifier: Modifier::UNDERLINED,
 
-            input_border:     Color::DarkGray,
-            input_title:      Color::Cyan,
-            input_text:       Color::White,
+            input_border: Color::DarkGray,
+            input_title: Color::Cyan,
+            input_text: Color::White,
 
-            status_fg:        Color::White,
-            status_connected:   Color::Green,
+            status_fg: Color::White,
+            status_connected: Color::Green,
             status_disconnected: Color::Red,
 
-            tab_active:       Color::Cyan,
+            tab_active: Color::Cyan,
             tab_active_modifier: Modifier::BOLD,
-            tab_inactive:     Color::DarkGray,
+            tab_inactive: Color::DarkGray,
 
-            menu_border:      Color::DarkGray,
-            menu_highlight:   Color::Cyan,
-            menu_item:        Color::White,
+            menu_border: Color::DarkGray,
+            menu_highlight: Color::Cyan,
+            menu_item: Color::White,
 
-            error:            Color::Red,
-            error_modifier:   Modifier::UNDERLINED,
+            error: Color::Red,
+            error_modifier: Modifier::UNDERLINED,
         }
     }
 
@@ -189,38 +189,38 @@ impl Theme {
         Self {
             name: ThemeName::Light,
 
-            roster_border:    Color::Gray,
-            roster_title:     Color::Blue,
-            roster_item:      Color::Black,
+            roster_border: Color::Gray,
+            roster_title: Color::Blue,
+            roster_item: Color::Black,
             roster_highlight: Color::Blue,
             roster_group_header: Color::Gray,
 
-            chat_border:      Color::Gray,
-            chat_title:       Color::Blue,
-            chat_self:        Color::Black,
-            chat_other:       Color::DarkGray,
-            chat_timestamp:   Color::Gray,
-            chat_url:         Color::Cyan,
+            chat_border: Color::Gray,
+            chat_title: Color::Blue,
+            chat_self: Color::Black,
+            chat_other: Color::DarkGray,
+            chat_timestamp: Color::Gray,
+            chat_url: Color::Cyan,
             chat_url_modifier: Modifier::UNDERLINED,
 
-            input_border:     Color::Gray,
-            input_title:      Color::Blue,
-            input_text:       Color::Black,
+            input_border: Color::Gray,
+            input_title: Color::Blue,
+            input_text: Color::Black,
 
-            status_fg:        Color::Black,
-            status_connected:   Color::Green,
+            status_fg: Color::Black,
+            status_connected: Color::Green,
             status_disconnected: Color::Red,
 
-            tab_active:       Color::Blue,
+            tab_active: Color::Blue,
             tab_active_modifier: Modifier::BOLD,
-            tab_inactive:     Color::Gray,
+            tab_inactive: Color::Gray,
 
-            menu_border:      Color::Gray,
-            menu_highlight:   Color::Blue,
-            menu_item:        Color::Black,
+            menu_border: Color::Gray,
+            menu_highlight: Color::Blue,
+            menu_item: Color::Black,
 
-            error:            Color::Red,
-            error_modifier:   Modifier::UNDERLINED,
+            error: Color::Red,
+            error_modifier: Modifier::UNDERLINED,
         }
     }
 

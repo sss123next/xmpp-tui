@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use minidom::Element;
 use xmpp_parsers::{
     bookmarks2::Conference,
     iq::{Iq, IqHeader, IqPayload},
@@ -19,7 +20,6 @@ use xmpp_parsers::{
     ns,
     pubsub::{self, pubsub as pubsub_elem},
 };
-use minidom::Element;
 
 use crate::xmpp::XmppCommand;
 
@@ -60,7 +60,8 @@ impl Bookmark {
         let auto = if self.autojoin { "true" } else { "false" };
         let mut xml = format!(
             r#"<conference xmlns='{}' autojoin='{}'"#,
-            ns::BOOKMARKS2, auto,
+            ns::BOOKMARKS2,
+            auto,
         );
         if let Some(ref name) = self.name {
             xml.push_str(&format!(r#" name='{}'"#, escape_xml(name)));
@@ -134,7 +135,8 @@ impl BookmarkEngine {
 
     /// Вернуть комнаты с autojoin = true.
     pub fn autojoin_rooms(&self) -> Vec<BareJid> {
-        self.bookmarks.values()
+        self.bookmarks
+            .values()
             .filter(|b| b.autojoin)
             .map(|b| b.room.clone())
             .collect()
@@ -143,14 +145,16 @@ impl BookmarkEngine {
     /// Обработать входящий PEP-уведомление / ответ на запрос.
     /// Возвращает список команд, которые надо отправить (например, JoinRoom
     /// для новых autojoin).
-    pub fn handle_items(
-        &mut self,
-        items: Vec<pubsub_elem::Item>,
-    ) -> Vec<XmppCommand> {
+    pub fn handle_items(&mut self, items: Vec<pubsub_elem::Item>) -> Vec<XmppCommand> {
         let mut cmds = Vec::new();
         for item in items {
-            let Some(payload) = &item.payload else { continue };
-            let room_jid = match item.id.as_ref().map(|id| id.0.as_str())
+            let Some(payload) = &item.payload else {
+                continue;
+            };
+            let room_jid = match item
+                .id
+                .as_ref()
+                .map(|id| id.0.as_str())
                 .and_then(|s| BareJid::new(s).ok())
             {
                 Some(j) => j,
@@ -160,7 +164,9 @@ impl BookmarkEngine {
             // Пытаемся распарсить как Conference
             if let Ok(conf) = Conference::try_from(payload.clone()) {
                 let bookmark = Bookmark::from_conference(room_jid.clone(), conf);
-                let was_autojoin = self.bookmarks.get(&room_jid)
+                let was_autojoin = self
+                    .bookmarks
+                    .get(&room_jid)
                     .map(|b| b.autojoin)
                     .unwrap_or(false);
                 let is_new = !self.bookmarks.contains_key(&room_jid);
@@ -307,18 +313,23 @@ pub fn extract_bookmarks_event(
     // </event>
     let event = pubsub::Event::try_from(elem.clone()).ok()?;
     match event.payload {
-        pubsub::event::Payload::Items { node, published, retracted } => {
+        pubsub::event::Payload::Items {
+            node,
+            published,
+            retracted,
+        } => {
             if node.0 != ns::BOOKMARKS2 {
                 return None;
             }
             // Конвертируем event::Item → pubsub::Item (одинаковые поля)
-            let items = published.into_iter().map(|eitem| {
-                pubsub_elem::Item {
+            let items = published
+                .into_iter()
+                .map(|eitem| pubsub_elem::Item {
                     id: eitem.id,
                     publisher: eitem.publisher,
                     payload: eitem.payload,
-                }
-            }).collect();
+                })
+                .collect();
             Some((items, retracted))
         }
         _ => None,
@@ -350,10 +361,13 @@ mod tests {
 
     #[test]
     fn test_bookmark_to_from_conference() {
-        let elem: Element = r#"<conference xmlns='urn:xmpp:bookmarks:1' autojoin='true' name='Test Room'>
+        let elem: Element =
+            r#"<conference xmlns='urn:xmpp:bookmarks:1' autojoin='true' name='Test Room'>
             <nick>mynick</nick>
             <password>secret</password>
-        </conference>"#.parse().unwrap();
+        </conference>"#
+                .parse()
+                .unwrap();
 
         let conf = Conference::try_from(elem).unwrap();
         let room: BareJid = "room@conference.test".parse().unwrap();
@@ -379,7 +393,8 @@ mod tests {
     #[test]
     fn test_bookmark_minimal() {
         let elem: Element = r#"<conference xmlns='urn:xmpp:bookmarks:1' autojoin='false'/>"#
-            .parse().unwrap();
+            .parse()
+            .unwrap();
         let conf = Conference::try_from(elem).unwrap();
         let room: BareJid = "empty@test".parse().unwrap();
         let bm = Bookmark::from_conference(room, conf);
@@ -399,12 +414,16 @@ mod tests {
             <conference xmlns='urn:xmpp:bookmarks:1' autojoin='true' name='Room1'>
                 <nick>nick1</nick>
             </conference>
-        </item>"#.parse().unwrap();
+        </item>"#
+            .parse()
+            .unwrap();
         let item1 = Item::try_from(item1).unwrap();
 
         let item2: Element = r#"<item xmlns='http://jabber.org/protocol/pubsub' id='room2@conf'>
             <conference xmlns='urn:xmpp:bookmarks:1' autojoin='false' name='Room2'/>
-        </item>"#.parse().unwrap();
+        </item>"#
+            .parse()
+            .unwrap();
         let item2 = Item::try_from(item2).unwrap();
 
         let cmds = engine.handle_items(vec![item1, item2]);
@@ -412,7 +431,10 @@ mod tests {
         assert_eq!(engine.all().len(), 2);
 
         // autojoin room1 → должен сгенерировать JoinRoom
-        let join_cmds: Vec<_> = cmds.iter().filter(|c| matches!(c, XmppCommand::JoinRoom { .. })).collect();
+        let join_cmds: Vec<_> = cmds
+            .iter()
+            .filter(|c| matches!(c, XmppCommand::JoinRoom { .. }))
+            .collect();
         assert_eq!(join_cmds.len(), 1, "room1 has autojoin=true");
         if let XmppCommand::JoinRoom { room, nick } = &join_cmds[0] {
             assert_eq!(room, "room1@conf");
@@ -430,7 +452,9 @@ mod tests {
         let mut engine = BookmarkEngine::new();
         let item: Element = r#"<item xmlns='http://jabber.org/protocol/pubsub' id='room1@conf'>
             <conference xmlns='urn:xmpp:bookmarks:1' autojoin='true' name='Room1'/>
-        </item>"#.parse().unwrap();
+        </item>"#
+            .parse()
+            .unwrap();
         engine.handle_items(vec![Item::try_from(item).unwrap()]);
         assert_eq!(engine.all().len(), 1);
 
@@ -450,7 +474,10 @@ mod tests {
         let elem: Element = xml.parse().unwrap();
         let items = extract_bookmarks_items(&elem).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id.as_ref().map(|id| id.0.as_str()), Some("test@conference.test"));
+        assert_eq!(
+            items[0].id.as_ref().map(|id| id.0.as_str()),
+            Some("test@conference.test")
+        );
     }
 
     #[test]
@@ -466,7 +493,10 @@ mod tests {
         let (items, retracted) = extract_bookmarks_event(&elem).unwrap();
         assert_eq!(items.len(), 1);
         assert!(retracted.is_empty());
-        assert_eq!(items[0].id.as_ref().map(|id| id.0.as_str()), Some("muc@conference.test"));
+        assert_eq!(
+            items[0].id.as_ref().map(|id| id.0.as_str()),
+            Some("muc@conference.test")
+        );
     }
 
     #[test]
@@ -474,7 +504,9 @@ mod tests {
         let mut engine = BookmarkEngine::new();
         let item: Element = r#"<item xmlns='http://jabber.org/protocol/pubsub' id='r@c'>
             <conference xmlns='urn:xmpp:bookmarks:1' autojoin='true'/>
-        </item>"#.parse().unwrap();
+        </item>"#
+            .parse()
+            .unwrap();
         engine.handle_items(vec![Item::try_from(item).unwrap()]);
         assert!(engine.is_loaded());
         assert_eq!(engine.all().len(), 1);

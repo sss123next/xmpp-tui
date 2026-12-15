@@ -2,36 +2,47 @@
 //!
 //! Выделено из `tui.rs` в ходе рефакторинга Phase 3.
 
-use std::collections::{HashMap, HashSet};
-use crate::xmpp::bare_key;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use std::process::Command as StdCommand;
-use std::cell::Cell;
-use ratatui::{
-    layout::{Constraint, Direction, Layout, Margin, Position, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap, Clear},
-    Terminal,
-};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
-use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TryRecvError;
-use tui_textarea::{CursorMove, TextArea};
-use xmpp_parsers::jid::Jid;
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
 use crate::config::UiConfig;
 use crate::history::{self, History};
-use crate::spell::SpellChecker;
-use crate::terminal::{render_with_sync, TerminalCapabilities, notify_osc777};
 use crate::mam::{MamConfig, MamEngine, MamEvent, MamUserCmd};
+use crate::spell::SpellChecker;
+use crate::terminal::{notify_osc777, render_with_sync, TerminalCapabilities};
 use crate::theme::Theme;
+use crate::ui::ui;
+use crate::ui::{
+    build_grouped_roster, canonical_bare_jid, conversation_is_a_room, conversation_key,
+    copy_to_clipboard, execute_menu_action, handle_context_menu_click, handle_mouse, jid_rejection,
+    line_text, line_to_message_key, menu_rect, same_conversation, screen_layout, show_context_menu,
+    strip_markdown, BACKFILL_MARK,
+};
+use crate::xmpp::bare_key;
 use crate::xmpp::{XmppCommand, XmppEvent};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Margin, Position, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    Terminal,
+};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::process::Command as StdCommand;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
+use tui_textarea::{CursorMove, TextArea};
+use xmpp_parsers::jid::Jid;
 
 pub mod commands;
 pub use commands::*;
+pub mod event;
+pub use event::*;
 pub mod scroll;
 pub use scroll::*;
 
@@ -258,7 +269,7 @@ impl ContextMenu {
 
 /// Куда направлен фокус клавиатуры.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FocusTarget {
+pub(crate) enum FocusTarget {
     Roster,
     Input,
 }
@@ -336,8 +347,7 @@ pub struct App {
     /// порядке прихода. Ростер ключуется голым JID, а presence приходит с
     /// ресурсом — без этой таблицы уход одного девайса гасил контакт целиком,
     /// а `show` умершего ресурса вечно висел на строке. См. [`App::presence_of`].
-    pub contact_resources:
-        std::collections::HashMap<String, Vec<(String, RosterPresence)>>,
+    pub contact_resources: std::collections::HashMap<String, Vec<(String, RosterPresence)>>,
     pub contact_moods: std::collections::HashMap<String, String>,
     /// Текущее собственное настроение (XEP-0107).
     pub own_mood: Option<String>,
@@ -416,7 +426,11 @@ impl App {
         buffers.push_message(0, format!("jid: {jid}"));
         buffers.push_message(0, String::new());
         // Лимит строк буфера из конфига (0 = дефолт 2000)
-        let max_lines = if ui.max_buffer_lines == 0 { 2000 } else { ui.max_buffer_lines };
+        let max_lines = if ui.max_buffer_lines == 0 {
+            2000
+        } else {
+            ui.max_buffer_lines
+        };
         buffers.set_max_lines(max_lines);
         // MAM-конфиг: читаем поля ui до move в Self
         let gap_fill_days = ui.history_gap_fill_days;
@@ -516,16 +530,21 @@ impl App {
         let status_idx = 0;
         match event {
             crate::xep_0363::FtEvent::UploadSlotFailed { id, error } => {
-                self.buffers.push_message(status_idx,
-                    format!("⚠ Upload slot request failed (id={id}): {error}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ Upload slot request failed (id={id}): {error}"),
+                );
             }
             crate::xep_0363::FtEvent::UploadComplete { id, get_url, peer } => {
-                self.buffers.push_message(status_idx,
-                    format!("✓ Upload complete (id={id}): {get_url}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("✓ Upload complete (id={id}): {get_url}"),
+                );
 
                 // Если указан peer — отправляем ссылку через XEP-0066 Out-of-Band Data
                 let jid = peer.clone().or_else(|| {
-                    self.current_target.clone()
+                    self.current_target
+                        .clone()
                         .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
                 });
 
@@ -546,10 +565,8 @@ impl App {
                     if groupchat {
                         msg.type_ = xmpp_parsers::message::MessageType::Groupchat;
                     }
-                    msg.bodies.insert(
-                        xmpp_parsers::message::Lang::default(),
-                        body.clone(),
-                    );
+                    msg.bodies
+                        .insert(xmpp_parsers::message::Lang::default(), body.clone());
                     if let Ok(oob_el) = oob_xml.parse::<minidom::Element>() {
                         msg.payloads.push(oob_el);
                     }
@@ -559,68 +576,107 @@ impl App {
                     let echo = format!("📁 sent file: {get_url}");
                     let buf_idx = self.buffers.get_or_create_chat(&target_jid);
                     let ts = self.now_formatted();
-                    self.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
+                    self.buffers
+                        .push_message(buf_idx, format!("[{ts}] <me> {echo}"));
                 }
             }
             crate::xep_0363::FtEvent::UploadFailed { id, error } => {
-                self.buffers.push_message(status_idx,
-                    format!("⚠ Upload failed (id={id}): {error}"));
+                self.buffers
+                    .push_message(status_idx, format!("⚠ Upload failed (id={id}): {error}"));
             }
-            crate::xep_0363::FtEvent::UploadServiceDiscovered { service, max_file_size } => {
+            crate::xep_0363::FtEvent::UploadServiceDiscovered {
+                service,
+                max_file_size,
+            } => {
                 let size_msg = match max_file_size {
                     Some(s) => format!(", max file size: {} bytes ({} MiB)", s, s / 1_048_576),
                     None => String::new(),
                 };
-                self.buffers.push_message(status_idx,
-                    format!("📁 Upload service: {service}{size_msg}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 Upload service: {service}{size_msg}"),
+                );
             }
             crate::xep_0363::FtEvent::UploadServiceDiscoveryFailed { error } => {
-                self.buffers.push_message(status_idx,
-                    format!("⚠ Upload service discovery failed: {error}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ Upload service discovery failed: {error}"),
+                );
             }
-            crate::xep_0363::FtEvent::IbbSessionOpened { sid, from, block_size } => {
-                self.buffers.push_message(status_idx,
-                    format!("📁 IBB session opened (sid={sid}) from {from}, block-size={block_size}"));
+            crate::xep_0363::FtEvent::IbbSessionOpened {
+                sid,
+                from,
+                block_size,
+            } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!(
+                        "📁 IBB session opened (sid={sid}) from {from}, block-size={block_size}"
+                    ),
+                );
             }
-            crate::xep_0363::FtEvent::IbbData { sid, seq, received, total } => {
+            crate::xep_0363::FtEvent::IbbData {
+                sid,
+                seq,
+                received,
+                total,
+            } => {
                 let total_str = total.map(|t| format!(" / {t}")).unwrap_or_default();
-                self.buffers.push_message(status_idx,
-                    format!("📁 IBB {sid}: chunk {seq} ({received}{total_str} bytes)"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 IBB {sid}: chunk {seq} ({received}{total_str} bytes)"),
+                );
             }
             crate::xep_0363::FtEvent::IbbSessionClosed { sid, from, data } => {
-                self.buffers.push_message(status_idx,
-                    format!("📁 IBB session closed (sid={sid}) from {from}, {} bytes received", data.len()));
+                self.buffers.push_message(
+                    status_idx,
+                    format!(
+                        "📁 IBB session closed (sid={sid}) from {from}, {} bytes received",
+                        data.len()
+                    ),
+                );
             }
             crate::xep_0363::FtEvent::IbbSessionFailed { sid, error } => {
-                self.buffers.push_message(status_idx,
-                    format!("⚠ IBB session failed (sid={sid}): {error}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ IBB session failed (sid={sid}): {error}"),
+                );
             }
             crate::xep_0363::FtEvent::IbbSent { sid, peer } => {
-                self.buffers.push_message(status_idx,
-                    format!("✓ IBB transfer complete (sid={sid}) to {peer}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("✓ IBB transfer complete (sid={sid}) to {peer}"),
+                );
             }
             crate::xep_0363::FtEvent::UploadPutStarted { id } => {
-                self.buffers.push_message(status_idx,
-                    format!("📤 Uploading (id={id})…"));
+                self.buffers
+                    .push_message(status_idx, format!("📤 Uploading (id={id})…"));
             }
-            crate::xep_0363::FtEvent::StatusReport { pending_slots, ibb_sessions, upload_service, max_file_size } => {
+            crate::xep_0363::FtEvent::StatusReport {
+                pending_slots,
+                ibb_sessions,
+                upload_service,
+                max_file_size,
+            } => {
                 let svc = upload_service.as_deref().unwrap_or("(none)");
                 let max = match max_file_size {
                     Some(s) if s >= 1_048_576 => format!("{} MiB", s / 1_048_576),
                     Some(s) => format!("{s} bytes"),
                     None => "(unknown)".into(),
                 };
-                self.buffers.push_message(status_idx,
-                    format!("📁 File Transfer status — service: {svc}, max: {max}"));
-                self.buffers.push_message(status_idx,
-                    format!("   Pending uploads: {pending_slots}"));
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 File Transfer status — service: {svc}, max: {max}"),
+                );
+                self.buffers
+                    .push_message(status_idx, format!("   Pending uploads: {pending_slots}"));
                 if ibb_sessions.is_empty() {
-                    self.buffers.push_message(status_idx,
-                        "   IBB sessions: none".into());
+                    self.buffers
+                        .push_message(status_idx, "   IBB sessions: none".into());
                 } else {
                     for sid in &ibb_sessions {
-                        self.buffers.push_message(status_idx,
-                            format!("   IBB session: {sid}"));
+                        self.buffers
+                            .push_message(status_idx, format!("   IBB session: {sid}"));
                     }
                 }
             }
@@ -630,7 +686,7 @@ impl App {
     // ── Поиск по буферу (Ctrl+F) ──────────────────────────────────────
 
     /// Выйти из режима поиска, сбросить состояние.
-    fn exit_search(&mut self) {
+    pub(crate) fn exit_search(&mut self) {
         if self.search_active {
             self.search_active = false;
             self.search_query.clear();
@@ -674,8 +730,10 @@ impl App {
             }
             None => {
                 let status_idx = 0;
-                self.buffers.push_message(status_idx,
-                    "ℹ Nothing to quote — no messages in this buffer".into());
+                self.buffers.push_message(
+                    status_idx,
+                    "ℹ Nothing to quote — no messages in this buffer".into(),
+                );
             }
         }
     }
@@ -693,8 +751,13 @@ impl App {
             let matches = if self.search_query.is_ascii() && msg.is_ascii() {
                 // ASCII fast path: без аллокаций, byte-level сравнение
                 let q_bytes = self.search_query.as_bytes();
-                msg.as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
-                    || line_text(msg).as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
+                msg.as_bytes()
+                    .windows(q_bytes.len())
+                    .any(|w| w.eq_ignore_ascii_case(q_bytes))
+                    || line_text(msg)
+                        .as_bytes()
+                        .windows(q_bytes.len())
+                        .any(|w| w.eq_ignore_ascii_case(q_bytes))
             } else {
                 let text = msg.to_lowercase();
                 text.contains(&q) || line_text(msg).to_lowercase().contains(&q)
@@ -711,16 +774,26 @@ impl App {
 
     /// Прокрутить буфер к текущему совпадению.
     fn scroll_to_match(&mut self) {
-        let Some(pos) = self.search_match_pos else { return };
-        let Some(&msg_idx) = self.search_matches.get(pos) else { return };
+        let Some(pos) = self.search_match_pos else {
+            return;
+        };
+        let Some(&msg_idx) = self.search_matches.get(pos) else {
+            return;
+        };
         self.buffers.active_mut().set_scroll(msg_idx + 1);
     }
 
     /// Перейти к следующему совпадению.
     fn search_next_match(&mut self) {
-        if self.search_matches.is_empty() { return; }
+        if self.search_matches.is_empty() {
+            return;
+        }
         let pos = self.search_match_pos.map_or(0, |p| {
-            if p + 1 < self.search_matches.len() { p + 1 } else { 0 }
+            if p + 1 < self.search_matches.len() {
+                p + 1
+            } else {
+                0
+            }
         });
         self.search_match_pos = Some(pos);
         self.scroll_to_match();
@@ -777,9 +850,11 @@ impl App {
         self.activate_buffer(buf_idx);
 
         // Пытаемся найти сообщение в буфере по timestamp
-        if let Some(pos) = self.buffers.buffers[buf_idx].stamps.iter().rposition(|s| {
-            *s == Some(timestamp)
-        }) {
+        if let Some(pos) = self.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .rposition(|s| *s == Some(timestamp))
+        {
             self.buffers.buffers[buf_idx].set_scroll(pos + 1);
         }
 
@@ -788,10 +863,18 @@ impl App {
 
     /// Перейти к предыдущему совпадению.
     fn search_prev_match(&mut self) {
-        if self.search_matches.is_empty() { return; }
-        let pos = self.search_match_pos.map_or(self.search_matches.len() - 1, |p| {
-            if p > 0 { p - 1 } else { self.search_matches.len() - 1 }
-        });
+        if self.search_matches.is_empty() {
+            return;
+        }
+        let pos = self
+            .search_match_pos
+            .map_or(self.search_matches.len() - 1, |p| {
+                if p > 0 {
+                    p - 1
+                } else {
+                    self.search_matches.len() - 1
+                }
+            });
         self.search_match_pos = Some(pos);
         self.scroll_to_match();
     }
@@ -823,15 +906,22 @@ impl App {
     /// если false — копируется как есть.
     pub fn copy_selected(&self, formatted: bool) {
         let buf = self.buffers.active();
-        let mut parts: Vec<&str> = self.copy_selection.iter()
+        let mut parts: Vec<&str> = self
+            .copy_selection
+            .iter()
             .filter_map(|&idx| buf.messages.get(idx).map(|s| s.as_str()))
             .collect();
         parts.sort_by_key(|s| {
             // Сортируем по положению в буфере (индексы уже отфильтрованы)
-            buf.messages.iter().position(|m| m.as_str() == *s).unwrap_or(usize::MAX)
+            buf.messages
+                .iter()
+                .position(|m| m.as_str() == *s)
+                .unwrap_or(usize::MAX)
         });
         let text = parts.join("\n---\n");
-        if text.is_empty() { return; }
+        if text.is_empty() {
+            return;
+        }
         if formatted {
             copy_to_clipboard(&strip_markdown(&text));
         } else {
@@ -862,12 +952,13 @@ impl App {
         if let Some(ref jid) = jid {
             if let Ok(to) = jid.parse::<Jid>() {
                 let jid_key = to.to_bare().to_string();
-                if !self.mam_engine.has_session(&jid_key)
-                    && !self.mam_engine.is_exhausted(&jid_key)
+                if !self.mam_engine.has_session(&jid_key) && !self.mam_engine.is_exhausted(&jid_key)
                 {
                     let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
                     let result = self.mam_engine.handle_command(MamUserCmd::Latest {
-                        jid: to, until: None, groupchat,
+                        jid: to,
+                        until: None,
+                        groupchat,
                     });
                     self.send_commands(result.commands);
                 }
@@ -883,7 +974,11 @@ impl App {
         if self.mam_engine.config().gap_fill_days > 0 {
             let (oldest, groupchat, jid_str) = {
                 let buf = &self.buffers.buffers[idx];
-                (buf.oldest_stamp, buf.kind == BufferKind::Muc, buf.jid.clone())
+                (
+                    buf.oldest_stamp,
+                    buf.kind == BufferKind::Muc,
+                    buf.jid.clone(),
+                )
             };
             if let (Some(oldest), Some(ref jid)) = (oldest, jid_str) {
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -898,13 +993,17 @@ impl App {
                         // нижнюю границу до now - gap_fill_days.
                         let fill_oldest = oldest.max(now - threshold);
                         let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
-                            jid: to, oldest: fill_oldest, now, groupchat,
+                            jid: to,
+                            oldest: fill_oldest,
+                            now,
+                            groupchat,
                         });
                         self.send_commands(result.commands);
                         for event in &result.events {
-                            if let MamEvent::Progress { message, .. } | MamEvent::Complete { message, .. } = event {
-                                active_chat_log_mut(self)
-                                    .push(message.clone().into());
+                            if let MamEvent::Progress { message, .. }
+                            | MamEvent::Complete { message, .. } = event
+                            {
+                                active_chat_log_mut(self).push(message.clone().into());
                             }
                         }
                     }
@@ -999,8 +1098,12 @@ impl App {
             };
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
-            self.buffers.buffers[buf_idx].messages.insert(insert_at, line);
-            self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
+            self.buffers.buffers[buf_idx]
+                .messages
+                .insert(insert_at, line);
+            self.buffers.buffers[buf_idx]
+                .stamps
+                .insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
     }
@@ -1008,7 +1111,11 @@ impl App {
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
     /// Возвращает количество загруженных строк (меньше limit = история кончилась).
     pub fn load_history_at_offset(
-        &mut self, jid: &str, buf_idx: usize, limit: usize, offset: usize,
+        &mut self,
+        jid: &str,
+        buf_idx: usize,
+        limit: usize,
+        offset: usize,
     ) -> (u64, Option<i64>) {
         let history = match self.history {
             Some(ref h) => h,
@@ -1049,7 +1156,8 @@ impl App {
                     if let Some(open_angle) = after_bracket.find('<') {
                         if let Some(close_angle) = after_bracket.find('>') {
                             if close_angle > open_angle {
-                                let from_with_resource = &after_bracket[open_angle + 1..close_angle];
+                                let from_with_resource =
+                                    &after_bracket[open_angle + 1..close_angle];
                                 let bare = bare_key(from_with_resource);
                                 let body_part = after_bracket[close_angle + 2..].to_string();
                                 seen.insert((bare, body_part));
@@ -1076,8 +1184,12 @@ impl App {
             };
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
-            self.buffers.buffers[buf_idx].messages.insert(insert_at, line);
-            self.buffers.buffers[buf_idx].stamps.insert(insert_at, Some(msg.timestamp));
+            self.buffers.buffers[buf_idx]
+                .messages
+                .insert(insert_at, line);
+            self.buffers.buffers[buf_idx]
+                .stamps
+                .insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
         (count, newest_loaded)
@@ -1128,7 +1240,10 @@ impl App {
                         if let Ok(to) = jid.parse::<Jid>() {
                             let groupchat = kind == BufferKind::Muc;
                             let result = self.mam_engine.handle_command(MamUserCmd::Expand {
-                                jid: to, newest, oldest, groupchat,
+                                jid: to,
+                                newest,
+                                oldest,
+                                groupchat,
                             });
                             self.send_commands(result.commands);
                         }
@@ -1147,21 +1262,29 @@ impl App {
             let oldest_stamp = self.buffers.buffers[buf_idx].oldest_stamp;
             tracing::debug!(
                 "AUTO_LOAD_MORE: msg_len={} local_loaded={} oldest_stamp={:?}",
-                msg_len, count, oldest_stamp,
+                msg_len,
+                count,
+                oldest_stamp,
             );
             if self.cmd_tx.is_some() {
                 if let Ok(to) = jid.parse::<Jid>() {
                     let groupchat = kind == BufferKind::Muc;
                     let result = match oldest_stamp {
                         Some(os) => {
-                            let window_size = (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400;
+                            let window_size =
+                                (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400;
                             let from = os.saturating_sub(window_size);
                             self.mam_engine.handle_command(MamUserCmd::Expand {
-                                jid: to, newest: from, oldest: os, groupchat,
+                                jid: to,
+                                newest: from,
+                                oldest: os,
+                                groupchat,
                             })
-                        },
+                        }
                         None => self.mam_engine.handle_command(MamUserCmd::Older {
-                            jid: to, from: 0, groupchat,
+                            jid: to,
+                            from: 0,
+                            groupchat,
                         }),
                     };
                     self.send_commands(result.commands);
@@ -1205,8 +1328,16 @@ impl App {
                 let room = bm.room.to_string();
                 let name = bm.name.as_deref().unwrap_or("");
                 let auto = if bm.autojoin { " [autojoin]" } else { "" };
-                let nick = bm.nick.as_deref().map(|n| format!(" nick={n}")).unwrap_or_default();
-                let pw = bm.password.as_ref().map(|_| " [password set]").unwrap_or_default();
+                let nick = bm
+                    .nick
+                    .as_deref()
+                    .map(|n| format!(" nick={n}"))
+                    .unwrap_or_default();
+                let pw = bm
+                    .password
+                    .as_ref()
+                    .map(|_| " [password set]")
+                    .unwrap_or_default();
                 let line = if name.is_empty() {
                     format!("{}. {}{}{}{}", i + 1, room, auto, nick, pw)
                 } else {
@@ -1293,10 +1424,18 @@ impl App {
         }
         // Из буферов чата/MUC (исключая специальные)
         for buf in self.buffers.buffers.iter() {
-            if buf.kind == crate::buffer::BufferKind::Search { continue; }
-            if buf.kind == crate::buffer::BufferKind::Status { continue; }
-            if buf.kind == crate::buffer::BufferKind::Debug { continue; }
-            if buf.kind == crate::buffer::BufferKind::Bookmarks { continue; }
+            if buf.kind == crate::buffer::BufferKind::Search {
+                continue;
+            }
+            if buf.kind == crate::buffer::BufferKind::Status {
+                continue;
+            }
+            if buf.kind == crate::buffer::BufferKind::Debug {
+                continue;
+            }
+            if buf.kind == crate::buffer::BufferKind::Bookmarks {
+                continue;
+            }
             if let Some(jid) = &buf.jid {
                 if !candidates.contains(jid) {
                     candidates.push(jid.clone());
@@ -1318,7 +1457,11 @@ impl App {
         // склеенный переводом строк: каждая предыдущая строка стоит своих
         // символов плюс сам перевод. Без этого смещения Tab на второй строке
         // дополнял слово из первой.
-        let col = self.input.lines().iter().take(row)
+        let col = self
+            .input
+            .lines()
+            .iter()
+            .take(row)
             .map(|l| l.chars().count() + 1)
             .sum::<usize>()
             + col;
@@ -1351,7 +1494,9 @@ impl App {
         let candidates = completion::find_candidates(word, &self.jid_candidates, Some(&prefix));
 
         if let Some(cands) = candidates {
-            if cands.is_empty() { return; }
+            if cands.is_empty() {
+                return;
+            }
             let candidate = cands[0].clone();
             let n = cands.len();
             self.tab_state = Some(TabState {
@@ -1383,787 +1528,6 @@ impl App {
             u16::try_from(row).unwrap_or(u16::MAX),
             u16::try_from(col).unwrap_or(u16::MAX),
         ));
-    }
-
-    /// Состояние контакта по совокупности его живых ресурсов.
-    ///
-    /// Строку ростера рисует самое настойчивое из состояний живых ресурсов
-    /// (см. порядок [`RosterPresence`]): ушёл телефон — на строке остаётся
-    /// то, что сказал десктоп, а не `Offline`, как было раньше (уход любого
-    /// девайса ронял контакт в офлайн до следующего стэнза). Голый
-    /// `unavailable` — «недоступен весь контакт» (RFC 6121 §4.4), снимает
-    /// ресурсы разом. `Dnd` одного девайса перекрывает `Online` другого, а
-    /// когда этот девайс уходит — строка возвращается к оставшимся, а не
-    /// гаснет.
-    fn presence_of(
-        &mut self,
-        bare: &str,
-        resource: &str,
-        station: RosterPresence,
-        offline: bool,
-    ) -> RosterPresence {
-        let live = self.contact_resources.entry(bare.to_string()).or_default();
-        if resource.is_empty() {
-            live.clear();
-        } else {
-            live.retain(|(r, _)| r != resource);
-        }
-        if !offline {
-            live.push((resource.to_string(), station));
-        }
-        live.iter().map(|(_, p)| *p).max().unwrap_or(RosterPresence::Offline)
-    }
-
-    pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
-        let status_idx = 0; // Status buffer is always first
-        match event {
-            XmppEvent::Connected { jid } => {
-                self.connected = true;
-                self.tofu_challenge = None; // TOFU resolved
-                self.buffers.push_message(status_idx, format!("✓ Connected as {jid}"));
-            }
-            XmppEvent::Disconnected(reason) => {
-                self.connected = false;
-                self.tofu_challenge = None; // TOFU cancelled
-                self.buffers.push_message(status_idx, format!("✗ {reason}"));
-            }
-            XmppEvent::Message(msg, from, stamp) => {
-                // Станция без `<body/>` — не реплика. Отказ на отправленное
-                // сообщение (RFC 6120 §8.6, `type='error'`) приходит именно
-                // такой станцией, а `unwrap_or("")` читал отсутствие тела как
-                // пустое: в буфер уходила строка `[21:03] <alice@example.org> `,
-                // а `get_or_create_chat` заводил вкладку разговора, в котором
-                // собеседник не сказал ничего. Пустое `<body></body>` — другое
-                // дело: тело у станции есть, просто оно пустое.
-                let Some(body) = msg.bodies.get("") else {
-                    tracing::debug!("Сообщение от {from} без <body/> — показываем нечего");
-                    return;
-                };
-                let body = body.as_str();
-                if body.is_empty() {
-                    tracing::debug!("Сообщение от {from} с пустым телом — показываем нечего");
-                    return;
-                }
-                let ts = stamp
-                    .map(|s| self.format_stamp(s))
-                    .unwrap_or_else(|| self.now_formatted());
-                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
-                // OX-статус сообщения: 🔑 для подписанных, ⚠ для невалидных
-                let bare_from = crate::xmpp::bare_key(&from.to_string());
-                let ox_prefix = if self.ox_active {
-                    match self.ox_sig_status.get(&bare_from) {
-                        Some(true) => "🔑 ",
-                        Some(false) => "⚠ ",
-                        None => "",
-                    }
-                } else {
-                    ""
-                };
-                let line = format!("[{ts}] {prefix}{ox_prefix}<{from}> {body}");
-
-                // Буфер — по ключу разговора: голый JID контакта (иначе каждый
-                // ресурс — `.../телефон`, `.../десктоп` — заводил бы вкладку),
-                // но полный JID участника комнаты: личное (§8.3). Историю это
-                // не разъезжает: `store_message` нормализует ключ сам.
-                let key = conversation_key(&self.buffers, &from);
-                let buf_idx = self.buffers.get_or_create_chat(&key);
-                self.load_history_if_empty(buf_idx);
-                // Архивные (MAM/carbon) — по метке, живые — в конец.
-                // Forward-fill сообщения тоже вставляем по метке: find_insert_pos
-                // сохраняет хронологию, специальный prepend не нужен.
-                if let Some(ts_i) = stamp {
-                    // Дедуп: проверяем, нет ли уже в буфере сообщения
-                    // от того же отправителя с тем же телом (MAM vs SQLite).
-                    {
-                        let buf = &self.buffers.buffers[buf_idx];
-                        if buf.messages.iter().any(|m| {
-                            line_to_message_key(m).map_or(false, |(b, bod)| b == bare_from && bod == body)
-                        }) {
-                            tracing::debug!("MAM dedup: пропускаем «{body}» от {bare_from}");
-                            return;
-                        }
-                    }
-                    // Отмечаем получение сообщения для forward-fill (если активно)
-                    self.mam_engine.note_message_arrived(&key);
-                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
-                    // Обновляем oldest_stamp до вставки — find_insert_pos
-                    // опирается на stamps соседних сообщений, а oldest_stamp
-                    // нужен для пагинации (не влияет на позицию).
-                    {
-                        let buf = &mut self.buffers.buffers[buf_idx];
-                        if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
-                            buf.oldest_stamp = Some(ts_i);
-                        }
-                    }
-                    let pos = {
-                        let buf = &self.buffers.buffers[buf_idx];
-                        buf.find_insert_pos(ts_i)
-                    };
-                    let buf = &mut self.buffers.buffers[buf_idx];
-                    buf.insert_at(pos, line, Some(ts_i));
-                    // Сервер прислал архив — снимаем флаг исчерпания.
-                    self.mam_engine.clear_exhausted(&key);
-                } else {
-                    // Живое сообщение: push в конец.
-                    self.buffers.push_message(buf_idx, line);
-                    // Снимаем exhausted: появилось новое живое сообщение,
-                    // при следующей активации проверим MAM.
-                    self.mam_engine.clear_exhausted(&key);
-                }
-                // --- diagnostic MAM stamp (только лог) ---
-                if stamp.is_some() {
-                    tracing::info!("MAM msg: key='{key}' buf={buf_idx} from='{from}' body='{body}' stamp={stamp:?}");
-                }
-
-                // OSC 777 нотификация, если терминал не в фокусе
-                // и сообщение живое (не MAM/Carbon-архив).
-                if !self.focused && stamp.is_none() && !body.is_empty() {
-                    let from_str = from.to_string();
-                    let nick = from.node()
-                        .map(|n| n.as_ref())
-                        .unwrap_or(&from_str);
-                    notify_osc777(nick, body);
-                }
-            }
-            XmppEvent::OwnMessage { peer, body, stamp } => {
-                tracing::debug!(
-                    "OwnMessage: peer={peer} stamp={stamp:?} body_len={} key={}",
-                    body.len(),
-                    conversation_key(&self.buffers, &peer),
-                );
-                // Собственное сообщение прилетело второй дорогой (carbon
-                // `<sent/>` или выгрузка из MAM). Локально оно уже набрано, но
-                // в окно доставки могло не попасть — кладём в тот же буфер.
-                let ts = stamp
-                    .map(|s| self.format_stamp(s))
-                    .unwrap_or_else(|| self.now_formatted());
-                if body.is_empty() {
-                    tracing::debug!("Carbon/MAM с пустым телом — показываем нечего");
-                    return;
-                }
-                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
-                // Собственные сообщения всегда подписаны, если OX активен
-                let ox_prefix = if self.ox_active { "🔑 " } else { "" };
-                let line = format!("[{ts}] {prefix}{ox_prefix}<me> {body}");
-                let key = conversation_key(&self.buffers, &peer);
-                let buf_idx = self.buffers.get_or_create_chat(&key);
-                let pre_len = self.buffers.buffers[buf_idx].messages.len();
-                // Forward-fill сообщения тоже вставляем по метке — find_insert_pos
-                // сохраняет хронологию.
-                if let Some(ts_i) = stamp {
-                    // Дедуп carbon/MAM: если такое же тело от <me> уже есть — пропускаем.
-                    {
-                        let buf = &self.buffers.buffers[buf_idx];
-                        if buf.messages.iter().any(|m| {
-                            line_to_message_key(m).map_or(false, |(b, bod)| b == "me" && bod == body)
-                        }) {
-                            tracing::debug!("OwnMessage dedup: пропускаем «{body}»");
-                            return;
-                        }
-                    }
-                    // Отмечаем получение сообщения для forward-fill (если активно)
-                    self.mam_engine.note_message_arrived(&key);
-                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
-                    // Carbon пришёл сейчас (а не в момент stamp), но
-                    // хронологический порядок важнее — иначе MAM-сообщения
-                    // после загрузки SQLite оказываются после свежих строк.
-                    let pos = {
-                        let buf = &self.buffers.buffers[buf_idx];
-                        buf.find_insert_pos(ts_i)
-                    };
-                    let buf = &mut self.buffers.buffers[buf_idx];
-                    buf.insert_at(pos, line, Some(ts_i));
-                    self.mam_engine.clear_exhausted(&key);
-                } else {
-                    // Живое сообщение: push в конец.
-                    self.buffers.push_message(buf_idx, line);
-                    // Снимаем exhausted: появилось новое живое сообщение,
-                    // при следующей активации проверим MAM.
-                    self.mam_engine.clear_exhausted(&key);
-                }
-                let post_len = self.buffers.buffers[buf_idx].messages.len();
-                tracing::debug!(
-                    "OwnMessage: buf={buf_idx} pre_len={pre_len} -> post_len={post_len} scroll={} active={}",
-                    self.buffers.buffers[buf_idx].scroll,
-                    self.buffers.active,
-                );
-                // Обновляем oldest_stamp и mam_exhausted (если есть stamp).
-                if let Some(ts_i) = stamp {
-                    let buf = &mut self.buffers.buffers[buf_idx];
-                    if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
-                        buf.oldest_stamp = Some(ts_i);
-                    }
-                    self.mam_engine.clear_exhausted(&key);
-                }
-                // Нотификация не нужна: это собственная реплика.
-            }
-            XmppEvent::Presence(pres, from) => {
-                // О доступности говорят только `available` (без `@type`) и
-                // `unavailable`, плюс отписка по подписке — она значит «больше
-                // Presence не придёт». `error` — отказ на нашу станцию, и RFC
-                // 6121 §4.4.2 прямо велит доступность не менять; `probe`,
-                // `subscribe`, `subscribed` — служебный обмен подпиской. Раньше
-                // все четверо попадали в ветку «онлайн»: отказ конфликта ников
-                // рисовал в ростере живую комнату, а `subscribe` возвращал из
-                // мёртвых контакт, ушедший час назад.
-                if !matches!(
-                    pres.type_,
-                    xmpp_parsers::presence::Type::None
-                        | xmpp_parsers::presence::Type::Unavailable
-                        | xmpp_parsers::presence::Type::Unsubscribed
-                        | xmpp_parsers::presence::Type::Unsubscribe
-                ) {
-                    let ts = self.now_formatted();
-                    let line = if pres.type_ == xmpp_parsers::presence::Type::Error {
-                        format!(
-                            "[{ts}] ⚠ {from} refused our presence — {}",
-                            presence_error_text(&pres)
-                        )
-                    } else {
-                        format!("[{ts}] {from} sent presence `{}`", presence_type_name(&pres.type_))
-                    };
-                    self.buffers.push_message(status_idx, line);
-                    return;
-                }
-                // `type="unavailable"` (и отписка по подписке) — контакт ушёл;
-                // `show` в такой станзе не при чём.
-                let offline = matches!(
-                    pres.type_,
-                    xmpp_parsers::presence::Type::Unavailable
-                        | xmpp_parsers::presence::Type::Unsubscribed
-                        | xmpp_parsers::presence::Type::Unsubscribe
-                );
-                let show_str = if offline {
-                    "unavailable".into()
-                } else {
-                    match pres.show {
-                        Some(ref s) => format!("{s:?}"),
-                        None => "available".into(),
-                    }
-                };
-                // Без узла в JID остаётся только домен — иначе все сервера сворачиваются в «?».
-                let nick = from.node()
-                    .map(|n| n.as_ref().to_string())
-                    .unwrap_or_else(|| from.domain().to_string());
-                let presence = if offline {
-                    RosterPresence::Offline
-                } else {
-                    match pres.show {
-                        Some(xmpp_parsers::presence::Show::Away) => RosterPresence::Away,
-                        Some(xmpp_parsers::presence::Show::Dnd) => RosterPresence::Dnd,
-                        Some(xmpp_parsers::presence::Show::Xa) => RosterPresence::Xa,
-                        _ => RosterPresence::Online,
-                    }
-                };
-                // Ростер ключуется по голому JID: presence приходит с ресурсом
-                // (`contact@example.org/телефон`), и по полному JID на каждый
-                // девайс контакта заводилась бы своя строка ростера. В лог
-                // строка уходит полным JID — там ресурс как раз интересен.
-                let bare = from.to_bare().to_string();
-                let resource = from.resource().map_or("", |r| r.as_str());
-                let presence = self.presence_of(&bare, resource, presence, offline);
-                tracing::debug!(
-                    "presence: bare={bare}, resource={resource}, type={:?}, show={:?}, \
-                     offline={offline}, aggregated={presence:?}, roster_len={}",
-                    pres.type_, pres.show,
-                    self.roster.len(),
-                );
-                // Настроение приехало внутри presence (XEP-0107), а `unavailable`
-                // закрывает доступность — и всё, что в ней висело. `contact_moods`
-                // пополнялся и никогда не пустел, поэтому `🎭happy` стояло в
-                // ростере рядом с серым значком ушедшего контакта до следующего
-                // настроения, которого могло не случиться. Отпускает по
-                // агрегату: живой девайс держит настроение, даже если телефон,
-                // приславший его, уже отвалился.
-                if presence == RosterPresence::Offline {
-                    self.contact_moods.remove(&bare);
-                }
-                // Определяем отображаемое имя: roster_name > JID node
-                let nbare = roster_key(&bare);
-                // Логируем ключи для отладки — удалить после фикса
-                tracing::debug!("presence: bare='{bare}' nbare='{nbare}' existing={} roster_keys={:?}",
-                    self.roster.contains_key(&nbare),
-                    self.roster.keys().map(|k| k.as_str()).collect::<Vec<&str>>());
-                let display_name = {
-                    let existing = self.roster.get(&nbare);
-                    match existing.and_then(|e| e.roster_name.as_ref()) {
-                        Some(name) => name.clone(),
-                        None => nick.clone(),
-                    }
-                };
-                let entry = RosterEntry {
-                    display: format!("{}{}", presence_icon(presence), display_name),
-                    jid: nbare.clone(),
-                    presence,
-                    groups: Vec::new(),
-                    roster_name: None, // будет обновлено при Roster IQ
-                };
-
-                // Обновить существующую запись или добавить новую
-                if let Some(existing) = self.roster.get_mut(&nbare) {
-                    tracing::debug!("presence FOUND nbare='{nbare}': old presence={:?} display='{}'",
-                        existing.presence, existing.display);
-                    existing.display = entry.display;
-                    existing.presence = entry.presence;
-                    tracing::debug!("presence UPDATE nbare='{nbare}': new presence={:?} display='{}'",
-                        existing.presence, existing.display);
-                    // roster_name, groups не затираем — они приходят из Roster IQ
-                } else {
-                    tracing::debug!("presence NOT FOUND nbare='{nbare}' — вставляем новую запись");
-                    self.roster.insert(nbare.clone(), entry);
-                }
-
-                let ts = self.now_formatted();
-                self.buffers.push_message(status_idx, format!("[{ts}] {from} is {show_str}"));
-            }
-            XmppEvent::Error(err) => {
-                self.buffers.push_message(status_idx, format!("⚠ {err}"));
-            }
-            XmppEvent::TofuChallenge { host, fingerprint } => {
-                self.tofu_challenge = Some((host.clone(), fingerprint.clone()));
-                self.buffers.push_message(status_idx, format!(
-                    "┌─ ◒ TOFU: New TLS certificate for {host}"
-                ));
-                self.buffers.push_message(status_idx, format!(
-                    "│ Fingerprint: {fingerprint}"
-                ));
-                self.buffers.push_message(status_idx, format!(
-                    "└─ Press [y] to accept, [n] to reject, [Esc] to skip"
-                ));
-            }
-            XmppEvent::Iq(_) => {
-                tracing::debug!("IQ event received (handled by xmpp core)");
-            }
-            XmppEvent::RoomMessage { room, nick, body } => {
-                let ts = self.now_formatted();
-                if body.is_empty() {
-                    tracing::debug!("Комнатное сообщение с пустым телом — показываем нечего");
-                    return;
-                }
-                let line = format!("[{ts}] [{room}] <{nick}> {body}");
-                // groupchat-сообщение бывает только из комнаты: буфер обязан
-                // быть Muc, иначе `/occupants` не узнает её от 1-на-1 чата.
-                let buf_idx = self.buffers.get_or_create_muc(&room);
-                self.load_history_if_empty(buf_idx);
-                self.buffers.push_message(buf_idx, line);
-
-                // OSC 777 нотификация, если терминал не в фокусе
-                if !self.focused && !body.is_empty() {
-                    notify_osc777(&format!("[{room}]"), &body);
-                }
-            }
-            XmppEvent::RoomTopic { room, nick, topic } => {
-                // Тема — не реплика, а событие комнаты: в лог она идёт строкой
-                // `***`, как входы и выходы. Заголовок буфера не трогаем: его
-                // режет tab bar, и тема в нем только мешает.
-                let ts = self.now_formatted();
-                let line = format!("[{ts}] [{room}] *** {nick} changed the topic to: {topic}");
-                let buf_idx = self.buffers.get_or_create_muc(&room);
-                self.load_history_if_empty(buf_idx);
-                self.buffers.push_message(buf_idx, line);
-            }
-            XmppEvent::RoomPresence { room, nick, available, jid, affiliation, role } => {
-                let ts = self.now_formatted();
-                let status = if available { "joined" } else { "left" };
-                let line = format!("[{ts}] [{room}] {nick} {status}");
-                let buf_idx = self.buffers.get_or_create_muc(&room);
-                self.load_history_if_empty(buf_idx);
-                self.buffers.push_message(buf_idx, line);
-
-                // Трекинг occupant count и списка участников
-                let occupants = self.room_occupants.entry(room.clone()).or_default();
-                if available {
-                    match occupants.iter_mut().find(|o| o.nick == nick) {
-                        // Повторное presence'е того же ника (смена show,
-                        // выдача голоса): обновляем карточку, а не заводим дубль.
-                        Some(o) => {
-                            if jid.is_some() { o.jid = jid; }
-                            if affiliation.is_some() { o.affiliation = affiliation; }
-                            if role.is_some() { o.role = role; }
-                        }
-                        None => occupants.push(Occupant {
-                            nick: nick.clone(),
-                            jid,
-                            affiliation,
-                            role,
-                        }),
-                    }
-                } else {
-                    occupants.retain(|o| o.nick != nick);
-                }
-                // Обновляем заголовок буфера с occupant count
-                let current = occupants.len();
-                let title = self.buffers.buffers[buf_idx].title.split(" [" ).next().unwrap_or(&self.buffers.buffers[buf_idx].title).to_string();
-                self.buffers.buffers[buf_idx].title = format!("{} [{}]", title, current);
-            }
-            XmppEvent::ChatState { from, state } => {
-                // В 1-на-1 ресурс — чужое устройство, а разговор один, поэтому
-                // отметка принадлежит голому JID: `composing` приезжает с
-                // `alice@example.org/телефон`, а человек смотрит в буфер
-                // `alice@example.org`. В комнате ресурс — ник участника, и тот
-                // же срез превращает весь состав в одно лицо: `paused` одного
-                // гасит чужую печать, `composing` одного зажигает знак на весь
-                // разговор. Ключ выбирается по типу беседы — тем же предикатом,
-                // что и `type` у уходящей станции.
-                let bare = from.to_bare();
-                let room = conversation_is_a_room(self, &bare);
-                // XEP-0085 §5.5 п.3: `<gone/>` от другого участника
-                // игнорируется. Он значит «покинул комнату», а не «закрыл чат
-                // со мной», и таких станций в комнате ровно столько, сколько в
-                // ней уходят. Чужая отметка доживёт до `TYPING_TIMEOUT`, больше
-                // она ничем не обязана.
-                if room && state == "gone" {
-                    tracing::debug!("chat state {state} from {from} ignored in a room");
-                    return;
-                }
-                let sender = if room { from.to_string() } else { bare.to_string() };
-                // Зажигает только `composing`, всё остальное гасит. Раньше
-                // `paused` дописывал в Status вторую строку, а `active`,
-                // `inactive` и `gone` уходили в debug-лог: собеседник закрыл
-                // чат и ушёл, а «печатает…» осталось висеть в скроллбэке
-                // навсегда — и в том буфере, где его никто не ждёт.
-                self.set_typing(&sender, state == "composing", Instant::now());
-                tracing::debug!("chat state {state} from {from}");
-            }
-            XmppEvent::MessageReceipt { id, from } => {
-                let nick = from.node()
-                    .map(|n| n.as_ref())
-                    .unwrap_or("?");
-                self.buffers.push_message(status_idx, format!("✓ {nick} received [{id}]"));
-            }
-            XmppEvent::MoodReceived { from, mood, text } => {
-                // Настроение принадлежит контакту, а не сессии: `mood`
-                // приходит с ресурсом (`alice@example.org/телефон`), а ростер
-                // ключуется по голому JID. Под полным JID отметка была бы
-                // недостижима для ростера и заводилась бы на каждый девайс.
-                let bare = from.to_bare().to_string();
-                let old = self.contact_moods.insert(bare.clone(), mood.clone());
-                let display_mood = match &text {
-                    Some(t) if !t.is_empty() => format!("{mood} ({t})"),
-                    _ => mood.clone(),
-                };
-                // Показываем в статус-буфере
-                let nick = from.node()
-                    .map(|n| n.as_ref())
-                    .unwrap_or(&bare);
-                if old.as_ref() != Some(&mood) {
-                    self.buffers.push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
-                }
-            }
-            XmppEvent::OxSignature { from, valid, fingerprint } => {
-                let from_str = from.to_string();
-                let bare = crate::xmpp::bare_key(&from_str);
-                // Сохраняем результат подписи для маркировки следующего сообщения
-                self.ox_sig_status.insert(bare.clone(), valid);
-                let nick: &str = from.node()
-                    .map(|n| n.as_ref())
-                    .unwrap_or(&from_str);
-                if valid {
-                    if let Some(fpr) = fingerprint {
-                        self.buffers.push_message(status_idx, format!("🔑 {nick} signed (OX v4: {fpr:.16}…)"));
-                    } else {
-                        self.buffers.push_message(status_idx, format!("🔑 {nick} signed (OX)"));
-                    }
-                } else {
-                    self.buffers.push_message(status_idx, format!("⚠ {nick} OX signature INVALID"));
-                }
-            }
-            XmppEvent::SmStatus { active, resumed } => {
-                self.sm_active = active;
-                if resumed {
-                    self.sm_resumed = true;
-                    self.buffers.push_message(status_idx, "↻ Stream resumed (SM)".into());
-                }
-                if !active {
-                    self.sm_resumed = false;
-                }
-                tracing::debug!("SM status: active={active}, resumed={resumed}");
-            }
-            XmppEvent::OxStatus { active, fingerprint } => {
-                self.ox_active = active;
-                if let Some(fpr) = fingerprint {
-                    self.ox_fingerprint = Some(fpr);
-                } else if !active {
-                    self.ox_fingerprint = None;
-                }
-                tracing::debug!("OX status: active={active}, fingerprint={:?}", self.ox_fingerprint);
-            }
-            XmppEvent::OxKeyCached { jid, fingerprint } => {
-                // Обновляем или добавляем запись; удаляем старую, если jid совпадает
-                self.ox_cached_keys.retain(|(j, _)| j != &jid);
-                self.ox_cached_keys.push((jid, fingerprint));
-                tracing::debug!("OX key cached, total keys: {}", self.ox_cached_keys.len());
-            }
-            XmppEvent::Roster { items } => {
-                // IQ-ростер пришёл с сервера: обновляем группы контактов.
-                // Presence-построенные записи уже есть; добавляем к ним группы.
-                for ri in items {
-                    let nkey = roster_key(&ri.jid);
-                    tracing::debug!("roster IQ: key='{nkey}' ri.jid='{}' name={:?} groups={:?}",
-                        ri.jid, ri.name, ri.groups);
-                    if let Some(existing) = self.roster.get_mut(&nkey) {
-                        tracing::debug!("roster IQ FOUND key='{nkey}': old groups={:?} roster_name={:?} presence={:?} display='{}'",
-                            existing.groups, existing.roster_name, existing.presence, existing.display);
-                        existing.groups = ri.groups;
-                        existing.roster_name = ri.name.clone();
-                        if let Some(n) = ri.name {
-                            existing.display = format!("{}{n}", presence_icon(existing.presence));
-                        } else {
-                            let nick = ri.jid.split('@').next().unwrap_or(&ri.jid).to_string();
-                            existing.display = format!("{}{nick}", presence_icon(existing.presence));
-                        }
-                        tracing::debug!("roster IQ AFTER update: groups={:?} roster_name={:?} presence={:?} display='{}'",
-                            existing.groups, existing.roster_name, existing.presence, existing.display);
-                    } else {
-                        let nick = ri.name.clone().unwrap_or_else(|| {
-                            ri.jid.split('@').next().unwrap_or(&ri.jid).to_string()
-                        });
-                        tracing::debug!("roster IQ NEW key='{nkey}': inserting with nick='{nick}'");
-                        self.roster.insert(nkey, RosterEntry {
-                            jid: roster_key(&ri.jid),
-                            display: format!("– {nick}"),
-                            presence: RosterPresence::Offline,
-                            groups: ri.groups,
-                            roster_name: ri.name,
-                        });
-                    }
-                }
-            }
-            XmppEvent::RosterRemove { jid } => {
-                // Удаляем контакт из UI-ростера.
-                let key = roster_key(&jid);
-                self.roster.remove(&key);
-                // Закрываем буфер, если открыт (страховка — /remove уже
-                // закрыл его, но мог не найти по JID).
-                if let Some(idx) = self.buffers.find_by_jid(&jid) {
-                    self.buffers.remove(idx);
-                }
-                // Очищаем SQLite-историю.
-                if let Some(h) = &self.history {
-                    if let Ok(history) = h.lock() {
-                        if let Ok(j) = jid.parse::<Jid>() {
-                            let _ = history.delete_thread(&j.to_bare().to_string());
-                        }
-                    }
-                }
-                tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
-            }
-            XmppEvent::FileTransfer(event) => {
-                self.handle_ft_event(event);
-            }
-            XmppEvent::SearchResult { query, items, lines } => {
-                let idx = match &query {
-                    Some(q) => self.search_buffer_for(q),
-                    None => status_idx,
-                };
-
-                if !items.is_empty() {
-                    // Группируем по jid_remote, сохраняя хронологический порядок
-                    let mut groups: std::collections::BTreeMap<String, Vec<&crate::history::SearchResultItem>>
-                        = std::collections::BTreeMap::new();
-                    for item in &items {
-                        groups.entry(item.jid_remote.clone()).or_default().push(item);
-                    }
-
-                    let mut output_lines: Vec<String> = Vec::new();
-                    let query_str = query.as_deref().unwrap_or("?");
-                    output_lines.push(format!("🔍 Search results for '{query_str}' ({}):", items.len()));
-                    output_lines.push(String::new());
-
-                    let total_groups = groups.len();
-                    for (gidx, (jid, group_items)) in groups.iter().enumerate() {
-                        output_lines.push(format!("── {} ({}) ──", jid, group_items.len()));
-                        for item in group_items {
-                            // Контекст до
-                            for ctx in &item.context_before {
-                                output_lines.push(ctx.clone());
-                            }
-                            // Совпадение
-                            let dir = match item.direction {
-                                crate::history::Direction::Incoming => "→",
-                                crate::history::Direction::Outgoing => "←",
-                            };
-                            let ts = self.format_stamp(item.timestamp);
-                            output_lines.push(format!("  {dir} [{ts}] {}", item.body));
-                            // Контекст после
-                            for ctx in &item.context_after {
-                                output_lines.push(ctx.clone());
-                            }
-                            // Пустая строка между результатами (кроме последнего в группе)
-                            output_lines.push(String::new());
-                        }
-                        // Пустая строка между группами
-                        if gidx + 1 < total_groups {
-                            output_lines.push(String::new());
-                        }
-                    }
-
-                    let buf = &mut self.buffers.buffers[idx];
-                    buf.clear_lines();
-                    for line in output_lines {
-                        buf.push(line);
-                    }
-                    self.search_result_items.insert(idx, items);
-                } else if !lines.is_empty() {
-                    // Текстовые строки (MAM-ошибки с query: None идут в статус-буфер)
-                    for line in &lines {
-                        self.buffers.push_message(idx, line.clone());
-                    }
-                }
-            }
-            XmppEvent::MamFinished { complete, target, rsm_after, rsm_first } => {
-                if let Some(ref target) = target {
-                    let key = target.to_bare().to_string();
-                    let buf_msg_count = self.buffers.find_by_jid(&key)
-                        .map(|idx| self.buffers.buffers[idx].messages.len())
-                        .unwrap_or(0);
-
-                    let result = self.mam_engine.on_finished(
-                        target, complete, rsm_after, rsm_first, buf_msg_count,
-                    );
-
-                    // Показываем статус пользователю (в буфер контакта, не активный)
-                    for event in &result.events {
-                        match event {
-                            MamEvent::Progress { jid, message }
-                            | MamEvent::Complete { jid, message } => {
-                                tracing::info!("MAM: {jid} — {message}");
-                                if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
-                                    self.buffers.buffers[buf_idx].push(message.clone().into());
-                                }
-                            }
-                            MamEvent::SessionDone { jid } => {
-                                tracing::debug!("MAM session done: {jid}");
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    // Отправляем команды (RSM-продолжение, следующий чанк и т.д.)
-                    self.send_commands(result.commands);
-                }
-            }
-            XmppEvent::BookmarksUpdated { items } => {
-                tracing::debug!("Bookmarks updated: {} items", items.len());
-                self.bookmarks = items;
-                // Если буфер букмарков открыт — обновляем его содержимое.
-                if let Some(b_idx) = self.buffers.buffers.iter().position(|b| {
-                    b.kind == crate::buffer::BufferKind::Bookmarks
-                }) {
-                    let save_active = self.buffers.active;
-                    self.buffers.activate(b_idx);
-                    self.populate_bookmarks_buffer();
-                    self.buffers.activate(save_active);
-                }
-            }
-        }
-    }
-
-    /// Вызывается при каждом нажатии клавиши в поле ввода.
-    pub fn on_typed(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
-        self.last_typed = Instant::now();
-        if !self.composing_sent {
-            self.composing_sent = true;
-            // Тот же адрес, что у `send_chat`, `check_composing_timer` и ветки
-            // FocusLost — `current_target`, а не `active_jid()`. Иначе после
-            // `/msg` или клика по JID «composing» уходит в старый буфер, а
-            // «paused» по настоящему адресу, и у первого собеседника индикатор
-            // «печатает…» остаётся навсегда.
-            if let Some(target) = self.current_target.clone() {
-                if let Ok(to) = target.parse::<Jid>() {
-                    let groupchat = conversation_is_a_room(self, &to);
-                    let _ = cmd_tx.send(XmppCommand::SendChatState {
-                        to,
-                        state: "composing".into(),
-                        groupchat,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Проверяет, не пора ли отправить paused.
-    fn check_composing_timer(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
-        if self.composing_sent && self.last_typed.elapsed() > Duration::from_secs(2) {
-            self.composing_sent = false;
-            if let Some(target) = &self.current_target {
-                if let Ok(to) = target.parse::<Jid>() {
-                    let groupchat = conversation_is_a_room(self, &to);
-                    let _ = cmd_tx.send(XmppCommand::SendChatState {
-                        to,
-                        state: "paused".into(),
-                        groupchat,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Запомнить или снять отметку «печатает» для адресата: голого JID
-    /// контакта в 1-на-1 и полного — у участника комнаты.
-    ///
-    /// `now` передаётся извне, а не берётся внутри: иначе срок годности
-    /// отметки нельзя было бы проверить нигде, кроме как проспав минуту.
-    /// Заодно чистит протухшие отметки — иначе список рос бы на каждый
-    /// приходящий `composing` до конца сессии.
-    fn set_typing(&mut self, jid: &str, typing: bool, now: Instant) {
-        self.typing.retain(|(other, _)| other != jid);
-        if typing {
-            self.typing.push((jid.to_string(), now));
-        }
-        self.typing
-            .retain(|(_, at)| now.saturating_duration_since(*at) < TYPING_TIMEOUT);
-    }
-
-    /// Печатает ли владелец этого разговора. Ключ отметки — адресат приехавшей
-    /// станции, а спрашивается она адресом открытого буфера; в комнате это разные
-    /// адреса (`room@conf/nick` против `room@conf`), поэтому сравниваются голые
-    /// JID. Знак «кто-то в комнате печатает» держится, пока печать свежа у
-    /// любого участника, и гаснет вместе с последней свежей отметкой, а не с
-    /// первым чужим `paused`.
-    pub fn is_typing(&self, jid: &str, now: Instant) -> bool {
-        self.typing
-            .iter()
-            .any(|(key, at)| {
-                same_conversation(key, jid)
-                    && now.saturating_duration_since(*at) < TYPING_TIMEOUT
-            })
-    }
-
-    /// Обновить подсветку ошибок в строке ввода.
-    pub fn update_spell_highlights(&mut self) {
-        let checker = match &self.spell_checker {
-            Some(c) if c.is_available() => c,
-            _ => return,
-        };
-
-        // Собираем подсветки, чтобы избежать borrow conflict с self.input
-        let mut highlights: Vec<((usize, usize), (usize, usize))> = Vec::new();
-        let error_style = self.theme.error_style();
-
-        // Пересчёт — только когда изменился ввод или тема: цикл рисования
-        // зовёт эту функцию на каждом витке, а без проверки на длинной строке
-        // словарь перебирался бы по несколько раз за нажатие клавиши.
-        let key = (self.input.lines().to_vec(), error_style);
-        if self.spell_highlights_for.as_ref() == Some(&key) {
-            return;
-        }
-
-        for (row, line) in self.input.lines().iter().enumerate() {
-            let results = checker.check_line(line);
-            for (_word, start, end, result) in &results {
-                if matches!(result, crate::spell::SpellCheckResult::Misspelled) {
-                    highlights.push(((row, *start), (row, *end)));
-                }
-            }
-        }
-
-        // Очищаем старые и применяем новые подсветки
-        self.input.clear_custom_highlight();
-        for (range_start, range_end) in highlights {
-            self.input.custom_highlight((range_start, range_end), error_style, 1);
-        }
-        self.spell_highlights_for = Some(key);
     }
 }
 
@@ -2207,7 +1571,8 @@ pub fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
     // Базовый «всегда время»
     let time_str = if fmt == "iso" {
         // ISO 8601 / RFC 3339 — всегда UTC
-        return dt.format(&time::format_description::well_known::Rfc3339)
+        return dt
+            .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_else(|_| "??:??".into());
     } else {
         format!("{:02}:{:02}", local.hour(), local.minute())
@@ -2222,12 +1587,19 @@ pub fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
         "datetime" => {
             format!(
                 "{:04}-{:02}-{:02} {}",
-                local.year(), local.month() as u8, local.day(),
+                local.year(),
+                local.month() as u8,
+                local.day(),
                 time_str,
             )
         }
         "date" => {
-            format!("{:04}-{:02}-{:02}", local.year(), local.month() as u8, local.day())
+            format!(
+                "{:04}-{:02}-{:02}",
+                local.year(),
+                local.month() as u8,
+                local.day()
+            )
         }
         "relative" => {
             let today = time::OffsetDateTime::now_local()
@@ -2254,7 +1626,13 @@ pub fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
                     };
                     format!("{day_name} {time_str}")
                 } else {
-                    format!("{:04}-{:02}-{:02} {}", local.year(), local.month() as u8, local.day(), time_str)
+                    format!(
+                        "{:04}-{:02}-{:02} {}",
+                        local.year(),
+                        local.month() as u8,
+                        local.day(),
+                        time_str
+                    )
                 }
             }
         }
@@ -2317,7 +1695,10 @@ pub struct TerminalGuard {
 
 impl TerminalGuard {
     pub fn new() -> Self {
-        Self { caps: None, restored: false }
+        Self {
+            caps: None,
+            restored: false,
+        }
     }
 
     /// Запомнить, что продвинутые протоколы включены — их надо выключить.
@@ -2474,7 +1855,9 @@ async fn run_loop(
                 Ok(event) => {
                     dirty = true;
                     if xmpp_task_gone(Some(&event)) {
-                        tracing::info!("канал XMPP-событий закрыт — задача завершилась, выхожу из цикла");
+                        tracing::info!(
+                            "канал XMPP-событий закрыт — задача завершилась, выхожу из цикла"
+                        );
                         should_quit = true;
                         break;
                     }
@@ -2514,8 +1897,7 @@ async fn run_loop(
         } else {
             (app.ui.render_idle_ms * 10).min(5000).max(1000)
         };
-        let force_render = last_render.elapsed()
-            >= tokio::time::Duration::from_millis(idle_ms);
+        let force_render = last_render.elapsed() >= tokio::time::Duration::from_millis(idle_ms);
         if dirty || force_render {
             app.update_spell_highlights();
             render_with_sync(caps, terminal, |f| ui(f, app))?;
@@ -2530,8 +1912,8 @@ async fn run_loop(
         // 3. Ввод — блокирующий `poll(idle_ms)` вместо старого 5-мс busy-poll.
         //    Пока нет событий, поток просто спит — 0% CPU. Когда клавиша
         //    нажата, poll возвращается мгновенно, и мы обрабатываем ввод.
-        if event::poll(tokio::time::Duration::from_millis(idle_ms))? {
-            let crossterm_event = event::read()?;
+        if crossterm::event::poll(tokio::time::Duration::from_millis(idle_ms))? {
+            let crossterm_event = crossterm::event::read()?;
             dirty = true;
             match crossterm_event {
                 Event::Key(key) => {
@@ -2545,7 +1927,10 @@ async fn run_loop(
                                         host: host.clone(),
                                         accept: true,
                                     });
-                                    app.buffers.push_message(0, "✓ TOFU: certificate accepted".to_string());
+                                    app.buffers.push_message(
+                                        0,
+                                        "✓ TOFU: certificate accepted".to_string(),
+                                    );
                                     app.tofu_challenge = None;
                                     continue;
                                 }
@@ -2554,7 +1939,10 @@ async fn run_loop(
                                         host: host.clone(),
                                         accept: false,
                                     });
-                                    app.buffers.push_message(0, "✗ TOFU: certificate rejected".to_string());
+                                    app.buffers.push_message(
+                                        0,
+                                        "✗ TOFU: certificate rejected".to_string(),
+                                    );
                                     app.tofu_challenge = None;
                                     continue;
                                 }
@@ -2563,7 +1951,10 @@ async fn run_loop(
                                         host: host.clone(),
                                         accept: false,
                                     });
-                                    app.buffers.push_message(0, "TOFU: confirmation skipped (Esc)".to_string());
+                                    app.buffers.push_message(
+                                        0,
+                                        "TOFU: confirmation skipped (Esc)".to_string(),
+                                    );
                                     app.tofu_challenge = None;
                                     continue;
                                 }
@@ -2575,14 +1966,17 @@ async fn run_loop(
                         if app.context_menu.visible {
                             match key.code {
                                 KeyCode::Up => {
-                                    app.context_menu.selected = app.context_menu.selected.saturating_sub(1);
+                                    app.context_menu.selected =
+                                        app.context_menu.selected.saturating_sub(1);
                                 }
                                 KeyCode::Down => {
                                     let max = app.context_menu.items.len().saturating_sub(1);
-                                    app.context_menu.selected = usize::min(app.context_menu.selected + 1, max);
+                                    app.context_menu.selected =
+                                        usize::min(app.context_menu.selected + 1, max);
                                 }
                                 KeyCode::Enter => {
-                                    let action = app.context_menu.items[app.context_menu.selected].action;
+                                    let action =
+                                        app.context_menu.items[app.context_menu.selected].action;
                                     app.context_menu.visible = false;
                                     execute_menu_action(action, app);
                                 }
@@ -2633,13 +2027,18 @@ async fn run_loop(
                                 }
                                 // PageUp/PageDown/Home/End/Menu/F10 — не consumed,
                                 // пусть обработаются основным хендлером
-                                KeyCode::PageUp | KeyCode::PageDown
-                                | KeyCode::Home | KeyCode::End
-                                | KeyCode::Menu | KeyCode::F(10) => false,
+                                KeyCode::PageUp
+                                | KeyCode::PageDown
+                                | KeyCode::Home
+                                | KeyCode::End
+                                | KeyCode::Menu
+                                | KeyCode::F(10) => false,
                                 // Все остальные клавиши в режиме поиска глушим
                                 _ => true,
                             };
-                            if consumed { continue; }
+                            if consumed {
+                                continue;
+                            }
                             // fall through — скролл, меню и т.п.
                         }
 
@@ -2677,13 +2076,19 @@ async fn run_loop(
                                     app.copy_selected(true);
                                     let n = app.copy_selection.len();
                                     app.exit_copy_mode();
-                                    app.buffers.push_message(0, format!("✓ Скопировано {n} сообщений (с форматированием)"));
+                                    app.buffers.push_message(
+                                        0,
+                                        format!("✓ Скопировано {n} сообщений (с форматированием)"),
+                                    );
                                 }
                                 KeyCode::Char('p') => {
                                     app.copy_selected(false);
                                     let n = app.copy_selection.len();
                                     app.exit_copy_mode();
-                                    app.buffers.push_message(0, format!("✓ Скопировано {n} сообщений (без форматирования)"));
+                                    app.buffers.push_message(
+                                        0,
+                                        format!("✓ Скопировано {n} сообщений (без форматирования)"),
+                                    );
                                 }
                                 _ => {}
                             }
@@ -2696,10 +2101,14 @@ async fn run_loop(
                                 KeyCode::Up => {
                                     let (grouped, idx) = build_grouped_roster(app);
                                     let total = grouped.len();
-                                    if total == 0 { continue; }
+                                    if total == 0 {
+                                        continue;
+                                    }
                                     let mut sel = app.roster_selected.saturating_sub(1);
                                     // Пропускаем заголовки групп (None в idx)
-                                    while sel > 0 && idx.get(sel).is_some_and(|inner| inner.is_none()) {
+                                    while sel > 0
+                                        && idx.get(sel).is_some_and(|inner| inner.is_none())
+                                    {
                                         sel = sel.saturating_sub(1);
                                     }
                                     // sel может стать 0, и это может быть заголовок — проверяем
@@ -2714,19 +2123,27 @@ async fn run_loop(
                                 KeyCode::Down => {
                                     let (grouped, idx) = build_grouped_roster(app);
                                     let total = grouped.len();
-                                    if total == 0 { continue; }
+                                    if total == 0 {
+                                        continue;
+                                    }
                                     if app.roster_selected + 1 < total {
                                         let mut sel = app.roster_selected + 1;
-                                        while sel < total && idx.get(sel).is_some_and(|inner| inner.is_none()) {
+                                        while sel < total
+                                            && idx.get(sel).is_some_and(|inner| inner.is_none())
+                                        {
                                             sel += 1;
                                         }
-                                        if sel < total && idx.get(sel).is_some_and(|inner| inner.is_some()) {
+                                        if sel < total
+                                            && idx.get(sel).is_some_and(|inner| inner.is_some())
+                                        {
                                             app.roster_selected = sel;
                                             // Авто-скролл вниз
                                             let vis = app.roster_visible_height.get();
                                             if vis > 0 && sel >= app.roster_offset + vis {
-                                                let new_off = sel.saturating_add(1).saturating_sub(vis);
-                                                app.roster_offset = new_off.min(total.saturating_sub(vis).max(1));
+                                                let new_off =
+                                                    sel.saturating_add(1).saturating_sub(vis);
+                                                app.roster_offset =
+                                                    new_off.min(total.saturating_sub(vis).max(1));
                                             }
                                         }
                                     }
@@ -2735,7 +2152,9 @@ async fn run_loop(
                                 KeyCode::Home => {
                                     let (grouped, idx) = build_grouped_roster(app);
                                     let total = grouped.len();
-                                    if total == 0 { continue; }
+                                    if total == 0 {
+                                        continue;
+                                    }
                                     // Ищем первый контакт (не заголовок)
                                     let first = (0..total).find(|&i| idx[i].is_some()).unwrap_or(0);
                                     app.roster_selected = first;
@@ -2744,14 +2163,21 @@ async fn run_loop(
                                 KeyCode::End => {
                                     let (grouped, idx) = build_grouped_roster(app);
                                     let total = grouped.len();
-                                    if total == 0 { continue; }
+                                    if total == 0 {
+                                        continue;
+                                    }
                                     // Ищем последний контакт (не заголовок)
-                                    let last = (0..total).rev().find(|&i| idx[i].is_some()).unwrap_or(0);
+                                    let last =
+                                        (0..total).rev().find(|&i| idx[i].is_some()).unwrap_or(0);
                                     app.roster_selected = last;
                                     // Авто-скролл вниз
                                     let vis = app.roster_visible_height.get().max(1);
                                     let vis = if vis >= total { 0 } else { total - vis };
-                                    app.roster_offset = if last < vis { 0 } else { last.saturating_add(1).saturating_sub(vis) };
+                                    app.roster_offset = if last < vis {
+                                        0
+                                    } else {
+                                        last.saturating_add(1).saturating_sub(vis)
+                                    };
                                 }
                                 KeyCode::Enter => {
                                     let (_, idx) = build_grouped_roster(app);
@@ -2760,7 +2186,8 @@ async fn run_loop(
                                             let jid = entry.jid.clone();
                                             let buf_idx = app.buffers.get_or_create_chat(&jid);
                                             app.activate_buffer(buf_idx);
-                                            active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                                            active_chat_log_mut(app)
+                                                .push(format!("→ Target set to {jid}"));
                                         }
                                     }
                                     app.focus = FocusTarget::Input;
@@ -2820,7 +2247,10 @@ async fn run_loop(
                             // Переключение буферов (Ctrl+Tab / Ctrl+PgUp-Dn / Alt+N/P)
                             // ДО скролла — Ctrl+PageUp/PageDown должны
                             // переключать буферы, а не скроллить чат.
-                            KeyCode::Tab if key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                            KeyCode::Tab
+                                if key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                            {
                                 app.exit_search();
                                 app.buffers.next(false);
                                 app.current_target = app.buffers.active().jid.clone();
@@ -2830,7 +2260,10 @@ async fn run_loop(
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
-                            KeyCode::Tab if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
+                            KeyCode::Tab
+                                if key.modifiers
+                                    == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) =>
+                            {
                                 app.exit_search();
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
@@ -2910,7 +2343,10 @@ async fn run_loop(
                                 }
                             }
                             // Ctrl+F — поиск по буферу
-                            KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) && !app.search_active => {
+                            KeyCode::Char('f')
+                                if key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !app.search_active =>
+                            {
                                 app.search_active = true;
                                 app.search_query.clear();
                                 app.search_matches.clear();
@@ -3016,1611 +2452,4 @@ pub struct Screen {
     pub chat_inner: Rect,
     pub input: Rect,
     pub status: Rect,
-}
-
-/// Единственный источник геометрии: вертикаль таб-бар / основная область / ввод
-/// / статус, внутри основной — горизонталь ростер / чат. Внутренность блока —
-/// на строку и колонку внутрь от `Borders::ALL`.
-pub fn screen_layout(area: Rect, tab_visible: bool, roster_width: u16, input_height: u16) -> Screen {
-    let tab_height: u16 = if tab_visible { 1 } else { 0 };
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(tab_height),
-            Constraint::Min(1),
-            Constraint::Length(input_height),
-            Constraint::Length(STATUS_HEIGHT),
-        ])
-        .split(area);
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(roster_width), Constraint::Min(1)])
-        .split(rows[1]);
-    Screen {
-        tab: rows[0],
-        roster: cols[0],
-        roster_inner: cols[0].inner(Margin::new(1, 1)),
-        chat: cols[1],
-        chat_inner: cols[1].inner(Margin::new(1, 1)),
-        input: rows[2],
-        status: rows[3],
-    }
-}
-
-/// Принадлежит ли точка (колонка, строка) прямоугольнику. Обёртка потому, что у
-/// `Rect::contains` в ratatui 0.30 аргумент `Position`, а координаты мыши приходят
-/// двумя числами.
-pub fn contains(rect: Rect, x: u16, y: u16) -> bool {
-    rect.contains(Position { x, y })
-}
-
-/// Индекс сообщения под курсором мыши (координаты терминала). `None` — клик
-/// мимо строк сообщений: по рамке, ростеру, таб-бару, полю ввода либо ниже
-/// последнего сообщения, когда их меньше, чем строк в окне.
-pub fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<usize> {
-    let inner = screen.chat_inner;
-    if !contains(inner, x, y) {
-        return None;
-    }
-    let buf = app.buffers.active();
-    // Окно берётся из `Buffer::visible_window` — из того же места, откуда
-    // рендер берёт строки: другая арифметика означала бы клик не в то
-    // сообщение.
-    let (start, end) = buf.visible_window(inner.height as usize);
-    // Paragraph рисует окно сверху вниз: недобор строк — это пустота внизу, а
-    // не сдвиг содержимого.
-    let idx = start + usize::from(y - inner.top());
-    (idx < end).then_some(idx)
-}
-
-/// Обработка событий мыши.
-///
-/// Размер терминала приходит параметром, а не вынимается из живого `Terminal`:
-/// до 2026-12-09 функция держала `&Terminal<CrosstermBackend<Stdout>>` ради
-/// единственного `terminal.size()`, и из-за этого разбором клика нельзя было
-/// проверить ни одну ветку — тест обязан был либо поднимать настоящий терминал,
-/// либо (что и делали существующие тесты) объявлять «это непроверяемо». Мышь —
-/// тот же ввод, что и клавиатура, и живёт на тех же правилах.
-pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) {
-    // Если мышь отключена в конфиге — игнорируем
-    if !app.ui.mouse.enabled {
-        return;
-    }
-
-    let screen = screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height));
-    let scroll_lines = app.ui.mouse.scroll_lines.max(1) as usize;
-
-    // Если контекстное меню открыто — обрабатываем клики по нему
-    if app.context_menu.visible {
-        handle_context_menu_click(m, app, area);
-        return;
-    }
-
-    // Таб-бар: одна строка наверху, если он видим
-    if screen.tab.height > 0 && m.row < screen.tab.bottom() {
-        match m.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(buf_idx) = tab_buffer_at(app, m.column, area.width) {
-                    app.activate_buffer(buf_idx);
-                }
-            }
-            MouseEventKind::ScrollDown => {
-                app.exit_search();
-                app.buffers.next(false);
-                app.current_target = app.buffers.active().jid.clone();
-            }
-            MouseEventKind::ScrollUp => {
-                app.exit_search();
-                app.buffers.prev(false);
-                app.current_target = app.buffers.active().jid.clone();
-            }
-            _ => {}
-        }
-        return;
-    }
-
-    // События в основной области (ростер + чат)
-    let in_roster = contains(screen.roster, m.column, m.row);
-    let in_chat = contains(screen.chat, m.column, m.row);
-    if in_roster || in_chat {
-        match m.kind {
-            // Левый клик по ростеру → открыть разговор с контактом. Пункты List
-            // начинаются за верхней рамкой, а не с первой строки области.
-            MouseEventKind::Down(MouseButton::Left) if in_roster => {
-                let inner = screen.roster_inner;
-                if contains(inner, m.column, m.row) {
-                    let idx = app.roster_offset + usize::from(m.row - inner.top());
-                    // Ищем контакт в сгруппированном списке: пропускаем заголовки групп.
-                    let (_, roster_idx) = build_grouped_roster(app);
-                    if let Some(Some(key)) = roster_idx.get(idx) {
-                        if let Some(entry) = app.roster.get(key.as_str()) {
-                            let jid = entry.jid.clone();
-                            let buf_idx = app.buffers.get_or_create_chat(&jid);
-                            app.activate_buffer(buf_idx);
-                            active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
-                            app.roster_selected = idx;
-                        }
-                    }
-                }
-            }
-            // Левый клик по чату → открыть URL или сделать JID таргетом
-            MouseEventKind::Down(MouseButton::Left) if in_chat => {
-                if let Some(idx) = message_at_point(app, &screen, m.column, m.row) {
-                    let col = usize::from(m.column - screen.chat_inner.x);
-                    handle_chat_click(idx, col, app);
-                }
-            }
-            // Правый клик → контекстное меню
-            MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
-                show_context_menu(m.column, m.row, app, area);
-            }
-            // Скролл в области чата
-            k @ (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) if in_chat => {
-                if let Some(delta) = chat_scroll_delta(k, scroll_lines) {
-                    scroll_chat(app, &screen, delta);
-                    if k == MouseEventKind::ScrollUp {
-                        app.try_auto_load_more(Some(screen.chat_inner.height as usize));
-                    }
-                }
-            }
-            // Скролл в ростере
-            MouseEventKind::ScrollDown if in_roster => {
-                let total = build_grouped_roster(app).0.len();
-                let roster_height = screen.roster_inner.height.saturating_sub(3).max(1) as usize;
-                let max_offset = total.saturating_sub(roster_height);
-                if app.roster_offset < max_offset {
-                    app.roster_offset = usize::min(app.roster_offset + scroll_lines, max_offset);
-                }
-            }
-            MouseEventKind::ScrollUp if in_roster => {
-                app.roster_offset = app.roster_offset.saturating_sub(scroll_lines);
-            }
-            _ => {}
-        }
-        return;
-    }
-
-    // Клик по строке ввода (input area). Левый клик здесь намеренно ничего не
-    // делает — и не по той причине, которая была написана на его месте
-    // («tui-textarea не поддерживает установку позиции по клику»): позицию
-    // виджет ставит, для этого есть `CursorMove::Jump`, и `place_cursor_after`
-    // им пользуется. Не хватает обратного преобразования «клетка экрана →
-    // символ»: `rendered_cursor_position` считает только вперёд, а заворот
-    // длинной строки и горизонтальную прокрутку виджет держит при себе, наружу
-    // отдавая из мерок только `measure` — число строк. Ставить каретку по
-    // колонке клика наугад значило бы ставить её не туда, куда смотрел человек.
-    if contains(screen.input, m.column, m.row) {
-        match m.kind {
-            MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
-                show_context_menu(m.column, m.row, app, area);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Разделитель вкладок. Рендер и хит-тест обязаны брать его отсюда: ширина
-/// разделителя входит в расчёт координат клика.
-pub const TAB_SEP: &str = " │ ";
-
-/// Индикатор обрезанного края: `…` слева и/или справа значит, что там остались
-/// вкладки, не попавшие в окно ([`tab_window`]).
-pub const TAB_EDGE: &str = "…";
-
-/// Ниже четырёх колонок заголовок превращается в «пр..», то есть перестает быть
-/// заголовком. Лучше показать меньше вкладок, но читаемо, чем все — и вслепую.
-pub const TAB_MIN_TITLE: usize = 4;
-
-/// Сколько колонок допустимо на одну вкладку таб-бара при ширине `width` и `count` вкладках.
-pub fn tab_max_title(width: u16, count: usize) -> usize {
-    ((width.saturating_sub(4).max(5) as usize) / count.max(1)).max(TAB_MIN_TITLE)
-}
-
-/// Обрезать строку по символам, а не по байтам: срез `&s[..n]` внутри многобайтового
-/// UTF-8 (кириллица в заголовке Search-буфера, эмодзи в MUC-нике) паникует.
-pub fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    if max <= 2 {
-        return ".".repeat(max);
-    }
-    let head: String = s.chars().take(max - 2).collect();
-    format!("{head}..")
-}
-
-/// Подпись вкладки: префикс активности + символ типа + обрезанный заголовок + счётчик
-/// непрочитанного. Рендер и обработка клика обязаны строить текст одной функцией, иначе
-/// координата клика разъезжается с нарисованным. Ширина — экранные колонки
-/// (`Span::width`), а не байты: « │ » занимает 3 байта и одну колонку.
-pub fn tab_label(buf: &crate::buffer::Buffer, active: bool, max_title: usize) -> (String, usize) {
-    let prefix = if active { "▸ " } else { "  " };
-    let kind = match buf.kind {
-        crate::buffer::BufferKind::Chat => "",
-        crate::buffer::BufferKind::Muc => "#",
-        crate::buffer::BufferKind::Roster => "☰",
-        crate::buffer::BufferKind::Status => "ℹ",
-        crate::buffer::BufferKind::Debug => "⚙",
-        crate::buffer::BufferKind::Search => "🔍",
-        crate::buffer::BufferKind::Bookmarks => "📑",
-    };
-    let unread = if buf.unread > 0 { format!(" ({})", buf.unread) } else { String::new() };
-    let label = format!("{prefix}{kind}{}{unread}", truncate_chars(&buf.title, max_title));
-    let len = Span::raw(label.as_str()).width();
-    (label, len)
-}
-
-/// Ширины всех вкладок при данной `max_title` — одна раскладка на рендер и на клик.
-pub fn tab_widths(app: &App, max_title: usize) -> Vec<usize> {
-    app.buffers
-        .tab_items()
-        .enumerate()
-        .map(|(i, buf)| tab_label(buf, i == app.buffers.active, max_title).1)
-        .collect()
-}
-
-/// Какой непрерывный отрезок вкладок `[first, last)` влезет в `width` колонок так,
-/// чтобы вкладка `active` гарантированно осталась видимой.
-///
-/// Вкладки строятся слева направо с нулевой колонки, поэтому при переполнении всё,
-/// что не влезло, уезжало за правый край — вместе с активным буфером, когда вкладок
-/// много. Здесь переполнение превращается в окно: активная вкладка в нём всегда,
-/// свободные колонки сначала добираются вправо (новые буферы правее), затем влево.
-/// Обрезанные края помечаются [`TAB_EDGE`].
-pub fn tab_window(widths: &[usize], active: usize, width: usize) -> (usize, usize) {
-    let count = widths.len();
-    if count == 0 {
-        return (0, 0);
-    }
-    let sep = Span::raw(TAB_SEP).width();
-    let edge = Span::raw(TAB_EDGE).width();
-    let total = widths.iter().sum::<usize>() + sep * count.saturating_sub(1);
-    if total <= width {
-        return (0, count);
-    }
-    let active = active.min(count - 1);
-    // Маркер ставится только на обрезанном крае, а заранее известно лишь то, что окно
-    // содержит активную вкладку: резервируем блок « │ …» на каждый край, где скрытая
-    // вкладка вообще возможна. Итоговая строка за `width` не вылезет никогда.
-    let mut possible_edges = usize::from(active > 0) + usize::from(active + 1 < count);
-    let mut avail = width.saturating_sub((sep + edge) * possible_edges);
-    let mut first = active;
-    let mut last = active + 1;
-    let mut used = widths[active];
-    loop {
-        let mut grew = false;
-        if last < count && used + sep + widths[last] <= avail {
-            used += sep + widths[last];
-            last += 1;
-            grew = true;
-        }
-        if first > 0 && used + sep + widths[first - 1] <= avail {
-            used += sep + widths[first - 1];
-            first -= 1;
-            grew = true;
-        }
-        if !grew {
-            break;
-        }
-        // Резерв консервативный: если окно упёрлось в один из краёв списка, маркер
-        // с той стороны не нужен и освободившуюся колонку отдаём следующей вкладке.
-        let live_edges = usize::from(first > 0) + usize::from(last < count);
-        if live_edges < possible_edges {
-            possible_edges = live_edges;
-            avail = width.saturating_sub((sep + edge) * possible_edges);
-        }
-    }
-    (first, last)
-}
-
-/// Окно таб-бара для текущего состояния: его рисует [`ui`], по нему же кликает
-/// [`tab_buffer_at`]. Два разных окна означали бы клик не в ту вкладку.
-pub fn tab_visible_range(app: &App, term_cols: u16) -> (usize, usize) {
-    let max_title = tab_max_title(term_cols, app.buffers.len());
-    tab_window(&tab_widths(app, max_title), app.buffers.active, term_cols as usize)
-}
-
-/// Определить индекс буфера по позиции в tab bar.
-pub fn tab_buffer_at(app: &App, col: u16, term_cols: u16) -> Option<usize> {
-    let (first, last) = tab_visible_range(app, term_cols);
-    if first >= last {
-        return None;
-    }
-    let max_title = tab_max_title(term_cols, app.buffers.len());
-    let sep = Span::raw(TAB_SEP).width();
-    let edge = Span::raw(TAB_EDGE).width();
-    let col = col as usize;
-    let mut x = if first > 0 { sep + edge } else { 0 };
-    for (i, buf) in app.buffers.tab_items().enumerate().skip(first).take(last - first) {
-        if i > first {
-            x += sep;
-        }
-        let width = tab_label(buf, i == app.buffers.active, max_title).1;
-        if col >= x && col < x + width {
-            return Some(i);
-        }
-        x += width;
-    }
-    None
-}
-
-/// Обработать клик по строке чата: открыть URL или сделать JID таргетом.
-/// `msg_idx` — сообщение из [`message_at_point`], `col` — колонка **внутри**
-/// области чата (0 = первая колонка текста, рамка не считается).
-pub fn handle_chat_click(msg_idx: usize, col: usize, app: &mut App) {
-    let Some(line) = active_chat_log(app).get(msg_idx).cloned() else {
-        return;
-    };
-
-    // Ищем URL в строке
-    if let Some(url) = find_url_in_line(&line, col) {
-        if let Err(e) = open_url(&url, &app.ui.mouse.url_open_cmd) {
-            active_chat_log_mut(app).push(format!("⚠ {e}"));
-        }
-        return;
-    }
-    // Ищем JID в строке
-    if let Some(jid) = find_jid_in_line(&line, col) {
-        app.current_target = Some(jid.clone());
-        active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
-    }
-}
-
-/// Слова строки вместе с положением **в колоноках терминала**:
-/// `(стартовая колонка, ширина в колонках, слово)`. Здесь сходятся три системы
-/// координат: мышь приходит колонками, `str` режется по байтам, а
-/// `TextArea::cursor()` считает символы. Сравнивать колонку мыши с байтовым
-/// смещением слова — значит промахиваться мимо любой кириллицы перед ссылкой.
-///
-/// Разделитель считаем одноколоночным: строки журнала собраны `format!` из
-/// одиночных пробелов, табуляции в них нет.
-pub fn words_in_cells(line: &str) -> Vec<(usize, usize, &str)> {
-    let mut words = Vec::new();
-    let mut col = 0usize;
-    for chunk in line.split_inclusive(char::is_whitespace) {
-        let word = chunk.trim_end();
-        let width = Span::raw(word).width();
-        if !word.is_empty() && width > 0 {
-            words.push((col, width, word));
-        }
-        col += width + (chunk.chars().count() - word.chars().count());
-    }
-    words
-}
-
-/// Найти URL в строке по колонке курсора мыши (колонки терминала, отсчёт от
-/// начала строки сообщения).
-pub fn find_url_in_line(line: &str, col: usize) -> Option<String> {
-    words_in_cells(line)
-        .into_iter()
-        .find(|(start, width, word)| {
-            (word.starts_with("http://")
-                || word.starts_with("https://")
-                || word.starts_with("xmpp:"))
-                && col >= *start
-                && col < *start + *width
-        })
-        .map(|(_, _, word)| word.to_string())
-}
-
-/// Найти JID в строке по колонке курсора мыши (колонки терминала).
-pub fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
-    words_in_cells(line)
-        .into_iter()
-        .find(|(start, width, word)| {
-            word.contains('@') && !word.starts_with("http") && col >= *start && col < *start + *width
-        })
-        // Слово берётся из напечатанной строки, а там JID стоит в префиксе
-        // сообщения — то есть в угловых скобках (`<friend@host>`) и с пунктуацией
-        // рядом. Без снятия обрамления «Reply» сделал бы адресатом значение,
-        // которое парсер станций отвергает, и сообщение не ушло бы никуда.
-        .map(|(_, _, word)| word.trim_matches(|c| matches!(c, '<' | '>' | ',' | '.' | ':' | ';' | ')')))
-        .filter(|word| is_addressable(word))
-        .map(|word| word.to_string())
-}
-
-/// Годится ли это значение как получатель: только настоящий JID. Ссылка под
-/// курсором адресатом быть не может — станза на «https://…» отвалилась бы на
-/// парсинге JID, а адресат тем временем сменился бы молча.
-pub fn is_addressable(target: &str) -> bool {
-    jid_rejection(target).is_none()
-}
-
-/// Причина, по которой строка не является адресом, либо `None`. Отказ без
-/// причины заставил бы человека гадать, что именно не так в написанном JID.
-pub fn jid_rejection(target: &str) -> Option<String> {
-    target.parse::<Jid>().err().map(|e| e.to_string())
-}
-
-/// Канонический голой JID: `Jid` приводит адрес к нижнему регистру
-/// (`Room@Conf.Test` → `room@conf.test`). Именовать так адрес обязано и
-/// вкладку, и список участников, и `current_target`, и уходящую на сервер
-/// станцию: события `xmpp.rs` выдаёт уже нормализованными
-/// (`from.to_bare()`), так что ключ, взятый из напечатанной строки, с
-/// ключом события расходится.
-pub fn canonical_bare_jid(raw: &str) -> Result<String, String> {
-    match raw.parse::<Jid>() {
-        Ok(jid) => Ok(jid.to_bare().to_string()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// Текст строки лога без метки времени (`[чч:мм] `): «Quote» обязан цитировать
-/// сообщение, а не служебный префикс отрисовки.
-pub fn line_text(line: &str) -> &str {
-    // Метка — ровно 8 байт и только ASCII («[», «чч:мм», «]», пробел), так что
-    // срез по байтовому индексу за ней попадает в начало символа.
-    match line.as_bytes() {
-        [b'[', _, _, _, _, _, b']', b' ', ..] => &line[8..],
-        _ => line,
-    }
-}
-
-/// Аргументы командной строки для открытия URL: `{url}` в `cmd` заменяется
-/// ссылкой; нет плейсхолдера — URL дописывается последним аргументом (чтобы
-/// `["firefox", "--private-window"]` открывал ссылку, а не молча её терял).
-/// Пустой или отсутствующий `cmd` — системный дефолт.
-pub fn url_open_args(url: &str, cmd: &[String]) -> (String, Vec<String>) {
-    if cmd.first().is_none_or(|p| p.is_empty()) {
-        let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        return (prog.to_string(), vec![url.to_string()]);
-    }
-    let append_url = !cmd.iter().any(|a| a.contains("{url}"));
-    let mut args: Vec<String> = cmd[1..].iter().map(|a| a.replace("{url}", url)).collect();
-    if append_url {
-        args.push(url.to_string());
-    }
-    (cmd[0].clone(), args)
-}
-
-/// Открыть URL: `ui.mouse.url_open_cmd` (argv, `{url}` → ссылка), иначе
-/// `xdg-open` (Linux и прочее) / `open` (macOS). Ошибка запуска отдаётся
-/// наружу — вызывающий пишет её в лог чата.
-pub fn open_url(url: &str, cmd: &[String]) -> Result<(), String> {
-    let (program, args) = url_open_args(url, cmd);
-    StdCommand::new(&program)
-        .args(&args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Cannot open {url} with `{program}`: {e}"))
-}
-
-/// Ширина контекстного меню. Одна константа на рендер и хит-тест: рендер рисовал
-/// 22 колонки, хит-тест принимал 20, и клик по правому краю закрывал меню вместо
-/// выбора пункта.
-pub const MENU_WIDTH: u16 = 22;
-
-/// Прямоугольник меню в экранных координатах: его рисует `render_context_menu`
-/// и по нему же попадает хит-тест. Прижат к краю экрана, а не улетает за него.
-pub fn menu_rect(menu: &ContextMenu, screen: Rect) -> Rect {
-    let height = menu.items.len() as u16 + 2; // рамка сверху и снизу
-    Rect {
-        x: menu.x.min(screen.width.saturating_sub(MENU_WIDTH)),
-        y: menu.y.min(screen.height.saturating_sub(height)),
-        width: MENU_WIDTH,
-        height,
-    }
-}
-
-/// Показать контекстное меню в позиции (x, y) — координаты терминала. Границу
-/// экрана накладывается [`menu_rect`], а не здесь: иначе рендер и хит-тест
-/// разошлись бы по x (здесь сидела константа 58 вместо реальной ширины).
-pub fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
-    app.context_menu.visible = true;
-    app.context_menu.x = x;
-    app.context_menu.y = y;
-    app.context_menu.selected = 0;
-    app.context_menu.items = vec![
-        MenuItem { label: "Copy text", action: MenuAction::CopyFormatted },
-        MenuItem { label: "Copy raw", action: MenuAction::CopyRaw },
-        MenuItem { label: "Reply", action: MenuAction::Reply },
-        MenuItem { label: "Quote", action: MenuAction::Quote },
-        MenuItem { label: "Open in Browser", action: MenuAction::OpenUrl },
-    ];
-    // Таргет («Copy»/«Reply»/«Open in Browser») — только то, что под курсором
-    // сейчас: иначе адрес кочевал из открытого меню в открытое.
-    app.context_menu.target = None;
-    app.context_menu.line = None;
-    let layout = screen_layout(screen, app.tab_visible(), app.roster_width(), app.input_height(screen.height));
-    let Some(idx) = message_at_point(app, &layout, x, y) else {
-        return;
-    };
-    let col = usize::from(x.saturating_sub(layout.chat_inner.x));
-    let Some(line) = active_chat_log(app).get(idx).cloned() else {
-        return;
-    };
-    if let Some(url) = find_url_in_line(&line, col) {
-        app.context_menu.target = Some(url);
-    } else if let Some(jid) = find_jid_in_line(&line, col) {
-        app.context_menu.target = Some(jid);
-    }
-    // Клик по сообщению запоминает и сам текст: «Quote»/«Copy» работают на любом
-    // сообщении, а не только на том, где под курсором оказался JID или ссылка.
-    app.context_menu.line = Some(line_text(&line).to_string());
-}
-
-/// Обработать клик при открытом контекстном меню. `screen` — размер экрана:
-/// меню прижимается к его краю, и хит-тест обязан брать тот же прямоугольник,
-/// что и рендер.
-pub fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App, screen: Rect) {
-    match m.kind {
-        MouseEventKind::Down(MouseButton::Left) => {
-            let rect = menu_rect(&app.context_menu, screen);
-            // Пункты лежат за рамкой. Раньше индекс считался как `row - y - 1`
-            // без проверки: клик по верхней рамке уходил в переполнение u16
-            // (panic в debug-сборке, мусорный индекс в release).
-            let inner = rect.inner(Margin::new(1, 1));
-            if contains(inner, m.column, m.row) {
-                let item_idx = usize::from(m.row - inner.top());
-                let action = app.context_menu.items.get(item_idx).map(|it| it.action);
-                app.context_menu.visible = false;
-                if let Some(action) = action {
-                    execute_menu_action(action, app);
-                }
-            } else {
-                // Клик вне меню — закрыть
-                app.context_menu.visible = false;
-            }
-        }
-        MouseEventKind::Down(MouseButton::Right) => {
-            app.context_menu.visible = false;
-        }
-        _ => {}
-    }
-}
-
-/// Выполнить действие контекстного меню.
-pub fn execute_menu_action(action: MenuAction, app: &mut App) {
-    match action {
-        MenuAction::CopyFormatted => {
-            let payload = app
-                .context_menu
-                .target
-                .clone()
-                .or_else(|| app.context_menu.line.clone());
-            if let Some(text) = payload {
-                let cleaned = strip_markdown(&text);
-                copy_to_clipboard(&cleaned);
-            }
-        }
-        MenuAction::CopyRaw => {
-            let payload = app
-                .context_menu
-                .target
-                .clone()
-                .or_else(|| app.context_menu.line.clone());
-            if let Some(text) = payload {
-                copy_to_clipboard(&text);
-            }
-        }
-        MenuAction::Reply => {
-            // Адресатом становится только JID. Ссылка под курсором не имеет права
-            // молча менять получателя: станза на «https://…» отвалилась бы на
-            // парсинге JID, а пользователь продолжил бы писать не туда.
-            let target = app.context_menu.target.clone();
-            match target.as_deref() {
-                Some(target) if is_addressable(target) => {
-                    app.current_target = Some(target.to_string());
-                    active_chat_log_mut(app).push(format!("→ Reply to {target}"));
-                }
-                // Таргет есть, но это не JID (ссылка, домен с мусором — что
-                // угодно) — отказываем вслух, адресат остаётся прежним.
-                Some(_) => active_chat_log_mut(app)
-                    .push("ℹ Not a JID under the cursor — recipient unchanged".into()),
-                None => active_chat_log_mut(app)
-                    .push("ℹ No recipient under the cursor — recipient unchanged".into()),
-            }
-        }
-        MenuAction::Quote => {
-            // Цитируется кликнутая строка; JID/URL под курсором — только когда
-            // кликнуть по тексту не удалось (меню открыто на пустом месте).
-            let quoted = app
-                .context_menu
-                .line
-                .clone()
-                .or_else(|| app.context_menu.target.clone());
-            match quoted {
-                Some(text) => {
-                    app.input.insert_str(format!("> {text}"));
-                }
-                None => active_chat_log_mut(app)
-                    .push("ℹ Nothing to quote — clicked outside a message".into()),
-            }
-        }
-        MenuAction::OpenUrl => {
-            let url = app.context_menu.target.clone();
-            if let Some(url) = url.filter(|u| u.starts_with("http://") || u.starts_with("https://")) {
-                if let Err(e) = open_url(&url, &app.ui.mouse.url_open_cmd) {
-                    active_chat_log_mut(app).push(format!("⚠ {e}"));
-                }
-            } else {
-                // Ссылки под курсором нет — отказ вслух: меню обещает пункт, и
-                // молча не сделать ничего пользователь замечает не сразу.
-                active_chat_log_mut(app)
-                    .push("ℹ No link under the cursor — nothing to open".into());
-            }
-        }
-    }
-}
-
-/// Отрисовать контекстное меню как popup-виджет.
-pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
-    let menu = &app.context_menu;
-    // Геометрия — из menu_rect: тот же прямоугольник меряет хит-тест клика.
-    let area = menu_rect(menu, frame.area());
-
-    // Затемнение фона (Clear + полупрозрачный виджет)
-    frame.render_widget(Clear, area);
-
-    let items: Vec<ListItem> = menu.items.iter().enumerate()
-        .map(|(i, item)| {
-            let prefix = if i == menu.selected { "▸ " } else { "  " };
-            // Выбран пункт или нет — решаем сами (List тут без собственного selection),
-            // поэтому цвет вешаем на пункт, а не на highlight_style пустого списка.
-            let style = if i == menu.selected {
-                Style::default().fg(app.theme.menu_highlight)
-            } else {
-                Style::default().fg(app.theme.menu_item)
-            };
-            ListItem::new(format!("{}{}", prefix, item.label)).style(style)
-        })
-        .collect();
-
-    let list = List::new(items)
-        .block(Block::default()
-            .title(" Actions ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(app.theme.menu_border)));
-
-    frame.render_widget(list, area);
-}
-
-pub fn split_timestamp(msg: &str) -> (&str, &str) {
-    let b = msg.as_bytes();
-    if b.first() != Some(&b'[') {
-        return ("", msg);
-    }
-    // Ищем закрывающую скобку
-    if let Some(close) = b.iter().position(|&c| c == b']') {
-        let rest_start = close + 1; // оставляем символ после `]` как есть (обычно пробел)
-        (&msg[..rest_start], &msg[rest_start..])
-    } else {
-        ("", msg)
-    }
-}
-
-/// Маркер строки, приехавшей из архива (MAM) или из carbon: часы перед временем
-/// отправки. Его пишут `IncomingMessage` / `OwnMessage`, его же узнаёт
-/// `is_own_chat_line` — менять надо в одном месте.
-pub const BACKFILL_MARK: &str = "🕰️ ";
-
-/// Своя ли реплика. Локальное эхо и собственное сообщение из carbon/MAM пишут
-/// `<me>` сразу за временем (архивное — через `BACKFILL_MARK`), а чужая строка
-/// начинается с тега комнаты или `<собеседник>`. Поэтому участник комнаты с
-/// ником `me` своей строкой не считается.
-pub fn is_own_chat_line(body: &str) -> bool {
-    let body = body.trim_start();
-    let body = body.strip_prefix(BACKFILL_MARK).unwrap_or(body);
-    body.starts_with("<me>")
-}
-
-/// Извлечь (bare_jid, body) из форматированной строки буфера.
-/// Используется для дедупа MAM/SQLite/carbon при вставке.
-pub fn line_to_message_key(line: &str) -> Option<(String, String)> {
-    let line = line.trim_start();
-    let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
-    if let Some(rest) = line.strip_prefix('[') {
-        if let Some(close) = rest.find(']') {
-            let after_bracket = &rest[close + 1..];
-            if let Some(open_angle) = after_bracket.find('<') {
-                if let Some(close_angle) = after_bracket.find('>') {
-                    if close_angle > open_angle {
-                        let sender = &after_bracket[open_angle + 1..close_angle];
-                        let bare = bare_key(sender);
-                        let body = after_bracket[close_angle + 2..].to_string();
-                        return Some((bare, body));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Разобрать строку сообщения на Spans: время, текст (свой или собеседника) и
-/// URL своим стилем. Без цвета здесь оставался только `Span::raw`, у которого
-/// цвета нет по определению — то есть чат печатался цветом терминала и палитра
-/// `/theme` до текста переписки не доходила.
-
-/// Разобрать инлайн-маркдаун в стилизованные Spans.
-///
-/// Поддерживает:
-/// - `**bold**` / `__bold__` → BOLD
-/// - `*italic*` / `_italic_` → ITALIC
-/// - `` `code` `` → code_style
-/// - `[text](url)` → url_style
-/// - голые http:// https:// xmpp: → url_style
-pub fn parse_inline_md(text: &str, body_style: Style, code_style: Style, url_style: Style) -> Vec<Span<'static>> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut plain = String::new();
-    let mut chars = text.chars().peekable();
-
-    let mut flush = |plain: &mut String, spans: &mut Vec<Span<'static>>, style: Style| {
-        if !plain.is_empty() {
-            spans.push(Span::styled(std::mem::take(plain), style));
-        }
-    };
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            // **bold** / *italic*
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                    flush(&mut plain, &mut spans, body_style);
-                    let mut content = String::new();
-                    loop {
-                        match chars.next() {
-                            Some('*') if chars.peek() == Some(&'*') => { chars.next(); break; }
-                            Some(c) => content.push(c),
-                            None => { spans.push(Span::styled("****".to_string(), body_style)); content.clear(); break; }
-                        }
-                    }
-                    if !content.is_empty() {
-                        spans.push(Span::styled(content, body_style.add_modifier(Modifier::BOLD)));
-                    }
-                } else {
-                    flush(&mut plain, &mut spans, body_style);
-                    let mut content = String::new();
-                    loop {
-                        match chars.next() {
-                            Some('*') => break,
-                            Some(c) => content.push(c),
-                            None => { spans.push(Span::styled("*".to_string(), body_style)); content.clear(); break; }
-                        }
-                    }
-                    if !content.is_empty() {
-                        spans.push(Span::styled(content, body_style.add_modifier(Modifier::ITALIC)));
-                    }
-                }
-            }
-            // `code`
-            '`' => {
-                flush(&mut plain, &mut spans, body_style);
-                let mut content = String::new();
-                loop {
-                    match chars.next() {
-                        Some('`') => break,
-                        Some(c) => content.push(c),
-                        None => { spans.push(Span::styled("`".to_string(), body_style)); content.clear(); break; }
-                    }
-                }
-                if !content.is_empty() {
-                    spans.push(Span::styled(content, code_style));
-                }
-            }
-            // [text](url)
-            '[' => {
-                flush(&mut plain, &mut spans, body_style);
-                let mut link_text = String::new();
-                loop {
-                    match chars.next() {
-                        Some(']') => break,
-                        Some(c) => link_text.push(c),
-                        None => { spans.push(Span::styled(format!("[{link_text}"), body_style)); link_text.clear(); break; }
-                    }
-                }
-                if chars.peek() == Some(&'(') {
-                    chars.next();
-                    let mut url = String::new();
-                    loop {
-                        match chars.next() {
-                            Some(')') => break,
-                            Some(c) => url.push(c),
-                            None => break,
-                        }
-                    }
-                    if !link_text.is_empty() && !url.is_empty() {
-                        spans.push(Span::styled(link_text, url_style));
-                    } else {
-                        spans.push(Span::styled(format!("[{link_text}]({url})"), body_style));
-                    }
-                } else {
-                    spans.push(Span::styled(format!("[{link_text}]"), body_style));
-                }
-            }
-            // голый URL или слово на h/x
-            'h' | 'x' => {
-                let mut accum = String::from(ch);
-                let saved = chars.clone();
-                loop {
-                    match chars.peek() {
-                        Some(&c) if !c.is_whitespace() && c != ']' && c != ')' => { accum.push(c); chars.next(); }
-                        _ => break,
-                    }
-                }
-                if accum.starts_with("http://") || accum.starts_with("https://") || accum.starts_with("xmpp:") {
-                    flush(&mut plain, &mut spans, body_style);
-                    spans.push(Span::styled(accum, url_style));
-                } else {
-                    chars = saved;
-                    plain.push(ch);
-                }
-            }
-            // _italic_
-            '_' => {
-                flush(&mut plain, &mut spans, body_style);
-                let mut content = String::new();
-                loop {
-                    match chars.next() {
-                        Some('_') => break,
-                        Some(c) => content.push(c),
-                        None => { spans.push(Span::styled("_".to_string(), body_style)); content.clear(); break; }
-                    }
-                }
-                if !content.is_empty() {
-                    spans.push(Span::styled(content, body_style.add_modifier(Modifier::ITALIC)));
-                }
-            }
-            other => {
-                plain.push(other);
-            }
-        }
-    }
-
-    flush(&mut plain, &mut spans, body_style);
-    spans
-}
-
-/// Удалить разметку Markdown из строки, оставив чистый текст.
-/// Работает для подмножества, поддерживаемого `parse_inline_md`:
-/// **bold**, *italic*, _italic_, `code`, [text](url), голые URL.
-pub fn strip_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next(); // **
-                    loop {
-                        match chars.next() {
-                            Some('*') if chars.peek() == Some(&'*') => { chars.next(); break; }
-                            Some(c) => out.push(c),
-                            None => break,
-                        }
-                    }
-                } else {
-                    loop {
-                        match chars.next() {
-                            Some('*') => break,
-                            Some(c) => out.push(c),
-                            None => break,
-                        }
-                    }
-                }
-            }
-            '`' => {
-                loop {
-                    match chars.next() {
-                        Some('`') => break,
-                        Some(c) => out.push(c),
-                        None => break,
-                    }
-                }
-            }
-            '[' => {
-                let mut link_text = String::new();
-                let mut found_close = false;
-                loop {
-                    match chars.next() {
-                        Some(']') => { found_close = true; break; }
-                        Some(c) => link_text.push(c),
-                        None => { out.push('['); out.push_str(&link_text); link_text.clear(); break; }
-                    }
-                }
-                if found_close && chars.peek() == Some(&'(') {
-                    chars.next(); // (
-                    let mut url = String::new();
-                    loop {
-                        match chars.next() {
-                            Some(')') => break,
-                            Some(c) => url.push(c),
-                            None => break,
-                        }
-                    }
-                    if !link_text.is_empty() && !url.is_empty() {
-                        out.push_str(&link_text);
-                    } else {
-                        out.push('[');
-                        out.push_str(&link_text);
-                        out.push(']');
-                        out.push('(');
-                        out.push_str(&url);
-                        out.push(')');
-                    }
-                } else if found_close {
-                    out.push('[');
-                    out.push_str(&link_text);
-                    out.push(']');
-                }
-            }
-            '_' => {
-                loop {
-                    match chars.next() {
-                        Some('_') => break,
-                        Some(c) => out.push(c),
-                        None => break,
-                    }
-                }
-            }
-            _ => out.push(ch),
-        }
-    }
-
-    out
-}
-
-/// Скопировать текст в буфер обмена через OSC 52 (crossterm).
-/// Работает в tmux, screen, SSH, большинстве современных терминалов.
-pub fn copy_to_clipboard(text: &str) {
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text.to_string())
-    );
-}
-
-#[cfg(test)]
-mod tests_strip_markdown {
-    use super::*;
-
-    #[test]
-    fn test_strip_markdown_bold_italic() {
-        assert_eq!(strip_markdown("**bold**"), "bold");
-        assert_eq!(strip_markdown("*italic*"), "italic");
-        assert_eq!(strip_markdown("_italic_"), "italic");
-        assert_eq!(strip_markdown("**b** and *i* and _i_"), "b and i and i");
-    }
-
-    #[test]
-    fn test_strip_markdown_code() {
-        assert_eq!(strip_markdown("`code`"), "code");
-        assert_eq!(strip_markdown("before `code` after"), "before code after");
-    }
-
-    #[test]
-    fn test_strip_markdown_link() {
-        assert_eq!(strip_markdown("[text](https://example.org)"), "text");
-        assert_eq!(strip_markdown("see [docs](https://docs.rs) here"), "see docs here");
-    }
-
-    #[test]
-    fn test_strip_markdown_bare_url() {
-        assert_eq!(strip_markdown("https://example.org"), "https://example.org");
-        assert_eq!(strip_markdown("visit https://example.org now"), "visit https://example.org now");
-    }
-
-    #[test]
-    fn test_strip_markdown_unclosed_markers() {
-        // Unclosed ** — keep content as-is
-        let r = strip_markdown("**unclosed");
-        assert_eq!(r, "unclosed", "unclosed ** should still strip");
-        // Unclosed *
-        let r = strip_markdown("*unclosed");
-        assert_eq!(r, "unclosed");
-        // Unclosed `
-        let r = strip_markdown("`unclosed");
-        assert_eq!(r, "unclosed");
-        // Unclosed [
-        let r = strip_markdown("[unclosed");
-        assert_eq!(r, "[unclosed", "unclosed [ keeps the bracket");
-    }
-
-    #[test]
-    fn test_strip_markdown_mixed() {
-        let input = "**bold** and `code` and [link](https://x.com) and *italic*";
-        assert_eq!(strip_markdown(input), "bold and code and link and italic");
-    }
-
-    #[test]
-    fn test_strip_markdown_empty() {
-        assert_eq!(strip_markdown(""), "");
-        assert_eq!(strip_markdown("no markup"), "no markup");
-    }
-}
-
-/// Разобрать сообщение в стилизованные строки (Line) для рендера в чате.
-/// Поддерживает Markdown (bold, italic, code, ссылки, URL) и fenced code blocks.
-pub fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
-    let url_style = theme.url_style();
-    let (time, body) = split_timestamp(msg);
-    let body_style = Style::default().fg(if is_own_chat_line(body) {
-        theme.chat_self
-    } else {
-        theme.chat_other
-    });
-
-    // Разбиваем тело на строки по \n (многострочные сообщения)
-    let segments: Vec<&str> = body.split('\n').collect();
-    let mut result = Vec::with_capacity(segments.len());
-    let mut in_code_block = false;
-
-    for (i, segment) in segments.iter().enumerate() {
-        let mut spans: Vec<Span<'static>> = Vec::new();
-
-        if i == 0 {
-            // Первая строка: [время] <отправитель>
-            if !time.is_empty() {
-                spans.push(Span::styled(
-                    time.to_string(),
-                    Style::default().fg(theme.chat_timestamp),
-                ));
-            }
-        } else {
-            // Продолжение многострочного сообщения: отступ вместо префикса
-            const CONTINUATION_INDENT: &str = "    ";
-            spans.push(Span::styled(
-                CONTINUATION_INDENT.to_string(),
-                body_style,
-            ));
-        }
-
-        let code_style = Style::default().fg(theme.chat_url).add_modifier(Modifier::DIM);
-
-        // Обработка fenced code blocks (```)
-        let trimmed = segment.trim();
-        let is_opening_fence = trimmed.starts_with("```");
-        let is_closing_fence = in_code_block && is_opening_fence;
-
-        if is_opening_fence && !in_code_block {
-            // Открывающий ``` — переключаем режим, рисуем маркер
-            in_code_block = true;
-            let lang = trimmed.strip_prefix("```").unwrap_or("").trim();
-            let marker = if lang.is_empty() { "```".to_string() } else { format!("```{lang}") };
-            spans.push(Span::styled(marker, code_style));
-            result.push(Line::from(spans));
-            continue;
-        }
-
-        if is_closing_fence {
-            // Закрывающий ``` — переключаем режим, рисуем маркер
-            in_code_block = false;
-            spans.push(Span::styled("```".to_string(), code_style));
-            result.push(Line::from(spans));
-            continue;
-        }
-
-        if in_code_block {
-            // Строка внутри code block: без md-парсинга, вся в code_style
-            spans.push(Span::styled((*segment).to_string(), code_style));
-            result.push(Line::from(spans));
-            continue;
-        }
-
-        // Парсим Markdown + URL в сегменте
-        let body_spans = parse_inline_md(segment, body_style, code_style, url_style);
-        spans.extend(body_spans);
-
-        result.push(Line::from(spans));
-    }
-
-    // Если блок кода остался незакрытым — закрываем принудительно для
-    // корректного отображения следующих сообщений (состояние in_code_block
-    // не сохраняется между сообщениями).
-    result
-}
-
-/// Построить `Line` со стилизованными совпадениями для поискового результата.
-///
-/// Парсит `body_hl` (с маркерами `\x01`/`\x02` от FTS5 highlight()) —
-/// совпадающие фрагменты получают `chat_search_highlight()`, остальное —
-/// обычный стиль тела.
-pub fn make_search_result_line(
-    item: &crate::history::SearchResultItem,
-    theme: &Theme,
-) -> Line<'static> {
-    let dir = match item.direction {
-        crate::history::Direction::Incoming => "→",
-        crate::history::Direction::Outgoing => "←",
-    };
-    let ts = format_ts_unix(item.timestamp);
-    let prefix = format!("  {dir} [{ts}] ");
-    let body_style = Style::default().fg(theme.chat_other);
-    let hl_style = theme.chat_search_highlight();
-
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    spans.push(Span::styled(prefix, body_style));
-
-    // Разбиваем body_hl по маркерам highlight()
-    let mut in_hl = false;
-    let mut chunk = String::new();
-    for ch in item.body_hl.chars() {
-        match ch {
-            '\x01' => {
-                if !chunk.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut chunk), body_style));
-                }
-                in_hl = true;
-            }
-            '\x02' => {
-                if !chunk.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut chunk), hl_style));
-                }
-                in_hl = false;
-            }
-            c => chunk.push(c),
-        }
-    }
-    if !chunk.is_empty() {
-        if in_hl {
-            spans.push(Span::styled(chunk, hl_style));
-        } else {
-            spans.push(Span::styled(chunk, body_style));
-        }
-    }
-
-    Line::from(spans)
-}
-
-/// Вести ли тело как комнатный трафик (XEP-0045 §8.1).
-///
-/// Комната — это буфер `BufferKind::Muc` по адресу получателя: его заводит
-/// `/join`, а приехавшие groupchat-строка и presence участника только
-/// повышают до него чужой буфер. Адрес с ресурсом комнатой быть не может:
-/// `room@conf/nick` — личное сообщение участнику (§8.3), и `groupchat` на
-/// него запрещён.
-pub fn conversation_is_a_room(app: &App, to: &Jid) -> bool {
-    to.resource().is_none()
-        && app
-            .buffers
-            .find_by_jid(&to.to_bare().to_string())
-            .is_some_and(|idx| app.buffers.buffers[idx].kind == BufferKind::Muc)
-}
-
-/// Описывают ли два адреса один разговор — целиком или голыми JID. Ключи
-/// отметок «печатает» строятся из адресов приехавших станций, а спрашиваются
-/// они адресом открытого буфера; сравнение строк тут выбрало бы одну из двух
-/// половинок и потеряло либо участников комнаты, либо устройства контакта.
-/// Неразбираемый ключ (псевдо-JID search-буфера) совпадает только целиком.
-pub fn same_conversation(key: &str, jid: &str) -> bool {
-    key == jid || canonical_bare_jid(key).is_ok_and(|bare| bare == jid)
-}
-
-/// Ключ разговора для адреса станции: по нему буфер находят и на приёме, и на
-/// локальном эхе — одна дорога, одно правило. Личное сообщение участнику
-/// комнаты (XEP-0045 §8.3, `room@conf/nick`) живёт под полным JID: срез до
-/// голого клада личную реплику в общий transcript комнаты, а эхо ответа
-/// рисовало её там же, хотя по сети она шла одному человеку. Ресурс обычного
-/// контакта — наоборот, чужое устройство, и `alice/телефон` с `alice/ноутбук`
-/// обязаны остаться одним разговором. Различает эти два ресурса только одно:
-/// голый JID уже известен как комната.
-pub fn conversation_key(buffers: &BufferManager, jid: &Jid) -> String {
-    let is_occupant = jid.resource().is_some()
-        && buffers
-            .find_by_jid(&jid.to_bare().to_string())
-            .is_some_and(|idx| buffers.buffers[idx].kind == BufferKind::Muc);
-    if is_occupant {
-        jid.to_string()
-    } else {
-        jid.to_bare().to_string()
-    }
-}
-
-/// Разбить текст на чанки не длиннее `max_bytes` байт (UTF-8-safe).
-/// Возвращает исходный текст в единственном чанке, если `max_bytes == 0`.
-pub fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) -> String {
-    let icon = if connected { "●" } else { "○" };
-    let mark = if typing { " ✎" } else { "" };
-    match (above, scroll) {
-        (0, 0) => format!(" Chat {icon}{mark} "),
-        (a, 0) => format!(" Chat {icon}{mark} ↑{a} "),
-        (0, s) => format!(" Chat {icon}{mark} ↓{s} "),
-        (a, s) => format!(" Chat {icon}{mark} ↑{a} ↓{s} "),
-    }
-}
-
-/// Построить сгруппированный по группам список для рендера ростера.
-/// Построить сгруппированный по группам список виджетов ростера.
-///
-/// Каждый элемент — либо заголовок группы (стиль `roster_group_header`), либо
-/// контакт (стиль `roster_item`/`roster_highlight`). Контакты без групп
-/// попадают в секцию «☰ General» в начале. Если у контакта несколько групп —
-/// он отображается в первой (по алфавиту).
-///
-/// Возвращает (виджеты, ключи): второй вектор — нормализованный JID для каждого
-/// элемента (`None` — заголовок группы, `Some(key)` — контакт). Ключом можно
-/// достать запись из `app.roster`.
-pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<String>>) {
-    // Собираем контакты в упорядоченный список
-    let ordered: Vec<(&String, &RosterEntry)> = {
-        let mut v: Vec<_> = app.roster.iter().collect();
-        // Стабильный порядок по группам: сначала без группы, потом по группам.
-        v.sort_by(|(_, a), (_, b)| {
-            let a_grp = a.groups.first().map(|s| s.as_str()).unwrap_or("");
-            let b_grp = b.groups.first().map(|s| s.as_str()).unwrap_or("");
-            a_grp.cmp(b_grp)
-                .then_with(|| a.jid.cmp(&b.jid))
-        });
-        v
-    };
-
-    let mut groups: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
-    let mut no_group: Vec<usize> = Vec::new();
-    let mut jid_keys: Vec<Option<String>> = Vec::new(); // per-entry key, parallel to ordered
-
-    for (i, (jid, entry)) in ordered.iter().enumerate() {
-        if entry.groups.is_empty() {
-            no_group.push(i);
-        } else {
-            let grp = entry.groups[0].as_str();
-            groups.entry(grp).or_default().push(i);
-        }
-        jid_keys.push(Some((*jid).clone()));
-    }
-
-    let mut items: Vec<ListItem<'static>> = Vec::new();
-    let mut roster_idx: Vec<Option<String>> = Vec::new();
-
-    // 1. Секция без группы
-    if !no_group.is_empty() {
-        items.push(
-            ListItem::new(" ☰ General")
-                .style(Style::default().fg(app.theme.roster_group_header)),
-        );
-        roster_idx.push(None); // заголовок — не контакт
-        for &i in &no_group {
-            let (_, entry) = ordered[i];
-            items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(jid_keys[i].clone());
-        }
-    }
-
-    // 2. Группы по алфавиту
-    let mut group_names: Vec<&&str> = groups.keys().collect();
-    group_names.sort();
-    for name in group_names {
-        let contacts = &groups[name];
-        items.push(
-            ListItem::new(format!(" ☰ {name}"))
-                .style(Style::default().fg(app.theme.roster_group_header)),
-        );
-        roster_idx.push(None); // заголовок — не контакт
-        for &i in contacts {
-            let (_, entry) = ordered[i];
-            items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(jid_keys[i].clone());
-        }
-    }
-
-    // Если групп нет и контакты все без групп — просто список контактов
-    if items.is_empty() {
-        for i in 0..ordered.len() {
-            let (_, entry) = ordered[i];
-            items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(jid_keys[i].clone());
-        }
-    }
-
-    (items, roster_idx)
-}
-
-/// Одна строка контакта в ростере: иконка + имя/ник + настроение + стиль.
-pub fn make_roster_contact_line(entry: &RosterEntry, app: &App) -> ListItem<'static> {
-    let mood_suffix = app.contact_moods.get(&entry.jid)
-        .map(|m| format!(" 🎭{m}"))
-        .unwrap_or_default();
-    let mut style = Style::default().fg(app.theme.roster_item);
-    if entry.presence == RosterPresence::Offline {
-        style = style.add_modifier(Modifier::DIM);
-    }
-    if app.current_target.as_deref() == Some(entry.jid.as_str()) {
-        style = style.fg(app.theme.roster_highlight).add_modifier(Modifier::BOLD);
-    }
-    ListItem::new(format!("{}{}", entry.display, mood_suffix)).style(style)
-}
-
-pub fn ui(frame: &mut ratatui::Frame, app: &App) {
-    let area = frame.area();
-
-    // Вся геометрия — из screen_layout: мышиный хит-тест считает в точности эти
-    // же прямоугольники, иначе клик промахивается мимо нарисованного.
-    let tab_visible = app.tab_visible();
-    let input_h = app.input_height(area.height);
-    let screen = screen_layout(area, tab_visible, app.roster_width(), input_h);
-
-    // --- Tab bar ---
-    if tab_visible {
-        let tab_area = screen.tab;
-        let max_title = tab_max_title(tab_area.width, app.buffers.len());
-        let sep_style = Style::default().fg(app.theme.tab_inactive);
-        // Вкладки в одну строку влезают не всегда: окно считает tab_window, и оно же
-        // обслуживает клик. Активный буфер обязан остаться на экране.
-        let (first, last) = tab_visible_range(app, tab_area.width);
-        let mut spans: Vec<Span> = Vec::new();
-        if first > 0 {
-            spans.push(Span::styled(TAB_EDGE, sep_style));
-            spans.push(Span::styled(TAB_SEP, sep_style));
-        }
-        let visible = app
-            .buffers
-            .tab_items()
-            .enumerate()
-            .skip(first)
-            .take(last.saturating_sub(first));
-        for (i, buf) in visible {
-            if i > first {
-                spans.push(Span::styled(TAB_SEP, sep_style));
-            }
-            // Рендер и хит-тест клика строят подпись одной tab_label: иначе
-            // клик попадал бы в соседнюю вкладку.
-            let (label, _) = tab_label(buf, i == app.buffers.active, max_title);
-            let style = if i == app.buffers.active {
-                app.theme.tab_active_style()
-            } else {
-                app.theme.tab_style()
-            };
-            spans.push(Span::styled(label, style));
-        }
-        if last < app.buffers.len() {
-            spans.push(Span::styled(TAB_SEP, sep_style));
-            spans.push(Span::styled(TAB_EDGE, sep_style));
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), tab_area);
-    }
-
-    // Видимые строки внутри блоков — это внутренности из screen_layout, те же,
-    // по которым кликает мышь.
-    let roster_height = screen.roster_inner.height as usize;
-    app.roster_visible_height.set(roster_height);
-    let chat_height = screen.chat_inner.height as usize;
-
-    // --- Ростер (offset = сдвиг от начала) ---
-    // Строим сгруппированный по группам список: секции (Friends:, Family:) и
-    // контакты под ними. Если групп нет вообще — плоский список как раньше.
-    // `roster_idx[i]` — нормализованный JID контакта для i-го элемента
-    // (None = заголовок группы).
-    let (grouped, _roster_idx) = build_grouped_roster(app);
-    let roster_total = grouped.len();
-    let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
-    let roster_to = (roster_from + roster_height).min(roster_total);
-    let roster_below = roster_total.saturating_sub(roster_to);
-
-    let roster_items: Vec<ListItem> = grouped[roster_from..roster_to]
-        .to_vec();
-
-    let roster_title = match (app.roster_offset, roster_below) {
-        (0, 0) => " Roster ".into(),
-        (u, 0) => format!(" Roster ↑{u} "),
-        (0, d) => format!(" Roster ↓{d} "),
-        (u, d) => format!(" Roster ↑{u} ↓{d} "),
-    };
-    let roster_block = Block::default()
-        .borders(Borders::ALL)
-        .title(roster_title)
-        .border_style(Style::default().fg(app.theme.roster_border))
-        .title_style(Style::default().fg(app.theme.roster_title));
-    let roster_highlight = if app.focus == FocusTarget::Roster {
-        Style::default().fg(app.theme.roster_highlight).add_modifier(Modifier::REVERSED)
-    } else {
-        Style::default().fg(app.theme.roster_highlight)
-    };
-    let roster = List::new(roster_items)
-        .block(roster_block)
-        .highlight_style(roster_highlight)
-        .highlight_symbol("▸ ");
-    // Clear перед рендером ростера — при скролле/смене списка старый
-    // контент может быть длиннее нового.
-    frame.render_widget(Clear, screen.roster);
-    // Используем stateful-рендер, чтобы подсветка (highlight_style + ▸)
-    // визуально показывала выбранный контакт. Без ListState эти стили
-    // игнорируются — клавиатурная навигация есть, но не видна.
-    let rel_sel = if app.focus == FocusTarget::Roster
-        && app.roster_selected >= roster_from
-        && app.roster_selected < roster_to
-    {
-        Some(app.roster_selected - roster_from)
-    } else {
-        None
-    };
-    let mut roster_state = ListState::default();
-    roster_state.select(rel_sel);
-    frame.render_stateful_widget(roster, screen.roster, &mut roster_state);
-
-    // --- Чат (используем активный буфер) ---
-    // Clear перед рендером: при смене буфера старый контент может быть длиннее
-    // нового, и без очистки снизу остаются мусорные символы.
-    frame.render_widget(Clear, screen.chat);
-
-    let messages = &app.buffers.active().messages;
-    let scroll = app.buffers.active().scroll;
-    let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
-
-    let chat_above = chat_start; // older lines above the visible window
-    // Индикатор относится к открытому разговору, поэтому спрашивается адресом
-    // его буфера. У комнаты он горит, когда печатает любой участник: станция
-    // приезжает под ником (`room@conf/nick`), а сопоставляется по голому JID.
-    let typing = app
-        .buffers
-        .active()
-        .jid
-        .as_deref()
-        .is_some_and(|jid| app.is_typing(jid, Instant::now()));
-    let chat_header = chat_title(app.connected, chat_above, scroll, typing);
-
-    // Строим Lines с гиперссылками для URL
-    // Если активен поиск, подсвечиваем совпадающие строки.
-    let search_info = if app.search_active && !app.search_matches.is_empty() {
-        let total = app.search_matches.len();
-        let pos = app.search_match_pos.map(|p| p + 1).unwrap_or(0);
-        format!("🔍 {:>3}/{}", pos, total)
-    } else if app.search_active {
-        "🔍 0/0".to_string()
-    } else {
-        String::new()
-    };
-
-    let mut chat_lines: Vec<Line<'static>> = Vec::with_capacity(chat_end - chat_start);
-
-    let active_idx = app.buffers.active;
-    if let Some(items) = app.search_result_items.get(&active_idx) {
-        // Search-буфер: проверяем префикс каждой строки для выбора стиля.
-        // ── заголовок группы, ┊ контекст, →/← совпадение.
-        let ctx_style = Style::default().fg(app.theme.chat_other).add_modifier(Modifier::DIM);
-        let group_style = Style::default().fg(app.theme.chat_title).add_modifier(Modifier::BOLD);
-
-        for rel in 0..(chat_end - chat_start) {
-            let abs = chat_start + rel;
-            let msg = &messages[abs];
-            let trimmed = msg.trim_start();
-
-            if trimmed.starts_with("──") {
-                // Заголовок группы
-                chat_lines.push(Line::from(Span::styled(msg.clone(), group_style)));
-            } else if trimmed.starts_with('┊') {
-                // Контекстная строка
-                chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
-            } else if trimmed.starts_with('→') || trimmed.starts_with('←') {
-                // Строка совпадения — ищем item по body
-                let body_part = msg.split("] ").nth(1).unwrap_or(msg);
-                let found = items.iter().find(|item| body_part.contains(&item.body));
-                match found {
-                    Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
-                    None => chat_lines.extend(make_message_line(msg, &app.theme)),
-                }
-            } else {
-                // Заголовок буфера, пустая строка, разделитель
-                chat_lines.extend(make_message_line(msg, &app.theme));
-            }
-        }
-    } else {
-        // Обычный буфер или search-буфер без структурированных данных
-        for rel in 0..(chat_end - chat_start) {
-            let abs = chat_start + rel;
-            let msg = &messages[abs];
-            let lines = make_message_line(msg, &app.theme);
-            if app.search_active && app.search_matches.contains(&abs) {
-                let hl = app.theme.chat_search_highlight();
-                for mut line in lines {
-                    line.style = hl;
-                    chat_lines.push(line);
-                }
-            } else if app.copy_mode && app.copy_selection.contains(&abs) {
-                // Режим копирования: выделяем выбранные сообщения
-                let hl = Style::default()
-                    .fg(app.theme.chat_other)
-                    .add_modifier(Modifier::REVERSED);
-                for mut line in lines {
-                    line.style = hl;
-                    chat_lines.push(line);
-                }
-            } else {
-                chat_lines.extend(lines);
-            }
-        }
-    }
-    let chat_block_title = if search_info.is_empty() {
-        chat_header
-    } else {
-        format!("{}  |  {}", chat_header, search_info)
-    };
-    let chat_block = Block::default()
-        .borders(Borders::ALL)
-        .title(chat_block_title)
-        .border_style(Style::default().fg(app.theme.chat_border))
-        .title_style(Style::default().fg(app.theme.chat_title));
-    let log = Paragraph::new(chat_lines).block(chat_block).wrap(Wrap { trim: false });
-    frame.render_widget(log, screen.chat);
-
-    // --- Строка ввода ---
-    frame.render_widget(Clear, screen.input);
-    let input_block_title = if app.search_active {
-        format!(" Find: {} ", app.search_query)
-    } else {
-        match &app.current_target {
-            Some(t) => format!(" Input → {t} "),
-            None => " Input ".into(),
-        }
-    };
-    let input_block = Block::default()
-        .borders(Borders::ALL)
-        .title(input_block_title)
-        .border_style(Style::default().fg(app.theme.input_border))
-        .title_style(Style::default().fg(app.theme.input_title));
-    let input_area = input_block.inner(screen.input);
-    frame.render_widget(input_block, screen.input);
-    if app.search_active {
-        // В режиме поиска показываем запрос текстом, а не TextArea:
-        // содержимое ввода не должно смешиваться с поиском.
-        let search_text = if app.search_query.is_empty() {
-            Line::from(Span::styled(
-                "Type to search...",
-                Style::default().fg(app.theme.input_text).add_modifier(Modifier::DIM),
-            ))
-        } else {
-            Line::from(Span::styled(
-                app.search_query.clone(),
-                Style::default().fg(app.theme.input_text),
-            ))
-        };
-        frame.render_widget(Paragraph::new(search_text), input_area);
-    } else {
-        frame.render_widget(&app.input, input_area);
-    }
-
-    // --- Строка статуса ---
-    let total_unread = app.buffers.total_unread();
-    let unread_str = if total_unread > 0 {
-        format!(" [{} unread]", total_unread)
-    } else {
-        String::new()
-    };
-    let mood_str = app.own_mood.as_ref()
-        .map(|m| format!(" 🎭{m}"))
-        .unwrap_or_default();
-    let sm_str = if app.sm_active {
-        " 📡"
-    } else {
-        ""
-    };
-    let ox_str = if app.ox_active {
-        " 🔑"
-    } else {
-        ""
-    };
-    let copy_str = if app.copy_mode {
-        format!(" 📋COPY[{}/{}]", app.copy_selection.len(), app.buffers.active().messages.len())
-    } else {
-        String::new()
-    };
-    let status_conn = format!(
-        " {} {} ",
-        if app.connected { "●" } else { "○" },
-        if app.connected { "Connected" } else { "Disconnected" },
-    );
-    let status_rest = format!(
-        " |  {}  {}{}{}{}{}{}",
-        app.jid,
-        app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
-        mood_str,
-        sm_str,
-        ox_str,
-        copy_str,
-        unread_str,
-    );
-    let status_conn_style = Style::default().fg(
-        if app.connected { app.theme.status_connected } else { app.theme.status_disconnected },
-    );
-    let status_line = Line::from(vec![
-        Span::styled(status_conn, status_conn_style),
-        Span::styled(status_rest, Style::default().fg(app.theme.status_fg)),
-    ]);
-    frame.render_widget(Paragraph::new(status_line), screen.status);
-
-    // --- Контекстное меню (правый клик) ---
-    if app.context_menu.visible {
-        render_context_menu(frame, app);
-    }
 }

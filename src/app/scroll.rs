@@ -26,7 +26,12 @@ pub fn app_screen(
 ) -> Option<Screen> {
     let size = terminal.size().ok()?;
     let area = Rect::new(0, 0, size.width, size.height);
-    Some(screen_layout(area, app.tab_visible(), app.roster_width(), app.input_height(area.height)))
+    Some(screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    ))
 }
 
 /// Знак прокрутки чата от события колеса мыши.
@@ -59,4 +64,3 @@ pub fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
     let next = (active_scroll(app) as isize + lines).clamp(0, max_offset as isize);
     app.buffers.active_mut().set_scroll(next as usize);
 }
-

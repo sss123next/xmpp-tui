@@ -70,7 +70,10 @@ impl std::fmt::Display for UploadSlotError {
                     } else {
                         format!("{max_size} bytes")
                     };
-                    write!(f, "File too large. Maximum allowed: {human} ({max_size} bytes)")
+                    write!(
+                        f,
+                        "File too large. Maximum allowed: {human} ({max_size} bytes)"
+                    )
                 }
             }
             UploadSlotError::Retry { stamp } => {
@@ -98,14 +101,9 @@ impl std::fmt::Display for UploadSlotError {
 #[derive(Debug)]
 pub enum FtEvent {
     /// Ошибка запроса слота.
-    UploadSlotFailed {
-        id: String,
-        error: UploadSlotError,
-    },
+    UploadSlotFailed { id: String, error: UploadSlotError },
     /// HTTP PUT начат (прогресс-уведомление для TUI).
-    UploadPutStarted {
-        id: String,
-    },
+    UploadPutStarted { id: String },
     /// HTTP PUT завершён успешно; ссылка готова к отправке.
     UploadComplete {
         id: String,
@@ -114,10 +112,7 @@ pub enum FtEvent {
         peer: Option<Jid>,
     },
     /// HTTP PUT завершился ошибкой.
-    UploadFailed {
-        id: String,
-        error: String,
-    },
+    UploadFailed { id: String, error: String },
     /// IBB: сессия открыта (входящая).
     IbbSessionOpened {
         sid: String,
@@ -138,24 +133,16 @@ pub enum FtEvent {
         data: Vec<u8>,
     },
     /// IBB: сессия закрыта с ошибкой.
-    IbbSessionFailed {
-        sid: String,
-        error: String,
-    },
+    IbbSessionFailed { sid: String, error: String },
     /// IBB: исходящая передача завершена.
-    IbbSent {
-        sid: String,
-        peer: Jid,
-    },
+    IbbSent { sid: String, peer: Jid },
     /// Информация о найденном upload-сервисе.
     UploadServiceDiscovered {
         service: String,
         max_file_size: Option<u64>,
     },
     /// Ошибка поиска upload-сервиса.
-    UploadServiceDiscoveryFailed {
-        error: String,
-    },
+    UploadServiceDiscoveryFailed { error: String },
     /// Отчёт о статусе файлообмена (ответ на QueryStatus).
     StatusReport {
         pending_slots: usize,
@@ -180,13 +167,9 @@ pub enum FtCommand {
         peer: Option<Jid>,
     },
     /// Поиск upload-компонента: disco#items на сервере.
-    DiscoverService {
-        server_jid: Jid,
-    },
+    DiscoverService { server_jid: Jid },
     /// Disco#info на найденном сервисе — узнать max-file-size и подтвердить поддержку.
-    DiscoverServiceInfo {
-        service: Jid,
-    },
+    DiscoverServiceInfo { service: Jid },
     /// IBB: отправить файл.
     IbbSend {
         peer: Jid,
@@ -329,7 +312,11 @@ pub fn parse_slot_response(el: &minidom::Element) -> Option<UploadSlot> {
             Some((name.to_string(), h.text()))
         })
         .collect();
-    Some(UploadSlot { put_url, get_url, headers })
+    Some(UploadSlot {
+        put_url,
+        get_url,
+        headers,
+    })
 }
 
 /// Разобрать ошибку слота (XEP-0363 §6).
@@ -379,9 +366,7 @@ pub fn parse_slot_error(el: &minidom::Element) -> UploadSlotError {
 pub fn parse_max_file_size(el: &minidom::Element) -> Option<u64> {
     if el.is("x", "jabber:x:data") {
         for field in el.children() {
-            if field.is("field", "jabber:x:data")
-                && field.attr("var") == Some("max-file-size")
-            {
+            if field.is("field", "jabber:x:data") && field.attr("var") == Some("max-file-size") {
                 if let Some(v) = field.children().find(|c| c.is("value", "jabber:x:data")) {
                     return v.text().trim().parse::<u64>().ok();
                 }
@@ -546,7 +531,10 @@ mod tests {
         assert_eq!(slot.put_url, "https://upload.example.org/file.jpg");
         assert_eq!(slot.get_url, "https://download.example.org/file.jpg");
         assert_eq!(slot.headers.len(), 1);
-        assert_eq!(slot.headers[0], ("Authorization".into(), "Basic xyz".into()));
+        assert_eq!(
+            slot.headers[0],
+            ("Authorization".into(), "Basic xyz".into())
+        );
     }
 
     #[test]
@@ -592,7 +580,9 @@ mod tests {
 </error>"#;
         let elem: minidom::Element = xml.parse().unwrap();
         match parse_slot_error(&elem) {
-            UploadSlotError::Retry { stamp } => assert_eq!(stamp, Some("2025-06-17T12:00:00Z".into())),
+            UploadSlotError::Retry { stamp } => {
+                assert_eq!(stamp, Some("2025-06-17T12:00:00Z".into()))
+            }
             other => panic!("expected Retry, got {other:?}"),
         }
     }
@@ -605,7 +595,7 @@ mod tests {
 </error>"#;
         let elem: minidom::Element = xml.parse().unwrap();
         match parse_slot_error(&elem) {
-            UploadSlotError::NotAllowed => {},
+            UploadSlotError::NotAllowed => {}
             other => panic!("expected NotAllowed, got {other:?}"),
         }
     }
@@ -617,7 +607,7 @@ mod tests {
 </error>"#;
         let elem: minidom::Element = xml.parse().unwrap();
         match parse_slot_error(&elem) {
-            UploadSlotError::NotAllowed => {},
+            UploadSlotError::NotAllowed => {}
             other => panic!("expected NotAllowed, got {other:?}"),
         }
     }
@@ -629,7 +619,9 @@ mod tests {
 </error>"#;
         let elem: minidom::Element = xml.parse().unwrap();
         match parse_slot_error(&elem) {
-            UploadSlotError::Other { condition, .. } => assert_eq!(condition, "service-unavailable"),
+            UploadSlotError::Other { condition, .. } => {
+                assert_eq!(condition, "service-unavailable")
+            }
             other => panic!("expected Other, got {other:?}"),
         }
     }
@@ -700,7 +692,8 @@ mod tests {
 
     #[test]
     fn test_item_jid() {
-        let xml = r#"<item xmlns='http://jabber.org/protocol/disco#items' jid='upload.example.org'/>"#;
+        let xml =
+            r#"<item xmlns='http://jabber.org/protocol/disco#items' jid='upload.example.org'/>"#;
         let elem: minidom::Element = xml.parse().unwrap();
         let jid = item_jid(&elem).expect("should parse JID");
         assert_eq!(jid.to_string(), "upload.example.org");
@@ -718,7 +711,9 @@ mod tests {
         let elem = elem.unwrap();
         assert_eq!(elem.name(), "x");
         assert_eq!(elem.ns(), "jabber:x:oob");
-        let url = elem.children().find(|c| c.is("url", "jabber:x:oob"))
+        let url = elem
+            .children()
+            .find(|c| c.is("url", "jabber:x:oob"))
             .expect("should have <url> child");
         assert_eq!(url.text(), "https://download.example.org/file.jpg");
     }
@@ -727,7 +722,9 @@ mod tests {
 
     #[test]
     fn test_upload_slot_error_display() {
-        let err = UploadSlotError::FileTooLarge { max_size: 5_242_880 };
+        let err = UploadSlotError::FileTooLarge {
+            max_size: 5_242_880,
+        };
         let s = err.to_string();
         assert!(s.contains("5 MiB"));
         assert!(s.contains("5242880"));
@@ -742,18 +739,32 @@ mod tests {
 
         let err = UploadSlotError::FileTooLarge { max_size: 0 };
         let s = err.to_string();
-        assert!(s.contains("server did not provide a size limit"), "zero max_size should show generic message, got: {s}");
+        assert!(
+            s.contains("server did not provide a size limit"),
+            "zero max_size should show generic message, got: {s}"
+        );
 
-        let err = UploadSlotError::Retry { stamp: Some("2025-06-17T12:00:00Z".into()) };
-        assert_eq!(err.to_string(), "Server busy, retry after 2025-06-17T12:00:00Z");
+        let err = UploadSlotError::Retry {
+            stamp: Some("2025-06-17T12:00:00Z".into()),
+        };
+        assert_eq!(
+            err.to_string(),
+            "Server busy, retry after 2025-06-17T12:00:00Z"
+        );
 
         let err = UploadSlotError::NotAllowed {};
         assert_eq!(err.to_string(), "Upload not allowed");
 
-        let err = UploadSlotError::Other { condition: "service-unavailable".into(), text: "".into() };
+        let err = UploadSlotError::Other {
+            condition: "service-unavailable".into(),
+            text: "".into(),
+        };
         assert_eq!(err.to_string(), "service-unavailable");
 
-        let err = UploadSlotError::Other { condition: "service-unavailable".into(), text: "Try again later".into() };
+        let err = UploadSlotError::Other {
+            condition: "service-unavailable".into(),
+            text: "Try again later".into(),
+        };
         assert_eq!(err.to_string(), "service-unavailable: Try again later");
     }
 
