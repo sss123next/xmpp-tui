@@ -3619,6 +3619,147 @@ fn line_to_message_key(line: &str) -> Option<(String, String)> {
 /// URL своим стилем. Без цвета здесь оставался только `Span::raw`, у которого
 /// цвета нет по определению — то есть чат печатался цветом терминала и палитра
 /// `/theme` до текста переписки не доходила.
+
+/// Разобрать инлайн-маркдаун в стилизованные Spans.
+///
+/// Поддерживает:
+/// - `**bold**` / `__bold__` → BOLD
+/// - `*italic*` / `_italic_` → ITALIC
+/// - `` `code` `` → code_style
+/// - `[text](url)` → url_style
+/// - голые http:// https:// xmpp: → url_style
+fn parse_inline_md(text: &str, body_style: Style, code_style: Style, url_style: Style) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut plain = String::new();
+    let mut chars = text.chars().peekable();
+
+    let mut flush = |plain: &mut String, spans: &mut Vec<Span<'static>>, style: Style| {
+        if !plain.is_empty() {
+            spans.push(Span::styled(std::mem::take(plain), style));
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            // **bold** / *italic*
+            '*' => {
+                if chars.peek() == Some(&'*') {
+                    chars.next();
+                    flush(&mut plain, &mut spans, body_style);
+                    let mut content = String::new();
+                    loop {
+                        match chars.next() {
+                            Some('*') if chars.peek() == Some(&'*') => { chars.next(); break; }
+                            Some(c) => content.push(c),
+                            None => { spans.push(Span::styled("****".to_string(), body_style)); content.clear(); break; }
+                        }
+                    }
+                    if !content.is_empty() {
+                        spans.push(Span::styled(content, body_style.add_modifier(Modifier::BOLD)));
+                    }
+                } else {
+                    flush(&mut plain, &mut spans, body_style);
+                    let mut content = String::new();
+                    loop {
+                        match chars.next() {
+                            Some('*') => break,
+                            Some(c) => content.push(c),
+                            None => { spans.push(Span::styled("*".to_string(), body_style)); content.clear(); break; }
+                        }
+                    }
+                    if !content.is_empty() {
+                        spans.push(Span::styled(content, body_style.add_modifier(Modifier::ITALIC)));
+                    }
+                }
+            }
+            // `code`
+            '`' => {
+                flush(&mut plain, &mut spans, body_style);
+                let mut content = String::new();
+                loop {
+                    match chars.next() {
+                        Some('`') => break,
+                        Some(c) => content.push(c),
+                        None => { spans.push(Span::styled("`".to_string(), body_style)); content.clear(); break; }
+                    }
+                }
+                if !content.is_empty() {
+                    spans.push(Span::styled(content, code_style));
+                }
+            }
+            // [text](url)
+            '[' => {
+                flush(&mut plain, &mut spans, body_style);
+                let mut link_text = String::new();
+                loop {
+                    match chars.next() {
+                        Some(']') => break,
+                        Some(c) => link_text.push(c),
+                        None => { spans.push(Span::styled(format!("[{link_text}"), body_style)); link_text.clear(); break; }
+                    }
+                }
+                if chars.peek() == Some(&'(') {
+                    chars.next();
+                    let mut url = String::new();
+                    loop {
+                        match chars.next() {
+                            Some(')') => break,
+                            Some(c) => url.push(c),
+                            None => break,
+                        }
+                    }
+                    if !link_text.is_empty() && !url.is_empty() {
+                        spans.push(Span::styled(link_text, url_style));
+                    } else {
+                        spans.push(Span::styled(format!("[{link_text}]({url})"), body_style));
+                    }
+                } else {
+                    spans.push(Span::styled(format!("[{link_text}]"), body_style));
+                }
+            }
+            // голый URL или слово на h/x
+            'h' | 'x' => {
+                let mut accum = String::from(ch);
+                let saved = chars.clone();
+                loop {
+                    match chars.peek() {
+                        Some(&c) if !c.is_whitespace() && c != ']' && c != ')' => { accum.push(c); chars.next(); }
+                        _ => break,
+                    }
+                }
+                if accum.starts_with("http://") || accum.starts_with("https://") || accum.starts_with("xmpp:") {
+                    flush(&mut plain, &mut spans, body_style);
+                    spans.push(Span::styled(accum, url_style));
+                } else {
+                    chars = saved;
+                    plain.push(ch);
+                }
+            }
+            // _italic_
+            '_' => {
+                flush(&mut plain, &mut spans, body_style);
+                let mut content = String::new();
+                loop {
+                    match chars.next() {
+                        Some('_') => break,
+                        Some(c) => content.push(c),
+                        None => { spans.push(Span::styled("_".to_string(), body_style)); content.clear(); break; }
+                    }
+                }
+                if !content.is_empty() {
+                    spans.push(Span::styled(content, body_style.add_modifier(Modifier::ITALIC)));
+                }
+            }
+            other => {
+                plain.push(other);
+            }
+        }
+    }
+
+    flush(&mut plain, &mut spans, body_style);
+    spans
+}
+
 fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
     let url_style = theme.url_style();
     let (time, body) = split_timestamp(msg);
@@ -3652,33 +3793,10 @@ fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
             ));
         }
 
-        // Ищем URL в сегменте — ровно та же логика, что была для всего тела
-        let mut pos = 0;
-        let segment_str = *segment;
-        while pos < segment_str.len() {
-            let remaining = &segment_str[pos..];
-            let url_start = remaining.find("http://")
-                .or_else(|| remaining.find("https://"))
-                .or_else(|| remaining.find("xmpp:"));
-
-            match url_start {
-                Some(start) => {
-                    if start > 0 {
-                        spans.push(Span::styled(remaining[..start].to_string(), body_style));
-                    }
-                    let url_text = &remaining[start..];
-                    let url_end = url_text.find(|c: char| c.is_whitespace())
-                        .unwrap_or(url_text.len());
-                    let url = &url_text[..url_end];
-                    spans.push(Span::styled(url.to_string(), url_style));
-                    pos += start + url_end;
-                }
-                None => {
-                    spans.push(Span::styled(remaining.to_string(), body_style));
-                    break;
-                }
-            }
-        }
+        // Парсим Markdown + URL в сегменте
+        let code_style = Style::default().fg(theme.chat_url).add_modifier(Modifier::DIM);
+        let body_spans = parse_inline_md(segment, body_style, code_style, url_style);
+        spans.extend(body_spans);
 
         result.push(Line::from(spans));
     }
@@ -5369,6 +5487,7 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
     use std::str::FromStr;
     use tempfile::TempDir;
     use xmpp_parsers::jid::Jid;
@@ -7099,6 +7218,94 @@ mod tests {
         assert!(lines[1].spans[0].content.to_string().starts_with(' '), "продолжение с отступом");
         assert_eq!(lines[1].spans[1].content.to_string(), "строка2");
         assert_eq!(lines[2].spans[1].content.to_string(), "строка3");
+    }
+
+    // -----------------------------------------------------------------------
+    // Markdown-разметка в сообщениях
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_inline_md_plain_text() {
+        let body = Style::default();
+        let code = Style::default().fg(Color::DarkGray);
+        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("просто текст", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "просто текст");
+    }
+
+    #[test]
+    fn test_parse_inline_md_bold() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default();
+        let spans = parse_inline_md("**bold**", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "bold");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn test_parse_inline_md_italic() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default();
+        let spans = parse_inline_md("*italic*", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "italic");
+        assert!(spans[0].style.add_modifier.contains(Modifier::ITALIC));
+    }
+
+    #[test]
+    fn test_parse_inline_md_code() {
+        let body = Style::default();
+        let code = Style::default().fg(Color::DarkGray);
+        let url = Style::default();
+        let spans = parse_inline_md("набери `code` тут", body, code, url);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].content, "набери ");
+        assert_eq!(spans[1].content, "code");
+        assert_eq!(spans[1].style.fg, Some(Color::DarkGray));
+        assert_eq!(spans[2].content, " тут");
+    }
+
+    #[test]
+    fn test_parse_inline_md_link() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("[click](https://example.org)", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "click");
+        assert_eq!(spans[0].style.fg, Some(Color::Cyan));
+        assert!(spans[0].style.add_modifier.contains(Modifier::UNDERLINED));
+    }
+
+    #[test]
+    fn test_parse_inline_md_mixed() {
+        let body = Style::default();
+        let code = Style::default().fg(Color::DarkGray);
+        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("**bold** and *italic* and `code`", body, code, url);
+        assert_eq!(spans.len(), 5);
+        assert_eq!(spans[0].content, "bold"); assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(spans[1].content, " and ");
+        assert_eq!(spans[2].content, "italic"); assert!(spans[2].style.add_modifier.contains(Modifier::ITALIC));
+        assert_eq!(spans[3].content, " and ");
+        assert_eq!(spans[4].content, "code"); assert_eq!(spans[4].style.fg, Some(Color::DarkGray));
+    }
+
+    /// Голый URL по-прежнему подсвечивается как ссылка (было и осталось).
+    #[test]
+    fn test_parse_inline_md_bare_url() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default().fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("смотри https://example.org/x", body, code, url);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].content, "смотри ");
+        assert_eq!(spans[1].content, "https://example.org/x");
+        assert_eq!(spans[1].style.fg, Some(Color::Cyan));
     }
 
     /// THEMES.md упрекал тесты правдой: они смотрели в `Cell::symbol()` и ни разу
