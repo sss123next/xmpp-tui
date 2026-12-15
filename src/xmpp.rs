@@ -4787,6 +4787,87 @@ mod tests {
         );
         assert!(cache.is_empty(), "без менеджера ключи в памяти не нужны");
     }
+
+    // -------------------------------------------------------------------
+    // OX: body_message с подписью, полный цикл sign→verify
+    // -------------------------------------------------------------------
+
+    /// `body_message` с `ox_sig` должна вкладывать `<openpgp>` payload
+    /// в станцию.
+    #[test]
+    fn test_body_message_with_ox_sig_embeds_the_payload() {
+        let to = Jid::from_str("alice@example.org").expect("valid JID");
+        let dummy_sig = b"this-is-a-dummy-signature-for-testing";
+        let (msg, _) = body_message(&to, "signed body", &None, Some(dummy_sig.as_slice()), false);
+
+        let extracted = extract_ox_payload(&msg);
+        assert!(extracted.is_some(), "OX payload обязан быть в станции");
+        assert_eq!(extracted.unwrap(), dummy_sig, "payload совпадает с подписью");
+    }
+
+    /// `body_message` с `ox_sig` в комнатной станции — подпись не зависит
+    /// от типа сообщения.
+    #[test]
+    fn test_body_message_with_ox_sig_in_groupchat() {
+        let room = Jid::from_str("room@conf.test").expect("valid JID");
+        let dummy_sig = b"room-signature";
+        let (msg, _) = body_message(&room, "room body", &None, Some(dummy_sig.as_slice()), true);
+
+        assert_eq!(
+            msg.type_,
+            xmpp_parsers::message::MessageType::Groupchat,
+            "тип groupchat не меняется от наличия подписи"
+        );
+        let extracted = extract_ox_payload(&msg);
+        assert!(extracted.is_some(), "OX payload есть и в комнатной станции");
+    }
+
+    /// `body_message` без `ox_sig` — никакого `<openpgp>` payload нет.
+    #[test]
+    fn test_body_message_without_ox_sig_has_no_payload() {
+        let to = Jid::from_str("bob@example.org").expect("valid JID");
+        let (msg, _) = body_message(&to, "plain body", &None, None, false);
+        assert!(extract_ox_payload(&msg).is_none(), "без ox_sig payload'а быть не должно");
+    }
+
+    /// Полный цикл: сгенерировать ключ → подписать → встроить в XML →
+    /// извлечь → верифицировать.
+    #[test]
+    fn test_ox_full_cycle_sign_build_extract_verify() {
+        use crate::openpgp::OxManager;
+        use tempfile::TempDir;
+
+        let dir = TempDir::with_prefix("xmpp-tui-ox-cycle-").unwrap();
+        let mut mgr = OxManager::open_at(dir.path()).expect("OX manager");
+        mgr.ensure_key().expect("key generation");
+
+        let data = b"Hello, XMPP OpenPGP!";
+        let signature = mgr.sign(data).expect("sign");
+
+        // Строим элемент как при отправке
+        let ox_elem = crate::openpgp::build_ox_element(&signature);
+
+        // Создаём сообщение с этим элементом
+        let to = Jid::from_str("friend@example.org").expect("valid JID");
+        let mut msg = xmpp_parsers::message::Message::new(Some(to));
+        msg.payloads.push(ox_elem);
+
+        // Извлекаем как при получении
+        let extracted = extract_ox_payload(&msg)
+            .expect("OX payload обязан извлекаться");
+
+        // Верифицируем
+        let pub_armored = mgr.public_key_armored().expect("public key");
+        let valid = OxManager::verify(&pub_armored, data, &extracted)
+            .expect("verification");
+        assert!(valid, "подпись обязана пройти верификацию");
+
+        // Неверные данные — отклоняются
+        let invalid = OxManager::verify(&pub_armored, b"wrong data", &extracted)
+            .expect("verification should not panic");
+        assert!(!invalid, "чужие данные обязаны не верифицироваться");
+    }
+
     // -------------------------------------------------------------------
     // Тип исходящей телесной станции (XEP-0045 §8.1 / RFC 6121 §5.1)
     // -------------------------------------------------------------------
