@@ -4329,12 +4329,7 @@ mod tests {
         assert!(err.contains("account.resource"), "{err}");
     }
 
-    #[test]
-    fn test_stores_in_history_respects_log_muc() {
-        assert!(stores_in_history(false, false), "личное пишется всегда");
-        assert!(stores_in_history(true, true), "комнатное — по флагу");
-        assert!(!stores_in_history(true, false), "log_muc=false отсекает MUC");
-    }
+    // (stores_in_history — тест в xep_0313::tests)
 
     // -----------------------------------------------------------------------
     // Ключ разговора и «это я?»
@@ -4404,76 +4399,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Граница MAM-выкладки (mam_start)
-    // -----------------------------------------------------------------------
-
-    /// 2020-01-01T00:00:00Z и сутки в секундах — удобства для тестов границы.
-    const T2020: i64 = 1_577_836_800;
-    const DAY: i64 = 86_400;
-
-    fn mam_cfg(overlap: u32, since: Option<&str>) -> MamConfig {
-        MamConfig {
-            overlap_minutes: overlap,
-            since: since.map(str::to_string),
-            ..MamConfig::default()
-        }
-    }
-
-    #[test]
-    fn test_mam_start_from_last_stored_with_overlap() {
-        let cfg = mam_cfg(30, None);
-        let start = mam_start(&cfg, Some(T2020), T2020 + DAY).expect("граница есть");
-        assert_eq!(start, "2019-12-31T23:30:00Z", "форма даты — XEP-0082 с `Z`");
-        assert_eq!(
-            parse_xep0082_stamp(&start),
-            Some(T2020 - 30 * 60),
-            "запас целиком покрывает окно доставки"
-        );
-    }
-
-    #[test]
-    fn test_mam_start_first_run_window_is_a_day() {
-        let cfg = MamConfig::default();
-        let start = mam_start(&cfg, None, T2020).expect("граница есть");
-        assert_eq!(
-            parse_xep0082_stamp(&start),
-            Some(T2020 - MAM_FIRST_RUN_WINDOW_SECS),
-            "пустая база: весь архив на первом запуске не выгружаем"
-        );
-    }
-
-    #[test]
-    fn test_mam_start_never_in_the_future() {
-        // Часы отстали от последнего сохранённого: старт «завтра» сервер прочитал
-        // бы как «ничего не надо».
-        let cfg = mam_cfg(30, None);
-        let start = mam_start(&cfg, Some(T2020 + DAY), T2020).expect("граница есть");
-        assert_eq!(parse_xep0082_stamp(&start), Some(T2020));
-    }
-
-    #[test]
-    fn test_mam_start_clamped_to_floor() {
-        let cfg = mam_cfg(30, None);
-        let start = mam_start(&cfg, Some(0), T2020).expect("граница есть");
-        assert_eq!(parse_xep0082_stamp(&start), Some(1_262_304_000), "2010-01-01");
-    }
-
-    #[test]
-    fn test_mam_since_overrides_but_garbage_does_not_disable() {
-        let cfg = mam_cfg(30, Some("2024-05-01T12:00:00Z"));
-        assert_eq!(
-            mam_start(&cfg, Some(T2020), T2020 + DAY).as_deref(),
-            Some("2024-05-01T12:00:00Z"),
-            "явная граница перебивает расчёт"
-        );
-        // Мусор в `since` не обязан выключать докачку: считаем сами.
-        let bad = mam_cfg(30, Some("вчера"));
-        assert_eq!(
-            parse_xep0082_stamp(&mam_start(&bad, Some(T2020), T2020 + DAY).expect("граница есть")),
-            Some(T2020 - 30 * 60)
-        );
-    }
-
+    // (mam_start, mam_fin_status, stores_in_history — тесты в xep_0313::tests)
     // -----------------------------------------------------------------------
     // Дедупликация истории
     // -----------------------------------------------------------------------
@@ -4983,35 +4909,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_a_clock_behind_the_floor_still_gets_a_boundary() {
-        // Часы машины могут смотреть в 1970-й: `now_unix` на времени до эпохи
-        // отдаёт 0 (`duration_since` ошибается, `unwrap_or_default` молчит).
-        // Нижняя граница окна при этом не двигается — 2010-01-01 — и `clamp`
-        // на min > max окно пустым не считает: он panic'ится.
-        let cfg = mam_cfg(30, None);
-        let start = mam_start(&cfg, None, 0).expect("граница есть и на мёртвых часах");
-        assert_eq!(
-            parse_xep0082_stamp(&start),
-            Some(0),
-            "отсчитывать не от чего, кроме «сейчас»: {start}"
-        );
-    }
-
-    #[test]
-    fn test_a_clock_stepped_backwards_still_bounds_the_window_by_now() {
-        // Часы шагнули назад (NTP-коррекция, VM, восстановленная из снапшота):
-        // последнее сохранённое сообщение новее «сейчас». Верхняя граница
-        // обязана оставаться верхней, а нижняя — не перепрыгивать её.
-        let cfg = mam_cfg(30, None);
-        let start = mam_start(&cfg, Some(T2020), 0).expect("граница есть");
-        assert_eq!(
-            parse_xep0082_stamp(&start),
-            Some(0),
-            "окно не уезжает в прошлое дальше «сейчас»: {start}"
-        );
-    }
-
     // -----------------------------------------------------------------------
     // Рекорды доставки в комнате (XEP-0184 §5.3)
     // -----------------------------------------------------------------------
@@ -5073,54 +4970,9 @@ mod tests {
             "личное сообщение с запросом обязано быть подтверждено"
         );
     }
-
     // -----------------------------------------------------------------------
-    // Конец выгрузки архива (XEP-0313 §4)
+    // (mam_fin_status — тесты в xep_0313::tests)
     // -----------------------------------------------------------------------
-
-    /// `<fin/>` приходит внутри `<iq type='result'/>`, поэтому и проверяем
-    /// элемент отдельно от станции.
-    fn fin_element(xml: &str) -> minidom::Element {
-        xml.parse::<minidom::Element>().expect("элемент fin")
-    }
-
-    /// `complete='true'` — страница последняя, выгрузка закончена.
-    #[test]
-    fn test_mam_fin_reports_a_completed_replay() {
-        let fin = fin_element("<fin xmlns='urn:xmpp:mam:2' complete='true'/>");
-        assert_eq!(
-            mam_fin_status(&fin),
-            Some("MAM: archive replay complete"),
-            "последняя страница обязана быть названа последней"
-        );
-    }
-
-    /// XEP-0313 §4: «страница не последняя» сервер выражает либо
-    /// `complete='false'`, либо отсутствием атрибута. Прочитать отсутствие как
-    /// «закончено» значило бы соврать ровно в том случае, когда архив обрезали
-    /// по размеру страницы.
-    #[test]
-    fn test_mam_fin_without_the_complete_attribute_is_complete() {
-        let omitted = fin_element("<fin xmlns='urn:xmpp:mam:2'/>");
-        let flagged = fin_element("<fin xmlns='urn:xmpp:mam:2' complete='false'/>");
-        let expected = Some("MAM: archive replay incomplete (page limit)");
-        assert_eq!(mam_fin_status(&flagged), expected,
-            "complete='false' — страница не последняя"
-        );
-        // XEP-0313 §3.5: атрибут complete отсутствует → presumed true
-        assert_eq!(
-            mam_fin_status(&omitted), Some("MAM: archive replay complete"),
-            "атрибута нет — архив завершён"
-        );
-    }
-
-    /// Чужой элемент — не fin: `<result/>` той же выгрузки не обязан объявлять
-    /// архив закрытым.
-    #[test]
-    fn test_a_page_of_results_is_not_a_fin() {
-        let page = fin_element("<result xmlns='urn:xmpp:mam:2' id='r1'/>");
-        assert_eq!(mam_fin_status(&page), None, "страница результатов — не завершение");
-    }
 
     // ------------------------------------------------------------------
     // XEP-0085 §5.4: тип исходящей станции чат-состояния
@@ -5166,79 +5018,9 @@ mod tests {
         assert!(has_chat_state(&msg, "paused"), "состояние в нагрузке");
     }
 
-    // ------------------------------------------------------------------
-    // MAM fin: полный охват
-    // ------------------------------------------------------------------
-
-    /// fin без complete — по XEP-0313 §3.5 отсутствие атрибута = true.
-    #[test]
-    fn test_mam_fin_no_complete_is_complete() {
-        let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2'/>".parse().unwrap();
-        assert_eq!(
-            mam_fin_status(&el),
-            Some("MAM: archive replay complete"),
-        );
-    }
-
-    /// fin с complete='false' — реплей не завершён.
-    #[test]
-    fn test_mam_fin_false_is_incomplete() {
-        let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2' complete='false'/>"
-            .parse().unwrap();
-        assert_eq!(
-            mam_fin_status(&el),
-            Some("MAM: archive replay incomplete (page limit)"),
-        );
-    }
-
-    /// fin с complete='true' — реплей завершён.
-    #[test]
-    fn test_mam_fin_true_is_complete() {
-        let el: minidom::Element = "<fin xmlns='urn:xmpp:mam:2' complete='true'/>"
-            .parse().unwrap();
-        assert_eq!(mam_fin_status(&el), Some("MAM: archive replay complete"));
-    }
-
-    /// Не-fin элемент (result) не возвращает статус.
-    #[test]
-    fn test_mam_not_a_fin() {
-        let el: minidom::Element = "<result xmlns='urn:xmpp:mam:2' id='r1'/>"
-            .parse().unwrap();
-        assert_eq!(mam_fin_status(&el), None);
-    }
-
-    /// Элемент не в неймспейсе MAM — не fin, даже если имя fin.
-    #[test]
-    fn test_mam_fin_wrong_ns_is_not_a_fin() {
-        let el: minidom::Element = "<fin xmlns='urn:xmpp:ping'/>"
-            .parse().unwrap();
-        assert_eq!(mam_fin_status(&el), None);
-    }
-
-    /// fin с лишними атрибутами — всё ещё fin.
-    #[test]
-    fn test_mam_fin_with_extra_attrs_still_detected() {
-        let el: minidom::Element =
-            "<fin xmlns='urn:xmpp:mam:2' complete='true' by='alice@example.org'/>"
-                .parse().unwrap();
-        assert_eq!(mam_fin_status(&el), Some("MAM: archive replay complete"));
-    }
-
-    /// fin в другом регистре атрибута complete (теоретически XML должен быть
-    /// lowercase, но на практике могут прислать Complete='true' — XML-атрибуты
-    /// регистрозависимы, и это не сработает. Документируем поведение.)
-    #[test]
-    fn test_mam_fin_complete_case_sensitive() {
-        let el: minidom::Element =
-            "<fin xmlns='urn:xmpp:mam:2' Complete='true'/>".parse().unwrap();
-        // XML-атрибуты case-sensitive: minidom не найдёт 'complete'
-        // По XEP-0313 §3.5 отсутствие атрибута = true
-        assert_eq!(
-            mam_fin_status(&el),
-            Some("MAM: archive replay complete"),
-            "Complete='true' (с заглавной) — атрибут не найден, default=true",
-        );
-    }
+    // -----------------------------------------------------------------------
+    // (mam_fin_status — тесты в xep_0313::tests)
+    // -----------------------------------------------------------------------
 
     // ------------------------------------------------------------------
     // MAM forwarded (extract_mam_forwarded): крайние случаи
@@ -5310,81 +5092,6 @@ line 3</body>
         let msg = Message::try_from(stanza).unwrap();
         assert!(extract_mam_forwarded(&msg).is_none(),
             "обычное сообщение не MAM -> None");
-    }
-
-    // ------------------------------------------------------------------
-    // MAM start: граничные случаи и крайние значения
-    // ------------------------------------------------------------------
-
-    /// MAM start с last_seed = None даёт ~24-часовое окно.
-    #[test]
-    fn test_mam_start_first_run_window() {
-        let cfg = MamConfig::default();
-        let now = 1700000000; // фиксированное «сейчас»
-        let result = mam_start(&cfg, None, now);
-        assert!(result.is_some(), "first run должен дать дату");
-        if let Some(start_str) = result {
-            let ts = parse_xep0082_stamp(&start_str).unwrap();
-            assert!(now - ts <= MAM_FIRST_RUN_WINDOW_SECS + 3600,
-                "окно должно быть около суток: start={start_str}, now={now}");
-            assert!(ts >= now - MAM_FIRST_RUN_WINDOW_SECS - 3600,
-                "start не может быть раньше {}-часов", MAM_FIRST_RUN_WINDOW_SECS / 3600);
-        }
-    }
-
-    /// MAM start с last_seed даёт окно с overlap.
-    #[test]
-    fn test_mam_start_with_last_seen_and_overlap() {
-        let mut cfg = MamConfig::default();
-        cfg.overlap_minutes = 60;
-        let last_seen = 1700000000i64;
-        let now = last_seen + 7200; // 2 часа спустя
-        let result = mam_start(&cfg, Some(last_seen), now);
-        assert!(result.is_some());
-        if let Some(start_str) = result {
-            let ts = parse_xep0082_stamp(&start_str).unwrap();
-            // ts = last_seen - overlap = last_seen - 3600
-            assert_eq!(ts, last_seen - 3600,
-                "start = last_seen - overlap_minutes: got {ts}, expected {}", last_seen - 3600);
-        }
-    }
-
-    /// MAM start с since (конфиг) переопределяет расчёт.
-    #[test]
-    fn test_mam_start_since_overrides() {
-        let mut cfg = MamConfig::default();
-        cfg.since = Some("2023-01-15T12:00:00Z".into());
-        let result = mam_start(&cfg, Some(9999999999i64), 9999999999i64);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), "2023-01-15T12:00:00Z");
-    }
-
-    /// MAM start с since, который не разобрался — падает на расчёт.
-    #[test]
-    fn test_mam_start_invalid_since_falls_back() {
-        let mut cfg = MamConfig::default();
-        cfg.since = Some("not-a-date".into());
-        // Должен тихо упасть на расчёт, не паниковать
-        let result = mam_start(&cfg, None, 1700000000);
-        assert!(result.is_some(), "невалидный since = fallback");
-    }
-
-    /// MAM start не паникует при now < MAM_QUERY_FLOOR_TS (часы в прошлом).
-    #[test]
-    fn test_mam_start_historic_clock_does_not_panic() {
-        let cfg = MamConfig::default();
-        // «сейчас» = год 1970
-        let result = mam_start(&cfg, None, 1000);
-        assert!(result.is_some(), "должен пережить часы в 1970");
-    }
-
-    /// MAM start с last_seed в далёком будущем — не паника.
-    #[test]
-    fn test_mam_start_future_last_seen_does_not_panic() {
-        let cfg = MamConfig::default();
-        let far_future = 999999999999i64;
-        let result = mam_start(&cfg, Some(far_future), far_future);
-        assert!(result.is_none(), "далёкое будущее — start=None (безопасно)");
     }
 
     // -----------------------------------------------------------------------
