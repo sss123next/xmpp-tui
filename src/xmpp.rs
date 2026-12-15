@@ -1661,6 +1661,90 @@ async fn handle_event(
                                 }
                             }
 
+                            // IBB (XEP-0047): результаты Open / Data / Close.
+                            if iq_id.starts_with("ibb-open-") {
+                                let sid = &iq_id["ibb-open-".len()..];
+                                if let Iq::Result { .. } = &other {
+                                    if let Some(pending) = ft_state.pending_ibb_opens.remove(&iq_id) {
+                                        let chunks = ft::chunk_data(
+                                            &pending.data,
+                                            pending.block_size as usize,
+                                        );
+                                        let total = chunks.len();
+                                        let out = ft::OutgoingIbb {
+                                            peer: pending.peer.clone(),
+                                            filename: pending.filename,
+                                            chunks,
+                                            next_seq: 0,
+                                            total_chunks: total,
+                                        };
+                                        ft_state.outgoing_ibb.insert(sid.to_string(), out);
+                                        // Отправляем первый чанк
+                                        send_ibb_data(
+                                            client, event_tx, ft_state, sid, &pending.peer,
+                                        ).await;
+                                    }
+                                } else if let Iq::Error { .. } = &other {
+                                    ft_state.pending_ibb_opens.remove(&iq_id);
+                                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                                        FtEvent::IbbSessionFailed {
+                                            sid: sid.to_string(),
+                                            error: "IBB Open rejected by peer".into(),
+                                        },
+                                    ));
+                                }
+                                return true;
+                            }
+
+                            if iq_id.starts_with("ibb-data-") {
+                                // id: ibb-data-{sid}-{seq}
+                                let rest = &iq_id["ibb-data-".len()..];
+                                if let Some((sid, _seq_str)) = rest.rsplit_once('-') {
+                                    if let Iq::Result { .. } = &other {
+                                        let peer = ft_state.outgoing_ibb.get(sid)
+                                            .map(|o| o.peer.clone());
+                                        if let Some(peer) = peer {
+                                            // Продвигаем seq и отправляем следующий или Close
+                                            send_ibb_data(
+                                                client, event_tx, ft_state, sid, &peer,
+                                            ).await;
+                                        }
+                                    } else if let Iq::Error { .. } = &other {
+                                        let _ = event_tx.send(XmppEvent::FileTransfer(
+                                            FtEvent::IbbSessionFailed {
+                                                sid: sid.to_string(),
+                                                error: "IBB Data rejected by peer".into(),
+                                            },
+                                        ));
+                                        ft_state.outgoing_ibb.remove(sid);
+                                    }
+                                }
+                                return true;
+                            }
+
+                            if iq_id.starts_with("ibb-close-") {
+                                let sid = &iq_id["ibb-close-".len()..];
+                                if let Iq::Result { .. } = &other {
+                                    if let Some(out) = ft_state.outgoing_ibb.remove(sid) {
+                                        let _ = event_tx.send(XmppEvent::FileTransfer(
+                                            FtEvent::IbbSent {
+                                                sid: sid.to_string(),
+                                                peer: out.peer,
+                                            },
+                                        ));
+                                    }
+                                } else if let Iq::Error { .. } = &other {
+                                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                                        FtEvent::IbbSessionFailed {
+                                            sid: sid.to_string(),
+                                            error: "IBB Close rejected by peer".into(),
+                                        },
+                                    ));
+                                    ft_state.outgoing_ibb.remove(sid);
+                                }
+                                return true;
+                            }
+
                             // Ростер: ответ на наш запрос или push-обновление
 
                             let roster_items = match &other {
@@ -3084,12 +3168,59 @@ async fn handle_ft_command(
                 tracing::warn!("disco#info request for upload service failed: {e}");
             }
         }
-        FtCommand::IbbSend { .. } => {
-            // IBB будет реализован в Фазе 2
+        FtCommand::IbbSend { peer, data, filename, block_size } => {
+            // XEP-0047: IQ-set <open> → IQ-result → <data seq=N>... → ... → <close>
+            let sid = ft::new_ibb_sid(&PING_COUNTER);
+
+            let open_xml = ft::build_ibb_open_xml(&sid, block_size);
+            let open_el: minidom::Element = match open_xml.parse() {
+                Ok(el) => el,
+                Err(e) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::IbbSessionFailed {
+                            error: format!("Failed to build IBB Open XML: {e}"),
+                            sid,
+                        },
+                    ));
+                    return;
+                }
+            };
+
+            let open_id = format!("ibb-open-{sid}");
+            // Клонируем для возможного remove в случае ошибки send
+            let open_id_clone = open_id.clone();
+            let header = IqHeader {
+                from: None,
+                to: Some(peer.clone()),
+                id: open_id.clone(),
+            };
+            let iq = Iq::assemble(header, IqPayload::Set(open_el));
+
+            // Сохраняем как pending open
+            ft_state.pending_ibb_opens.insert(open_id, ft::PendingIbbOpen {
+                peer: peer.clone(),
+                data,
+                filename,
+                block_size,
+                sid: sid.clone(),
+            });
+
+            if let Err(e) = client.send_stanza(iq.into()).await {
+                ft_state.pending_ibb_opens.remove(&open_id_clone);
+                let _ = event_tx.send(XmppEvent::FileTransfer(
+                    FtEvent::IbbSessionFailed {
+                        error: format!("Failed to send IBB Open: {e}"),
+                        sid,
+                    },
+                ));
+                return;
+            }
+
             let _ = event_tx.send(XmppEvent::FileTransfer(
-                FtEvent::IbbSessionFailed {
-                    sid: String::new(),
-                    error: "IBB not yet implemented".into(),
+                FtEvent::IbbSessionOpened {
+                    sid,
+                    from: peer,
+                    block_size,
                 },
             ));
         }
@@ -3160,6 +3291,121 @@ fn extract_iq_error_text(iq: &Iq) -> String {
         }
     }
     "unknown error".to_string()
+}
+
+// ---------------------------------------------------------------------------
+// IBB helpers (XEP-0047)
+// ---------------------------------------------------------------------------
+
+/// Отправить очередной IBB Data чанк. Если чанков больше нет — шлёт Close.
+async fn send_ibb_data(
+    client: &mut Client,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    ft_state: &mut ft::FtState,
+    sid: &str,
+    peer: &xmpp_parsers::jid::Jid,
+) {
+    let seq = {
+        let out = ft_state.outgoing_ibb.get(sid);
+        match out {
+            Some(o) if o.next_seq as usize >= o.total_chunks => {
+                // Все чанки отправлены → Close
+                return send_ibb_close(client, event_tx, ft_state, sid, peer.clone()).await;
+            }
+            Some(o) => o.next_seq,
+            None => return,
+        }
+    };
+
+    let data_chunk = {
+        let out = ft_state.outgoing_ibb.get(sid);
+        match out {
+            Some(o) => o.chunks.get(seq as usize).cloned(),
+            None => return,
+        }
+    };
+
+    let Some(chunk) = data_chunk else { return };
+
+    let data_xml = ft::build_ibb_data_xml(sid, seq, &chunk);
+    let data_el: minidom::Element = match data_xml.parse() {
+        Ok(el) => el,
+        Err(e) => {
+            let _ = event_tx.send(XmppEvent::FileTransfer(
+                FtEvent::IbbSessionFailed {
+                    sid: sid.to_string(),
+                    error: format!("Failed to build IBB Data XML: {e}"),
+                },
+            ));
+            ft_state.outgoing_ibb.remove(sid);
+            return;
+        }
+    };
+
+    let data_id = format!("ibb-data-{sid}-{seq}");
+    let header = IqHeader {
+        from: None,
+        to: Some(peer.clone()),
+        id: data_id,
+    };
+    let iq = Iq::assemble(header, IqPayload::Set(data_el));
+
+    // Увеличиваем next_seq ДО отправки: следующий result на этот id продвинет seq ещё раз.
+    if let Some(out) = ft_state.outgoing_ibb.get_mut(sid) {
+        out.next_seq = seq.wrapping_add(1);
+    }
+
+    if let Err(e) = client.send_stanza(iq.into()).await {
+        ft_state.outgoing_ibb.remove(sid);
+        let _ = event_tx.send(XmppEvent::FileTransfer(
+            FtEvent::IbbSessionFailed {
+                sid: sid.to_string(),
+                error: format!("Failed to send IBB Data: {e}"),
+            },
+        ));
+    }
+}
+
+/// Отправить IBB Close (XEP-0047 §6).
+async fn send_ibb_close(
+    client: &mut Client,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    ft_state: &mut ft::FtState,
+    sid: &str,
+    peer: xmpp_parsers::jid::Jid,
+) {
+    let close_xml = ft::build_ibb_close_xml(sid);
+    let close_el: minidom::Element = match close_xml.parse() {
+        Ok(el) => el,
+        Err(e) => {
+            let _ = event_tx.send(XmppEvent::FileTransfer(
+                FtEvent::IbbSessionFailed {
+                    sid: sid.to_string(),
+                    error: format!("Failed to build IBB Close XML: {e}"),
+                },
+            ));
+            ft_state.outgoing_ibb.remove(sid);
+            return;
+        }
+    };
+
+    let close_id = format!("ibb-close-{sid}");
+    let header = IqHeader {
+        from: None,
+        to: Some(peer),
+        id: close_id,
+    };
+    let iq = Iq::assemble(header, IqPayload::Set(close_el));
+
+    if let Err(e) = client.send_stanza(iq.into()).await {
+        ft_state.outgoing_ibb.remove(sid);
+        let _ = event_tx.send(XmppEvent::FileTransfer(
+            FtEvent::IbbSessionFailed {
+                sid: sid.to_string(),
+                error: format!("Failed to send IBB Close: {e}"),
+            },
+        ));
+    }
 }
 
 /// Авто-discovery HTTP Upload сервиса при Online (resumed: false).

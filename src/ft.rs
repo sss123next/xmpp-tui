@@ -242,6 +242,10 @@ pub struct FtState {
     pub discovery_in_flight: bool,
     /// ID pending disco#items запроса
     pub disco_items_id: Option<String>,
+    /// IBB Open, ожидающие IQ-result (iq_id → PendingIbbOpen).
+    pub pending_ibb_opens: HashMap<String, PendingIbbOpen>,
+    /// Активные исходящие IBB-сессии (sid → OutgoingIbb).
+    pub outgoing_ibb: HashMap<String, OutgoingIbb>,
 }
 
 impl FtState {
@@ -253,6 +257,8 @@ impl FtState {
             max_file_size: None,
             discovery_in_flight: false,
             disco_items_id: None,
+            pending_ibb_opens: HashMap::new(),
+            outgoing_ibb: HashMap::new(),
         }
     }
 
@@ -416,6 +422,61 @@ pub fn chunk_data(data: &[u8], block_size: usize) -> Vec<Vec<u8>> {
 pub fn new_ibb_sid(counter: &std::sync::atomic::AtomicU64) -> String {
     let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("ibb-{n}")
+}
+
+/// Построить XML `<open>` для IBB (XEP-0047 §4).
+pub fn build_ibb_open_xml(sid: &str, block_size: u16) -> String {
+    format!(
+        r#"<open xmlns='{ns}' block-size='{bs}' sid='{sid}' stanza='iq'/>"#,
+        ns = NS_IBB,
+        bs = block_size,
+        sid = sid,
+    )
+}
+
+/// Построить XML `<data>` для IBB (XEP-0047 §5).
+/// `data` — raw bytes; base64-кодирование внутри.
+pub fn build_ibb_data_xml(sid: &str, seq: u16, data: &[u8]) -> String {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    format!(
+        r#"<data xmlns='{ns}' seq='{seq}' sid='{sid}'>{encoded}</data>"#,
+        ns = NS_IBB,
+        seq = seq,
+        sid = sid,
+    )
+}
+
+/// Построить XML `<close>` для IBB (XEP-0047 §5).
+pub fn build_ibb_close_xml(sid: &str) -> String {
+    format!(
+        r#"<close xmlns='{ns}' sid='{sid}'/>"#,
+        ns = NS_IBB,
+        sid = sid,
+    )
+}
+
+/// Состояние исходящей IBB-сессии.
+#[derive(Debug)]
+pub struct OutgoingIbb {
+    pub peer: Jid,
+    pub filename: String,
+    /// Pre-chunked raw data (before base64).
+    pub chunks: Vec<Vec<u8>>,
+    /// Следующий seq для отправки.
+    pub next_seq: u16,
+    /// Общее количество чанков.
+    pub total_chunks: usize,
+}
+
+/// IBB Open, ожидающий подтверждения.
+#[derive(Debug)]
+pub struct PendingIbbOpen {
+    pub peer: Jid,
+    pub data: Vec<u8>,
+    pub filename: String,
+    pub block_size: u16,
+    pub sid: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -730,5 +791,81 @@ mod tests {
         let b = new_ibb_sid(&counter);
         assert!(a.starts_with("ibb-"));
         assert_ne!(a, b);
+    }
+
+    // --- IBB XML builders ---
+
+    #[test]
+    fn test_build_ibb_open_xml() {
+        let xml = build_ibb_open_xml("test-sid-123", 4096);
+        assert!(xml.contains("http://jabber.org/protocol/ibb"));
+        assert!(xml.contains("block-size='4096'"));
+        assert!(xml.contains("sid='test-sid-123'"));
+        assert!(xml.contains("stanza='iq'"));
+        let elem: Result<minidom::Element, _> = xml.parse();
+        assert!(elem.is_ok());
+    }
+
+    #[test]
+    fn test_build_ibb_open_xml_custom_block_size() {
+        let xml = build_ibb_open_xml("s", 8192);
+        assert!(xml.contains("block-size='8192'"));
+        let elem: Result<minidom::Element, _> = xml.parse();
+        assert!(elem.is_ok());
+    }
+
+    #[test]
+    fn test_build_ibb_data_xml() {
+        let data = b"hello world";
+        let xml = build_ibb_data_xml("sid-1", 0, data);
+        assert!(xml.contains("http://jabber.org/protocol/ibb"));
+        assert!(xml.contains("seq='0'"));
+        assert!(xml.contains("sid='sid-1'"));
+        // base64 of "hello world"
+        assert!(xml.contains("aGVsbG8gd29ybGQ="));
+        let elem: Result<minidom::Element, _> = xml.parse();
+        assert!(elem.is_ok());
+    }
+
+    #[test]
+    fn test_build_ibb_data_xml_seq_wrap() {
+        let data = b"test";
+        let xml = build_ibb_data_xml("s", 65535, data);
+        assert!(xml.contains("seq='65535'"));
+        let elem: Result<minidom::Element, _> = xml.parse();
+        assert!(elem.is_ok());
+    }
+
+    #[test]
+    fn test_build_ibb_data_xml_binary() {
+        let data: Vec<u8> = (0..=255).collect();
+        let xml = build_ibb_data_xml("s", 1, &data);
+        let elem: Result<minidom::Element, _> = xml.parse();
+        assert!(elem.is_ok());
+        // Проверяем, что base64-декодирование даёт исходные байты
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+        assert!(xml.contains(&encoded));
+    }
+
+    #[test]
+    fn test_build_ibb_close_xml() {
+        let xml = build_ibb_close_xml("test-sid");
+        assert!(xml.contains("http://jabber.org/protocol/ibb"));
+        assert!(xml.contains("sid='test-sid'"));
+        assert!(xml.contains("close"));
+        let elem: Result<minidom::Element, _> = xml.parse();
+        assert!(elem.is_ok());
+    }
+
+    #[test]
+    fn test_ibb_roundtrip_open_close() {
+        // Полный цикл: open → data → close XML валиден
+        let open = build_ibb_open_xml("rt", 4096);
+        let data_xml = build_ibb_data_xml("rt", 0, b"payload");
+        let close = build_ibb_close_xml("rt");
+        assert!(open.parse::<minidom::Element>().is_ok());
+        assert!(data_xml.parse::<minidom::Element>().is_ok());
+        assert!(close.parse::<minidom::Element>().is_ok());
     }
 }
