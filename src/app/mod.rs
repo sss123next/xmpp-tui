@@ -55,7 +55,8 @@ pub const INPUT_HEIGHT: u16 = 3;
 pub fn input_lines_to_height(lines: usize, expand_pct: u16, total_height: u16) -> u16 {
     let min_h = INPUT_HEIGHT;
     let max_h = (total_height as u16 * expand_pct.min(99).max(1) / 100).max(min_h);
-    let want = lines as u16 + 1; // +1 for widget border/padding
+    // Block::borders(Borders::ALL) занимает 2 строки (top + bottom).
+    let want = lines as u16 + 2;
     want.clamp(min_h, max_h)
 }
 
@@ -65,9 +66,9 @@ mod tests_input_height {
 
     #[test]
     fn test_input_lines_to_height_few_lines_stays_at_minimum() {
-        // 2 строки в терминале 40 строк — должно быть INPUT_HEIGHT (3)
+        // 2 строки в терминале 40 строк — want=2+2=4 > min_h=3 → 4
         let h = input_lines_to_height(2, 30, 40);
-        assert_eq!(h, 3, "мало строк → минимальная высота");
+        assert_eq!(h, 4, "2 строки → расширяется до 4");
     }
 
     #[test]
