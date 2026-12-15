@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "mam",
     "theme",
     "mood",
+    "copy",
     "bookmarks",
     "bookmark",
     "config",

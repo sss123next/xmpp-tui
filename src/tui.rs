@@ -40,6 +40,49 @@ fn input_lines_to_height(lines: usize, expand_pct: u16, total_height: u16) -> u1
     let want = lines as u16 + 1; // +1 for widget border/padding
     want.clamp(min_h, max_h)
 }
+
+#[cfg(test)]
+mod tests_input_height {
+    use super::*;
+
+    #[test]
+    fn test_input_lines_to_height_few_lines_stays_at_minimum() {
+        // 2 строки в терминале 40 строк — должно быть INPUT_HEIGHT (3)
+        let h = input_lines_to_height(2, 30, 40);
+        assert_eq!(h, 3, "мало строк → минимальная высота");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_many_lines_expands_up_to_pct() {
+        // 50 строк в терминале 40 строк, 30% = 12 → clamp(3, 12, 51) = 12
+        let h = input_lines_to_height(50, 30, 40);
+        assert_eq!(h, 12, "30% от 40 = 12");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_pct_clamped_99_and_1() {
+        // 0% → принудительно 1%: 1% от 100 = 1, но max_h >= min_h (3)
+        let h = input_lines_to_height(5, 0, 100);
+        assert_eq!(h, 3, "pct < 1 зажимается в 1%, но min_h=3");
+        // 200% → принудительно 99%: 99% от 100 = 99
+        let h = input_lines_to_height(200, 200, 100);
+        assert_eq!(h, 99, "pct > 99 зажимается в 99%");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_small_terminal() {
+        // Терминал 5 строк, 30% → 1, но min_h=3
+        let h = input_lines_to_height(10, 30, 5);
+        assert_eq!(h, 3, "даже на маленьком экране не меньше INPUT_HEIGHT");
+    }
+
+    #[test]
+    fn test_input_lines_to_height_want_less_than_min() {
+        // 1 строка текста → want=2, но min_h=3
+        let h = input_lines_to_height(1, 50, 100);
+        assert_eq!(h, 3, "want меньше min → min");
+    }
+}
 /// Высота строки статуса.
 const STATUS_HEIGHT: u16 = 1;
 
@@ -169,7 +212,8 @@ pub struct MenuItem {
 /// Действие контекстного меню.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
-    Copy,
+    CopyFormatted,
+    CopyRaw,
     Reply,
     Quote,
     OpenUrl,
@@ -338,6 +382,10 @@ pub struct App {
     /// Структурированные результаты поиска по FTS5 (для рендера с подсветкой).
     /// Ключ — индекс search-буфера в `buffers.buffers`.
     search_result_items: HashMap<usize, Vec<crate::history::SearchResultItem>>,
+    /// Режим копирования (выбор нескольких сообщений для копирования).
+    copy_mode: bool,
+    /// Индексы выбранных сообщений в активном буфере (для copy mode).
+    copy_selection: HashSet<usize>,
 }
 
 impl App {
@@ -419,6 +467,8 @@ impl App {
             search_pending: false,
             search_last_edit: None,
             search_result_items: HashMap::new(),
+            copy_mode: false,
+            copy_selection: HashSet::new(),
             history,
         }
     }
@@ -737,6 +787,49 @@ impl App {
         });
         self.search_match_pos = Some(pos);
         self.scroll_to_match();
+    }
+
+    // ── Copy mode ─────────────────────────────────────────────────────────
+
+    /// Войти в режим копирования: сбросить выделение, установить флаг.
+    fn enter_copy_mode(&mut self) {
+        self.copy_mode = true;
+        self.copy_selection.clear();
+        self.focus = FocusTarget::Input; // курсор на чат
+    }
+
+    /// Выйти из режима копирования.
+    fn exit_copy_mode(&mut self) {
+        self.copy_mode = false;
+        self.copy_selection.clear();
+    }
+
+    /// Переключить выделение текущего сообщения (под курсором-строкой).
+    fn toggle_copy_selection(&mut self, msg_idx: usize) {
+        if !self.copy_selection.remove(&msg_idx) {
+            self.copy_selection.insert(msg_idx);
+        }
+    }
+
+    /// Скопировать все выбранные сообщения в буфер обмена.
+    /// `formatted` — если true, markdown-разметка удаляется (чистый текст);
+    /// если false — копируется как есть.
+    fn copy_selected(&self, formatted: bool) {
+        let buf = self.buffers.active();
+        let mut parts: Vec<&str> = self.copy_selection.iter()
+            .filter_map(|&idx| buf.messages.get(idx).map(|s| s.as_str()))
+            .collect();
+        parts.sort_by_key(|s| {
+            // Сортируем по положению в буфере (индексы уже отфильтрованы)
+            buf.messages.iter().position(|m| m.as_str() == *s).unwrap_or(usize::MAX)
+        });
+        let text = parts.join("\n---\n");
+        if text.is_empty() { return; }
+        if formatted {
+            copy_to_clipboard(&strip_markdown(&text));
+        } else {
+            copy_to_clipboard(&text);
+        }
     }
 
     /// Активировать буфер и обновить current_target.
@@ -2542,6 +2635,53 @@ async fn run_loop(
                             // fall through — скролл, меню и т.п.
                         }
 
+                        // Режим копирования (выбор нескольких сообщений).
+                        if app.copy_mode {
+                            match key.code {
+                                KeyCode::Esc | KeyCode::Char('q') => {
+                                    app.exit_copy_mode();
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        scroll_chat(app, &screen, -1);
+                                    }
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        scroll_chat(app, &screen, 1);
+                                    }
+                                }
+                                KeyCode::Char(' ') | KeyCode::Enter => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        let buf = app.buffers.active();
+                                        let h = screen.chat_inner.height as usize;
+                                        let (start, _) = buf.visible_window(h);
+                                        app.toggle_copy_selection(start);
+                                    }
+                                }
+                                KeyCode::Char('a') => {
+                                    let buf = app.buffers.active();
+                                    for i in 0..buf.messages.len() {
+                                        app.copy_selection.insert(i);
+                                    }
+                                }
+                                KeyCode::Char('c') => {
+                                    app.copy_selected(true);
+                                    let n = app.copy_selection.len();
+                                    app.exit_copy_mode();
+                                    app.buffers.push_message(0, format!("✓ Скопировано {n} сообщений (с форматированием)"));
+                                }
+                                KeyCode::Char('p') => {
+                                    app.copy_selected(false);
+                                    let n = app.copy_selection.len();
+                                    app.exit_copy_mode();
+                                    app.buffers.push_message(0, format!("✓ Скопировано {n} сообщений (без форматирования)"));
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
+
                         // Фокус на ростере — навигация по списку контактов
                         if app.focus == FocusTarget::Roster {
                             match key.code {
@@ -3365,7 +3505,8 @@ fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     app.context_menu.y = y;
     app.context_menu.selected = 0;
     app.context_menu.items = vec![
-        MenuItem { label: "Copy", action: MenuAction::Copy },
+        MenuItem { label: "Copy text", action: MenuAction::CopyFormatted },
+        MenuItem { label: "Copy raw", action: MenuAction::CopyRaw },
         MenuItem { label: "Reply", action: MenuAction::Reply },
         MenuItem { label: "Quote", action: MenuAction::Quote },
         MenuItem { label: "Open in Browser", action: MenuAction::OpenUrl },
@@ -3425,21 +3566,25 @@ fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App, scr
 /// Выполнить действие контекстного меню.
 fn execute_menu_action(action: MenuAction, app: &mut App) {
     match action {
-        MenuAction::Copy => {
-            // OSC 52 clipboard copy (через crossterm, работает в tmux/ssh)
-            // Под курсором может быть не JID/URL, а обычный текст сообщения —
-            // тогда копируется строка целиком: на такой строке «Copy» раньше не
-            // копировал ничего.
+        MenuAction::CopyFormatted => {
             let payload = app
                 .context_menu
                 .target
                 .clone()
                 .or_else(|| app.context_menu.line.clone());
-            if let Some(target) = payload {
-                let _ = crossterm::execute!(
-                    std::io::stdout(),
-                    crossterm::clipboard::CopyToClipboard::to_clipboard_from(target)
-                );
+            if let Some(text) = payload {
+                let cleaned = strip_markdown(&text);
+                copy_to_clipboard(&cleaned);
+            }
+        }
+        MenuAction::CopyRaw => {
+            let payload = app
+                .context_menu
+                .target
+                .clone()
+                .or_else(|| app.context_menu.line.clone());
+            if let Some(text) = payload {
+                copy_to_clipboard(&text);
             }
         }
         MenuAction::Reply => {
@@ -3778,6 +3923,166 @@ fn parse_inline_md(text: &str, body_style: Style, code_style: Style, url_style: 
     spans
 }
 
+/// Удалить разметку Markdown из строки, оставив чистый текст.
+/// Работает для подмножества, поддерживаемого `parse_inline_md`:
+/// **bold**, *italic*, _italic_, `code`, [text](url), голые URL.
+fn strip_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '*' => {
+                if chars.peek() == Some(&'*') {
+                    chars.next(); // **
+                    loop {
+                        match chars.next() {
+                            Some('*') if chars.peek() == Some(&'*') => { chars.next(); break; }
+                            Some(c) => out.push(c),
+                            None => break,
+                        }
+                    }
+                } else {
+                    loop {
+                        match chars.next() {
+                            Some('*') => break,
+                            Some(c) => out.push(c),
+                            None => break,
+                        }
+                    }
+                }
+            }
+            '`' => {
+                loop {
+                    match chars.next() {
+                        Some('`') => break,
+                        Some(c) => out.push(c),
+                        None => break,
+                    }
+                }
+            }
+            '[' => {
+                let mut link_text = String::new();
+                let mut found_close = false;
+                loop {
+                    match chars.next() {
+                        Some(']') => { found_close = true; break; }
+                        Some(c) => link_text.push(c),
+                        None => { out.push('['); out.push_str(&link_text); link_text.clear(); break; }
+                    }
+                }
+                if found_close && chars.peek() == Some(&'(') {
+                    chars.next(); // (
+                    let mut url = String::new();
+                    loop {
+                        match chars.next() {
+                            Some(')') => break,
+                            Some(c) => url.push(c),
+                            None => break,
+                        }
+                    }
+                    if !link_text.is_empty() && !url.is_empty() {
+                        out.push_str(&link_text);
+                    } else {
+                        out.push('[');
+                        out.push_str(&link_text);
+                        out.push(']');
+                        out.push('(');
+                        out.push_str(&url);
+                        out.push(')');
+                    }
+                } else if found_close {
+                    out.push('[');
+                    out.push_str(&link_text);
+                    out.push(']');
+                }
+            }
+            '_' => {
+                loop {
+                    match chars.next() {
+                        Some('_') => break,
+                        Some(c) => out.push(c),
+                        None => break,
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+
+    out
+}
+
+/// Скопировать текст в буфер обмена через OSC 52 (crossterm).
+/// Работает в tmux, screen, SSH, большинстве современных терминалов.
+fn copy_to_clipboard(text: &str) {
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text.to_string())
+    );
+}
+
+#[cfg(test)]
+mod tests_strip_markdown {
+    use super::*;
+
+    #[test]
+    fn test_strip_markdown_bold_italic() {
+        assert_eq!(strip_markdown("**bold**"), "bold");
+        assert_eq!(strip_markdown("*italic*"), "italic");
+        assert_eq!(strip_markdown("_italic_"), "italic");
+        assert_eq!(strip_markdown("**b** and *i* and _i_"), "b and i and i");
+    }
+
+    #[test]
+    fn test_strip_markdown_code() {
+        assert_eq!(strip_markdown("`code`"), "code");
+        assert_eq!(strip_markdown("before `code` after"), "before code after");
+    }
+
+    #[test]
+    fn test_strip_markdown_link() {
+        assert_eq!(strip_markdown("[text](https://example.org)"), "text");
+        assert_eq!(strip_markdown("see [docs](https://docs.rs) here"), "see docs here");
+    }
+
+    #[test]
+    fn test_strip_markdown_bare_url() {
+        assert_eq!(strip_markdown("https://example.org"), "https://example.org");
+        assert_eq!(strip_markdown("visit https://example.org now"), "visit https://example.org now");
+    }
+
+    #[test]
+    fn test_strip_markdown_unclosed_markers() {
+        // Unclosed ** — keep content as-is
+        let r = strip_markdown("**unclosed");
+        assert_eq!(r, "unclosed", "unclosed ** should still strip");
+        // Unclosed *
+        let r = strip_markdown("*unclosed");
+        assert_eq!(r, "unclosed");
+        // Unclosed `
+        let r = strip_markdown("`unclosed");
+        assert_eq!(r, "unclosed");
+        // Unclosed [
+        let r = strip_markdown("[unclosed");
+        assert_eq!(r, "[unclosed", "unclosed [ keeps the bracket");
+    }
+
+    #[test]
+    fn test_strip_markdown_mixed() {
+        let input = "**bold** and `code` and [link](https://x.com) and *italic*";
+        assert_eq!(strip_markdown(input), "bold and code and link and italic");
+    }
+
+    #[test]
+    fn test_strip_markdown_empty() {
+        assert_eq!(strip_markdown(""), "");
+        assert_eq!(strip_markdown("no markup"), "no markup");
+    }
+}
+
+/// Разобрать сообщение в стилизованные строки (Line) для рендера в чате.
+/// Поддерживает Markdown (bold, italic, code, ссылки, URL) и fenced code blocks.
 fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
     let url_style = theme.url_style();
     let (time, body) = split_timestamp(msg);
@@ -4112,6 +4417,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "bookmark", usage: "/bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]", about: "add/update/remove bookmark (--remove room)", requires_args: true },
     CommandHelp { name: "ox", usage: "/ox [status|publish|fingerprint|key|help]", about: "OX (XEP-0373) status & key management", requires_args: false },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
+    CommandHelp { name: "copy", usage: "/copy", about: "enter copy mode to select and copy messages", requires_args: false },
     CommandHelp { name: "close", usage: "/close", about: "close current buffer", requires_args: false },
     CommandHelp { name: "remove", usage: "/remove <jid>", about: "remove contact from roster and archive", requires_args: true },
     CommandHelp { name: "mam", usage: "/mam <history|more|fillgaps>", about: "MAM archive subcommands", requires_args: true },
@@ -4454,6 +4760,10 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             // только у неактивного буфера, так что активный звал бы на строки,
             // которых больше нет.
             app.buffers.active_mut().clear_lines();
+        }
+        "/copy" => {
+            app.enter_copy_mode();
+            active_chat_log_mut(app).push("📋 Copy mode: j/k=scroll, space=toggle, a=all, c=copy (fmt), p=copy (raw), Esc/q=exit".into());
         }
         "/close" => {
             let idx = app.buffers.active;
@@ -5430,6 +5740,15 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
                     line.style = hl;
                     chat_lines.push(line);
                 }
+            } else if app.copy_mode && app.copy_selection.contains(&abs) {
+                // Режим копирования: выделяем выбранные сообщения
+                let hl = Style::default()
+                    .fg(app.theme.chat_other)
+                    .add_modifier(Modifier::REVERSED);
+                for mut line in lines {
+                    line.style = hl;
+                    chat_lines.push(line);
+                }
             } else {
                 chat_lines.extend(lines);
             }
@@ -5504,18 +5823,24 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         ""
     };
+    let copy_str = if app.copy_mode {
+        format!(" 📋COPY[{}/{}]", app.copy_selection.len(), app.buffers.active().messages.len())
+    } else {
+        String::new()
+    };
     let status_conn = format!(
         " {} {} ",
         if app.connected { "●" } else { "○" },
         if app.connected { "Connected" } else { "Disconnected" },
     );
     let status_rest = format!(
-        " |  {}  {}{}{}{}{}",
+        " |  {}  {}{}{}{}{}{}",
         app.jid,
         app.current_target.as_ref().map(|t| format!("→ {t}")).unwrap_or_default(),
         mood_str,
         sm_str,
         ox_str,
+        copy_str,
         unread_str,
     );
     let status_conn_style = Style::default().fg(
@@ -8031,7 +8356,7 @@ mod tests {
         app.ui.mouse.right_click_menu = true;
         show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
         assert!(app.context_menu.visible);
-        assert_eq!(app.context_menu.items.len(), 4); // Copy, Reply, Quote, Open in Browser
+        assert_eq!(app.context_menu.items.len(), 5); // Copy text, Copy raw, Reply, Quote, Open in Browser
         assert_eq!(app.context_menu.x, 10);
         assert_eq!(app.context_menu.y, 5);
     }
@@ -8185,8 +8510,8 @@ mod tests {
         show_context_menu(10, 5, &mut app, screen);
         app.context_menu.target = Some("https://example.org".into());
         assert_eq!(menu_rect(&app.context_menu, screen).width, MENU_WIDTH);
-        // «Quote» — третий пункт (0 = Copy), правая внутренняя колонка меню.
-        click_menu_at(&mut app, screen, MENU_WIDTH - 2, 3);
+        // «Quote» — четвёртый пункт (0 = Copy text, 1 = Copy raw, 2 = Reply).
+        click_menu_at(&mut app, screen, MENU_WIDTH - 2, 4);
         assert!(!app.context_menu.visible, "меню закрыто после выбора");
         assert_eq!(app.input.lines()[0], "> https://example.org", "пункт выполнен");
     }
@@ -13412,5 +13737,90 @@ mod tests {
     fn test_split_message_empty() {
         let result = super::split_message("", 10);
         assert_eq!(result, vec![""]);
+    }
+
+    // ===================================================================
+    // Copy mode
+    // ===================================================================
+
+    #[test]
+    fn test_copy_mode_enter_exit() {
+        let mut app = make_app();
+        assert!(!app.copy_mode);
+        assert!(app.copy_selection.is_empty());
+
+        app.enter_copy_mode();
+        assert!(app.copy_mode);
+        assert!(app.copy_selection.is_empty());
+
+        app.exit_copy_mode();
+        assert!(!app.copy_mode);
+        assert!(app.copy_selection.is_empty());
+    }
+
+    #[test]
+    fn test_copy_mode_toggle_selection() {
+        let mut app = make_app();
+        app.enter_copy_mode();
+
+        app.toggle_copy_selection(0);
+        assert!(app.copy_selection.contains(&0), "msg 0 should be selected");
+
+        app.toggle_copy_selection(0);
+        assert!(!app.copy_selection.contains(&0), "msg 0 should be deselected");
+
+        app.toggle_copy_selection(1);
+        app.toggle_copy_selection(2);
+        assert_eq!(app.copy_selection.len(), 2, "two messages selected");
+    }
+
+    #[test]
+    fn test_copy_mode_select_all() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers.push_message(idx, "msg 1".into());
+        app.buffers.push_message(idx, "msg 2".into());
+        app.buffers.push_message(idx, "msg 3".into());
+
+        app.enter_copy_mode();
+        // Simulate select all
+        let buf = app.buffers.active();
+        for i in 0..buf.messages.len() {
+            app.copy_selection.insert(i);
+        }
+        assert_eq!(app.copy_selection.len(), buf.messages.len());
+    }
+
+    #[test]
+    fn test_copy_mode_exit_clears_selection() {
+        let mut app = make_app();
+        app.enter_copy_mode();
+        app.copy_selection.insert(0);
+        app.copy_selection.insert(1);
+        app.exit_copy_mode();
+        assert!(!app.copy_mode);
+        assert!(app.copy_selection.is_empty());
+    }
+
+    #[test]
+    fn test_copy_selected_joins_messages() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers.push_message(idx, "first message".into());
+        app.buffers.push_message(idx, "second message".into());
+        app.buffers.push_message(idx, "third message".into());
+
+        app.enter_copy_mode();
+        app.copy_selection.insert(1);
+        app.copy_selection.insert(0);
+
+        // copy_selected copies to clipboard — we can't easily test clipboard
+        // output, but we can verify the method doesn't panic and selection works
+        app.copy_selected(false);
+        app.copy_selected(true);
+        // After copy, selection should still be intact
+        assert_eq!(app.copy_selection.len(), 2);
     }
 }
