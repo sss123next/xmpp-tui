@@ -333,7 +333,7 @@ impl App {
         history: Option<Arc<Mutex<History>>>,
     ) -> Self {
         let mut input = TextArea::default();
-        input.set_placeholder_text("Type a message...");
+        input.set_placeholder_text("Type a message... (Shift+Enter for new line)");
         input.set_style(Style::default().fg(theme.input_text));
         // Дефолт `TextArea` подчёркивает всю строку курсора — с ним подсветка
         // опечатки не отличалась бы от обычного текста ни в одной теме.
@@ -2567,6 +2567,16 @@ async fn run_loop(
                                         });
                                     }
                                 }
+                            }
+                            // Alt+Enter → отправить (альтернатива)
+                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                                submit_input(app, &xmpp_cmd_tx);
+                            }
+                            // Shift+Enter → новая строка
+                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                                app.input.input(key);
+                                app.tab_state = None;
+                                app.on_typed(&xmpp_cmd_tx);
                             }
                             // Переключение буферов (Ctrl+Tab / Ctrl+PgUp-Dn / Alt+N/P)
                             // ДО скролла — Ctrl+PageUp/PageDown должны
