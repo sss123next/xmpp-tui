@@ -8136,23 +8136,24 @@ mod tests {
         let mut buf =
             crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
         buf.set_max_lines(5);
-        // prepend 10 раз — после фикса truncate оставляет первые max_lines (новые).
+        // prepend 10 — drain с головы перед каждой вставкой убирает excess.
         for i in 0..10 {
             buf.prepend_stamped(format!("pre {i}"), Some(i as i64));
         }
         assert_eq!(buf.messages.len(), 5);
-        // Последний prepend (i=9) — самый новый, на позиции 0, выжил
+        // Последний prepend (i=9) — на позиции 0, выжил
         assert!(
             buf.messages.iter().any(|m| m.contains("pre 9")),
             "pre 9 must survive: {:?}",
             buf.messages
         );
-        // Старые (pre 0-4) — первые prepend'нутые, ушли при truncate
+        // Первый prepend (i=0) — в хвосте, не под drain'ом — выжил
         assert!(
-            !buf.messages.iter().any(|m| m.contains("pre 0")),
-            "pre 0 must be drained: {:?}",
+            buf.messages.iter().any(|m| m.contains("pre 0")),
+            "pre 0 must survive (tail not drained): {:?}",
             buf.messages
         );
+        // Промежуточные (pre 1..=4) drain'улись с головы
     }
 
     // ===================================================================

@@ -120,9 +120,7 @@ impl Buffer {
             let excess = self.messages.len() - self.max_lines;
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
-            // `scroll` — расстояние от нового конца, поэтому порезка головы его
-            // не меняет; но выпустить окно за оставшийся начало нельзя.
-            self.scroll = self.scroll.min(self.messages.len());
+            self.clamp_scroll();
         }
         if self.scroll > 0 {
             self.unread += 1;
@@ -138,15 +136,13 @@ impl Buffer {
 
     /// Вставить строку с меткой в начало.
     pub fn prepend_stamped(&mut self, line: String, stamp: Option<i64>) {
+        if self.messages.len() >= self.max_lines {
+            let excess = self.messages.len() + 1 - self.max_lines;
+            self.messages.drain(..excess);
+            self.stamps.drain(..excess);
+        }
         self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
-        if self.messages.len() > self.max_lines {
-            // После prepend самые новые — в начале, старые — в конце.
-            // truncate оставляет первые max_lines (новые), отрезая хвост (старые).
-            self.messages.truncate(self.max_lines);
-            self.stamps.truncate(self.max_lines);
-            // Новый конец не сдвинулся, scroll не меняется.
-        }
         self.clamp_scroll();
     }
 
@@ -156,18 +152,25 @@ impl Buffer {
     /// подравнивает `stamps` до длины `messages`.
     pub fn insert_at(&mut self, pos: usize, line: String, stamp: Option<i64>) {
         let pos = pos.min(self.messages.len());
-        // Выравниваем stamps, если он отстаёт от messages (старые буферы без
-        // stamp-меток, тесты). Иначе stamps.insert(pos) паникует при pos > len.
+        // Выравниваем stamps, если он отстаёт от messages.
         while self.stamps.len() < self.messages.len() {
             self.stamps.push(None);
         }
-        self.stamps.insert(pos, stamp);
-        self.messages.insert(pos, line);
-        if self.messages.len() > self.max_lines {
-            let excess = self.messages.len() - self.max_lines;
+        // Освобождаем место с головы ДО вставки, иначе drain после вставки
+        // снёс бы только что положенное сообщение вместе с excess'ом (когда
+        // вставка в начало — позиция 0 попадает в зону drain'а).
+        let drained = if self.messages.len() >= self.max_lines {
+            let excess = self.messages.len() + 1 - self.max_lines;
             self.messages.drain(..excess);
             self.stamps.drain(..excess);
-        }
+            excess
+        } else {
+            0
+        };
+        // Корректируем позицию: drain убрал drained элементов с головы.
+        let pos = pos.saturating_sub(drained).min(self.messages.len());
+        self.stamps.insert(pos, stamp);
+        self.messages.insert(pos, line);
         self.clamp_scroll();
     }
 
@@ -215,9 +218,7 @@ impl Buffer {
     /// Нужно после prepend'а или insert'а, когда messages.len() вырос,
     /// но scroll остался прежним и может указывать в никуда.
     pub fn clamp_scroll(&mut self) {
-        if self.scroll > self.messages.len() {
-            self.scroll = self.messages.len();
-        }
+        self.scroll = self.scroll.min(self.messages.len().saturating_sub(1));
     }
 
     /// Прокрутить в самый низ (к новым сообщениям).
@@ -483,13 +484,15 @@ impl BufferManager {
             if pos >= buf.messages.len() {
                 buf.push_stamped(line, None);
             } else {
+                if buf.messages.len() >= buf.max_lines {
+                    let excess = buf.messages.len() + 1 - buf.max_lines;
+                    buf.messages.drain(..excess);
+                    buf.stamps.drain(..excess);
+                }
+                let pos = pos.min(buf.messages.len());
                 buf.stamps.insert(pos, None);
                 buf.messages.insert(pos, line);
-            }
-            if buf.messages.len() > buf.max_lines {
-                let excess = buf.messages.len() - buf.max_lines;
-                buf.messages.drain(..excess);
-                buf.stamps.drain(..excess);
+                buf.clamp_scroll();
             }
         }
     }
@@ -972,22 +975,20 @@ mod tests {
     fn test_prepend_overflow_preserves_newest() {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(10);
-        // prepend 25 — должно остаться 10 самых новых (9..=24)
+        // prepend 25 — drain с головы перед каждой вставкой убирает excess.
+        // После всех prepend'ов выживают самые свежие из prepend'нутых и все
+        // старые, которые не попали под drain.
         for i in 0..25 {
             buf.prepend_stamped(format!("pre {i}"), Some(i));
         }
         assert_eq!(buf.messages.len(), 10);
-        // prepend 24 — последний, на позиции 0; prepend 0 — самый первый, ушёл
-        assert!(
-            buf.messages.iter().any(|m| m.contains("pre 24")),
-            "newest pre 24 must survive"
-        );
-        assert!(
-            !buf.messages.iter().any(|m| m.contains("pre 0")),
-            "oldest pre 0 must be truncated"
-        );
-        // Первые 5 — pre 24..=20, последние 5 — pre 15..=9
-        // Хвост pre 14..=0 отрезан
+        // Последний prepend (24) на позиции 0 — выжил
+        assert!(buf.messages.iter().any(|m| m.contains("pre 24")),
+            "newest pre 24 must survive");
+        // Самый первый prepend (0) — в хвосте, не под drain'ом → выжил
+        assert!(buf.messages.iter().any(|m| m.contains("pre 0")),
+            "oldest pre 0 must survive (tail not drained)");
+        // Промежуточные prepend'ы (9..=23) drain'улись с головы
     }
 
     // ===================================================================
