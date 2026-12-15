@@ -2777,6 +2777,11 @@ async fn handle_ft_iq(
                         let get_url = slot.get_url.clone();
                         let peer = pending.peer.clone();
                         let id = id.clone();
+                        // Уведомляем TUI о начале PUT
+                        let _ = event_tx.send(XmppEvent::FileTransfer(
+                            FtEvent::UploadPutStarted { id: id.clone() },
+                        ));
+
                         tokio::spawn(async move {
                             match perform_http_put(&slot, &pending.data, &pending.mime_type).await {
                                 Ok(()) => {
@@ -3085,6 +3090,17 @@ async fn handle_ft_command(
                 FtEvent::IbbSessionFailed {
                     sid: String::new(),
                     error: "IBB not yet implemented".into(),
+                },
+            ));
+        }
+        FtCommand::QueryStatus => {
+            let ibb_sids: Vec<String> = ft_state.ibb_sessions.keys().cloned().collect();
+            let _ = event_tx.send(XmppEvent::FileTransfer(
+                FtEvent::StatusReport {
+                    pending_slots: ft_state.pending_slots.len(),
+                    ibb_sessions: ibb_sids,
+                    upload_service: ft_state.upload_service.clone(),
+                    max_file_size: ft_state.max_file_size,
                 },
             ));
         }

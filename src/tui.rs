@@ -516,6 +516,31 @@ impl App {
                 self.buffers.push_message(status_idx,
                     format!("✓ IBB transfer complete (sid={sid}) to {peer}"));
             }
+            crate::ft::FtEvent::UploadPutStarted { id } => {
+                self.buffers.push_message(status_idx,
+                    format!("📤 Uploading (id={id})…"));
+            }
+            crate::ft::FtEvent::StatusReport { pending_slots, ibb_sessions, upload_service, max_file_size } => {
+                let svc = upload_service.as_deref().unwrap_or("(none)");
+                let max = match max_file_size {
+                    Some(s) if s >= 1_048_576 => format!("{} MiB", s / 1_048_576),
+                    Some(s) => format!("{s} bytes"),
+                    None => "(unknown)".into(),
+                };
+                self.buffers.push_message(status_idx,
+                    format!("📁 File Transfer status — service: {svc}, max: {max}"));
+                self.buffers.push_message(status_idx,
+                    format!("   Pending uploads: {pending_slots}"));
+                if ibb_sessions.is_empty() {
+                    self.buffers.push_message(status_idx,
+                        "   IBB sessions: none".into());
+                } else {
+                    for sid in &ibb_sessions {
+                        self.buffers.push_message(status_idx,
+                            format!("   IBB session: {sid}"));
+                    }
+                }
+            }
         }
     }
 
@@ -4353,15 +4378,9 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             active_chat_log_mut(app).push(format!("→ Requesting upload slot (id={id})…"));
         }
         "/ft-status" | "/ft" => {
-            active_chat_log_mut(app).push(
-                "📁 File Transfer status: see status buffer above for active transfers.".into()
-            );
-            active_chat_log_mut(app).push(
-                "  • /upload <file> [--jid JID] — HTTP Upload (XEP-0363)".into()
-            );
-            active_chat_log_mut(app).push(
-                "  • /ibb <jid> <file> — In-Band Bytestreams (XEP-0047, coming soon)".into()
-            );
+            let cmd = XmppCommand::FileTransfer(crate::ft::FtCommand::QueryStatus);
+            let _ = cmd_tx.send(cmd);
+            active_chat_log_mut(app).push("→ Querying file transfer status…".into());
         }
         "/mood" => {
             if args.is_empty() {

@@ -98,6 +98,10 @@ pub enum FtEvent {
         id: String,
         error: UploadSlotError,
     },
+    /// HTTP PUT начат (прогресс-уведомление для TUI).
+    UploadPutStarted {
+        id: String,
+    },
     /// HTTP PUT завершён успешно; ссылка готова к отправке.
     UploadComplete {
         id: String,
@@ -148,6 +152,13 @@ pub enum FtEvent {
     UploadServiceDiscoveryFailed {
         error: String,
     },
+    /// Отчёт о статусе файлообмена (ответ на QueryStatus).
+    StatusReport {
+        pending_slots: usize,
+        ibb_sessions: Vec<String>,
+        upload_service: Option<String>,
+        max_file_size: Option<u64>,
+    },
 }
 
 /// Команда файлообмена для XmppCommand.
@@ -178,6 +189,8 @@ pub enum FtCommand {
         filename: String,
         block_size: u16,
     },
+    /// Запросить статус файлообмена (ответ — FtEvent::StatusReport).
+    QueryStatus,
 }
 
 // ---------------------------------------------------------------------------
