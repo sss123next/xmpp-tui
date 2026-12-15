@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "memory",
     "upload",
     "ft-status", "ft",
+    "ox",
     "quit", "q",
 ];
 
@@ -83,6 +84,9 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
 /// Субкоманды `/mam`.
 const MAM_SUBCOMMANDS: &[&str] = &["history", "more", "fillgaps"];
 
+/// Субкоманды `/ox`.
+const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "help"];
+
 /// Найти кандидаты для дополнения слова.
 ///
 /// - Если слово начинается с `/` — ищем команды.
@@ -99,6 +103,20 @@ pub fn find_candidates(word: &str, jid_candidates: &[String], prefix: Option<&st
     if let Some(prefix) = prefix {
         if prefix.ends_with("/mam ") || prefix.ends_with("/mam\t") {
             let sub_matches: Vec<String> = MAM_SUBCOMMANDS
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !sub_matches.is_empty() {
+                return Some(sub_matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/ox ` дополняем субкоманды
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/ox ") || prefix.ends_with("/ox\t") {
+            let sub_matches: Vec<String> = OX_SUBCOMMANDS
                 .iter()
                 .filter(|c| c.starts_with(word))
                 .map(|c| c.to_string())

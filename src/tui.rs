@@ -286,6 +286,10 @@ pub struct App {
     pub sm_resumed: bool,
     /// OX (XEP-0373) — подпись сообщений активна.
     pub ox_active: bool,
+    /// OX (XEP-0373) — отпечаток собственного публичного ключа.
+    pub ox_fingerprint: Option<String>,
+    /// OX (XEP-0373) — кэшированные ключи контактов: (jid, fingerprint).
+    pub ox_cached_keys: Vec<(String, String)>,
     /// Команда `/quit` попросила завершиться. Цикл `run_loop` смотрит на этот
     /// флаг и выходит штатно, через `TerminalGuard::restore`: `process::exit`
     /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
@@ -380,6 +384,8 @@ impl App {
             sm_active: false,
             sm_resumed: false,
             ox_active: ox_enabled,
+            ox_fingerprint: None,
+            ox_cached_keys: Vec::new(),
             quit_requested: false,
             cmd_tx: None,
             mam_engine: MamEngine::new(MamConfig {
@@ -1737,9 +1743,20 @@ impl App {
                 }
                 tracing::debug!("SM status: active={active}, resumed={resumed}");
             }
-            XmppEvent::OxStatus { active } => {
+            XmppEvent::OxStatus { active, fingerprint } => {
                 self.ox_active = active;
-                tracing::debug!("OX status: active={active}");
+                if let Some(fpr) = fingerprint {
+                    self.ox_fingerprint = Some(fpr);
+                } else if !active {
+                    self.ox_fingerprint = None;
+                }
+                tracing::debug!("OX status: active={active}, fingerprint={:?}", self.ox_fingerprint);
+            }
+            XmppEvent::OxKeyCached { jid, fingerprint } => {
+                // Обновляем или добавляем запись; удаляем старую, если jid совпадает
+                self.ox_cached_keys.retain(|(j, _)| j != &jid);
+                self.ox_cached_keys.push((jid, fingerprint));
+                tracing::debug!("OX key cached, total keys: {}", self.ox_cached_keys.len());
             }
             XmppEvent::Roster { items } => {
                 // IQ-ростер пришёл с сервера: обновляем группы контактов.
@@ -3886,6 +3903,7 @@ const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp { name: "mood", usage: "/mood [name] [text]", about: "show/set mood (XEP-0107)", requires_args: false },
     CommandHelp { name: "bookmarks", usage: "/bookmarks", about: "list PEP bookmarks (XEP-0402)", requires_args: false },
     CommandHelp { name: "bookmark", usage: "/bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]", about: "add/update/remove bookmark (--remove room)", requires_args: true },
+    CommandHelp { name: "ox", usage: "/ox [status|publish|fingerprint|key|help]", about: "OX (XEP-0373) status & key management", requires_args: false },
     CommandHelp { name: "clear", usage: "/clear", about: "clear buffer", requires_args: false },
     CommandHelp { name: "close", usage: "/close", about: "close current buffer", requires_args: false },
     CommandHelp { name: "remove", usage: "/remove <jid>", about: "remove contact from roster and archive", requires_args: true },
@@ -4579,6 +4597,88 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                     let msg = format!("🎭 Mood set to: {}", app.own_mood.as_deref().unwrap_or("none"));
                     active_chat_log_mut(app).push(msg);
                 }
+            }
+        }
+        "/ox" => {
+            let sub = args.trim();
+            if sub.is_empty() || sub == "status" {
+                // Собираем данные заранее, чтобы избежать borrow conflicts
+                let lines: Vec<String> = if !app.ox_active {
+                    vec!["🔑 OX (XEP-0373): disabled".into()]
+                } else {
+                    let mut lines = vec!["🔑 OX (XEP-0373): enabled".into()];
+                    match &app.ox_fingerprint {
+                        Some(fpr) => lines.push(format!("   Fingerprint: {fpr}")),
+                        None => lines.push("   Fingerprint: unknown (not connected)".into()),
+                    }
+                    let n = app.ox_cached_keys.len();
+                    lines.push(format!("   Cached keys: {n} contact(s)"));
+                    if n > 0 {
+                        // Клонируем ключи, чтобы не бороться с borrow checker'ом
+                        let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
+                        for (jid, fpr) in &keys {
+                            lines.push(format!("     {jid}  …{fpr:.16}"));
+                        }
+                    }
+                    lines
+                };
+                let log = active_chat_log_mut(app);
+                for line in &lines {
+                    log.push(line.clone());
+                }
+            } else if sub == "publish" {
+                if let Some(ref cmd_tx) = app.cmd_tx {
+                    let _ = cmd_tx.send(XmppCommand::PublishOxKey);
+                    active_chat_log_mut(app).push("→ Publishing OX public key via PEP…".into());
+                } else {
+                    active_chat_log_mut(app).push("⚠ Not connected — cannot publish key.".into());
+                }
+            } else if sub == "fingerprint" {
+                let msg = match &app.ox_fingerprint {
+                    Some(fpr) => format!("🔑 OX fingerprint: {fpr}"),
+                    None => "🔑 OX fingerprint: unknown (OX disabled or not connected)".into(),
+                };
+                active_chat_log_mut(app).push(msg);
+            } else if sub == "key" || sub.starts_with("key ") {
+                let jid_query = sub.strip_prefix("key ").unwrap_or("").trim();
+                if jid_query.is_empty() {
+                    // Показать все
+                    let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
+                    if keys.is_empty() {
+                        active_chat_log_mut(app)
+                            .push("ℹ No OX keys cached. Keys arrive via PEP notifications when contacts publish them.".into());
+                    } else {
+                        let log = active_chat_log_mut(app);
+                        log.push(format!("🔑 Cached OX keys ({}):", keys.len()));
+                        for (jid, fpr) in &keys {
+                            log.push(format!("  {jid}  …{fpr:.16}"));
+                        }
+                    }
+                } else {
+                    // Ищем конкретный JID
+                    let jid_normalized = roster_key(jid_query);
+                    let found: Option<(String, String)> = app.ox_cached_keys.iter()
+                        .find(|(j, _)| roster_key(j) == jid_normalized)
+                        .map(|(j, f)| (j.clone(), f.clone()));
+                    match found {
+                        Some((jid, fpr)) => active_chat_log_mut(app)
+                            .push(format!("🔑 {jid}: …{fpr:.16}")),
+                        None => active_chat_log_mut(app)
+                            .push(format!("ℹ No OX key cached for '{jid_query}'")),
+                    }
+                }
+            } else if sub == "help" || sub == "--help" || sub == "-h" {
+                let log = active_chat_log_mut(app);
+                log.push("── OX commands ─────────────────────────".into());
+                log.push("  /ox                   — краткий статус".into());
+                log.push("  /ox status            — полный статус".into());
+                log.push("  /ox publish           — опубликовать ключ через PEP".into());
+                log.push("  /ox fingerprint       — показать свой отпечаток".into());
+                log.push("  /ox key [jid]         — показать кэшированные ключи".into());
+                log.push("  /ox help              — эта справка".into());
+            } else {
+                active_chat_log_mut(app)
+                    .push(format!("ℹ Unknown OX subcommand '{sub}'. Try /ox help").into());
             }
         }
         "/bookmarks" => {

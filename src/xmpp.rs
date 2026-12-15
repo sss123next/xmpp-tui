@@ -147,7 +147,9 @@ pub enum XmppEvent {
     /// Статус Stream Management (XEP-0198).
     SmStatus { active: bool, resumed: bool },
     /// Статус OpenPGP для XMPP (XEP-0373).
-    OxStatus { active: bool },
+    OxStatus { active: bool, fingerprint: Option<String> },
+    /// Ключ контакта добавлен в кэш проверки подписей.
+    OxKeyCached { jid: String, fingerprint: String },
     /// TOFU: запрос подтверждения отпечатка сертификата сервера.
     /// TUI должен показать диалог и ответить TofuResponse.
     TofuChallenge { host: String, fingerprint: String },
@@ -950,11 +952,13 @@ async fn run(
 /// выхода станция доезжала до ветки сообщений, где ей рисовалась пустая строка
 /// «<alice@example.org> ». Ключ кэшируется только при включённом OpenPGP: без
 /// менеджера проверять нечем, а держать чужие ключи в памяти про запас незачем.
+/// При кэшировании шлёт `OxKeyCached` в TUI.
 fn cache_pep_key(
     msg: &Message,
     from: &Jid,
     ox_enabled: bool,
     cache: &mut OxKeyCache,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
 ) -> bool {
     let (fpr, armored) = match extract_pep_public_key(msg) {
         Some(found) => found,
@@ -962,8 +966,13 @@ fn cache_pep_key(
     };
     if ox_enabled {
         let bare = from.to_bare();
+        let jid_s = bare.to_string();
         tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше");
         cache.insert(bare, armored);
+        let _ = event_tx.send(XmppEvent::OxKeyCached {
+            jid: jid_s,
+            fingerprint: fpr,
+        });
     }
     true
 }
@@ -1099,9 +1108,11 @@ async fn handle_event(
                 active: true,
                 resumed,
             });
-            // Пробрасываем OX-статус в TUI
+            // Пробрасываем OX-статус (и fingerprint, если есть) в TUI
+            let fpr = ox_manager.and_then(|m| m.fingerprint().ok());
             let _ = event_tx.send(XmppEvent::OxStatus {
                 active: ox_manager.is_some(),
+                fingerprint: fpr,
             });
 
             // Отправляем присутствие «available для чата»
@@ -1293,7 +1304,7 @@ async fn handle_event(
                         // единственный источник, из которого клиент узнаёт чужой
                         // ключ: пока станция не разбиралась, `ox_key_cache` был
                         // пуст вечно, и подписи входящих не проверялись ни разу.
-                        if cache_pep_key(&msg, &from, ox_manager.is_some(), ox_key_cache) {
+                        if cache_pep_key(&msg, &from, ox_manager.is_some(), ox_key_cache, event_tx) {
                             return true;
                         }
 
@@ -1782,7 +1793,7 @@ async fn handle_event(
             tracing::warn!("Disconnected: {reason}");
             let _ = event_tx.send(XmppEvent::Disconnected(reason));
             let _ = event_tx.send(XmppEvent::SmStatus { active: false, resumed: false });
-            let _ = event_tx.send(XmppEvent::OxStatus { active: false });
+            let _ = event_tx.send(XmppEvent::OxStatus { active: false, fingerprint: None });
             false
         }
     }
@@ -4723,9 +4734,10 @@ mod tests {
         let (fpr, armor) = crate::openpgp::test_public_key();
         let mut cache = OxKeyCache::new();
         let from = Jid::from_str("alice@example.org/tel").unwrap();
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
 
         assert!(
-            cache_pep_key(&pep_key_message(&fpr, &armor), &from, true, &mut cache),
+            cache_pep_key(&pep_key_message(&fpr, &armor), &from, true, &mut cache, &ev_tx),
             "уведомление о ключе обязано быть погашено: тела у него нет"
         );
         let stored = cache
@@ -4751,9 +4763,10 @@ mod tests {
         );
         let mut cache = OxKeyCache::new();
         let from = Jid::from_str("alice@example.org").unwrap();
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
 
         assert!(
-            !cache_pep_key(&msg, &from, true, &mut cache),
+            !cache_pep_key(&msg, &from, true, &mut cache, &ev_tx),
             "обычное сообщение обязано дойти до ветки сообщений"
         );
         assert!(cache.is_empty());
@@ -4766,9 +4779,10 @@ mod tests {
         let (fpr, armor) = crate::openpgp::test_public_key();
         let mut cache = OxKeyCache::new();
         let from = Jid::from_str("alice@example.org").unwrap();
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
 
         assert!(
-            cache_pep_key(&pep_key_message(&fpr, &armor), &from, false, &mut cache),
+            cache_pep_key(&pep_key_message(&fpr, &armor), &from, false, &mut cache, &ev_tx),
             "пустая строка «<alice@example.org> » — плохая замена ключу"
         );
         assert!(cache.is_empty(), "без менеджера ключи в памяти не нужны");
