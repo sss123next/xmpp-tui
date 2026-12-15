@@ -4382,6 +4382,64 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
             let _ = cmd_tx.send(cmd);
             active_chat_log_mut(app).push("→ Querying file transfer status…".into());
         }
+        "/ibb" => {
+            // /ibb <jid> <file>
+            let tokens: Vec<&str> = args.split_whitespace().collect();
+            if tokens.len() < 2 {
+                active_chat_log_mut(app).push("Usage: /ibb <jid> <file>".into());
+                return;
+            }
+            let target_jid = tokens[0];
+            let filepath = tokens[1];
+
+            let jid = match target_jid.parse::<xmpp_parsers::jid::Jid>() {
+                Ok(j) => j,
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Invalid JID '{target_jid}': {e}"));
+                    return;
+                }
+            };
+
+            let path = std::path::Path::new(filepath);
+            if !path.exists() {
+                active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+                return;
+            }
+            if !path.is_file() {
+                active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+                return;
+            }
+
+            let data = match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot read file: {e}"));
+                    return;
+                }
+            };
+
+            let filename = path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+
+            let block_size = 4096;
+
+            if data.len() > 10 * 1024 * 1024 {
+                active_chat_log_mut(app).push(
+                    "⚠ File is larger than 10 MiB; IBB may be slow. Consider HTTP Upload instead.".into()
+                );
+            }
+
+            let cmd = XmppCommand::FileTransfer(crate::ft::FtCommand::IbbSend {
+                peer: jid,
+                data,
+                filename,
+                block_size,
+            });
+            let _ = cmd_tx.send(cmd);
+            active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {target_jid}…"));
+        }
         "/mood" => {
             if args.is_empty() {
                 // Показать текущее настроение
