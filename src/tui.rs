@@ -3619,7 +3619,7 @@ fn line_to_message_key(line: &str) -> Option<(String, String)> {
 /// URL своим стилем. Без цвета здесь оставался только `Span::raw`, у которого
 /// цвета нет по определению — то есть чат печатался цветом терминала и палитра
 /// `/theme` до текста переписки не доходила.
-fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
+fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
     let url_style = theme.url_style();
     let (time, body) = split_timestamp(msg);
     let body_style = Style::default().fg(if is_own_chat_line(body) {
@@ -3628,45 +3628,62 @@ fn make_message_line(msg: &str, theme: &Theme) -> Line<'static> {
         theme.chat_other
     });
 
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    if !time.is_empty() {
-        spans.push(Span::styled(
-            time.to_string(),
-            Style::default().fg(theme.chat_timestamp),
-        ));
-    }
-    let mut pos = 0;
+    // Разбиваем тело на строки по \n (многострочные сообщения)
+    let segments: Vec<&str> = body.split('\n').collect();
+    let mut result = Vec::with_capacity(segments.len());
 
-    while pos < body.len() {
-        // Ищем начало URL (http://, https://, xmpp:)
-        let remaining = &body[pos..];
-        let url_start = remaining.find("http://")
-            .or_else(|| remaining.find("https://"))
-            .or_else(|| remaining.find("xmpp:"));
+    for (i, segment) in segments.iter().enumerate() {
+        let mut spans: Vec<Span<'static>> = Vec::new();
 
-        match url_start {
-            Some(start) => {
-                // Текст до URL
-                if start > 0 {
-                    spans.push(Span::styled(remaining[..start].to_string(), body_style));
-                }
-                // Ищем конец URL (пробел или конец строки)
-                let url_text = &remaining[start..];
-                let url_end = url_text.find(|c: char| c.is_whitespace())
-                    .unwrap_or(url_text.len());
-                let url = &url_text[..url_end];
-                spans.push(Span::styled(url.to_string(), url_style));
-                pos += start + url_end;
+        if i == 0 {
+            // Первая строка: [время] <отправитель>
+            if !time.is_empty() {
+                spans.push(Span::styled(
+                    time.to_string(),
+                    Style::default().fg(theme.chat_timestamp),
+                ));
             }
-            None => {
-                // Нет больше URL — остаток строки
-                spans.push(Span::styled(remaining.to_string(), body_style));
-                break;
+        } else {
+            // Продолжение многострочного сообщения: отступ вместо префикса
+            const CONTINUATION_INDENT: &str = "    ";
+            spans.push(Span::styled(
+                CONTINUATION_INDENT.to_string(),
+                body_style,
+            ));
+        }
+
+        // Ищем URL в сегменте — ровно та же логика, что была для всего тела
+        let mut pos = 0;
+        let segment_str = *segment;
+        while pos < segment_str.len() {
+            let remaining = &segment_str[pos..];
+            let url_start = remaining.find("http://")
+                .or_else(|| remaining.find("https://"))
+                .or_else(|| remaining.find("xmpp:"));
+
+            match url_start {
+                Some(start) => {
+                    if start > 0 {
+                        spans.push(Span::styled(remaining[..start].to_string(), body_style));
+                    }
+                    let url_text = &remaining[start..];
+                    let url_end = url_text.find(|c: char| c.is_whitespace())
+                        .unwrap_or(url_text.len());
+                    let url = &url_text[..url_end];
+                    spans.push(Span::styled(url.to_string(), url_style));
+                    pos += start + url_end;
+                }
+                None => {
+                    spans.push(Span::styled(remaining.to_string(), body_style));
+                    break;
+                }
             }
         }
+
+        result.push(Line::from(spans));
     }
 
-    Line::from(spans)
+    result
 }
 
 /// Построить `Line` со стилизованными совпадениями для поискового результата.
@@ -5222,11 +5239,11 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
                 let found = items.iter().find(|item| body_part.contains(&item.body));
                 match found {
                     Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
-                    None => chat_lines.push(make_message_line(msg, &app.theme)),
+                    None => chat_lines.extend(make_message_line(msg, &app.theme)),
                 }
             } else {
                 // Заголовок буфера, пустая строка, разделитель
-                chat_lines.push(make_message_line(msg, &app.theme));
+                chat_lines.extend(make_message_line(msg, &app.theme));
             }
         }
     } else {
@@ -5234,12 +5251,16 @@ fn ui(frame: &mut ratatui::Frame, app: &App) {
         for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
             let msg = &messages[abs];
-            let mut line = make_message_line(msg, &app.theme);
+            let lines = make_message_line(msg, &app.theme);
             if app.search_active && app.search_matches.contains(&abs) {
                 let hl = app.theme.chat_search_highlight();
-                line.style = hl;
+                for mut line in lines {
+                    line.style = hl;
+                    chat_lines.push(line);
+                }
+            } else {
+                chat_lines.extend(lines);
             }
-            chat_lines.push(line);
         }
     }
     let chat_block_title = if search_info.is_empty() {
@@ -7022,14 +7043,15 @@ mod tests {
     #[test]
     fn test_message_line_paints_time_and_own_text() {
         let theme = Theme::edge();
-        let line = make_message_line("[12:34] <me> привет", &theme);
-        let text: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        let lines = make_message_line("[12:34] <me> привет", &theme);
+        assert_eq!(lines.len(), 1, "однострочное сообщение — один Line");
+        let text: String = lines[0].spans.iter().map(|s| s.content.to_string()).collect();
         assert_eq!(text, "[12:34] <me> привет", "краска не должна есть текст");
-        assert_eq!(line.spans.len(), 2, "время отдельным span, тело — своим цветом");
-        assert_eq!(line.spans[0].content.to_string(), "[12:34]");
-        assert_eq!(line.spans[0].style.fg, Some(theme.chat_timestamp));
-        assert_eq!(line.spans[1].content.to_string(), " <me> привет");
-        assert_eq!(line.spans[1].style.fg, Some(theme.chat_self));
+        assert_eq!(lines[0].spans.len(), 2, "время отдельным span, тело — своим цветом");
+        assert_eq!(lines[0].spans[0].content.to_string(), "[12:34]");
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme.chat_timestamp));
+        assert_eq!(lines[0].spans[1].content.to_string(), " <me> привет");
+        assert_eq!(lines[0].spans[1].style.fg, Some(theme.chat_self));
     }
 
     #[test]
@@ -7038,30 +7060,45 @@ mod tests {
         assert_ne!(theme.chat_self, theme.chat_other, "предпосылка: в edge это разные цвета");
 
         let other = make_message_line("[12:34] <peer@example.org> привет", &theme);
-        assert_eq!(other.spans[1].style.fg, Some(theme.chat_other));
+        assert_eq!(other[0].spans[1].style.fg, Some(theme.chat_other));
 
         // Комната: своя реплика пишется без тега комнаты, так что участник с
         // ником `me` — не мы.
         let room = make_message_line("[12:34] [conf@room.example] <me> привет", &theme);
-        assert_eq!(room.spans[1].style.fg, Some(theme.chat_other), "ник me в комнате — не мы");
+        assert_eq!(room[0].spans[1].style.fg, Some(theme.chat_other), "ник me в комнате — не мы");
 
         // Сообщения из архива помечены часами — собственное остаётся собственным.
         let back = make_message_line("[12:34] 🕰️ <me> привет", &theme);
-        assert_eq!(back.spans[1].style.fg, Some(theme.chat_self), "своё из MAM/carbon");
+        assert_eq!(back[0].spans[1].style.fg, Some(theme.chat_self), "своё из MAM/carbon");
     }
 
     #[test]
     fn test_message_line_keeps_url_style_and_paints_bare_lines() {
         let theme = Theme::edge();
-        let line = make_message_line("[12:34] смотри https://example.org/x", &theme);
-        assert_eq!(line.spans.len(), 3, "время / текст до ссылки / ссылка");
-        assert_eq!(line.spans[2].content.to_string(), "https://example.org/x");
-        assert_eq!(line.spans[2].style, theme.url_style(), "ссылка красится палитрой ссылок");
+        let lines = make_message_line("[12:34] смотри https://example.org/x", &theme);
+        assert_eq!(lines.len(), 1, "однострочное сообщение");
+        assert_eq!(lines[0].spans.len(), 3, "время / текст до ссылки / ссылка");
+        assert_eq!(lines[0].spans[2].content.to_string(), "https://example.org/x");
+        assert_eq!(lines[0].spans[2].style, theme.url_style(), "ссылка красится палитрой ссылок");
 
         // Строка без времени — заголовок буфера, `✓ Connected as …`, версия.
         let bare = make_message_line("xmpp-tui v0.1.0", &theme);
-        assert_eq!(bare.spans.len(), 1);
-        assert_eq!(bare.spans[0].style.fg, Some(theme.chat_other));
+        assert_eq!(bare[0].spans.len(), 1);
+        assert_eq!(bare[0].spans[0].style.fg, Some(theme.chat_other));
+    }
+
+    /// Многострочное сообщение разбивается на несколько `Line`.
+    #[test]
+    fn test_make_message_line_handles_newlines() {
+        let theme = Theme::edge();
+        let lines = make_message_line("[12:34] <me> строка1\nстрока2\nстрока3", &theme);
+        assert_eq!(lines.len(), 3, "три строки в многострочном сообщении");
+        // Первая строка — с [время]
+        assert!(lines[0].spans[0].content.to_string().contains("[12:34]"));
+        // Вторая и третья — с отступом (без [время])
+        assert!(lines[1].spans[0].content.to_string().starts_with(' '), "продолжение с отступом");
+        assert_eq!(lines[1].spans[1].content.to_string(), "строка2");
+        assert_eq!(lines[2].spans[1].content.to_string(), "строка3");
     }
 
     /// THEMES.md упрекал тесты правдой: они смотрели в `Cell::symbol()` и ни разу
