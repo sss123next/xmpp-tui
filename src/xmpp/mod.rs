@@ -198,6 +198,10 @@ pub enum XmppCommand {
         to: Jid,
         body: String,
         groupchat: bool,
+        /// XEP-0184: предварительно сгенерированный id сообщения.
+        /// Если `Some` — body_message использует его вместо next_message_id().
+        /// Позволяет UI отследить подтверждение доставки.
+        id: Option<String>,
     },
     SendStanza(Stanza),
     /// `groupchat` — буфер адресата есть комната (`BufferKind::Muc`). Как и у
@@ -688,8 +692,8 @@ async fn run(
                 }
                 cmd = cmd_rx.recv() => {
                     match cmd {
-                        Some(XmppCommand::SendMessage { to, body, groupchat }) => {
-                            let id = send_message(&mut client, &to, &body, &current_mood, ox_state.manager_ref(), groupchat).await;
+                        Some(XmppCommand::SendMessage { to, body, groupchat, id }) => {
+                            let id = send_message(&mut client, &to, &body, &current_mood, ox_state.manager_ref(), groupchat, id).await;
                             // В историю — с `@id` ушедшей станции: по нему
                             // carbon-копия и архивная копия того же сообщения не
                             // заведут вторую строку.
@@ -1881,13 +1885,13 @@ fn build_mood_element(mood: &MoodVariant, text: &Option<String>) -> minidom::Ele
 /// XEP-0359 §4.1.2 его ставит отправитель, когда сервер вправе переписать
 /// `@id`, а [`message_ids`] читает все три ключа — `@id`, `<origin-id>`,
 /// `<stanza-id>` — какой из них сервер соизволит оставить.
-fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_sig: Option<&[u8]>, groupchat: bool) -> (Message, String) {
+fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_sig: Option<&[u8]>, groupchat: bool, pregenerated_id: Option<String>) -> (Message, String) {
     let mut msg = if groupchat {
         Message::groupchat(Some(to.clone()))
     } else {
         Message::new(Some(to.clone()))
     };
-    let id = next_message_id();
+    let id = pregenerated_id.unwrap_or_else(next_message_id);
     msg.id = Some(Id(id.clone()));
     msg.bodies.insert(Lang::default(), body.to_string());
     // Подтверждение доставки просим только в 1-на-1. XEP-0184 §5.3 не
@@ -1913,7 +1917,7 @@ fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option
 ///
 /// Возвращаем id ушедшей станции (или `None` при сбое отправки), чтобы
 /// записать его в базу.
-async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>, groupchat: bool) -> Option<String> {
+async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>, groupchat: bool, pregenerated_id: Option<String>) -> Option<String> {
     // Подпись — единственная часть станции, требующая ключей; собираем её
     // здесь, чтобы [`body_message`] осталась чистой и проверяемой без соединения.
     let sig = match ox_manager {
@@ -1926,7 +1930,7 @@ async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &
         },
         None => None,
     };
-    let (msg, id) = body_message(to, body, current_mood, sig.as_deref(), groupchat);
+    let (msg, id) = body_message(to, body, current_mood, sig.as_deref(), groupchat, pregenerated_id);
     match client.send_stanza(msg.into()).await {
         Ok(_) => Some(id),
         Err(e) => {
@@ -3403,6 +3407,7 @@ mod tests {
             to: to.clone(),
             body: "hello".into(),
             groupchat: false,
+            id: None,
         };
         let debug = format!("{cmd:?}");
         assert!(debug.contains("SendMessage"));
@@ -4588,7 +4593,7 @@ mod tests {
     fn test_body_message_with_ox_sig_embeds_the_payload() {
         let to = Jid::from_str("alice@example.org").expect("valid JID");
         let dummy_sig = b"this-is-a-dummy-signature-for-testing";
-        let (msg, _) = body_message(&to, "signed body", &None, Some(dummy_sig.as_slice()), false);
+        let (msg, _) = body_message(&to, "signed body", &None, Some(dummy_sig.as_slice()), false, None);
 
         let extracted = extract_ox_payload(&msg);
         assert!(extracted.is_some(), "OX payload обязан быть в станции");
@@ -4601,7 +4606,7 @@ mod tests {
     fn test_body_message_with_ox_sig_in_groupchat() {
         let room = Jid::from_str("room@conf.test").expect("valid JID");
         let dummy_sig = b"room-signature";
-        let (msg, _) = body_message(&room, "room body", &None, Some(dummy_sig.as_slice()), true);
+        let (msg, _) = body_message(&room, "room body", &None, Some(dummy_sig.as_slice()), true, None);
 
         assert_eq!(
             msg.type_,
@@ -4616,7 +4621,7 @@ mod tests {
     #[test]
     fn test_body_message_without_ox_sig_has_no_payload() {
         let to = Jid::from_str("bob@example.org").expect("valid JID");
-        let (msg, _) = body_message(&to, "plain body", &None, None, false);
+        let (msg, _) = body_message(&to, "plain body", &None, None, false, None);
         assert!(extract_ox_payload(&msg).is_none(), "без ox_sig payload'а быть не должно");
     }
 
@@ -4669,7 +4674,7 @@ mod tests {
     #[test]
     fn test_a_body_stanza_for_a_room_is_a_groupchat_stanza() {
         let room = Jid::from_str("room@conf.test").expect("valid JID");
-        let (msg, id) = body_message(&room, "Привет всем", &None, None, true);
+        let (msg, id) = body_message(&room, "Привет всем", &None, None, true, None);
         assert_eq!(
             msg.type_,
             xmpp_parsers::message::MessageType::Groupchat,
@@ -4691,7 +4696,7 @@ mod tests {
     #[test]
     fn test_a_body_stanza_for_a_contact_is_a_chat_stanza() {
         let to = Jid::from_str("alice@example.org").expect("valid JID");
-        let (msg, _) = body_message(&to, "привет", &None, None, false);
+        let (msg, _) = body_message(&to, "привет", &None, None, false, None);
         assert_eq!(
             msg.type_,
             xmpp_parsers::message::MessageType::Chat,
@@ -4707,8 +4712,8 @@ mod tests {
     #[test]
     fn test_the_message_id_namespaces_the_process() {
         let to = Jid::from_str("alice@example.org").expect("valid JID");
-        let (_, first) = body_message(&to, "раз", &None, None, false);
-        let (_, second) = body_message(&to, "два", &None, None, false);
+        let (_, first) = body_message(&to, "раз", &None, None, false, None);
+        let (_, second) = body_message(&to, "два", &None, None, false, None);
         assert_ne!(first, second, "id двух станз не обязан повторяться");
         assert!(
             first.starts_with(&format!("xtui-{}-", std::process::id())),
@@ -4727,7 +4732,7 @@ mod tests {
     fn test_the_rooms_own_replica_is_not_shown_twice() {
         let (history, _dir) = mock_history();
         let to = Jid::from_str("room@conf.test").expect("valid JID");
-        let (_, id) = body_message(&to, "привет, комната", &None, None, true);
+        let (_, id) = body_message(&to, "привет, комната", &None, None, true, None);
         // Копия обработчика `SendMessage`: исходящее пишется всегда, `log_muc`
         // режет только чужие комнатные строки.
         store_message(
@@ -4923,7 +4928,7 @@ mod tests {
     #[test]
     fn test_a_room_stanza_does_not_ask_for_a_receipt() {
         let room = Jid::from_str("room@conf.test").expect("valid JID");
-        let (msg, _) = body_message(&room, "Привет всем", &None, None, true);
+        let (msg, _) = body_message(&room, "Привет всем", &None, None, true, None);
         assert!(
             !has_receipt_request(&msg),
             "запрос рекорда в groupchat — по ack от каждого участника комнаты"
@@ -4935,7 +4940,7 @@ mod tests {
     #[test]
     fn test_a_personal_stanza_still_asks_for_a_receipt() {
         let to = Jid::from_str("alice@example.org").expect("valid JID");
-        let (msg, _) = body_message(&to, "привет", &None, None, false);
+        let (msg, _) = body_message(&to, "привет", &None, None, false, None);
         assert!(has_receipt_request(&msg), "в личном чате запрос подтверждений остаётся");
     }
 

@@ -4,7 +4,16 @@
 
 use super::*;
 use crate::xmpp::XmppCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
+
+static MSG_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Сгенерировать уникальный идентификатор исходящего сообщения для XEP-0184.
+fn next_message_id() -> String {
+    let n = MSG_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("msg-{n}")
+}
 
 pub fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
     if max_bytes == 0 || text.len() <= max_bytes {
@@ -79,10 +88,13 @@ pub fn send_to_target(
                 };
                 let echo_body = format!("{chunk}{part_suffix}");
 
+                let msg_id = next_message_id();
+
                 let _ = cmd_tx.send(XmppCommand::SendMessage {
                     to: to.clone(),
                     body: chunk.clone(),
                     groupchat,
+                    id: Some(msg_id.clone()),
                 });
 
                 // Локальное эхо для каждой части
@@ -91,6 +103,12 @@ pub fn send_to_target(
                 let ts = app.now_formatted();
                 app.buffers
                     .push_message(buf_idx, format!("[{ts}] <me> {echo_body}"));
+
+                // XEP-0184: запоминаем позицию сообщения для подтверждения доставки
+                if !groupchat {
+                    let msg_idx = app.buffers.buffers[buf_idx].messages.len() - 1;
+                    app.pending_receipts.insert(msg_id, (buf_idx, msg_idx));
+                }
             }
             true
         }

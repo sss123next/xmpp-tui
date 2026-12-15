@@ -1355,6 +1355,7 @@ fn config_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_harness::*;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tempfile::TempDir;
 
@@ -2342,4 +2343,120 @@ mod tests {
         assert_eq!(items[0].jid_remote, "alice@t");
         assert_eq!(items[0].direction, Direction::Incoming);
     }
+
+    #[test]
+    fn test_history_empty() {
+        let app = make_app();
+        assert!(app.input_history.is_empty());
+        assert!(app.history_pos.is_none());
+    }
+
+
+
+    #[test]
+    fn test_push_history() {
+        let mut app = make_app();
+        app.push_history("hello");
+        assert_eq!(app.input_history.len(), 1);
+        assert_eq!(app.input_history[0], "hello");
+        assert!(app.history_pos.is_none());
+    }
+
+
+
+    #[test]
+    fn test_push_history_dedup() {
+        let mut app = make_app();
+        app.push_history("hello");
+        app.push_history("hello");
+        assert_eq!(app.input_history.len(), 1, "duplicate should be skipped");
+    }
+
+
+
+    #[test]
+    fn test_history_previous_empty() {
+        let mut app = make_app();
+        app.history_previous(); // не падает на пустой истории
+        assert!(app.history_pos.is_none());
+    }
+
+
+
+    #[test]
+    fn test_history_previous_recall() {
+        let mut app = make_app();
+        app.push_history("first msg");
+        app.push_history("second msg");
+
+        // first recall → last item
+        app.history_previous();
+        assert_eq!(app.history_pos, Some(1));
+        assert_eq!(app.input.lines().join("\n"), "second msg");
+    }
+
+
+
+    #[test]
+    fn test_history_cycle() {
+        let mut app = make_app();
+        app.push_history("msg1");
+        app.push_history("msg2");
+        app.push_history("msg3");
+
+        // Up: msg3
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "msg3");
+        // Up: msg2
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "msg2");
+        // Down: msg3
+        app.history_next();
+        assert_eq!(app.input.lines().join("\n"), "msg3");
+        // Down: new input (empty)
+        app.history_next();
+        assert!(app.input.lines().join("\n").is_empty());
+        assert!(app.history_pos.is_none());
+    }
+
+
+
+    #[test]
+    fn test_history_max_capacity() {
+        let mut app = make_app();
+        for i in 0..60 {
+            app.push_history(&format!("msg{i}"));
+        }
+        assert_eq!(app.input_history.len(), 50, "should cap at 50");
+        assert_eq!(app.input_history[0], "msg10", "oldest should be msg10");
+        assert_eq!(app.input_history[49], "msg59", "newest should be msg59");
+    }
+
+
+
+    #[test]
+    fn test_history_navigation_drops_tab_cycle() {
+        let mut app = make_app();
+        app.push_history("/theme dark");
+        app.input.set_lines(vec!["/the".to_string()], (0, 4));
+        app.handle_tab(false);
+        assert!(app.tab_state.is_some(), "цикл дополнения активирован");
+        assert_eq!(app.input.lines(), ["/theme"]);
+
+        app.history_previous();
+        assert_eq!(
+            app.input.lines(),
+            ["/theme dark"],
+            "вызвана строка из истории"
+        );
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["/theme dark"],
+            "Tab не имеет отношения к вызванной строке и не должен её портить"
+        );
+    }
+
+
+
 }

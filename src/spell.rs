@@ -442,6 +442,7 @@ pub(crate) fn for_test(words: &[&str]) -> SpellChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_harness::*;
 
     // -----------------------------------------------------------------------
     // SpellChecker disabled
@@ -840,4 +841,68 @@ mod tests {
             std::env::remove_var("HOME");
         }
     }
+
+    #[test]
+    fn test_spell_highlights_are_not_recomputed_for_unchanged_text() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello zqxwr");
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "премисса: слова нет в словарике");
+
+        app.input.clear_custom_highlight();
+        app.update_spell_highlights();
+        assert_eq!(
+            error_cells(&app),
+            0,
+            "текст не менялся — пересчёта и новой работы быть не должно"
+        );
+    }
+
+
+
+    #[test]
+    fn test_spell_highlights_follow_the_text() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello world");
+        app.update_spell_highlights();
+        assert_eq!(error_cells(&app), 0, "оба слова из словарика");
+
+        app.input.insert_str(" zqxwr");
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "новое слово обязано подсветиться");
+    }
+
+
+
+    #[test]
+    fn test_spell_highlights_follow_the_theme_too() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello zqxwr");
+        app.update_spell_highlights();
+        assert!(error_cells(&app) > 0, "премисса: слово подсвечено");
+
+        app.theme = Theme::dark();
+        app.input.clear_custom_highlight();
+        app.update_spell_highlights();
+        assert!(
+            error_cells(&app) > 0,
+            "после смены темы подсветка обязана вернуться"
+        );
+    }
+
+
+    #[test]
+    fn test_spell_underlines_only_the_typo() {
+        let mut app = make_app_with_spell();
+        app.input.insert_str("hello zqxwr");
+        app.update_spell_highlights();
+        assert_eq!(
+            underlined_cells(&app),
+            5,
+            "подчёркнуто только битое слово, а не вся строка"
+        );
+    }
+
+
+
 }

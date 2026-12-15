@@ -12,6 +12,7 @@ pub mod theme;
 pub mod tofu;
 pub mod tui;
 pub mod ui;
+pub mod xep_0184;
 pub mod xep_0313;
 pub mod xep_0363;
 pub mod xep_0373;
@@ -84,117 +85,23 @@ impl EnvGuard {
     }
 }
 
+// Общие хелперы для тестов (make_app, make_msg_event, …).
 #[cfg(test)]
-mod tests {
-    use super::{xdg_dir, xdg_dir_from};
+pub(crate) mod test_harness;
 
-    #[test]
-    fn test_xdg_dir_prefers_a_nonempty_variable() {
-        let _env = crate::EnvGuard::lock();
-        let saved_var = std::env::var("XDG_DATA_HOME").ok();
-        let saved_home = std::env::var("HOME").ok();
-        std::env::set_var("XDG_DATA_HOME", "/srv/xdg-data");
-        std::env::set_var("HOME", "/home/tester");
+// Интеграционные тесты MAM (scroll, expand, dedup, …).
+#[cfg(test)]
+mod mam_tests;
 
-        assert_eq!(
-            xdg_dir("XDG_DATA_HOME", ".local/share"),
-            Some(std::path::PathBuf::from("/srv/xdg-data"))
-        );
+// UI rendering / interaction tests.
+#[cfg(test)]
+mod ui_tests;
 
-        if let Some(v) = saved_var {
-            std::env::set_var("XDG_DATA_HOME", v);
-        } else {
-            std::env::remove_var("XDG_DATA_HOME");
-        }
-        if let Some(v) = saved_home {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
+// Поведенческие тесты приложения (команды, ростер, присутствия, …).
+#[cfg(test)]
+mod app_tests;
 
-    /// То же правило без окружения: пустое значение ≠ заданное, пустой
-    /// `$HOME` — тоже не дом. Этот тест не берёт `EnvGuard`, потому что ничего
-    /// не меняет в процессе.
-    #[test]
-    fn test_xdg_dir_from_rules() {
-        use std::ffi::OsStr;
-        let home: Option<&OsStr> = Some(OsStr::new("/home/tester"));
-        let missing: Option<&OsStr> = None;
-        let empty: Option<&OsStr> = Some(OsStr::new(""));
+// Все тесты (кроме единичных в lib.rs) — в отдельном файле.
+#[cfg(test)]
+mod tests;
 
-        assert_eq!(
-            xdg_dir_from(Some(OsStr::new("/srv/data")), home, ".local/share").as_deref(),
-            Some(std::path::Path::new("/srv/data")),
-            "непустая переменная главнее HOME"
-        );
-        assert_eq!(
-            xdg_dir_from(empty, home, ".local/share").as_deref(),
-            Some(std::path::Path::new("/home/tester/.local/share")),
-            "пустая переменная обязана уступать HOME"
-        );
-        assert_eq!(
-            xdg_dir_from(missing, empty, ".config"),
-            None,
-            "пустой HOME — не дом"
-        );
-        assert_eq!(xdg_dir_from(missing, missing, ".config"), None);
-    }
-
-    /// Сердце дефекта: `XDG_...=` (пустое значение) встречается в профиллях,
-    /// systemd user-юнитах и docker-образах. Считалось, что переменка задана,
-    /// `PathBuf::from("")` давал относительный путь, и всё состояние — история,
-    /// секреты, ключи, сокет, журнал — создавалось в директории запуска.
-    #[test]
-    fn test_xdg_dir_treats_an_empty_variable_as_unset() {
-        let _env = crate::EnvGuard::lock();
-        let saved_var = std::env::var("XDG_DATA_HOME").ok();
-        let saved_home = std::env::var("HOME").ok();
-        std::env::set_var("XDG_DATA_HOME", "");
-        std::env::set_var("HOME", "/home/tester");
-
-        assert_eq!(
-            xdg_dir("XDG_DATA_HOME", ".local/share"),
-            Some(std::path::PathBuf::from("/home/tester/.local/share")),
-            "пустая переменная обязана означать «используй $HOME»"
-        );
-
-        if let Some(v) = saved_var {
-            std::env::set_var("XDG_DATA_HOME", v);
-        } else {
-            std::env::remove_var("XDG_DATA_HOME");
-        }
-        if let Some(v) = saved_home {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-
-    /// Пустой `$HOME` — то же самое, что отсутствующий: путь `xmpp-tui/...`
-    /// относительно CWD лучше не строить никогда.
-    #[test]
-    fn test_xdg_dir_without_any_base_is_none() {
-        let _env = crate::EnvGuard::lock();
-        let saved_var = std::env::var("XDG_STATE_HOME").ok();
-        let saved_home = std::env::var("HOME").ok();
-        std::env::remove_var("XDG_STATE_HOME");
-        std::env::set_var("HOME", "");
-
-        assert_eq!(xdg_dir("XDG_STATE_HOME", ".local/state"), None);
-
-        std::env::remove_var("HOME");
-        assert_eq!(xdg_dir("XDG_STATE_HOME", ".local/state"), None);
-
-        if let Some(v) = saved_var {
-            std::env::set_var("XDG_STATE_HOME", v);
-        } else {
-            std::env::remove_var("XDG_STATE_HOME");
-        }
-        if let Some(v) = saved_home {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-}

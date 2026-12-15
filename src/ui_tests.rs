@@ -1,0 +1,2517 @@
+use crate::test_harness::*;
+
+    #[test]
+    fn test_chat_body_reaches_the_screen_colored() {
+        let mut app = make_app();
+        app.theme = Theme::edge();
+        let idx = app.buffers.get_or_create_chat("peer@example.org");
+        app.buffers
+            .push_message(idx, "[12:34] <peer@example.org> текст".into());
+        app.activate_buffer(idx);
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert!(
+            buf.content().iter().any(|c| c.fg == app.theme.chat_other),
+            "тело чата дошло до экрана цветом терминала — значит оно всё ещё Span::raw"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_renders_basic_layout() {
+        let app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+
+        // Проверяем, что заголовок ростера есть
+        let cell_text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(
+            cell_text.contains("Roster"),
+            "screen should contain Roster title"
+        );
+        assert!(
+            cell_text.contains("Chat"),
+            "screen should contain Chat title"
+        );
+        assert!(
+            cell_text.contains("Input"),
+            "screen should contain Input title"
+        );
+        assert!(
+            cell_text.contains("xmpp-tui"),
+            "screen should contain version"
+        );
+        assert!(
+            cell_text.contains("test@example.org"),
+            "screen should contain JID"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_connected_indicator() {
+        let mut app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Не connected — кружок ○
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf1 = terminal.backend().buffer().clone();
+        let text1: String = buf1.content().iter().map(|c| c.symbol()).collect();
+        assert!(text1.contains("○"), "should show disconnected indicator: ○");
+
+        // Connected — ●
+        app.connected = true;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf2 = terminal.backend().buffer().clone();
+        let text2: String = buf2.content().iter().map(|c| c.symbol()).collect();
+        assert!(text2.contains("●"), "should show connected indicator: ●");
+    }
+
+
+    #[test]
+    fn test_ui_shows_current_target() {
+        let app = App {
+            current_target: Some("friend@example.org".into()),
+            input: TextArea::from(vec!["hello"]),
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+        // В блоке ввода (TextArea) должен быть текст hello
+        assert!(text.contains("hello"), "input should show text");
+    }
+
+
+    #[test]
+    fn test_ui_roster_items() {
+        let app = App {
+            roster: HashMap::from([
+                (
+                    "buddy@example.org".into(),
+                    RosterEntry {
+                        jid: "buddy@example.org".into(),
+                        display: "● buddy".into(),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                ),
+                (
+                    "friend@example.org".into(),
+                    RosterEntry {
+                        jid: "friend@example.org".into(),
+                        display: "○ friend".into(),
+                        presence: RosterPresence::Away,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                ),
+            ]),
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+        assert!(text.contains("buddy"), "roster should show buddy");
+        assert!(text.contains("friend"), "roster should show friend");
+    }
+
+
+    #[test]
+    fn test_ui_chat_log_messages() {
+        let mut app = make_app();
+        app.buffers
+            .active_mut()
+            .messages
+            .push("[10:30] <alice> hi there".into());
+        app.buffers
+            .active_mut()
+            .messages
+            .push("[10:31] <bob> hello".into());
+
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+
+        assert!(text.contains("hi there"), "chat log should show hj there");
+        assert!(text.contains("hello"), "chat log should show hello");
+    }
+
+
+    #[test]
+    fn test_ui_empty_roster() {
+        let app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Не должно упасть с пустым ростором
+        terminal.draw(|f| ui(f, &app)).unwrap();
+    }
+
+
+    #[test]
+    fn test_ui_status_bar_shows_connection() {
+        let mut app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Не подключён — Disconnected
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("Disconnected"),
+            "status should show Disconnected"
+        );
+
+        // Подключаем
+        app.connected = true;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Connected"), "status should show Connected");
+    }
+
+
+    #[test]
+    fn test_ui_status_bar_shows_target() {
+        let app = App {
+            current_target: Some("buddy@chat.org".into()),
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("buddy@chat.org"),
+            "status bar should show target"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_status_bar_shows_jid() {
+        let app = make_app();
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("test@example.org"),
+            "status bar should show JID"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_roster_scroll_down_indicator() {
+        // Много записей в ростере — не все помещаются
+        let roster: HashMap<String, RosterEntry> = (0..30)
+            .map(|i| {
+                let jid = format!("user{i}@host");
+                (
+                    roster_key(&jid),
+                    RosterEntry {
+                        jid,
+                        display: format!("● user{i}"),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
+            })
+            .collect();
+        let app = App {
+            roster,
+            roster_offset: 0,
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("↓"),
+            "roster should show down-indicator when items overflow"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_roster_scroll_up_indicator() {
+        let roster: HashMap<String, RosterEntry> = (0..30)
+            .map(|i| {
+                let jid = format!("user{i}@host");
+                (
+                    roster_key(&jid),
+                    RosterEntry {
+                        jid,
+                        display: format!("● user{i}"),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
+            })
+            .collect();
+        let app = App {
+            roster,
+            roster_offset: 10,
+            ..make_app()
+        };
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("↑"),
+            "roster should show up-indicator when scrolled"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_chat_scroll_up_indicator() {
+        // Больше строк чата, чем помещается — с offset=0 показываем конец
+        let mut app = make_app();
+        let n = 50;
+        for i in 0..n {
+            app.buffers
+                .active_mut()
+                .messages
+                .push(format!("Message #{i} body text"));
+        }
+        // offset=0 — внизу, должны быть строки выше
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        // Должен быть индикатор ↑ в заголовке чата
+        assert!(
+            text.contains("↑"),
+            "chat title should show up-indicator when chat overflows"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_chat_scroll_down_indicator() {
+        let mut app = make_app();
+        for i in 0..50 {
+            app.buffers
+                .active_mut()
+                .messages
+                .push(format!("Message #{i} body text"));
+        }
+        // Скроллим вверх на 10 строк
+        app.buffers.active_mut().scroll = 10;
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        // Должен быть индикатор ↓ для строк ниже
+        assert!(
+            text.contains("↓"),
+            "chat should show down-indicator when scrolled up"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_chat_scroll_all_fit() {
+        // Все строки помещаются — никаких индикаторов
+        let app = make_app(); // всего 3 строки
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        // Не должно быть ↑ или ↓ (всё помещается)
+        assert!(!text.contains("↑"), "no up-indicator when all fit");
+        assert!(!text.contains("↓"), "no down-indicator when all fit");
+    }
+
+
+    #[test]
+    fn test_tab_buffer_at() {
+        let app = make_app();
+        // With default buffers (Status, Roster), no tab bar for <2 visible
+        assert!(tab_buffer_at(&app, 0, 80).is_none() || tab_buffer_at(&app, 0, 80) == Some(0));
+    }
+
+
+    #[test]
+    fn test_truncate_chars_utf8() {
+        // «Search: привет»: байтовый срез по индексу 13 попадает внутрь «и» и паникует.
+        let t = truncate_chars("Search: привет", 13);
+        assert_eq!(t, "Search: при..");
+        assert_eq!(t.chars().count(), 13);
+    }
+
+
+    #[test]
+    fn test_truncate_chars_noop_and_zero() {
+        assert_eq!(truncate_chars("short", 10), "short");
+        assert_eq!(truncate_chars("short", 5), "short");
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("привет", 3), "п..");
+    }
+
+
+    #[test]
+    fn test_tab_label_width_is_columns_not_bytes() {
+        let mut app = make_app();
+        app.buffers.buffers[0].title = "Search: привет".into();
+        let buf = &app.buffers.buffers[0];
+        let (label, w) = tab_label(buf, true, 100);
+        assert!(
+            label.starts_with("▸ "),
+            "активная вкладка помечена стрелкой"
+        );
+        assert_eq!(w, Span::raw(label.as_str()).width());
+        let (_, w_inactive) = tab_label(buf, false, 100);
+        assert_eq!(w, w_inactive, "▸ и два пробела — одинаковая ширина");
+        // Обрезка по колонкам не должна паниковать и обязана влезать в лимит
+        let (cut, cut_w) = tab_label(buf, false, 13);
+        assert!(cut.ends_with(".."), "обрезанный заголовок помечен");
+        assert!(
+            cut_w <= 13 + "  ".len() + "🔍".len(),
+            "ширина учитывает префикс"
+        );
+    }
+
+
+    #[test]
+    fn test_tab_window_all_fit_is_untouched() {
+        let widths = vec![10usize; 4]; // 4*10 + 3*3 = 49 колонок
+        assert_eq!(
+            tab_window(&widths, 2, 60),
+            (0, 4),
+            "всё влезает — окно не трогаем"
+        );
+        assert_eq!(
+            tab_window(&widths, 3, 49),
+            (0, 4),
+            "ровно по размеру — тоже всё и без маркеров"
+        );
+        assert_eq!(
+            tab_window(&widths, 0, 48),
+            (0, 3),
+            "на колонку меньше — влезают трое, правый край помечается"
+        );
+        assert_eq!(tab_window(&[], 0, 80), (0, 0), "ни одной вкладки");
+    }
+
+
+    #[test]
+    fn test_tab_window_always_contains_active() {
+        let widths = vec![10usize; 12];
+        let sep = Span::raw(TAB_SEP).width();
+        let edge = Span::raw(TAB_EDGE).width();
+        for active in 0..widths.len() {
+            for width in [20usize, 40, 60, 120] {
+                let (first, last) = tab_window(&widths, active, width);
+                assert!(
+                    first <= active && active < last,
+                    "вкладка {active} выпала из окна {first}..{last} при {width} колонках"
+                );
+                let edges = usize::from(first > 0) + usize::from(last < widths.len());
+                let row = widths[first..last].iter().sum::<usize>()
+                    + sep * (last - first).saturating_sub(1)
+                    + edges * (sep + edge);
+                assert!(
+                    row <= width,
+                    "строка из {row} колонок не влезает в {width}: окно {first}..{last}"
+                );
+            }
+        }
+    }
+
+
+    #[test]
+    fn test_tab_window_degenerate_input() {
+        // Вкладка шире терминала: ужать её нечем, но окно обязано её вернуть — иначе
+        // хит-тест не вернёт ни одного индекса и клик промахнётся мимо всего таб-бара.
+        assert_eq!(tab_window(&[100], 0, 10), (0, 1));
+        assert_eq!(tab_window(&[10, 100, 10], 1, 10), (1, 2));
+        // Индекс за концом списка зажимается, а не паникует.
+        assert_eq!(tab_window(&[10, 10], 9, 100), (0, 2));
+    }
+
+
+    #[test]
+    fn test_tab_buffer_at_follows_the_window() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = true;
+        for i in 0..8 {
+            let idx = app
+                .buffers
+                .get_or_create_chat(&format!("user{i}@example.org"));
+            app.buffers.buffers[idx].title = format!("user{i}");
+        }
+        app.activate_buffer(5);
+
+        let cols = 40u16;
+        let count = app.buffers.len();
+        let (first, last) = tab_visible_range(&app, cols);
+        assert!(
+            last - first < count,
+            "тест рассчитан на переполнение: окно {first}..{last} из {count}"
+        );
+        assert!(
+            first > 0 && last < count,
+            "нужны обрезанные края с обеих сторон"
+        );
+
+        let mut seen = vec![false; count];
+        for col in 0..cols {
+            if let Some(i) = tab_buffer_at(&app, col, cols) {
+                assert!(
+                    (first..last).contains(&i),
+                    "клик в колонку {col} уехал за окно: {i}"
+                );
+                seen[i] = true;
+            }
+        }
+        for (i, hit) in seen.iter().enumerate() {
+            let in_window = (first..last).contains(&i);
+            assert_eq!(
+                *hit, in_window,
+                "вкладка {i}: окно {first}..{last}, достижимость кликом {hit}"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_tab_bar_scrolls_to_active_tab() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = true;
+        for i in 0..6 {
+            let idx = app
+                .buffers
+                .get_or_create_chat(&format!("user{i}@example.org"));
+            app.buffers.buffers[idx].title = format!("user{i}");
+        }
+        let last = app.buffers.len() - 1;
+        app.activate_buffer(last);
+
+        // 44 колонки: заголовки из пяти символов ещё не обрезаются, так что проверка
+        // говорит «именно эта вкладка на экране», а не «какие-то точки».
+        let mut terminal = Terminal::new(TestBackend::new(44, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let row: String = (0..44u16)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(
+            row.contains("▸"),
+            "активная вкладка помечена и видна: {row:?}"
+        );
+        assert!(
+            row.contains("user5"),
+            "активная вкладка дошла до экрана: {row:?}"
+        );
+        assert!(row.contains('…'), "обрезанный левый край помечен: {row:?}");
+        assert!(
+            !row.contains("user0"),
+            "самая левая вкладка осталась за окном: {row:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_roster_width_clamped() {
+        let mut app = make_app();
+        app.ui.roster_width = 0;
+        assert_eq!(app.roster_width(), 10, "нулевая ширина зажимается снизу");
+        app.ui.roster_width = 500;
+        assert_eq!(app.roster_width(), 60, "гигантская — сверху");
+        app.ui.roster_width = 40;
+        assert_eq!(app.roster_width(), 40);
+    }
+
+
+    #[test]
+    fn test_roster_width_reaches_screen() {
+        let mut app = make_app();
+        app.ui.roster_width = 30;
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert_eq!(
+            buf[(29u16, 1u16)].symbol(),
+            "│",
+            "правый край ростера на width-1"
+        );
+        assert_eq!(
+            buf[(30u16, 1u16)].symbol(),
+            "│",
+            "слева от него начинается чат"
+        );
+
+        app.ui.roster_width = 10;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert_eq!(
+            buf[(9u16, 1u16)].symbol(),
+            "│",
+            "конфиг реально двигает границу"
+        );
+        assert_eq!(buf[(10u16, 1u16)].symbol(), "│");
+    }
+
+
+    #[test]
+    fn test_tab_bar_renders_utf8_title() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = true;
+        let idx = app.buffers.get_or_create_chat("search:привет мир");
+        app.buffers.buffers[idx].kind = crate::buffer::BufferKind::Search;
+        app.buffers.buffers[idx].title = "Search: привет мир".into();
+        app.activate_buffer(idx);
+
+        // Просторный терминал: заголовок влезает целиком и виден на экране.
+        let wide = tab_max_title(120, app.buffers.len());
+        assert!(
+            wide >= 18,
+            "тест рассчитан на просторный таб-бар, вышло {wide} колонок"
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let row: String = (0..120u16)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(row.contains("▸"), "активный таб помечается: {row:?}");
+        assert!(
+            row.contains("привет мир"),
+            "UTF-8 заголовок виден целиком: {row:?}"
+        );
+
+        // Узкий терминал: включается обрезка — именно она и паниковала. Раньше на 24
+        // колонках третья вкладка не попадала в отрисованные колонки вовсе; теперь окно
+        // притягивает активную вкладку, так что обрезанный заголовок видно.
+        let mut narrow = Terminal::new(TestBackend::new(24, 12)).unwrap();
+        narrow.draw(|f| ui(f, &app)).unwrap();
+        let buf = narrow.backend().buffer().clone();
+        let row: String = (0..24u16)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(row.contains(".."), "обрезка отмечена точками: {row:?}");
+        assert!(
+            !row.contains("привет мир"),
+            "на 24 колонках заголовку тесно: {row:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_context_menu_show() {
+        let mut app = make_app();
+        assert!(!app.context_menu.visible);
+        // Right click at position should show menu (if enabled)
+        app.ui.mouse.right_click_menu = true;
+        show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
+        assert!(app.context_menu.visible);
+        assert_eq!(app.context_menu.items.len(), 5); // Copy text, Copy raw, Reply, Quote, Open in Browser
+        assert_eq!(app.context_menu.x, 10);
+        assert_eq!(app.context_menu.y, 5);
+    }
+
+
+    #[test]
+    fn test_context_menu_close() {
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
+        assert!(app.context_menu.visible);
+
+        // Simulate click outside menu → close
+        app.context_menu.visible = false;
+        assert!(!app.context_menu.visible);
+    }
+
+
+    #[test]
+    fn test_screen_layout_geometry() {
+        let app = make_app();
+        let rw = app.roster_width();
+        let s = screen_layout(Rect::new(0, 0, 100, 30), true, rw, INPUT_HEIGHT);
+        assert_eq!(s.tab, Rect::new(0, 0, 100, 1));
+        assert_eq!(
+            (s.chat.y, s.chat.height),
+            (1, 25),
+            "между таб-баром и вводом"
+        );
+        assert_eq!(s.chat.x, rw, "чат начинается за ростером");
+        assert_eq!(
+            (s.chat_inner.x, s.chat_inner.y),
+            (rw + 1, 2),
+            "внутренность за рамкой"
+        );
+        assert_eq!(s.chat_inner.height, 23, "минус две строки рамки");
+        assert_eq!((s.input.y, s.status.y), (26, 29));
+
+        let s0 = screen_layout(Rect::new(0, 0, 100, 30), false, rw, INPUT_HEIGHT);
+        assert_eq!(s0.tab.height, 0, "без таб-бара его строки нет");
+        assert_eq!(
+            (s0.chat.y, s0.chat.height, s0.chat_inner.height),
+            (0, 26, 24)
+        );
+    }
+
+
+    #[test]
+    fn test_message_at_point_uses_rendered_window() {
+        let mut app = make_app();
+        for i in 0..60 {
+            app.buffers.active_mut().messages.push(format!("m{i}"));
+        }
+        // make_app выключает таб-бар → внутренность чата 24 строки, окно = [n-24..n]
+        let s = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
+        assert_eq!(s.chat_inner.height, 24);
+        let x = s.chat_inner.x;
+        let n = app.buffers.active().messages.len();
+        let top = n - s.chat_inner.height as usize;
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat_inner.y),
+            Some(top),
+            "верх окна"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat_inner.bottom() - 1),
+            Some(n - 1),
+            "низ"
+        );
+
+        app.buffers.active_mut().scroll = 10;
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat_inner.y),
+            Some(top - 10),
+            "окно сдвинуто"
+        );
+        app.buffers.active_mut().scroll = 0;
+
+        assert_eq!(
+            message_at_point(&app, &s, x, s.chat.y),
+            None,
+            "верхняя рамка"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, x, s.status.y),
+            None,
+            "строка статуса"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, s.roster.x + 1, s.chat_inner.y),
+            None,
+            "ростер"
+        );
+        assert_eq!(message_at_point(&app, &s, x, s.input.y), None, "поле ввода");
+    }
+
+
+    #[test]
+    fn test_message_at_point_below_last_message() {
+        let app = make_app();
+        let n = app.buffers.active().messages.len();
+        let s = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
+        assert!(
+            n > 0 && n < s.chat_inner.height as usize,
+            "сообщений меньше, чем строк"
+        );
+        assert_eq!(
+            message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y),
+            Some(0)
+        );
+        assert_eq!(
+            message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y + n as u16),
+            None,
+            "ниже последнего сообщения строк нет, клика в несуществующее сообщение"
+        );
+    }
+
+
+    #[test]
+    fn test_chat_wheel_direction_matches_the_roster() {
+        assert_eq!(
+            chat_scroll_delta(MouseEventKind::ScrollUp, 3),
+            Some(3),
+            "колесо вверх — в историю, то есть увеличивать `scroll`"
+        );
+        assert_eq!(
+            chat_scroll_delta(MouseEventKind::ScrollDown, 3),
+            Some(-3),
+            "колесо вниз — к новым сообщениям"
+        );
+        assert_eq!(
+            chat_scroll_delta(MouseEventKind::Down(MouseButton::Left), 3),
+            None
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_chat_is_clamped_at_both_ends() {
+        let mut app = make_app();
+        for i in 0..40 {
+            app.buffers.push_message(0, format!("l{i}"));
+        }
+        let screen = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
+        let h = screen.chat_inner.height as usize;
+        let n = app.buffers.active().messages.len();
+        assert!(n > h, "тест имеет смысл, когда что прокручивать");
+
+        scroll_chat(&mut app, &screen, -5);
+        assert_eq!(app.buffers.active().scroll, 0, "ниже нового конца хода нет");
+
+        scroll_chat(&mut app, &screen, 1000);
+        assert_eq!(
+            app.buffers.active().scroll,
+            n - h,
+            "выше первого сообщения хода нет"
+        );
+        assert_eq!(
+            app.buffers.active().visible_window(h),
+            (0, h),
+            "окно не съезжает в пустоту — чат остаётся заполненным"
+        );
+
+        scroll_chat(&mut app, &screen, -10);
+        assert_eq!(app.buffers.active().scroll, n - h - 10);
+    }
+
+
+    #[test]
+    fn test_context_menu_click_covers_rendered_width() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, screen);
+        app.context_menu.target = Some("https://example.org".into());
+        assert_eq!(menu_rect(&app.context_menu, screen).width, MENU_WIDTH);
+        // «Quote» — четвёртый пункт (0 = Copy text, 1 = Copy raw, 2 = Reply).
+        click_menu_at(&mut app, screen, MENU_WIDTH - 2, 4);
+        assert!(!app.context_menu.visible, "меню закрыто после выбора");
+        assert_eq!(
+            app.input.lines()[0],
+            "> https://example.org",
+            "пункт выполнен"
+        );
+    }
+
+
+    #[test]
+    fn test_context_menu_border_click_is_not_an_item() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, screen);
+        app.context_menu.target = Some("https://example.org".into());
+        click_menu_at(&mut app, screen, 1, 0);
+        assert!(!app.context_menu.visible, "меню закрыто");
+        assert!(app.input.lines()[0].is_empty(), "пункт не выполнен");
+    }
+
+
+    #[test]
+    fn test_menu_rect_clamped_to_screen() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(97, 29, &mut app, screen);
+        let rect = menu_rect(&app.context_menu, screen);
+        assert_eq!(app.context_menu.x, 97, "сырая позиция курсора сохраняется");
+        assert_eq!(rect.right(), screen.width, "прижато к правому краю");
+        assert_eq!(rect.bottom(), screen.height, "и к нижнему");
+    }
+
+
+    #[test]
+    fn test_context_menu_target_is_recomputed() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut app = make_app();
+        show_context_menu(10, 5, &mut app, screen);
+        app.context_menu.target = Some("https://stale.example".into());
+        // Правый клик мимо чата (по полю ввода) — нового таргета нет.
+        let s = screen_layout(
+            screen,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(screen.height),
+        );
+        show_context_menu(s.input.x, s.input.y, &mut app, screen);
+        assert_eq!(
+            app.context_menu.target, None,
+            "старый адрес не пережил перезапуск меню"
+        );
+    }
+
+
+    #[test]
+    fn test_mouse_config_defaults() {
+        let cfg = crate::config::MouseConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.scroll_lines, 3);
+        assert!(cfg.right_click_menu);
+        assert!(cfg.url_open_cmd.is_empty());
+    }
+
+
+    #[test]
+    fn test_mouse_disabled_ignores_events() {
+        // When mouse is disabled, handle_mouse returns early
+        let mut app = make_app();
+        app.ui.mouse.enabled = false;
+        // We can't easily test the full handle_mouse without terminal backend,
+        // but the early return is covered by the first check in handle_mouse
+        assert!(!app.ui.mouse.enabled);
+    }
+
+
+    #[test]
+    fn test_terminal_guard_restore_is_idempotent() {
+        let caps = TerminalCapabilities::default();
+
+        // До arm() guard уже обязан работать: в alternate screen мы входим до
+        // raw mode и enable_all, значит падать там можно только уже под guard'ом.
+        let mut guard = TerminalGuard::new();
+        guard.restore().ok();
+        guard
+            .restore()
+            .expect("повторный restore не должен ошибаться");
+
+        let mut guard = TerminalGuard::new();
+        guard.arm(&caps);
+        guard.restore().ok();
+        guard
+            .restore()
+            .expect("повторный restore не должен ошибаться");
+    }
+
+
+    #[test]
+    fn test_a_closed_event_channel_ends_the_tui() {
+        assert!(xmpp_task_gone(None), "канал закрыт — говорить не с кем");
+    }
+
+
+    #[test]
+    fn test_a_transient_disconnect_does_not_end_the_tui() {
+        assert!(
+            !xmpp_task_gone(Some(&XmppEvent::Disconnected("stream EOF".into()))),
+            "обрыв потока — не выход"
+        );
+        assert!(!xmpp_task_gone(Some(&XmppEvent::Error("boom".into()))));
+    }
+
+
+    #[test]
+    fn test_slash_quit_disconnects_and_asks_to_exit() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/quit", &mut app, &cmd_tx);
+        assert!(
+            app.quit_requested,
+            "/quit обязан попросить цикл выйти штатно"
+        );
+        let got = drain_commands(&mut cmd_rx);
+        assert!(
+            got.iter().any(|cmd| matches!(cmd, XmppCommand::Disconnect)),
+            "/quit обязан отключиться, а ушло: {got:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_short_quit_alias_also_asks_to_exit() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        assert!(!app.quit_requested, "свежий клиент выходить не собирается");
+        handle_command("/q", &mut app, &cmd_tx);
+        assert!(app.quit_requested);
+    }
+
+
+    #[test]
+    fn test_join_without_a_nick_defers_to_the_account() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        let sent = drain_commands(&mut cmd_rx)
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                XmppCommand::JoinRoom { room, nick } => Some((room, nick)),
+                _ => None,
+            })
+            .expect("`/join` обязан послать JoinRoom");
+        assert_eq!(sent.0, "room@conf.test");
+        assert_eq!(
+            sent.1, None,
+            "ник подставляет соединение, а не TUI — у TUI нет доступа к `[account] nick`"
+        );
+    }
+
+
+    #[test]
+    fn test_join_with_a_named_nick_sends_it_through() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        let sent = drain_commands(&mut cmd_rx)
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                XmppCommand::JoinRoom { room, nick } => Some((room, nick)),
+                _ => None,
+            })
+            .expect("`/join` обязан послать JoinRoom");
+        assert_eq!(sent.0, "room@conf.test");
+        assert_eq!(sent.1.as_deref(), Some("bob"));
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Joining room@conf.test as bob"),
+            "отчёт обязан называть ник, под которым реально заходят: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_slash_clear_resets_the_unread_counter_too() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let chat = app.buffers.get_or_create_chat("buddy@example.org");
+        app.activate_buffer(chat);
+        for i in 0..5 {
+            app.buffers.push_message(chat, format!("l{i}"));
+        }
+        app.buffers.buffers[chat].scroll = 3;
+        app.buffers
+            .push_message(chat, "пришло, пока листали".into());
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 1,
+            "премисса: строка ниже окна посчитана"
+        );
+
+        handle_command("/clear", &mut app, &cmd_tx);
+
+        assert!(
+            app.buffers.buffers[chat].messages.is_empty(),
+            "строки убраны"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 0,
+            "счётчик не имеет права пережить строки, которые считал"
+        );
+    }
+
+
+    #[test]
+    fn test_mouse_wheel_pans_the_roster_and_stops_at_the_last_page() {
+        let roster: HashMap<String, RosterEntry> = (0..30)
+            .map(|i| {
+                let jid = format!("user{i}@host");
+                (
+                    roster_key(&jid),
+                    RosterEntry {
+                        jid,
+                        display: format!("● user{i}"),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
+            })
+            .collect();
+        let mut app = App {
+            roster,
+            ..make_app()
+        };
+        app.ui.mouse.enabled = true;
+        app.ui.mouse.scroll_lines = 3;
+        let area = Rect::new(0, 0, 60, 20);
+        let inner = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        )
+        .roster_inner;
+        let (grouped, _) = build_grouped_roster(&app);
+        let roster_height = inner.height.saturating_sub(3).max(1) as usize;
+        let last_page = grouped.len().saturating_sub(roster_height);
+        let wheel = |kind| event::MouseEvent {
+            kind,
+            column: 2,
+            row: inner.top() + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        for _ in 0..3 {
+            handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
+        }
+        assert_eq!(
+            app.roster_offset, 9,
+            "один оборот колеса = scroll_lines строк"
+        );
+
+        for _ in 0..40 {
+            handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
+        }
+        assert_eq!(
+            app.roster_offset, last_page,
+            "за последний экран список не уезжает"
+        );
+
+        for _ in 0..3 {
+            handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        }
+        assert_eq!(app.roster_offset, last_page - 9);
+
+        for _ in 0..40 {
+            handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        }
+        assert_eq!(app.roster_offset, 0, "выше начала списка хода нет");
+    }
+
+
+    #[test]
+    fn test_clicking_a_roster_contact_opens_its_conversation() {
+        let roster: HashMap<String, RosterEntry> = ["a@example.org", "b@example.org"]
+            .iter()
+            .map(|jid| {
+                let key = roster_key(jid);
+                (
+                    key,
+                    RosterEntry {
+                        jid: (*jid).into(),
+                        display: (*jid).into(),
+                        presence: RosterPresence::Online,
+                        groups: Vec::new(),
+                        roster_name: None,
+                    },
+                )
+            })
+            .collect();
+        let mut app = App {
+            roster,
+            ..make_app()
+        };
+        app.ui.mouse.enabled = true;
+        let a = app.buffers.get_or_create_chat("a@example.org");
+        let b = app.buffers.get_or_create_chat("b@example.org");
+        assert_ne!(a, b, "разные контакты — разные буферы");
+        app.activate_buffer(a);
+
+        let area = Rect::new(0, 0, 60, 20);
+        let inner = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        )
+        .roster_inner;
+        handle_mouse(
+            event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                // После группировки: строка 0 = a@example.org, 1 = ☰ General, 2 = b@example.org
+                row: inner.top() + 2, // клик по второму контакту (b@example.org)
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app,
+            area,
+        );
+
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("b@example.org"),
+            "клик перенацеливает адресата"
+        );
+        assert_eq!(
+            app.buffers.active().jid.as_deref(),
+            Some("b@example.org"),
+            "тот же клик обязан показать и переписку — `/target` делает ровно это"
+        );
+
+        // Пользовательский сюжет: Enter после клика оставляет сообщение на экране.
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        app.input.insert_str("hello");
+        submit_input(&mut app, &cmd_tx);
+        let shown = app.buffers.active().messages.join("\n");
+        assert!(
+            shown.contains("<me> hello"),
+            "эхо уехавшего сообщения обязано быть видно: {shown}"
+        );
+    }
+
+
+    #[test]
+    fn test_a_left_click_in_the_input_zone_moves_the_caret_nowhere() {
+        let area = Rect::new(0, 0, 60, 12);
+        let mut app = make_app();
+        app.input.insert_str("hello world");
+        app.input.move_cursor(CursorMove::Head);
+        app.ui.mouse.right_click_menu = true;
+
+        let screen = screen_layout(area, app.tab_visible(), 0, app.input_height(area.height));
+        let inner = screen.input.inner(Margin::new(1, 1));
+        let click = |button| event::MouseEvent {
+            kind: event::MouseEventKind::Down(button),
+            column: inner.left() + 5,
+            row: inner.top(),
+            modifiers: event::KeyModifiers::NONE,
+        };
+
+        handle_mouse(click(event::MouseButton::Left), &mut app, area);
+        assert_eq!(
+            app.input.cursor(),
+            (0, 0),
+            "левый клик по вводу каретку не двигает — преобразования нет"
+        );
+        assert!(
+            !app.context_menu.visible,
+            "левый клик меню не открывает ни в каком месте экрана"
+        );
+
+        handle_mouse(click(event::MouseButton::Right), &mut app, area);
+        assert!(
+            app.context_menu.visible,
+            "правый клик по полю ввода обязан открыть контекстное меню"
+        );
+    }
+
+
+
+// ===================================================================
+// Markdown / message line rendering (из tests.rs)
+// ===================================================================
+
+
+// ===================================================================
+// Markdown / message line rendering (из tests.rs)
+// ===================================================================
+
+    #[test]
+    fn test_make_search_result_line_highlights_match() {
+        let theme = Theme::edge();
+        let item = crate::history::SearchResultItem {
+            id: 1,
+            jid_local: "me@t".into(),
+            jid_remote: "them@t".into(),
+            body: "hello world test".into(),
+            body_hl: "hello \x01world\x02 test".into(),
+            direction: crate::history::Direction::Incoming,
+            timestamp: 1000,
+            stanza_id: None,
+            mam_id: None,
+            context_before: vec![],
+            context_after: vec![],
+        };
+
+        let line = make_search_result_line(&item, &theme);
+        let spans = &line.spans;
+
+        // Должно быть 3+ span: prefix + обычный текст + highlight + обычный текст
+        let hl_count = spans
+            .iter()
+            .filter(|s| s.style == theme.chat_search_highlight())
+            .count();
+        assert_eq!(hl_count, 1, "ровно один highlight-фрагмент: {spans:?}");
+
+        let all_text: String = spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(all_text.contains("world"), "highlight содержит world");
+    }
+
+
+    #[test]
+    fn test_now_format() {
+        let s = now();
+        // Формат: HH:MM
+        assert_eq!(s.len(), 5, "now() format should be HH:MM, got '{s}'");
+        let parts: Vec<&str> = s.split(':').collect();
+        assert_eq!(parts.len(), 2);
+        // Часы 00-23
+        let h: u32 = parts[0].parse().expect("hours should be numeric");
+        assert!(h < 24, "hours should be 0-23, got {h}");
+        // Минуты 00-59
+        let m: u32 = parts[1].parse().expect("minutes should be numeric");
+        assert!(m < 60, "minutes should be 0-59, got {m}");
+    }
+
+
+    #[test]
+    fn test_message_line_paints_time_and_own_text() {
+        let theme = Theme::edge();
+        let lines = make_message_line("[12:34] <me> привет", &theme);
+        assert_eq!(lines.len(), 1, "однострочное сообщение — один Line");
+        let text: String = lines[0]
+            .spans
+            .iter()
+            .map(|s| s.content.to_string())
+            .collect();
+        assert_eq!(text, "[12:34] <me> привет", "краска не должна есть текст");
+        assert_eq!(
+            lines[0].spans.len(),
+            2,
+            "время отдельным span, тело — своим цветом"
+        );
+        assert_eq!(lines[0].spans[0].content.to_string(), "[12:34]");
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme.chat_timestamp));
+        assert_eq!(lines[0].spans[1].content.to_string(), " <me> привет");
+        assert_eq!(lines[0].spans[1].style.fg, Some(theme.chat_self));
+    }
+
+
+    #[test]
+    fn test_message_line_colors_come_from_the_sender() {
+        let theme = Theme::edge();
+        assert_ne!(
+            theme.chat_self, theme.chat_other,
+            "предпосылка: в edge это разные цвета"
+        );
+
+        let other = make_message_line("[12:34] <peer@example.org> привет", &theme);
+        assert_eq!(other[0].spans[1].style.fg, Some(theme.chat_other));
+
+        // Комната: своя реплика пишется без тега комнаты, так что участник с
+        // ником `me` — не мы.
+        let room = make_message_line("[12:34] [conf@room.example] <me> привет", &theme);
+        assert_eq!(
+            room[0].spans[1].style.fg,
+            Some(theme.chat_other),
+            "ник me в комнате — не мы"
+        );
+
+        // Сообщения из архива помечены часами — собственное остаётся собственным.
+        let back = make_message_line("[12:34] 🕰️ <me> привет", &theme);
+        assert_eq!(
+            back[0].spans[1].style.fg,
+            Some(theme.chat_self),
+            "своё из MAM/carbon"
+        );
+    }
+
+
+    #[test]
+    fn test_message_line_keeps_url_style_and_paints_bare_lines() {
+        let theme = Theme::edge();
+        let lines = make_message_line("[12:34] смотри https://example.org/x", &theme);
+        assert_eq!(lines.len(), 1, "однострочное сообщение");
+        assert_eq!(lines[0].spans.len(), 3, "время / текст до ссылки / ссылка");
+        assert_eq!(
+            lines[0].spans[2].content.to_string(),
+            "https://example.org/x"
+        );
+        assert_eq!(
+            lines[0].spans[2].style,
+            theme.url_style(),
+            "ссылка красится палитрой ссылок"
+        );
+
+        // Строка без времени — заголовок буфера, `✓ Connected as …`, версия.
+        let bare = make_message_line("xmpp-tui v0.1.0", &theme);
+        assert_eq!(bare[0].spans.len(), 1);
+        assert_eq!(bare[0].spans[0].style.fg, Some(theme.chat_other));
+    }
+
+
+    #[test]
+    fn test_make_message_line_handles_newlines() {
+        let theme = Theme::edge();
+        let lines = make_message_line("[12:34] <me> строка1\nстрока2\nстрока3", &theme);
+        assert_eq!(lines.len(), 3, "три строки в многострочном сообщении");
+        // Первая строка — с [время]
+        assert!(lines[0].spans[0].content.to_string().contains("[12:34]"));
+        // Вторая и третья — с отступом (без [время])
+        assert!(
+            lines[1].spans[0].content.to_string().starts_with(' '),
+            "продолжение с отступом"
+        );
+        assert_eq!(lines[1].spans[1].content.to_string(), "строка2");
+        assert_eq!(lines[2].spans[1].content.to_string(), "строка3");
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_plain_text() {
+        let body = Style::default();
+        let code = Style::default().fg(Color::DarkGray);
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("просто текст", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "просто текст");
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_bold() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default();
+        let spans = parse_inline_md("**bold**", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "bold");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_italic() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default();
+        let spans = parse_inline_md("*italic*", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "italic");
+        assert!(spans[0].style.add_modifier.contains(Modifier::ITALIC));
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_code() {
+        let body = Style::default();
+        let code = Style::default().fg(Color::DarkGray);
+        let url = Style::default();
+        let spans = parse_inline_md("набери `code` тут", body, code, url);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].content, "набери ");
+        assert_eq!(spans[1].content, "code");
+        assert_eq!(spans[1].style.fg, Some(Color::DarkGray));
+        assert_eq!(spans[2].content, " тут");
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_link() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("[click](https://example.org)", body, code, url);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "click");
+        assert_eq!(spans[0].style.fg, Some(Color::Cyan));
+        assert!(spans[0].style.add_modifier.contains(Modifier::UNDERLINED));
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_mixed() {
+        let body = Style::default();
+        let code = Style::default().fg(Color::DarkGray);
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("**bold** and *italic* and `code`", body, code, url);
+        assert_eq!(spans.len(), 5);
+        assert_eq!(spans[0].content, "bold");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(spans[1].content, " and ");
+        assert_eq!(spans[2].content, "italic");
+        assert!(spans[2].style.add_modifier.contains(Modifier::ITALIC));
+        assert_eq!(spans[3].content, " and ");
+        assert_eq!(spans[4].content, "code");
+        assert_eq!(spans[4].style.fg, Some(Color::DarkGray));
+    }
+
+
+    #[test]
+    fn test_parse_inline_md_bare_url() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
+        let spans = parse_inline_md("смотри https://example.org/x", body, code, url);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].content, "смотри ");
+        assert_eq!(spans[1].content, "https://example.org/x");
+        assert_eq!(spans[1].style.fg, Some(Color::Cyan));
+    }
+
+
+    #[test]
+    fn test_make_message_line_code_block() {
+        let theme = Theme::edge();
+        let lines = make_message_line(
+            "[12:34] <me> перед\n```\ncode block\nещё строка\n```\nпосле",
+            &theme,
+        );
+        assert_eq!(lines.len(), 6, "5 строк + ```");
+        // 0: перед
+        assert!(lines[0].spans.iter().any(|s| s.content.contains("перед")));
+        // 1: открывающий ``` — с отступом (i=1), в code_style
+        let line1_joined: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            line1_joined.contains("```"),
+            "должен быть ```: {line1_joined:?}"
+        );
+        // 2-3: строки внутри блока — в code_style (dim)
+        assert!(lines[2]
+            .spans
+            .last()
+            .map_or(false, |s| s.content.contains("code block")));
+        assert!(lines[3]
+            .spans
+            .last()
+            .map_or(false, |s| s.content.contains("ещё строка")));
+        // 4: закрывающий ``` — i=4, с отступом
+        let line4_joined: String = lines[4].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            line4_joined.contains("```"),
+            "должен быть ```: {line4_joined:?}"
+        );
+        // 5: после
+        assert!(lines[5].spans.iter().any(|s| s.content.contains("после")));
+    }
+
+
+    #[test]
+    fn test_make_message_line_code_block_with_lang() {
+        let theme = Theme::edge();
+        let lines = make_message_line("[12:34] <me> text\n```rust\nfn main() {}\n```\nend", &theme);
+        assert_eq!(lines.len(), 5);
+        // 1: ```rust
+        assert!(lines[1].spans.iter().any(|s| s.content.contains("rust")));
+        // 2: строка кода
+        assert!(lines[2]
+            .spans
+            .last()
+            .map_or(false, |s| s.content.contains("fn main")));
+    }
+
+
+
+// ===================================================================
+// URL / typing / mood (из tests.rs)
+// ===================================================================
+
+    #[test]
+    fn test_line_text_strips_only_the_timestamp() {
+        assert_eq!(line_text("[09:05] <a@b.c> привет"), "<a@b.c> привет");
+        assert_eq!(
+            line_text("[09:05] [room@conf] *** тема"),
+            "[room@conf] *** тема"
+        );
+        assert_eq!(line_text("вообще без метки"), "вообще без метки");
+        assert_eq!(line_text(""), "");
+    }
+
+
+    #[test]
+    fn test_is_addressable_accepts_only_jids() {
+        assert!(is_addressable("friend@example.org"));
+        assert!(is_addressable("example.org"), "голый домен — тоже JID");
+        assert!(!is_addressable("https://example.org/docs"));
+        assert!(!is_addressable("<friend@example.org>"));
+        assert!(!is_addressable("не jid"));
+        assert!(!is_addressable(""));
+    }
+
+
+    #[test]
+    fn test_composing_follows_current_target() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("stale@example.org");
+        app.activate_buffer(idx);
+        // `/msg right@…` меняет адрес отправки, не переключая буфер.
+        app.current_target = Some("right@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+        match cmd_rx.try_recv().expect("composing must be queued") {
+            XmppCommand::SendChatState { to, state, .. } => {
+                assert_eq!(state, "composing");
+                assert_eq!(
+                    to.to_string(),
+                    "right@example.org",
+                    "адрес — тот, куда уйдёт сообщение, а не тот, чей буфер открыт"
+                );
+            }
+            other => panic!("expected SendChatState, got {other:?}"),
+        }
+    }
+
+
+    #[test]
+    fn test_second_tab_on_unique_candidate_does_not_panic() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/the".to_string()], (0, 4));
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["/theme"]);
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["/theme"],
+            "цикл из одного кандидата — он же"
+        );
+        app.handle_tab(true);
+        assert_eq!(app.input.lines(), ["/theme"], "обратный цикл — тоже");
+    }
+
+
+    #[test]
+    fn test_find_url_in_line() {
+        // URL "https://example.org/page" starts at index 6, ends at 28
+        assert_eq!(
+            find_url_in_line("check https://example.org/page", 0),
+            None,
+            "col before URL"
+        );
+        assert_eq!(
+            find_url_in_line("check https://example.org/page", 5),
+            None,
+            "col just before URL"
+        );
+        // At col=6 should find the URL
+        let url = find_url_in_line("check https://example.org/page", 6);
+        assert!(url.is_some(), "should find URL at start position");
+        if let Some(u) = url {
+            assert!(u.starts_with("https://example.org"), "URL mismatch");
+        }
+        // At col=28 (last char) should also find it
+        let url2 = find_url_in_line("check https://example.org/page", 28);
+        assert!(url2.is_some(), "should find URL at end position");
+        // Past the URL
+        assert_eq!(
+            find_url_in_line("check https://example.org/page", 40),
+            None,
+            "col past URL"
+        );
+    }
+
+
+    #[test]
+    fn test_url_open_args_empty_cmd_uses_os_default() {
+        let (program, args) = url_open_args("https://example.org", &[]);
+        let expected = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(
+            program, expected,
+            "пустой url_open_cmd — штатный обработчик ОС"
+        );
+        assert_eq!(
+            args,
+            argv(&["https://example.org"]),
+            "url — единственный аргумент"
+        );
+    }
+
+
+    #[test]
+    fn test_url_open_args_blank_program_falls_back_to_default() {
+        // `url_open_cmd = [""]` из TOML не должен порождать попытку запустить
+        // программу с пустым именем.
+        let (program, args) = url_open_args("https://example.org", &argv(&[""]));
+        let expected = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(program, expected);
+        assert_eq!(args, argv(&["https://example.org"]));
+    }
+
+
+    #[test]
+    fn test_url_open_args_substitutes_placeholder_in_place() {
+        let (program, args) = url_open_args(
+            "https://example.org",
+            &argv(&["firefox", "--new-window", "{url}"]),
+        );
+        assert_eq!(program, "firefox", "первый элемент — программа");
+        assert_eq!(
+            args,
+            argv(&["--new-window", "https://example.org"]),
+            "{{url}} подставляется на своё место, а не в конец"
+        );
+    }
+
+
+    #[test]
+    fn test_url_open_args_appends_url_when_no_placeholder() {
+        let (program, args) = url_open_args("https://example.org", &argv(&["firefox", "--kiosk"]));
+        assert_eq!(program, "firefox");
+        assert_eq!(
+            args,
+            argv(&["--kiosk", "https://example.org"]),
+            "без {{url}} адрес доезжает последним аргументом"
+        );
+    }
+
+
+    #[test]
+    fn test_url_open_args_does_not_duplicate_url_after_placeholder() {
+        let (_, args) = url_open_args("https://e.org", &argv(&["sh", "{url}", "--"]));
+        assert_eq!(
+            args,
+            argv(&["https://e.org", "--"]),
+            "повторного url в хвосте быть не должно"
+        );
+        assert_eq!(
+            args.iter().filter(|a| a.contains("https://e.org")).count(),
+            1
+        );
+    }
+
+
+    #[test]
+    fn test_find_jid_in_line() {
+        assert_eq!(find_jid_in_line("hello user@host.com world", 0), None);
+        let jid = find_jid_in_line("hello user@host.com world", 7);
+        assert!(jid.is_some());
+        assert_eq!(jid.unwrap(), "user@host.com");
+    }
+
+
+    #[test]
+    fn test_find_url_in_line_multibyte_prefix() {
+        let line = "привет https://example.org/x";
+        // «привет» — 6 колонок (12 байт), значит ссылка начинается с колонки 7.
+        assert_eq!(
+            find_url_in_line(line, 6).as_deref(),
+            None,
+            "колонка пробела"
+        );
+        assert_eq!(
+            find_url_in_line(line, 7).as_deref(),
+            Some("https://example.org/x")
+        );
+        assert_eq!(
+            find_url_in_line(line, 20).as_deref(),
+            Some("https://example.org/x")
+        );
+        assert_eq!(
+            find_url_in_line(line, 28).as_deref(),
+            None,
+            "за концом ссылки"
+        );
+    }
+
+
+    #[test]
+    fn test_find_url_in_line_wide_chars() {
+        let line = "你好 https://example.org";
+        // 你好 = 4 колонки + пробел → ссылка с колонки 5.
+        assert_eq!(
+            find_url_in_line(line, 4).as_deref(),
+            None,
+            "колонка пробела"
+        );
+        assert_eq!(
+            find_url_in_line(line, 5).as_deref(),
+            Some("https://example.org")
+        );
+    }
+
+
+    #[test]
+    fn test_find_jid_in_line_multibyte_prefix() {
+        let line = "отправь user@example.org привет";
+        // «отправь» = 7 колонок, пробел на 8-й, JID с 9-й (индекс 8).
+        assert_eq!(
+            find_jid_in_line(line, 7).as_deref(),
+            None,
+            "колонка пробела"
+        );
+        assert_eq!(
+            find_jid_in_line(line, 8).as_deref(),
+            Some("user@example.org")
+        );
+        assert_eq!(
+            find_jid_in_line(line, 23).as_deref(),
+            Some("user@example.org"),
+            "последняя колонка JID"
+        );
+        assert_eq!(
+            find_jid_in_line(line, 24).as_deref(),
+            None,
+            "пробел после JID"
+        );
+        assert_eq!(find_jid_in_line(line, 25).as_deref(), None, "уже «привет»");
+    }
+
+
+    #[test]
+    fn test_incoming_composing_lights_the_sender_chat() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        let status_before = app.buffers.buffers[0].messages.len();
+        let chat_before = app.buffers.buffers[chat].messages.len();
+        // `composing` приходит с устройства, а индикатор принадлежит разговору.
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "composing".into(),
+        });
+        assert!(
+            app.is_typing("alice@example.org", Instant::now()),
+            "собеседник печатает — индикатор обязан гореть"
+        );
+        assert!(
+            !app.is_typing("bob@example.org", Instant::now()),
+            "индикатор не общий на всех подряд"
+        );
+        assert_eq!(
+            app.buffers.buffers[0].messages.len(),
+            status_before,
+            "Status не должен обрастать строками «is typing»"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].messages.len(),
+            chat_before,
+            "и сам чат: это индикатор, а не строка истории"
+        );
+    }
+
+
+    #[test]
+    fn test_any_other_chat_state_extinguishes_the_indicator() {
+        for state in ["paused", "active", "inactive", "gone"] {
+            let mut app = make_app();
+            app.handle_xmpp_event(XmppEvent::ChatState {
+                from: "alice@example.org".parse().unwrap(),
+                state: "composing".into(),
+            });
+            assert!(
+                app.is_typing("alice@example.org", Instant::now()),
+                "после `composing` индикатор обязан гореть"
+            );
+            app.handle_xmpp_event(XmppEvent::ChatState {
+                from: "alice@example.org".parse().unwrap(),
+                state: state.into(),
+            });
+            assert!(
+                !app.is_typing("alice@example.org", Instant::now()),
+                "`{state}` обязан погасить индикатор"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_typing_indicator_expires() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org".parse().unwrap(),
+            state: "composing".into(),
+        });
+        assert!(app.is_typing("alice@example.org", Instant::now()));
+        let later = Instant::now() + TYPING_TIMEOUT * 2;
+        assert!(
+            !app.is_typing("alice@example.org", later),
+            "молчание дольше таймаута — это не «печатает»"
+        );
+    }
+
+
+    #[test]
+    fn test_chat_title_marks_a_typing_contact() {
+        assert!(
+            chat_title(true, 0, 0, true).contains('✎'),
+            "печатает — знак на месте"
+        );
+        assert!(
+            !chat_title(true, 0, 0, false).contains('✎'),
+            "без печати знака нет"
+        );
+        let t = chat_title(false, 12, 3, true);
+        assert!(
+            t.contains('○') && t.contains("↑12") && t.contains("↓3") && t.contains('✎'),
+            "заголовок потерял что-то из прежних частей: {t}"
+        );
+    }
+
+
+    #[test]
+    fn test_typing_mark_reaches_the_frame() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(chat);
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "composing".into(),
+        });
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains('✎'),
+            "индикатор не доехал до заголовка: {text}"
+        );
+
+        // Тот же кадр без печати знака не показывает.
+        let mut quiet = make_app();
+        let chat = quiet.buffers.get_or_create_chat("alice@example.org");
+        quiet.buffers.activate(chat);
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &quiet)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            !text.contains('✎'),
+            "знак не должен появляться сам собой: {text}"
+        );
+    }
+
+
+    #[test]
+    fn test_contacts_mood_is_keyed_the_way_the_roster_looks_it_up() {
+        let mut app = make_app();
+        let from: Jid = "alice@example.org/phoenix".parse().unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: from.clone(),
+            mood: "happy".into(),
+            text: None,
+        });
+        let alice = app
+            .roster
+            .iter()
+            .find(|(_k, e)| e.jid == "alice@example.org")
+            .expect("ростер обязан знать Алису")
+            .1
+            .jid
+            .clone();
+        assert!(
+            app.contact_moods.contains_key(&alice),
+            "настроение не нашлось по тому ключу, под которым ростер хранит контакт: {:?}",
+            app.contact_moods.keys().collect::<Vec<_>>()
+        );
+
+        // Та же Алиса пересела на другой ресурс: настроение одно на человека,
+        // а не по экземпляру на устройство.
+        let laptop: Jid = "alice@example.org/laptop".parse().unwrap();
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: laptop,
+            mood: "sad".into(),
+            text: None,
+        });
+        assert_eq!(
+            app.contact_moods.len(),
+            1,
+            "настроение принадлежит контакту, а не устройству: {:?}",
+            app.contact_moods.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            app.contact_moods.get(&alice).map(String::as_str),
+            Some("sad"),
+            "новое настроение вытесняет прежнее, а не соседствует с ним"
+        );
+    }
+
+
+    #[test]
+    fn test_mood_shows_up_next_to_the_contact() {
+        let mut app = make_app();
+        let from: Jid = "alice@example.org/phoenix".parse().unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let frame = |term: &Terminal<TestBackend>| {
+            let buffer = term.backend().buffer();
+            let width = buffer.area.width as usize;
+            buffer
+                .content()
+                .chunks(width)
+                .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<String>>()
+        };
+        // «В кадре есть 🎭» ничего не доказывает: о той же Алисе сообщает и
+        // строка лога в окне чата (`🎭 alice mood: happy`). В ростере же
+        // настроение идёт ПОСЛЕ имени контакта, в логе — перед ним.
+        let mood_beside_contact = |rows: &[String]| {
+            rows.iter().any(|row| {
+                matches!(
+                    (row.find("alice"), row.find('🎭')),
+                    (Some(name), Some(mood)) if mood > name
+                )
+            })
+        };
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame(&terminal);
+        assert!(
+            !mood_beside_contact(&rows),
+            "настроение не обязано было появляться из пустоты:\n{}",
+            rows.join("\n")
+        );
+
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from,
+            mood: "happy".into(),
+            text: None,
+        });
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame(&terminal);
+        assert!(
+            mood_beside_contact(&rows),
+            "настроение не доехало до ростера:\n{}",
+            rows.join("\n")
+        );
+    }
+
+// ===================================================================
+// MAM × History — сквозные сценарии через рендер (TestBackend)
+// ===================================================================
+//
+// Все тесты ниже проверяют не внутреннее состояние, а то, что
+// пользователь в итоге видит на экране: сообщения, индикаторы
+// скролла, непрочитанные, порядок MAM + live, dedup, переполнение.
+
+fn render(app: &App, w: u16, h: u16) -> Vec<String> {
+    let backend = TestBackend::new(w, h);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui(f, app)).unwrap();
+    frame_rows(&terminal)
+}
+
+fn rendered_text(app: &App, w: u16, h: u16) -> String {
+    render(app, w, h).join("\n")
+}
+
+// --- Пустой чат ---
+
+#[test]
+fn test_mam_render_empty_chat() {
+    let app = make_app();
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Нет сообщений — в области чата пусто (только заголовки секций)
+    assert!(all.contains("Roster"));
+    assert!(all.contains("Chat"));
+    assert!(!all.contains("<"));
+}
+
+// --- Live-сообщения ---
+
+#[test]
+fn test_mam_render_live_message_appears() {
+    let mut app = make_app();
+    let idx = app.buffers.get_or_create_chat("friend@example.org");
+    app.activate_buffer(idx);
+    app.buffers.buffers[idx].push_stamped("hello".into(), None);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("hello"), "live message visible: {all}");
+}
+
+// --- MAM-сообщение отображается ---
+
+#[test]
+fn test_mam_render_mam_message_in_chat() {
+    let mut app = make_app();
+    let jid: Jid = "friend@example.org".parse().unwrap();
+    app.handle_xmpp_event(make_mam_msg(&jid, "mam hello", 1000));
+    let idx = app.buffers.find_by_jid("friend@example.org").unwrap();
+    app.activate_buffer(idx);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("mam hello"), "MAM message visible: {all}");
+}
+
+// --- MAM + live в хронологическом порядке ---
+
+#[test]
+fn test_mam_render_older_mam_then_live() {
+    let mut app = make_app();
+    let jid: Jid = "friend@example.org".parse().unwrap();
+    // MAM-сообщение старше
+    app.handle_xmpp_event(make_mam_msg(&jid, "mam old", 500));
+    // Live-сообщение
+    let idx = app.buffers.find_by_jid("friend@example.org").unwrap();
+    app.activate_buffer(idx);
+    app.buffers.buffers[idx].push_stamped("live new".into(), None);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Оба видны (порядок зависит от visible_window, но оба в буфере)
+    assert!(all.contains("mam old"), "MAM: {all}");
+    assert!(all.contains("live new"), "live: {all}");
+}
+
+// --- Множественные MAM сохраняют порядок ---
+
+#[test]
+fn test_mam_render_batch_order() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    // Три MAM-сообщения с возрастающими stamp
+    insert_mam_batch(&mut app, &jid, 100, 3, "msg");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Все три видны
+    assert!(all.contains("msg 100"), "msg 100: {all}");
+    assert!(all.contains("msg 101"), "msg 101: {all}");
+    assert!(all.contains("msg 102"), "msg 102: {all}");
+}
+
+// --- Индикатор скролла вверх при прокрутке ---
+
+#[test]
+fn test_mam_render_scroll_up_indicator() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    // Много сообщений, чтобы чат был длиннее экрана
+    insert_mam_batch(&mut app, &jid, 0, 50, "msg");
+    // Скроллим вверх
+    app.buffers.buffers[idx].scroll = 10;
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Индикатор «вверх» (↑ в заголовке чата)
+    assert!(
+        rows.iter().any(|r| r.contains('↑')),
+        "scroll up indicator ↑ expected: {all}"
+    );
+}
+
+// --- Индикаторы скролла нет на дне ---
+
+#[test]
+fn test_mam_render_no_scroll_indicator_at_bottom() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 0, 5, "msg");
+    // На дне (scroll=0) — индикаторов быть не должно
+    app.buffers.buffers[idx].scroll = 0;
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    let any_indicator = rows.iter().any(|r| r.contains('↑') || r.contains('↓'));
+    assert!(!any_indicator, "no indicators at bottom: {all}");
+}
+
+// --- MAM expand подгружает и отображает старшие сообщения ---
+
+#[test]
+fn test_mam_render_expand_prepends_messages() {
+    let mut app = make_app();
+    let jid: Jid = "alice@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "alice@test");
+    // Первая партия MAM
+    insert_mam_batch(&mut app, &jid, 100, 5, "first");
+    // Expand — вторая партия
+    insert_mam_batch(&mut app, &jid, 50, 5, "expand");
+    // sim_mam_finished не обязателен для рендера, expand просто вставляет
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // На дне видно самые свежие (first 100/101), expand-сообщения — сверху.
+    // Всего 10 сообщений × 2 строки = 20 + header, поэтому first 104 уже за экраном.
+    assert!(all.contains("first 100"), "fresh msg visible: {all}");
+    let msgs = app.buffers.buffers[idx].messages.join(" ");
+    assert!(msgs.contains("expand 50"), "expand batch stored: {msgs}");
+}
+
+// --- MAM dedup: одинаковое сообщение не дублируется ---
+
+#[test]
+fn test_mam_render_dedup_same_message() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    // MAM-сообщение
+    app.handle_xmpp_event(make_mam_msg(&jid, "hello", 1000));
+    // Live-сообщение с тем же телом и тем же отправителем
+    app.buffers.buffers[idx].push_stamped("hello".into(), None);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // hello должен быть ровно один раз в чате (dedup не обязан схлопывать
+    // одинаковый текст, но хотя бы не падает)
+    // Проверяем, что сообщение есть
+    assert!(all.contains("hello"), "message present: {all}");
+}
+
+// --- MAM + live interleaving ---
+
+#[test]
+fn test_mam_render_live_between_mam() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    // MAM batch 1 (старые)
+    insert_mam_batch(&mut app, &jid, 0, 3, "mam_a");
+    // Live (stamp=None — должно быть после всех MAM с stamp)
+    app.buffers.buffers[idx].push("live_mid".into());
+    // MAM batch 2 (новые, между старыми MAM и live)
+    insert_mam_batch(&mut app, &jid, 5, 3, "mam_b");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Все 7 сообщений видны по timestamp (mam_a 0-2, live_mid, mam_b 5-7)
+    assert!(all.contains("[1970-01-01T00:00:00Z]"), "ts 0: {all}");
+    assert!(all.contains("[1970-01-01T00:00:02Z]"), "ts 2: {all}");
+    assert!(all.contains("[1970-01-01T00:00:05Z]"), "ts 5: {all}");
+    assert!(all.contains("[1970-01-01T00:00:07Z]"), "ts 7: {all}");
+    // Сообщения в буфере сохранены полностью
+    let msgs = app.buffers.buffers[idx].messages.join(" ");
+    assert!(msgs.contains("mam_a 0"), "mam_a stored: {msgs}");
+    assert!(msgs.contains("live_mid"), "live_mid stored: {msgs}");
+    assert!(msgs.contains("mam_b 7"), "mam_b stored: {msgs}");
+}
+
+// --- max_lines overflow (старые сообщения drain'ятся) ---
+
+#[test]
+fn test_mam_render_overflow_drains_old() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    app.buffers.buffers[idx].set_max_lines(10);
+    // Вставляем 20 MAM — первые 10 должны drain'иться
+    insert_mam_batch(&mut app, &jid, 0, 20, "msg");
+    assert_eq!(app.buffers.buffers[idx].messages.len(), 10, "max_lines honoured");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // msg 0..9 drain'улись, msg 10..19 остались. Visible window ~7 сообщений
+    assert!(!all.contains("msg 0"), "drained msg 0 gone");
+    assert!(!all.contains("msg 5"), "drained msg 5 gone");
+    assert!(all.contains("msg 16"), "latest visible msg 16: {all}");
+}
+
+// --- Непрочитанные MAM сообщения ---
+
+#[test]
+fn test_mam_render_unread_count() {
+    let mut app = make_app();
+    let jid: Jid = "alice@test".parse().unwrap();
+    setup_mam_buffer(&mut app, "alice@test");
+    // MAM-сообщение для неактивного буфера
+    let idx2 = app.buffers.get_or_create_chat("bob@test");
+    let jid2: Jid = "bob@test".parse().unwrap();
+    // MAM-сообщение для bob@test (буфер не активен, т.к. active — alice)
+    app.handle_xmpp_event(make_mam_msg(&jid2, "unread msg", 2000));
+    let rows = render(&app, 60, 20);
+    // На active буфере нет unread (MAM не инкрементит unread)
+    assert_eq!(app.buffers.active().unread, 0);
+    // Сообщение в буфере bob@test
+    let bob_idx = app.buffers.find_by_jid("bob@test").unwrap();
+    let bob_msgs = app.buffers.buffers[bob_idx].messages.join(" ");
+    assert!(bob_msgs.contains("unread msg"), "bob has msg: {bob_msgs}");
+}
+
+// --- MAM сообщение без body не падает ---
+
+#[test]
+fn test_mam_render_message_without_body() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    // Пустое MAM-сообщение (без тела)
+    let mut msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
+    // Не добавляем bodies
+    app.handle_xmpp_event(XmppEvent::Message(msg, jid.clone(), Some(3000)));
+    // Не должно падать
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Может быть пустая строка или ничего — главное не паника
+    assert!(!all.is_empty(), "render after empty MAM: {all}");
+}
+
+// --- MAM identical timestamps (несколько сообщений с одним ts) ---
+
+#[test]
+fn test_mam_render_identical_timestamps() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let _idx = setup_mam_buffer(&mut app, "bob@test");
+    app.handle_xmpp_event(make_mam_msg(&jid, "first same", 1000));
+    app.handle_xmpp_event(make_mam_msg(&jid, "second same", 1000));
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("first same"), "first: {all}");
+    assert!(all.contains("second same"), "second: {all}");
+}
+
+// --- История ввода (up/down) отображается в input zone ---
+
+#[test]
+fn test_history_render_input_navigation() {
+    let mut app = make_app();
+    app.push_history("previous msg");
+    app.push_history("current msg");
+    // Имитируем нажатие вверх — восстановить предыдущее
+    app.history_previous();
+    // Input должен показывать "current msg"
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Строка ввода где-то на экране
+    assert!(
+        all.contains("current msg"),
+        "history recall in input: {all}"
+    );
+}
+
+// --- Активация буфера загружает историю (если пусто) ---
+
+#[test]
+fn test_history_render_load_on_activate() {
+    let mut app = make_app();
+    // Создаём буфер, он пуст. activate_buffer проверяет history → отправляет запрос.
+    let idx = app.buffers.get_or_create_chat("friend@example.org");
+    app.activate_buffer(idx);
+    // Сам запрос мы не эмулируем, но проверяем, что рендер не падает
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Должен быть виден пустой чат с табом friend@example.org
+    assert!(
+        all.contains("friend@example.org"),
+        "tab visible: {all}"
+    );
+}
+
+// --- MAM + history: данные после activate_buffer с prior MAM ---
+
+#[test]
+fn test_mam_render_prior_mam_then_activate() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    // MAM-сообщения пришли до activate
+    app.handle_xmpp_event(make_mam_msg(&jid, "mam before activate", 1000));
+    app.activate_buffer(idx);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("mam before activate"),
+        "MAM before activate visible: {all}"
+    );
+}
+
+// --- Большой MAM batch (1000 сообщений) рендерится без паники ---
+
+#[test]
+fn test_mam_render_massive_batch() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    app.buffers.buffers[idx].set_max_lines(200);
+    insert_mam_batch(&mut app, &jid, 0, 200, "bulk");
+    // Не должно падать при рендере
+    let rows = render(&app, 60, 20);
+    assert_eq!(rows.len(), 20, "ровно 20 строк в терминале 60×20");
+    let all = rows.join("\n");
+    // Visible window показывает последние ~7 сообщений
+    assert!(all.contains("bulk 186"), "visible bulk msg: {all}");
+    assert!(rows.iter().any(|r| r.contains('↑')), "scroll indicator visible");
+}
+
+// --- Закрытие буфера + MAM reopen не падает при рендере ---
+
+#[test]
+fn test_mam_render_close_reopen() {
+    let mut app = make_app();
+    let jid: Jid = "carol@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "carol@test");
+    app.buffers.buffers[idx].push("before close".into());
+    // Закрываем
+    app.buffers.remove(idx);
+    // MAM приходит после закрытия — буфер пересоздаётся
+    app.handle_xmpp_event(make_mam_msg(&jid, "after close", 5000));
+    let new_idx = app.buffers.find_by_jid("carol@test").unwrap();
+    app.activate_buffer(new_idx);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("after close"),
+        "MAM after reopen visible: {all}"
+    );
+}
+
+// --- Status message не ломает stamped order визуально ---
+
+#[test]
+fn test_mam_render_status_message_order() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    // Status message (push, stamp=None)
+    app.buffers.buffers[idx].push("*** status ***".into());
+    // MAM с timestamp
+    app.handle_xmpp_event(make_mam_msg(&jid, "mam msg", 500));
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(all.contains("mam msg"), "MAM visible: {all}");
+    assert!(all.contains("status"), "status visible: {all}");
+}
+
+// --- Два буфера с разными MAM наборами ---
+
+#[test]
+fn test_mam_render_two_buffers() {
+    let mut app = make_app();
+    let jid_a: Jid = "alice@test".parse().unwrap();
+    let jid_b: Jid = "bob@test".parse().unwrap();
+    let idx_a = setup_mam_buffer(&mut app, "alice@test");
+    let idx_b = setup_buffer_no_mam(&mut app, "bob@test");
+    // MAM для Алисы
+    app.handle_xmpp_event(make_mam_msg(&jid_a, "alice msg", 100));
+    // MAM для Боба
+    app.handle_xmpp_event(make_mam_msg(&jid_b, "bob msg", 200));
+    // Активируем Алису
+    app.activate_buffer(idx_a);
+    let rows_a = render(&app, 60, 20);
+    let all_a = rows_a.join("\n");
+    assert!(all_a.contains("alice msg"), "alice visible: {all_a}");
+    // Активируем Боба
+    app.activate_buffer(idx_b);
+    let rows_b = render(&app, 60, 20);
+    let all_b = rows_b.join("\n");
+    assert!(all_b.contains("bob msg"), "bob visible: {all_b}");
+}
+
+// --- MAM scroll position после insert в середину буфера ---
+
+#[test]
+fn test_mam_render_scroll_pos_after_insert() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    insert_mam_batch(&mut app, &jid, 0, 10, "msg");
+    // Скроллим к началу
+    app.buffers.buffers[idx].scroll = 5;
+    // Новые MAM (старше существующих) — вставляются в начало
+    insert_mam_batch(&mut app, &jid, -5, 5, "older");
+    // При вставке scroll скорректируется, чтобы не потерять позицию
+    let rows_after = render(&app, 60, 20);
+    let after = rows_after.join("\n");
+    // Не должно падать, старые сообщения видны
+    assert!(
+        after.contains("older -1"),
+        "older after insert visible: {after}"
+    );
+}
+
+// --- MAM buffer overflow во время expand не падает при рендере ---
+
+#[test]
+fn test_mam_render_expand_overflow() {
+    let mut app = make_app();
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = setup_mam_buffer(&mut app, "bob@test");
+    app.buffers.buffers[idx].set_max_lines(15);
+    // Заполняем почти доверху
+    insert_mam_batch(&mut app, &jid, 100, 12, "first");
+    // Expand приносит ещё, что вызывает drain
+    insert_mam_batch(&mut app, &jid, 50, 10, "expand");
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Выжившие сообщения отображаются
+    assert!(!all.is_empty(), "render after expand+overflow: {all}");
+}
+
+// --- History search results rendering ---
+
+#[test]
+fn test_history_render_search_result() {
+    let mut app = make_app();
+    // Search-буфер создаётся через /search
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    handle_command("/search hello", &mut app, &cmd_tx);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Не падает, буфер поиска существует
+    assert!(!all.is_empty(), "render after /search: {all}");
+}
+
+

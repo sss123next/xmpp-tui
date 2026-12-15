@@ -496,9 +496,26 @@ impl App {
                 tracing::debug!("chat state {state} from {from}");
             }
             XmppEvent::MessageReceipt { id, from } => {
-                let nick = from.node().map(|n| n.as_ref()).unwrap_or("?");
-                self.buffers
-                    .push_message(status_idx, format!("✓ {nick} received [{id}]"));
+                // XEP-0184: отмечаем сообщение прямо в чат-буфере
+                let marked = self.pending_receipts.remove(&id).is_some_and(
+                    |(buf_idx, msg_idx)| {
+                        self.buffers
+                            .buffers
+                            .get_mut(buf_idx)
+                            .and_then(|buf| buf.messages.get_mut(msg_idx))
+                            .is_some_and(|msg| {
+                                if !msg.starts_with('✓') {
+                                    msg.insert_str(0, "✓ ");
+                                }
+                                true
+                            })
+                    },
+                );
+                if !marked {
+                    let nick = from.node().map(|n| n.as_ref()).unwrap_or("?");
+                    self.buffers
+                        .push_message(status_idx, format!("✓ {nick} received [{id}]"));
+                }
             }
             XmppEvent::MoodReceived { from, mood, text } => {
                 // Настроение принадлежит контакту, а не сессии: `mood`

@@ -1,0 +1,3628 @@
+use crate::test_harness::*;
+
+    #[test]
+    fn test_jid_normalization_consistency() {
+        let cases: [&str; 6] = [
+            "RIM@netlab.dhis.org",
+            "rim@Netlab.DHIS.org",
+            "Alice@EXAMPLE.ORG",
+            "bob@example.org",
+            // XEP-0106: @ в localpart эскейпится как \40 — транспорты
+            // (dark-alexandr.net) используют такие JID для bridged-контактов.
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            "b0ris\\40jabber.ru@xmpp2.dark-alexandr.net",
+        ];
+        for raw in cases {
+            let from_jid =
+                Jid::from_str(raw).unwrap_or_else(|e| panic!("Jid::from_str({raw}): {e}"));
+            let from_bare =
+                BareJid::from_str(raw).unwrap_or_else(|e| panic!("BareJid::from_str({raw}): {e}"));
+            let via_jid = from_jid.to_bare().to_string();
+            let via_bare = from_bare.to_string();
+            assert_eq!(
+                via_jid, via_bare,
+                "normalisation mismatch for '{raw}': Jid→'{via_jid}' vs BareJid→'{via_bare}'"
+            );
+            // Оба должны быть lowercase
+            assert_eq!(
+                via_jid,
+                via_jid.to_lowercase(),
+                "Jid→'{via_jid}' не в нижнем регистре"
+            );
+
+            // roster_key на обоих путях даёт одинаковый ключ
+            let key_jid = roster_key(&via_jid);
+            let key_bare = roster_key(&via_bare);
+            assert_eq!(
+                key_jid, key_bare,
+                "roster_key mismatch for '{raw}': Jid→'{key_jid}' vs BareJid→'{key_bare}'"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_app_new_state() {
+        let app = make_app();
+        assert!(!app.connected);
+        assert_eq!(app.jid, "test@example.org");
+        assert!(app.current_target.is_none());
+        assert!(app.input.is_empty());
+        assert!(app.roster.is_empty());
+        // chat_log: version line, jid line, empty line
+        assert_eq!(app.buffers.active().messages.len(), 3);
+        assert!(app.buffers.active().messages[0].starts_with("xmpp-tui v"));
+        assert!(app.buffers.active().messages[1].contains("test@example.org"));
+    }
+
+
+    #[test]
+    fn test_handle_connected() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::Connected {
+            jid: "full@example.org/res".into(),
+        });
+        assert!(app.connected);
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("Connected"));
+        assert!(last.contains("full@example.org/res"));
+    }
+
+
+    #[test]
+    fn test_handle_disconnected() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::Connected { jid: "u@h".into() });
+        assert!(app.connected);
+        app.handle_xmpp_event(XmppEvent::Disconnected("Connection lost".into()));
+        assert!(!app.connected);
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("Connection lost"));
+    }
+
+
+    #[test]
+    fn test_handle_message() {
+        let mut app = make_app();
+        let ev = make_msg_event("hello world", "friend@example.org");
+        app.handle_xmpp_event(ev);
+
+        // Сообщение должно быть в буфере отправителя, а не в активном (Status)
+        let buf_idx = app
+            .buffers
+            .find_by_jid("friend@example.org")
+            .expect("buffer for sender should exist");
+        let last = app.buffers.buffers[buf_idx].messages.last().unwrap();
+        assert!(
+            last.contains("friend@example.org"),
+            "buffer should contain from: {last}"
+        );
+        assert!(
+            last.contains("hello world"),
+            "buffer should contain body: {last}"
+        );
+
+        // current_target не меняется (сообщение не активирует буфер)
+        assert!(
+            app.current_target.is_none(),
+            "current_target should remain unchanged"
+        );
+    }
+
+
+    #[test]
+    fn test_handle_message_empty_body() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("test@example.org")
+            .map(Jid::from)
+            .unwrap();
+        // Пустое <body/> — не ошибка, но рисовать нечего: ни реплики, ни
+        // уведомления, ни вкладки. Станция без <body/> разбирается в
+        // test_a_stanza_without_a_body_says_nothing.
+        let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), String::new());
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, None));
+        // Буфер для отправителя не создаётся: пустое тело — не реплика
+        assert!(
+            app.buffers.find_by_jid("test@example.org").is_none(),
+            "empty body should not create a buffer"
+        );
+        // current_target не меняется
+        assert!(
+            app.current_target.is_none(),
+            "current_target should remain unchanged"
+        );
+    }
+
+
+    #[test]
+    fn test_handle_message_second_sender() {
+        let mut app = make_app();
+        // Первый отправитель — сообщение в его буфер
+        let ev1 = make_msg_event("first", "alice@example.org");
+        app.handle_xmpp_event(ev1);
+        assert!(
+            app.buffers.find_by_jid("alice@example.org").is_some(),
+            "buffer for alice should exist"
+        );
+
+        // Второй отправитель — сообщение в его буфер
+        let ev2 = make_msg_event("second", "bob@example.org");
+        app.handle_xmpp_event(ev2);
+        assert!(
+            app.buffers.find_by_jid("bob@example.org").is_some(),
+            "buffer for bob should exist"
+        );
+
+        // Оба буфера существуют
+        assert_eq!(
+            app.buffers.len(),
+            4,
+            "should have Status, Roster, alice, bob"
+        );
+    }
+
+
+    #[test]
+    fn test_handle_presence_available() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
+            .map(Jid::from)
+            .unwrap();
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+
+        // Должен появиться в ростере
+        assert!(!app.roster.is_empty(), "roster should have entry");
+        assert!(
+            app.roster
+                .values()
+                .next()
+                .unwrap()
+                .display
+                .contains("buddy"),
+            "roster should contain nick"
+        );
+    }
+
+
+    #[test]
+    fn test_handle_presence_away() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("friend@example.org")
+            .map(Jid::from)
+            .unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+        assert!(!app.roster.is_empty());
+    }
+
+
+    #[test]
+    fn test_handle_presence_offline() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("ghost@example.org")
+            .map(Jid::from)
+            .unwrap();
+        let mut pres =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable);
+        // show в unavailable-станзе может быть что угодно — важен только type_
+        pres.show = Some(xmpp_parsers::presence::Show::Chat);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from.clone()));
+
+        assert_eq!(app.roster.len(), 1);
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "type=unavailable не должен оставаться «онлайн»"
+        );
+
+        // Возврат в сеть
+        let back = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(back, from));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Online
+        );
+    }
+
+
+    #[test]
+    fn test_handle_presence_duplicate_not_added() {
+        let mut app = make_app();
+        let from = xmpp_parsers::jid::BareJid::from_str("buddy@example.org")
+            .map(Jid::from)
+            .unwrap();
+
+        let pres1 = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres1, from.clone()));
+        assert_eq!(app.roster.len(), 1);
+
+        let pres2 = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres2, from));
+        // Тот же nick — второй раз не добавляем
+        assert_eq!(app.roster.len(), 1);
+    }
+
+
+    #[test]
+    fn test_handle_presence_resource_does_not_split_roster() {
+        // Presence приходит с ресурсом девайса; по полному JID на каждый
+        // телефон и ноутбук контакта заводилась бы отдельная строка ростера.
+        let mut app = make_app();
+        for res in ["phone", "laptop"] {
+            let from = Jid::from_str(&format!("multi@example.org/{res}")).unwrap();
+            let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+            app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+        }
+        assert_eq!(
+            app.roster.len(),
+            1,
+            "девайсы контакта — одна строка ростера"
+        );
+        assert_eq!(app.roster.values().next().unwrap().jid, "multi@example.org");
+    }
+
+
+    #[test]
+    fn test_presence_away_with_resource_updates_roster() {
+        let mut app = make_app();
+        let from = Jid::from_str("rim@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
+        let bare = from.to_bare().to_string();
+
+        // Симулируем Roster IQ, который создаёт запись
+        let roster_entry = RosterEntry {
+            jid: bare.clone(),
+            display: "– rim".into(),
+            presence: RosterPresence::Offline,
+            groups: Vec::new(),
+            roster_name: None,
+        };
+        app.roster.insert(roster_key(&bare), roster_entry);
+        assert_eq!(app.roster.len(), 1);
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline
+        );
+
+        // Отправляем Away — должен обновить существующую запись
+        let mut away = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        away.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(away, from));
+
+        assert_eq!(app.roster.len(), 1, "не должно быть дублей");
+        let entry = app.roster.values().next().unwrap();
+        eprintln!("JID in roster:    '{}'", entry.jid);
+        eprintln!("Bare from JID:    '{bare}'");
+        eprintln!("JIDs equal:       {}", entry.jid == bare);
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Away,
+            "presence=Away после show=Away, got: {:?}",
+            entry.presence
+        );
+        assert!(
+            entry.display.starts_with("○ "),
+            "иконка Away, got: '{}'",
+            entry.display
+        );
+
+        // Проверяем статус-буфер
+        let status = &app.buffers.buffers[0];
+        let last = status.messages.last().unwrap();
+        assert!(last.contains("is Away"), "статус-буфер: {last}");
+    }
+
+
+    #[test]
+    fn test_roster_iq_then_presence_gives_online() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // Roster IQ с контактами в произвольном регистре
+        let items = vec![
+            RosterItem {
+                jid: "RIM@netlab.dhis.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "alice@Example.ORG".into(),
+                name: Some("Alice".into()),
+                groups: vec!["Friends".into()],
+            },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+        assert_eq!(app.roster.len(), 3, "три контакта из ростера");
+
+        // Все пока Offline — presence ещё не было
+        for entry in app.roster.values() {
+            assert_eq!(
+                entry.presence,
+                RosterPresence::Offline,
+                "{} ещё не прислал presence",
+                entry.jid
+            );
+        }
+
+        // Приходят presences с ресурсами
+        let rim = Jid::from_str("RIM@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, rim));
+
+        let alice = Jid::from_str("alice@example.org/Smack").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, alice));
+
+        let bob = Jid::from_str("bob@example.org/pidgin").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Dnd);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, bob));
+
+        // Всё ещё три записи — ни одного дубля
+        assert_eq!(app.roster.len(), 3, "не должно быть дублей после presence");
+
+        // Проверяем, что все обновились и никто не остался Offline
+        for entry in app.roster.values() {
+            assert_ne!(
+                entry.presence,
+                RosterPresence::Offline,
+                "{} обязан быть не Offline после presence, got: {:?}",
+                entry.jid,
+                entry.presence
+            );
+        }
+
+        // Проверяем конкретные значения
+        assert_eq!(
+            app.roster.get("rim@netlab.dhis.org").map(|e| e.presence),
+            Some(RosterPresence::Online),
+        );
+        assert_eq!(
+            app.roster.get("alice@example.org").map(|e| e.presence),
+            Some(RosterPresence::Away),
+        );
+        assert_eq!(
+            app.roster.get("bob@example.org").map(|e| e.presence),
+            Some(RosterPresence::Dnd),
+        );
+    }
+
+
+    #[test]
+    fn test_room_presence_updates_occupant_instead_of_duplicating() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event(
+            "room@conf.test",
+            "alice",
+            Some("participant"),
+        ));
+        app.handle_xmpp_event(room_join_event(
+            "room@conf.test",
+            "alice",
+            Some("moderator"),
+        ));
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.len(), 1, "повторное presence'е того же ника — не дубль");
+        assert_eq!(
+            occ[0].role.as_deref(),
+            Some("moderator"),
+            "роль обновляется"
+        );
+    }
+
+
+    #[test]
+    fn test_room_presence_unavailable_removes_occupant() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+        });
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(
+            occ.iter().map(|o| o.nick.as_str()).collect::<Vec<_>>(),
+            vec!["bob"]
+        );
+    }
+
+
+    #[test]
+    fn test_room_presence_marks_buffer_muc() {
+        // BufferKind::Muc обязан где-то назначаться: на нём держатся и префикс
+        // `#` в tab bar, и честный ответ /occupants.
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        let idx = app
+            .buffers
+            .find_by_jid("room@conf.test")
+            .expect("буфер комнаты");
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    }
+
+
+    #[test]
+    fn test_room_message_upgrades_chat_buffer_to_muc() {
+        let mut app = make_app();
+        // Буфер мог появиться как чат — например, /target раньше /join.
+        let idx = app.buffers.get_or_create_chat("room@conf.test");
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Chat);
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            body: "hi".into(),
+        });
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    }
+
+
+    #[test]
+    fn test_cmd_occupants_in_private_chat_says_not_a_room() {
+        // Прежний признак комнаты — непустой JID буфера — неверен: JID заполнен
+        // и у личного чата, поэтому там печаталось «No occupant info … room».
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Not a MUC room"),
+            "личный чат — не комната: {log}"
+        );
+        assert!(
+            !log.contains("for this room"),
+            "комнатную фразу печатать не надо: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_who_is_alias_of_occupants() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/who", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Not a MUC room"),
+            "/who — алиас /occupants: {log}"
+        );
+        assert!(
+            !log.contains("Unknown"),
+            "алиас не должен сваливаться в неизвестные: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_topic_reaches_the_connection() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx); // всё, что нагенерировал /join
+
+        handle_command("/topic Вечер Rust", &mut app, &cmd_tx);
+        let got = drain_commands(&mut cmd_rx);
+        let topic = got.iter().find_map(|cmd| match cmd {
+            XmppCommand::SetTopic { room, topic } => Some((room.clone(), topic.clone())),
+            _ => None,
+        });
+        assert_eq!(
+            topic.as_ref().map(|(r, t)| (r.as_str(), t.as_str())),
+            Some(("room@conf.test", "Вечер Rust")),
+            "`/topic` обязан уехать в комнату станцией XEP-0045, а не осесть в заголовке буфера: {got:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_room_topic_event_lands_in_the_room_buffer() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "Вечер Rust".into(),
+        });
+        let log = app.buffers.buffers[idx].messages.join("\n");
+        assert!(
+            log.contains("*** alice changed the topic to: Вечер Rust"),
+            "смена темы — событие комнаты: {log}"
+        );
+        assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    }
+
+
+    #[test]
+    fn test_room_topic_event_ignores_the_active_buffer() {
+        let mut app = make_app();
+        let other = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(other);
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "t".into(),
+        });
+        assert!(
+            app.buffers.buffers[other].messages.is_empty(),
+            "личному чату тема комнаты не касается: {:?}",
+            app.buffers.buffers[other].messages
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_topic_outside_a_room_refuses() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/topic Привет", &mut app, &cmd_tx);
+        let got = drain_commands(&mut cmd_rx);
+        assert!(got.is_empty(), "в личный чат тему слать некуда: {got:?}");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Not a MUC room"),
+            "отказ обязан быть явным: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_topic_without_args_shows_usage() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/topic", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "пустая тема — не команда"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Usage: /topic"),
+            "ожидается usage, а не Unknown: {log}"
+        );
+        assert!(!log.contains("Unknown"), "команда известная: {log}");
+    }
+
+
+    #[test]
+    fn test_cmd_target_refuses_a_non_jid() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/target https://example.org/docs", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "отправлено то, чего обещано не было"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            !log.contains("Target set to"),
+            "обещания быть не должно: {log}"
+        );
+        assert!(
+            log.contains("not a JID"),
+            "отказ обязан называть причину: {log}"
+        );
+        assert!(
+            app.buffers
+                .find_by_jid("https://example.org/docs")
+                .is_none(),
+            "буфер-призрак под неразборный адрес не заводится"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_join_refuses_a_room_that_is_not_a_jid() {
+        assert!(
+            "@conf.example".parse::<Jid>().is_err(),
+            "предпосылка теста: пустой nodepart парсер отвергает"
+        );
+
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join @conf.example", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "presence на неразборный MUC-JID уехать не должен"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            !log.contains("Joining"),
+            "нельзя рапортовать о несделанном: {log}"
+        );
+        assert!(
+            log.contains("Cannot join"),
+            "отказ обязан быть явным: {log}"
+        );
+        assert!(
+            app.buffers.find_by_jid("@conf.example").is_none(),
+            "вкладка комнаты, к которой не подключались, не создаётся"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_leave_refuses_a_non_jid_room() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/leave room@conf@other", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "presence-отказ не уезжает"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            !log.contains("Leaving room@conf@other"),
+            "без обещаний: {log}"
+        );
+        assert!(
+            log.contains("Cannot leave"),
+            "отказ обязан быть явным: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_menu_quote_quotes_the_clicked_line() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers.push_message(idx, "встретимся в 18:00".into());
+
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
+        show_context_menu(
+            layout.chat_inner.x,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        execute_menu_action(MenuAction::Quote, &mut app);
+        assert!(
+            app.input.lines().join("\n").contains("встретимся в 18:00"),
+            "цитата обязана содержать текст кликнутего сообщения: {:?}",
+            app.input.lines()
+        );
+    }
+
+
+    #[test]
+    fn test_quote_last_message_with_sender() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        // Сообщение с меткой времени и отправителем — как в реальном чате
+        app.buffers
+            .push_message(idx, "[12:34] <friend@example.org> привет!".into());
+        app.quote_last_message();
+        let input = app.input.lines().join("\n");
+        assert!(
+            input.contains("@friend@example.org"),
+            "цитата должна содержать адресата: {input:?}"
+        );
+        assert!(
+            input.contains("привет!"),
+            "цитата должна содержать текст: {input:?}"
+        );
+        assert!(
+            input.starts_with(">"),
+            "цитата должна начинаться с >: {input:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_quote_last_message_empty_buffer() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        // Буфер пуст (или нет сообщений в формате [HH:MM] <...>)
+        app.quote_last_message();
+        let status = &app.buffers.buffers[0].messages;
+        assert!(status.iter().any(|l| l.contains("Nothing to quote")));
+    }
+
+
+    #[test]
+    fn test_menu_reply_does_not_make_a_url_the_recipient() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers
+            .push_message(idx, "смотри https://example.org/docs".into());
+
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
+        // Колонка на ссылку: после «смотри » она начинается с 8-й колонки контента.
+        show_context_menu(
+            layout.chat_inner.x + 9,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        assert_eq!(
+            app.context_menu.target.as_deref(),
+            Some("https://example.org/docs"),
+            "под курсором ссылка — таргет обязан быть ей"
+        );
+        execute_menu_action(MenuAction::Reply, &mut app);
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("friend@example.org"),
+            "Reply по ссылке не имеет права менять адресата на URL"
+        );
+        let last = active_chat_log(&app)
+            .last()
+            .expect("отказ обязан быть в логе");
+        assert!(
+            last.contains("Not a JID"),
+            "отказ должен называть причину, а не «таргета нет»: {last:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_menu_reply_targets_the_jid_under_the_cursor() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers
+            .push_message(idx, "[12:34] <other@example.org> привет".into());
+        app.current_target = Some("someone@example.org".into());
+
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
+        // «[12:34] » — 8 колонок, угловая скобка адреса — девятая.
+        show_context_menu(
+            layout.chat_inner.x + 8,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        assert_eq!(
+            app.context_menu.target.as_deref(),
+            Some("other@example.org"),
+            "таргет — адрес без скобок"
+        );
+        execute_menu_action(MenuAction::Reply, &mut app);
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("other@example.org"),
+            "Reply обязан сделать адресатом кликнутый JID"
+        );
+    }
+
+
+    #[test]
+    fn test_find_jid_in_line_strips_the_angle_brackets() {
+        let line = "[12:34] <friend@example.org> привет";
+        // «[12:34] » — 8 колонок, «<friend@example.org>» занимает 9…28.
+        assert_eq!(
+            find_jid_in_line(line, 9).as_deref(),
+            Some("friend@example.org"),
+            "скобки — не часть адреса"
+        );
+    }
+
+
+    #[test]
+    fn test_menu_open_url_without_a_link_refuses() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        app.buffers
+            .push_message(idx, "обычный текст без ссылки".into());
+
+        let layout = screen_layout(
+            MENU_SCREEN,
+            app.tab_visible(),
+            app.roster_width(),
+            INPUT_HEIGHT,
+        );
+        show_context_menu(
+            layout.chat_inner.x,
+            layout.chat_inner.top(),
+            &mut app,
+            MENU_SCREEN,
+        );
+        assert_eq!(app.context_menu.target, None, "ссылки под курсором нет");
+        let before = active_chat_log(&app).len();
+        execute_menu_action(MenuAction::OpenUrl, &mut app);
+        let log = active_chat_log(&app);
+        assert_eq!(log.len(), before + 1, "отказ обязан попасть в лог: {log:?}");
+        assert!(
+            log[before].contains("No link"),
+            "отказ должен объяснять причину: {:?}",
+            log[before]
+        );
+    }
+
+
+    #[test]
+    fn test_tab_completion_on_multibyte_line() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("альфа@example.org");
+        let word_end = "отправь аль".chars().count();
+        app.input
+            .set_lines(vec!["отправь аль".to_string()], (0, word_end));
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["отправь альфа@example.org"]);
+    }
+
+
+    #[test]
+    fn test_tab_completion_mid_phrase_keeps_tail_and_cursor() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("альфа@example.org");
+        let word_end = "отправь аль".chars().count();
+        app.input
+            .set_lines(vec!["отправь аль васе".to_string()], (0, word_end));
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["отправь альфа@example.org васе"]);
+        assert_eq!(
+            app.input.cursor(),
+            (0, "отправь альфа@example.org".chars().count()),
+            "каретка на конце кандидата, а не в конце строки"
+        );
+    }
+
+
+    #[test]
+    fn test_tab_completion_uses_cursor_line() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("альфа@example.org");
+        let word_end = "отправь аль".chars().count();
+        app.input.set_lines(
+            vec!["первая строка".to_string(), "отправь аль".to_string()],
+            (1, word_end),
+        );
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["первая строка", "отправь альфа@example.org"],
+            "дополнение не трогает соседнюю строку"
+        );
+        assert_eq!(
+            app.input.cursor(),
+            (1, "отправь альфа@example.org".chars().count()),
+            "каретка остаётся на своей строке"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_occupants_lists_roles() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: true,
+            jid: Some("alice@example.org".into()),
+            affiliation: Some("member".into()),
+            role: Some("moderator".into()),
+        });
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("2 occupants"), "счётчик участников: {log}");
+        assert!(log.contains("@member"), "аффилиация: {log}");
+        assert!(log.contains("moderator"), "роль: {log}");
+        assert!(log.contains("alice@example.org"), "jid участника: {log}");
+        let a = log.find("• alice").expect("строка alice");
+        let b = log.find("• bob").expect("строка bob");
+        assert!(a < b, "список отсортирован по нику: {log}");
+    }
+
+
+    #[test]
+    fn test_cmd_occupants_of_room_without_presence_is_honest() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("No occupant info"),
+            "пока нет presence'ей: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_handle_error() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::Error("something went wrong".into()));
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("something went wrong"));
+    }
+
+
+    #[test]
+    fn test_cmd_help() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help", &mut app, &cmd_tx);
+        // Должны появиться строки справки
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("/msg"), "help should mention /msg");
+        assert!(log.contains("/quit"), "help should mention /quit");
+    }
+
+
+    #[test]
+    fn test_cmd_h() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/h", &mut app, &cmd_tx);
+        assert!(app
+            .buffers
+            .active()
+            .messages
+            .iter()
+            .any(|l| l.contains("/msg")));
+    }
+
+
+    #[test]
+    fn test_cmd_target() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        assert_eq!(app.current_target.as_deref(), Some("friend@example.org"));
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("Target set"));
+    }
+
+
+    #[test]
+    fn test_cmd_target_empty() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target", &mut app, &cmd_tx);
+        assert!(
+            app.current_target.is_none(),
+            "target without args should not set"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_msg_valid() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/msg friend@example.org hello there", &mut app, &cmd_tx);
+
+        assert_eq!(app.current_target.as_deref(), Some("friend@example.org"));
+
+        // Проверяем, что команда отправлена
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, .. } => {
+                assert_eq!(body, "hello there");
+                assert!(to.to_string().contains("friend@example.org"));
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+    }
+
+
+    #[test]
+    fn test_cmd_msg_no_args() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/msg", &mut app, &cmd_tx);
+        // Должна появиться подсказка
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("Usage"));
+    }
+
+
+    #[test]
+    fn test_cmd_msg_one_arg() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/msg friend@example.org", &mut app, &cmd_tx);
+        // Нужно 2 аргумента: jid + текст
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("Usage"));
+    }
+
+
+    #[test]
+    fn test_cmd_say_with_target() {
+        let mut app = make_app();
+        app.current_target = Some("friend@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/say hello", &mut app, &cmd_tx);
+
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, .. } => {
+                assert_eq!(body, "hello");
+                assert!(to.to_string().contains("friend@example.org"));
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+    }
+
+
+    #[test]
+    fn test_cmd_say_no_target() {
+        let mut app = make_app();
+        // current_target is None
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/say hello", &mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "нечего отправлять без таргета");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("подсказка в логе");
+        assert!(last.contains("No target"), "лог сказал '{last}'");
+    }
+
+
+    #[test]
+    fn test_cmd_say_empty_body() {
+        let mut app = make_app();
+        app.current_target = Some("friend@example.org".into());
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        // /say без аргументов — условие !args.is_empty() не сработает
+        handle_command("/say", &mut app, &cmd_tx);
+        // Ничего не отправлено
+    }
+
+
+    #[test]
+    fn test_cmd_unknown() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/gibberish", &mut app, &cmd_tx);
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(last.contains("Unknown") || last.contains("Unknown"));
+    }
+
+
+    #[test]
+    fn test_cmd_mood_no_args() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/mood", &mut app, &cmd_tx);
+        let msgs = &app.buffers.active().messages;
+        let has_mood_msg = msgs.iter().any(|m| m.contains("No mood set"));
+        assert!(has_mood_msg, "should show mood status when args empty");
+    }
+
+
+    #[test]
+    fn test_cmd_mood_set() {
+        let mut app = make_app();
+        app.ui.send_mood = true; // sending must be enabled to set mood
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy", &mut app, &cmd_tx);
+
+        // Проверяем, что команда отправлена
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SetMood { mood, text } => {
+                    assert_eq!(mood, Some("happy".into()));
+                    assert_eq!(text, None);
+                }
+                other => panic!("expected SetMood, got {other:?}"),
+            }
+        } else {
+            panic!("expected SetMood command");
+        }
+        // Проверяем, что own_mood установлен
+        assert!(app.own_mood.as_deref() == Some("happy"));
+    }
+
+
+    #[test]
+    fn test_cmd_mood_set_with_text() {
+        let mut app = make_app();
+        app.ui.send_mood = true;
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy Feeling great!", &mut app, &cmd_tx);
+
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SetMood { mood, text } => {
+                    assert_eq!(mood, Some("happy".into()));
+                    assert_eq!(text, Some("Feeling great!".into()));
+                }
+                other => panic!("expected SetMood, got {other:?}"),
+            }
+        } else {
+            panic!("expected SetMood command");
+        }
+        assert!(app.own_mood.as_deref() == Some("happy (Feeling great!)"));
+    }
+
+
+    #[test]
+    fn test_cmd_mood_none() {
+        let mut app = make_app();
+        app.ui.send_mood = true;
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood none", &mut app, &cmd_tx);
+
+        if let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                XmppCommand::SetMood { mood, text } => {
+                    assert!(mood.is_none(), "mood should be None for 'none'");
+                    assert!(text.is_none());
+                }
+                other => panic!("expected SetMood, got {other:?}"),
+            }
+        } else {
+            panic!("expected SetMood command");
+        }
+        assert!(app.own_mood.is_none(), "own_mood should be cleared");
+    }
+
+
+    #[test]
+    fn test_cmd_mood_send_disabled() {
+        let mut app = make_app();
+        app.ui.send_mood = false; // default, but explicit
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy", &mut app, &cmd_tx);
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(
+            last.contains("disabled"),
+            "should warn when send is disabled"
+        );
+        assert!(app.own_mood.is_none(), "own_mood should not be set");
+    }
+
+
+    #[test]
+    fn test_send_chat_with_target() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("friend@example.org".into()),
+            ..make_app()
+        };
+
+        send_chat("hello".into(), &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, .. } => {
+                assert_eq!(body, "hello");
+                assert_eq!(to.to_string(), "friend@example.org");
+            }
+            _ => panic!("expected SendMessage"),
+        }
+    }
+
+
+    #[test]
+    fn test_send_chat_no_target() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        send_chat("hello".into(), &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "nothing may be sent without a target"
+        );
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("usage hint in log");
+        assert!(last.contains("No target"), "log said '{last}'");
+    }
+
+
+    #[test]
+    fn test_send_chat_to_search_pseudo_jid_reports_failure() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("search:не_jid".into()),
+            ..make_app()
+        };
+
+        send_chat("text".into(), &mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "a pseudo-JID must not be sent");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("failure visible in log");
+        assert!(last.contains("Not sent"), "log said '{last}'");
+    }
+
+
+    #[test]
+    fn test_cmd_msg_invalid_jid_keeps_previous_target() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("good@example.org".into()),
+            ..make_app()
+        };
+
+        handle_command("/msg user@@example.org hi", &mut app, &cmd_tx);
+
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("good@example.org"),
+            "опечатка в JID не должна перенацеливать последующие сообщения"
+        );
+        assert!(cmd_rx.try_recv().is_err());
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("failure visible in log");
+        assert!(last.contains("Not sent"), "log said '{last}'");
+    }
+
+
+    #[test]
+    fn test_cmd_search_creates_buffer_for_query() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+
+        handle_command("/search привет", &mut app, &cmd_tx);
+
+        match cmd_rx.try_recv().expect("Search command must be queued") {
+            XmppCommand::Search { query } => assert_eq!(query, "привет"),
+            other => panic!("expected Search, got {other:?}"),
+        }
+        let buf = app.buffers.active();
+        assert!(
+            matches!(buf.kind, crate::buffer::BufferKind::Search),
+            "active buffer is {:?}",
+            buf.kind
+        );
+        assert_eq!(buf.title, "Search: привет");
+        assert_eq!(buf.jid.as_deref(), Some("search:привет"));
+    }
+
+
+    #[test]
+    fn test_cmd_search_no_args_shows_usage() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let before = app.buffers.len();
+
+        handle_command("/search", &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "пустой запрос не должен уходить в XMPP"
+        );
+        assert_eq!(app.buffers.len(), before, "пустой запрос не создаёт буфер");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("usage hint in log");
+        assert!(last.contains("Usage"), "log said '{last}'");
+    }
+
+
+    #[test]
+    fn test_search_result_goes_to_matching_query() {
+        let mut app = make_app();
+        let alpha = app.search_buffer_for("alpha");
+        let beta = app.search_buffer_for("beta");
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("beta".into()),
+            items: vec![],
+            lines: vec!["строка из beta".into()],
+        });
+
+        let in_alpha = app.buffers.buffers[alpha]
+            .messages
+            .iter()
+            .any(|m| m.contains("beta"));
+        let in_beta = app.buffers.buffers[beta]
+            .messages
+            .iter()
+            .any(|m| m.contains("строка из beta"));
+        assert!(!in_alpha, "результат beta утёк в буфер alpha");
+        assert!(in_beta, "результат не дошёл до буфера beta");
+    }
+
+
+    #[test]
+    fn test_search_result_creates_buffer_for_unknown_query() {
+        let mut app = make_app();
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("remote".into()),
+            items: vec![],
+            lines: vec!["hit".into()],
+        });
+
+        let buf = app
+            .buffers
+            .buffers
+            .iter()
+            .find(|b| matches!(b.kind, crate::buffer::BufferKind::Search))
+            .expect("search buffer must be created from the result itself");
+        assert_eq!(buf.title, "Search: remote");
+    }
+
+
+    #[test]
+    fn test_search_result_without_query_goes_to_status() {
+        let mut app = make_app();
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: None,
+            items: vec![],
+            lines: vec!["MAM: archive replay complete".into()],
+        });
+
+        assert!(
+            app.buffers.buffers[0]
+                .messages
+                .iter()
+                .any(|m| m.contains("MAM: archive replay complete")),
+            "служебная строка должна попасть в статус-буфер"
+        );
+        assert!(
+            !app.buffers
+                .buffers
+                .iter()
+                .any(|b| matches!(b.kind, crate::buffer::BufferKind::Search)),
+            "служебная строка не должна создавать search-буфер"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_search_reuses_buffer_and_clears_results() {
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        let mut app = make_app();
+
+        handle_command("/search foo", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("foo".into()),
+            items: vec![],
+            lines: vec!["старый результат".into()],
+        });
+        let count_after_first = app.buffers.buffers.len();
+
+        handle_command("/search foo", &mut app, &cmd_tx);
+
+        assert_eq!(
+            app.buffers.buffers.len(),
+            count_after_first,
+            "буфер должен переиспользоваться"
+        );
+        let buf = app.buffers.active();
+        assert_eq!(buf.title, "Search: foo");
+        assert!(
+            !buf.messages.iter().any(|m| m.contains("старый результат")),
+            "старые результаты остались: {:?}",
+            buf.messages
+        );
+    }
+
+
+    #[test]
+    fn test_search_result_stores_items_for_rendering() {
+        let mut app = make_app();
+        let items = vec![
+            make_test_search_item("alice@t", "match one", 1000),
+            make_test_search_item("bob@t", "match two", 1001),
+        ];
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("test".into()),
+            items: items.clone(),
+            lines: vec![],
+        });
+
+        // Находим search-буфер
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == crate::buffer::BufferKind::Search)
+            .expect("search buffer should exist");
+        let stored = app.search_result_items.get(&idx);
+        assert!(
+            stored.is_some(),
+            "items должны сохраниться в search_result_items"
+        );
+        assert_eq!(stored.unwrap().len(), 2);
+    }
+
+
+    #[test]
+    fn test_search_result_groups_by_jid() {
+        let mut app = make_app();
+        let items = vec![
+            make_test_search_item("bob@t", "bob first", 1000),
+            make_test_search_item("alice@t", "alice first", 1001),
+            make_test_search_item("bob@t", "bob second", 1002),
+        ];
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("test".into()),
+            items,
+            lines: vec![],
+        });
+
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == crate::buffer::BufferKind::Search)
+            .expect("search buffer");
+        let buf = &app.buffers.buffers[idx];
+        let messages = &buf.messages;
+        // Должен быть заголовок группы для каждого jid
+        let group_lines: Vec<&String> = messages.iter().filter(|m| m.contains("──")).collect();
+        assert_eq!(group_lines.len(), 2, "две группы: alice и bob");
+        assert!(
+            group_lines.iter().any(|m| m.contains("alice@t")),
+            "группа alice"
+        );
+        assert!(
+            group_lines.iter().any(|m| m.contains("bob@t")),
+            "группа bob"
+        );
+        // В группе alice 1 результат, bob — 2
+        assert!(group_lines.iter().any(|m| m.contains("(1)")), "alice: 1");
+        assert!(group_lines.iter().any(|m| m.contains("(2)")), "bob: 2");
+    }
+
+
+    #[test]
+    fn test_search_result_empty_items_does_not_clear_status() {
+        let mut app = make_app();
+        // Статус-буфер с сообщением
+        app.buffers.push_message(0, "existing status".into());
+
+        // Пустой результат (MAM финиш) — не трогает статус-буфер
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: None,
+            items: vec![],
+            lines: vec!["MAM: done".into()],
+        });
+
+        assert!(
+            app.buffers.buffers[0]
+                .messages
+                .iter()
+                .any(|m| m.contains("existing status")),
+            "статусное сообщение не должно быть стёрто"
+        );
+        assert!(
+            app.buffers.buffers[0]
+                .messages
+                .iter()
+                .any(|m| m.contains("MAM: done")),
+            "MAM сообщение должно быть добавлено"
+        );
+    }
+
+
+    #[test]
+    fn test_tab_completes_only_the_line_under_the_cursor() {
+        let mut app = make_app();
+        app.input
+            .set_lines(vec!["привет мир".to_string(), "/the".to_string()], (1, 4));
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["привет мир", "/theme"],
+            "дополнение касается только строки под кареткой"
+        );
+    }
+
+
+    #[test]
+    fn test_second_search_result_replaces_the_previous_one() {
+        let mut app = make_app();
+        for _ in 0..2 {
+            app.handle_xmpp_event(XmppEvent::SearchResult {
+                query: Some("foo".into()),
+                items: vec![],
+                lines: vec!["hit".into(), "hit again".into()],
+            });
+        }
+
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| matches!(b.kind, crate::buffer::BufferKind::Search))
+            .expect("search buffer");
+        assert_eq!(
+            app.buffers.buffers[idx].messages.len(),
+            2,
+            "в буфере только последний ответ, а не два: {:?}",
+            app.buffers.buffers[idx].messages
+        );
+    }
+
+
+    #[test]
+    fn test_new_search_results_reset_the_scroll() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("foo".into()),
+            items: vec![],
+            lines: (0..10).map(|i| format!("старое {i}")).collect(),
+        });
+        let idx = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| matches!(b.kind, crate::buffer::BufferKind::Search))
+            .expect("search buffer");
+        app.buffers.buffers[idx].scroll = 7;
+
+        app.handle_xmpp_event(XmppEvent::SearchResult {
+            query: Some("foo".into()),
+            items: vec![],
+            lines: vec!["новое".into()],
+        });
+
+        let buf = &app.buffers.buffers[idx];
+        assert_eq!(buf.scroll, 0, "окно обязано вернуться к концу выборки");
+        assert!(
+            !buf.messages[buf.visible_window(4).0..buf.visible_window(4).1].is_empty(),
+            "свежие результаты обязаны быть видны"
+        );
+    }
+
+
+    #[test]
+    fn test_bare_command_shows_usage_not_unknown() {
+        for line in ["/say", "/target", "/join", "/leave", "/theme"] {
+            let mut app = make_app();
+            let (cmd_tx, _rx) = mpsc::unbounded_channel();
+            handle_command(line, &mut app, &cmd_tx);
+            let log = app.buffers.active().messages.join("\n");
+            assert!(log.contains("Usage"), "`{line}` обязан дать usage: {log}");
+            assert!(
+                !log.contains("Unknown"),
+                "`{line}` не неизвестная команда: {log}"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_every_documented_command_is_completable() {
+        let completable = crate::completion::find_candidates("/", &[], None)
+            .expect("Tab по одному слэшу обязан дополнять команды");
+        for c in COMMAND_HELP {
+            let with_slash = format!("/{}", c.name);
+            assert!(
+                completable.contains(&with_slash),
+                "`{with_slash}` описан в `/help`, но Tab его не дополняет: {completable:?}"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_documented_commands_are_dispatched() {
+        for c in COMMAND_HELP {
+            let mut app = make_app();
+            let (cmd_tx, _rx) = mpsc::unbounded_channel();
+            handle_command(&format!("/{}", c.name), &mut app, &cmd_tx);
+            let log = app.buffers.active().messages.join("\n");
+            assert!(
+                !log.contains("Unknown"),
+                "`/{}` описана, но неизвестна: {log}",
+                c.name
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_join_buffers_the_room_under_its_canonical_jid() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join Room@Conf.Test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            body: "привет".into(),
+        });
+        let muc = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == BufferKind::Muc)
+            .count();
+        assert_eq!(muc, 1, "у одной комнаты не может быть двух вкладок");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("привет"),
+            "сообщение уехало не в тот буфер, что открыл /join:\n{log}"
+        );
+    }
+
+
+    #[test]
+    fn test_leave_clears_the_room_typed_in_another_case() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join Room@Conf.Test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        assert!(
+            app.room_occupants.contains_key("room@conf.test"),
+            "событие комнаты ключуется нормализованным JID: {:?}",
+            app.room_occupants.keys().collect::<Vec<_>>()
+        );
+        handle_command("/leave ROOM@conf.test", &mut app, &cmd_tx);
+        assert!(
+            !app.room_occupants.contains_key("room@conf.test"),
+            "`/leave` не нашёл список участников из-за регистра: {:?}",
+            app.room_occupants.keys().collect::<Vec<_>>()
+        );
+    }
+
+
+    #[test]
+    fn test_target_buffers_the_contact_under_its_canonical_jid() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/target Alice@Example.org", &mut app, &cmd_tx);
+        app.handle_xmpp_event(make_msg_event("привет", "alice@example.org/телефон"));
+        let chats: Vec<String> = app
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.kind == BufferKind::Chat)
+            .map(|b| b.jid.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            chats,
+            ["alice@example.org"],
+            "у контакта не может быть двух вкладок"
+        );
+        assert!(
+            app.buffers
+                .active()
+                .messages
+                .iter()
+                .any(|l| l.contains("привет")),
+            "входящее должно приехать в тот же буфер, что открыл /target"
+        );
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("alice@example.org"),
+            "цель обязана совпадать с ключом буфера: на неё смотрит ростер"
+        );
+    }
+
+
+    #[test]
+    fn test_msg_targets_the_contact_and_sends_to_the_device() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/msg Alice@Example.org/laptop hello", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, .. } => {
+                assert_eq!(body, "hello");
+                assert_eq!(to.to_string(), "alice@example.org/laptop");
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("alice@example.org"),
+            "цель — контакт, а не сессия одного девайса"
+        );
+        assert!(
+            app.buffers
+                .buffers
+                .iter()
+                .any(|b| b.jid.as_deref() == Some("alice@example.org")
+                    && b.messages.iter().any(|l| l.contains("hello"))),
+            "эхо обязано остаться в буфере контакта"
+        );
+    }
+
+
+    #[test]
+    fn test_a_resource_going_offline_keeps_the_contact_online() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/десктоп",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/телефон",
+            xmpp_parsers::presence::Type::None,
+        ));
+        assert_eq!(app.roster.len(), 1, "один контакт — одна строка ростера");
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/телефон",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        let entry = app.roster.values().next().unwrap();
+        assert_eq!(entry.jid, "alice@example.org");
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Online,
+            "ушёл один девайс, второй — в сети"
+        );
+        assert!(
+            entry.display.starts_with("● "),
+            "иконка обязана соответствовать агрегату: {entry:?}"
+        );
+
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/десктоп",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "не осталось ни одного живого ресурса"
+        );
+    }
+
+
+    #[test]
+    fn test_the_busy_resource_owns_the_line_until_it_leaves() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event(
+            "carol@example.org/работа",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_with_show(
+            "carol@example.org/дом",
+            xmpp_parsers::presence::Show::Dnd,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Dnd,
+            "живой Dnd перекрывает Online"
+        );
+        app.handle_xmpp_event(presence_event(
+            "carol@example.org/дом",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Online,
+            "дом ушёл, работа осталась — снимаем Dnd, а не контакт"
+        );
+    }
+
+
+    #[test]
+    fn test_bare_unavailable_clears_every_resource() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event(
+            "bob@example.org/ноут",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "bob@example.org/телефон",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "bob@example.org",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "голый unavailable — контакт ушёл целиком, ресурсы не держат его «онлайн»"
+        );
+    }
+
+    #[test]
+    fn test_a_presence_error_does_not_make_the_room_a_contact() {
+        let mut app = make_app();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Error);
+        pres.payloads
+            .push(presence_error_payload("conflict", "Nickname not allowed"));
+        app.handle_xmpp_event(XmppEvent::Presence(
+            pres,
+            "meeting@conf.example"
+                .parse::<Jid>()
+                .expect("valid test JID"),
+        ));
+        assert!(
+            app.roster.is_empty(),
+            "error-станция не создаёт контакт: {:?}",
+            app.roster
+        );
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .expect("строка в Status")
+            .clone();
+        assert!(
+            line.contains("conflict"),
+            "отказ обязан называться своим именем: {line}"
+        );
+        assert!(
+            !line.contains("is available"),
+            "error не должен читаться как «в сети»: {line}"
+        );
+    }
+
+
+    #[test]
+    fn test_a_subscribe_request_does_not_claim_the_contact_is_online() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org/laptop",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org/laptop",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "контакт ушёл"
+        );
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org",
+            xmpp_parsers::presence::Type::Subscribe,
+        ));
+        assert_eq!(
+            app.roster.values().next().unwrap().presence,
+            RosterPresence::Offline,
+            "`subscribe` не имеет права поднимать ушедшего контакта"
+        );
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .expect("строка в Status")
+            .clone();
+        assert!(
+            line.to_lowercase().contains("subscribe"),
+            "просьбу о подписке терять нельзя: {line}"
+        );
+    }
+
+
+    #[test]
+    fn test_scrolling_back_to_the_new_end_clears_the_unread_count() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("chat@example.com");
+        app.activate_buffer(chat);
+        for i in 0..40 {
+            app.buffers.push_message(chat, format!("old{i}"));
+        }
+        let screen = screen_layout(
+            Rect::new(0, 0, 100, 30),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
+        let h = screen.chat_inner.height as usize;
+        assert!(
+            app.buffers.buffers[chat].messages.len() > h,
+            "есть что прокручивать"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 0,
+            "на новом конце читать нечего"
+        );
+
+        scroll_chat(&mut app, &screen, 10);
+        for i in 0..5 {
+            app.buffers.push_message(chat, format!("new{i}"));
+        }
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 5,
+            "премисса: пять строк остались ниже окна"
+        );
+
+        scroll_chat(&mut app, &screen, -1000);
+        assert_eq!(
+            app.buffers.active().scroll,
+            0,
+            "окно вернулось к новому концу"
+        );
+        assert_eq!(
+            app.buffers.buffers[chat].unread, 0,
+            "все строки перед глазами — бейдж обязан погаснуть"
+        );
+    }
+
+
+    #[test]
+    fn test_a_contact_going_offline_takes_its_mood_with_it() {
+        let mut app = make_app();
+        let phone: Jid = "alice@example.org/phoenix".parse().unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            phone.clone(),
+        ));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: phone,
+            mood: "happy".into(),
+            text: None,
+        });
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        assert!(
+            mood_beside_contact(&frame_rows(&terminal)),
+            "премисса: настроение видно рядом с контактом"
+        );
+
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/phoenix",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            !mood_beside_contact(&rows),
+            "ушедший контакт не обязан держать настроение:\n{}",
+            rows.join("\n")
+        );
+    }
+
+
+    #[test]
+    fn test_a_mood_outlives_the_device_that_announced_it() {
+        let mut app = make_app();
+        let phone: Jid = "alice@example.org/phoenix".parse().unwrap();
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/laptop",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            phone.clone(),
+        ));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: phone,
+            mood: "happy".into(),
+            text: None,
+        });
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/phoenix",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            mood_beside_contact(&rows),
+            "жив другой девайс — настроение остаётся при контакте:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    #[test]
+    fn test_a_body_typed_in_a_room_tab_leaves_as_groupchat() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.current_target = Some("room@conf.test".into());
+        send_chat("Привет всем".into(), &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, groupchat, .. } => {
+                assert_eq!(to.to_string(), "room@conf.test");
+                assert_eq!(body, "Привет всем");
+                assert!(
+                    groupchat,
+                    "буфер комнаты (`BufferKind::Muc`) обязан порождать groupchat-станцию, а не chat"
+                );
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+    }
+
+
+    #[test]
+    fn test_a_private_word_to_an_occupant_stays_a_chat_stanza() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        assert!(
+            send_to_target(
+                &mut app,
+                &cmd_tx,
+                "room@conf.test/bob",
+                "привет лично".into()
+            ),
+            "адрес с ресурсом — валидный JID, команда обязана уйти"
+        );
+        match cmd_rx.try_recv().expect("SendMessage must be queued") {
+            XmppCommand::SendMessage { to, body, groupchat, .. } => {
+                assert_eq!(to.to_string(), "room@conf.test/bob");
+                assert_eq!(body, "привет лично");
+                assert!(
+                    !groupchat,
+                    "личное сообщение участнику — `chat` (XEP-0045 §8.3)"
+                );
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_stanza_without_a_body_says_nothing() {
+        let mut app = make_app();
+        let jid = Jid::from_str("alice@example.org/matrix").expect("валидный JID");
+        let msg = xmpp_parsers::message::Message::chat(Some(jid.clone()));
+        let status_lines = app.buffers.buffers[0].messages.len();
+
+        app.handle_xmpp_event(XmppEvent::Message(msg, jid, None));
+
+        assert!(
+            app.buffers
+                .buffers
+                .iter()
+                .all(|b| b.jid.as_deref() != Some("alice@example.org")),
+            "станция без тела не должна заводить буфер разговора"
+        );
+        assert_eq!(
+            app.buffers.buffers[0].messages.len(),
+            status_lines,
+            "и не должна писать что-либо в Status"
+        );
+    }
+
+
+    #[test]
+    fn test_a_body_of_only_spaces_never_leaves_the_client() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("alice@example.org".into()),
+            ..make_app()
+        };
+
+        send_chat("   ".into(), &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "тело из пробелов не должно уходить в канал задач"
+        );
+        let echoed = app
+            .buffers
+            .buffers
+            .iter()
+            .flat_map(|b| b.messages.iter())
+            .filter(|l| l.contains("<me>"))
+            .count();
+        assert_eq!(echoed, 0, "локальное эхо пустого сообщения: {echoed}");
+        let last = app
+            .buffers
+            .active()
+            .messages
+            .last()
+            .expect("отказ обязан быть виден в логе");
+        assert!(last.contains("empty"), "отказ не объяснён: {last}");
+    }
+
+
+    #[test]
+    fn test_a_blank_body_does_not_move_the_target() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("bob@example.org".into()),
+            ..make_app()
+        };
+
+        handle_command("/msg alice@example.org   ", &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "пустое тело не должно уходить в канал задач"
+        );
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("bob@example.org"),
+            "цель не должна уезжать на адрес, которому ничего не отправлено"
+        );
+    }
+
+
+    #[test]
+    fn test_blank_input_is_not_a_history_entry() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("alice@example.org".into()),
+            ..make_app()
+        };
+        app.input.set_lines(vec!["   ".to_string()], (0, 3));
+
+        submit_input(&mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "пробелы — не сообщение");
+        assert!(
+            app.input_history.is_empty(),
+            "пустая строка попала в историю: {:?}",
+            app.input_history
+        );
+        assert!(
+            app.input.lines().join("").is_empty(),
+            "ввод обязан очищаться и при отказе: {:?}",
+            app.input.lines()
+        );
+    }
+
+
+    #[test]
+    fn test_enter_in_chat_buffer_shows_the_local_echo() {
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            current_target: Some("alice@example.org".into()),
+            ..make_app()
+        };
+        // В буфере уже есть сообщение — имитируем, что разговор идёт
+        let idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(idx);
+        app.current_target = Some("alice@example.org".into());
+
+        app.input
+            .set_lines(vec!["hello world".to_string()], (0, 11));
+        submit_input(&mut app, &cmd_tx);
+
+        let echoed = app
+            .buffers
+            .active()
+            .messages
+            .iter()
+            .filter(|l| l.contains("<me>"))
+            .count();
+        assert!(
+            echoed >= 1,
+            "локальное эхо не найдено в активном буфере: {:?}",
+            app.buffers.active().messages
+        );
+    }
+
+
+    #[test]
+    fn test_enter_in_a_room_shows_one_copy_of_the_message() {
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(idx);
+        app.current_target = Some("room@conf.test".into());
+
+        app.input.set_lines(vec!["hi".to_string()], (0, 2));
+        submit_input(&mut app, &cmd_tx);
+
+        // После submit_input эхо уже в буфере
+        let echoed: Vec<&str> = app
+            .buffers
+            .active()
+            .messages
+            .iter()
+            .filter(|l| l.contains("<me>"))
+            .map(|s| s.as_str())
+            .collect();
+        assert!(
+            !echoed.is_empty(),
+            "эхо не появилось:\n{:?}",
+            app.buffers.active().messages
+        );
+        assert_eq!(echoed.len(), 1, "ровно одна собственная строка: {echoed:?}");
+    }
+
+
+    #[test]
+    fn test_ctrl_q_on_an_empty_input_zone_quits_the_client() {
+        let app = make_app();
+        assert_eq!(
+            app.input.lines().len(),
+            1,
+            "пустой ввод — одна пустая строка"
+        );
+        assert!(app.input.is_empty());
+        assert!(
+            is_quit_key(
+                &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+                &app.input
+            ),
+            "Ctrl+q на пустом вводе обязан завершать клиента"
+        );
+    }
+
+
+    #[test]
+    fn test_ctrl_q_over_a_whitespace_only_input_quits_too() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["   ".to_string()], (0, 3));
+        assert!(is_quit_key(
+            &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+            &app.input
+        ));
+    }
+
+
+    #[test]
+    fn test_ctrl_q_is_required_for_quit() {
+        let mut app = make_app();
+        app.input.insert_str("al");
+        assert!(!is_quit_key(
+            &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+            &app.input
+        ));
+
+        let mut app = make_app();
+        app.input
+            .set_lines(vec![String::new(), "х".to_string()], (1, 1));
+        assert!(
+            !is_quit_key(
+                &press(KeyCode::Char('q'), KeyModifiers::CONTROL),
+                &app.input
+            ),
+            "текст на второй строке — ввод не пуст"
+        );
+
+        let app = make_app();
+        assert!(
+            !is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::NONE), &app.input),
+            "q без модификатора — не выход"
+        );
+        assert!(
+            !is_quit_key(&press(KeyCode::Char('q'), KeyModifiers::ALT), &app.input),
+            "Alt+q — не выход"
+        );
+        assert!(
+            !is_quit_key(&press(KeyCode::Char('Q'), KeyModifiers::SHIFT), &app.input),
+            "Shift+Q — не выход"
+        );
+    }
+
+
+    #[test]
+    fn test_a_room_chat_state_is_queued_as_groupchat() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.example");
+        app.activate_buffer(idx);
+        app.current_target = Some("room@conf.example".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+        match cmd_rx.try_recv().expect("composing must be queued") {
+            XmppCommand::SendChatState {
+                to,
+                state,
+                groupchat,
+            } => {
+                assert_eq!(state, "composing");
+                assert_eq!(to.to_string(), "room@conf.example");
+                assert!(groupchat, "буфер — комната, значит type='groupchat'");
+            }
+            other => panic!("expected SendChatState, got {other:?}"),
+        }
+    }
+
+
+    #[test]
+    fn test_a_personal_chat_state_is_queued_without_the_room_flag() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(idx);
+        app.current_target = Some("alice@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+        match cmd_rx.try_recv().expect("composing must be queued") {
+            XmppCommand::SendChatState { groupchat, .. } => {
+                assert!(!groupchat, "1-на-1 — не комната");
+            }
+            other => panic!("expected SendChatState, got {other:?}"),
+        }
+    }
+
+
+    #[test]
+    fn test_one_occupant_paused_keeps_another_typing() {
+        let mut app = make_app();
+        app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "composing".into(),
+        });
+        assert!(
+            app.is_typing("room@conf.example", Instant::now()),
+            "участник печатает — комната обязана светиться"
+        );
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/beta".parse().unwrap(),
+            state: "composing".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "paused".into(),
+        });
+        assert!(
+            app.is_typing("room@conf.example", Instant::now()),
+            "бета всё ещё печатает, а индикатор погас чужой паузой"
+        );
+        assert!(
+            !app.is_typing("other@conf.example", Instant::now()),
+            "отметка не должна доставаться соседней комнате"
+        );
+    }
+
+
+    #[test]
+    fn test_a_room_occupant_gone_is_ignored() {
+        let mut app = make_app();
+        app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "composing".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/gamma".parse().unwrap(),
+            state: "gone".into(),
+        });
+        assert!(
+            app.is_typing("room@conf.example", Instant::now()),
+            "чужой `gone` не вправе гасить чужую печать"
+        );
+    }
+
+
+    #[test]
+    fn test_a_personal_gone_still_extinguishes_the_indicator() {
+        let mut app = make_app();
+        app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "composing".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "alice@example.org/phone".parse().unwrap(),
+            state: "gone".into(),
+        });
+        assert!(
+            !app.is_typing("alice@example.org", Instant::now()),
+            "личный `gone` обязан погасить индикатор"
+        );
+    }
+
+
+    #[test]
+    fn test_room_typing_mark_reaches_the_frame() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.buffers.activate(room);
+        app.handle_xmpp_event(XmppEvent::ChatState {
+            from: "room@conf.example/alfa".parse().unwrap(),
+            state: "composing".into(),
+        });
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains('✎'),
+            "печать участника не доехала до заголовка комнаты: {text}"
+        );
+    }
+
+
+    #[test]
+    fn test_a_private_message_from_an_occupant_gets_its_own_buffer() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(make_msg_event("секрет", "room@conf.example/alfa"));
+        let priv_idx = app
+            .buffers
+            .find_by_jid("room@conf.example/alfa")
+            .expect("приват обязан завести собственный буфер");
+        assert_ne!(priv_idx, room, "приват не должен жить в буфере комнаты");
+        assert!(
+            app.buffers.buffers[priv_idx]
+                .messages
+                .iter()
+                .any(|l| l.contains("секрет")),
+            "реплика обязана быть в приватном буфере"
+        );
+        assert!(
+            !app.buffers.buffers[room]
+                .messages
+                .iter()
+                .any(|l| l.contains("секрет")),
+            "личное не должно появляться в общем transcript комнаты"
+        );
+    }
+
+
+    #[test]
+    fn test_the_echo_of_a_private_reply_stays_out_of_the_room() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        assert!(
+            send_to_target(&mut app, &cmd_tx, "room@conf.example/alfa", "личное".into()),
+            "станза обязана уйти"
+        );
+        match cmd_rx.try_recv().expect("команда в XMPP-задачу") {
+            XmppCommand::SendMessage { to, groupchat, .. } => {
+                assert_eq!(to.to_string(), "room@conf.example/alfa");
+                assert!(!groupchat, "адрес с ником — не комната (§8.3)");
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+        let priv_idx = app
+            .buffers
+            .find_by_jid("room@conf.example/alfa")
+            .expect("эхо привата обязано лежать в приватном буфере");
+        assert!(
+            app.buffers.buffers[priv_idx]
+                .messages
+                .iter()
+                .any(|l| l.contains("личное")),
+            "эхо обязано быть видно в том же разговоре, куда придёт ответ"
+        );
+        assert!(
+            !app.buffers.buffers[room]
+                .messages
+                .iter()
+                .any(|l| l.contains("личное")),
+            "иначе приват выглядит произнесённым всей комнатой"
+        );
+    }
+
+
+    #[test]
+    fn test_a_carbon_of_a_private_reply_lands_in_the_private_buffer() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: "room@conf.example/alfa".parse().unwrap(),
+            body: "эхо из carbon".into(),
+            stamp: None,
+        });
+        let priv_idx = app
+            .buffers
+            .find_by_jid("room@conf.example/alfa")
+            .expect("carbon привата обязан попасть в приватный буфер");
+        assert!(app.buffers.buffers[priv_idx]
+            .messages
+            .iter()
+            .any(|l| l.contains("эхо из carbon")));
+        assert!(
+            !app.buffers.buffers[room]
+                .messages
+                .iter()
+                .any(|l| l.contains("эхо из carbon")),
+            "carbon не должен возвращать личное в комнату"
+        );
+    }
+
+
+    #[test]
+    fn test_a_contacts_resource_still_shares_one_conversation() {
+        let mut app = make_app();
+        app.handle_xmpp_event(make_msg_event("с телефона", "alice@example.org/mobile"));
+        assert!(
+            app.buffers.find_by_jid("alice@example.org").is_some(),
+            "разговор — под голым JID"
+        );
+        assert!(
+            app.buffers
+                .find_by_jid("alice@example.org/mobile")
+                .is_none(),
+            "ресурс контакта не обязан заводить вкладку"
+        );
+    }
+
+
+    #[test]
+    fn test_own_message_with_empty_body_does_not_add_line() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: "room@conf.example/alfa".parse().unwrap(),
+            body: String::new(),
+            stamp: None,
+        });
+        assert!(
+            app.buffers.find_by_jid("room@conf.example/alfa").is_none(),
+            "empty carbon body should not create a buffer"
+        );
+    }
+
+
+    #[test]
+    fn test_room_message_with_empty_body_does_not_add_line() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.example");
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.example".into(),
+            nick: "alfa".into(),
+            body: String::new(),
+        });
+        assert!(
+            app.buffers.buffers[room].messages.is_empty(),
+            "empty body should not add a line to the room"
+        );
+    }
+
+
+    #[test]
+    fn test_parse_roster_query_normalizes_jid() {
+        let xml: minidom::Element = "<query xmlns='jabber:iq:roster'>
+                <item jid='RIM@netlab.dhis.org' name='Иван'/>
+                <item jid='alice@Example.ORG' name='Alice'/>
+                <item jid='bob@example.org'/>
+                <item jid='pozitron\\40jabber.ru@xmpp2.dark-alexandr.net' name='Pozitron'/>
+            </query>"
+            .parse()
+            .unwrap();
+        let items = crate::xmpp::parse_roster_query(&xml);
+        assert_eq!(items.len(), 4);
+
+        // Все JID должны быть lowercase (stringprep нормализация)
+        assert_eq!(items[0].jid, "rim@netlab.dhis.org", "RIM→rim");
+        assert_eq!(items[1].jid, "alice@example.org", "Example→example");
+        assert_eq!(items[2].jid, "bob@example.org", "bob unchanged");
+        assert_eq!(
+            items[3].jid, "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            "escaped JID preserved"
+        );
+
+        // Имена сохраняются как есть
+        assert_eq!(items[0].name, Some("Иван".into()));
+        assert_eq!(items[1].name, Some("Alice".into()));
+        assert_eq!(items[2].name, None);
+        assert_eq!(items[3].name, Some("Pozitron".into()));
+    }
+
+
+    #[test]
+    fn test_roster_key_is_lowercase() {
+        let cases = [
+            ("rim@netlab.dhis.org", "rim@netlab.dhis.org"),
+            ("RIM@netlab.dhis.org", "rim@netlab.dhis.org"),
+            ("alice@Example.ORG", "alice@example.org"),
+            (
+                "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+                "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(roster_key(input), expected, "roster_key('{input}')");
+        }
+    }
+
+
+    #[test]
+    fn test_presence_before_roster_iq_then_presence_again() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // 1. Presences приходят до ростера
+        let from_rim = Jid::from_str("rim@netlab.dhis.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            from_rim,
+        ));
+        assert_eq!(app.roster.len(), 1);
+        assert_eq!(
+            app.roster.get("rim@netlab.dhis.org").map(|e| e.presence),
+            Some(RosterPresence::Online),
+            "после presence: Online",
+        );
+
+        // 2. Roster IQ с разными регистрами — должен найти существующие записи
+        let items = vec![RosterItem {
+            jid: "RIM@netlab.dhis.org".into(),
+            name: Some("Иван".into()),
+            groups: vec!["Work".into()],
+        }];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+        assert_eq!(app.roster.len(), 1, "дубли после ростера");
+
+        let entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Online,
+            "presence не должен затереться Offline"
+        );
+        assert_eq!(
+            entry.roster_name,
+            Some("Иван".into()),
+            "ростерное имя проставлено"
+        );
+        assert!(
+            entry.display.starts_with("●"),
+            "иконка Online: {}",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Иван"),
+            "display содержит имя: {}",
+            entry.display
+        );
+        assert_eq!(entry.groups, vec!["Work"], "группа проставлена");
+
+        // 3. Ещё presence — не должен сбросить имя
+        let from_rim2 = Jid::from_str("rim@netlab.dhis.org/phone").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from_rim2));
+        assert_eq!(app.roster.len(), 1);
+
+        let entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        assert_eq!(entry.presence, RosterPresence::Away, "presence=Away");
+        assert!(
+            entry.display.starts_with("○"),
+            "иконка Away: {}",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Иван"),
+            "имя сохранилось: {}",
+            entry.display
+        );
+        assert_eq!(
+            entry.roster_name,
+            Some("Иван".into()),
+            "имя не затерто presence"
+        );
+        assert_eq!(entry.groups, vec!["Work"], "группы не затерты presence");
+    }
+
+
+    #[test]
+    fn test_build_grouped_roster_groups_and_order() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+        let items = vec![
+            RosterItem {
+                jid: "alice@example.org".into(),
+                name: Some("Alice".into()),
+                groups: vec!["Friends".into()],
+            },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "rim@netlab.dhis.org".into(),
+                name: Some("Иван".into()),
+                groups: vec!["Work".into()],
+            },
+            RosterItem {
+                jid: "carol@example.org".into(),
+                name: Some("Carol".into()),
+                groups: vec!["Friends".into()],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        // item'ы = заголовки + контакты: General заголовок + bob + Friends заголовок + alice + carol + Work заголовок + rim
+        assert_eq!(list_items.len(), 7, "3 группы + 4 контакта = 7 item'ов");
+        assert_eq!(roster_idx.len(), 7);
+
+        // Порядок: General, bob, Friends, alice, carol, Work, rim
+        // rosters_idx[i] = None для заголовков, Some(jid) для контактов
+        assert_eq!(roster_idx[0], None, "General заголовок");
+        assert_eq!(roster_idx[1].as_deref(), Some("bob@example.org"));
+        assert_eq!(roster_idx[2], None, "Friends заголовок");
+        assert_eq!(roster_idx[3].as_deref(), Some("alice@example.org"));
+        assert_eq!(roster_idx[4].as_deref(), Some("carol@example.org"));
+        assert_eq!(roster_idx[5], None, "Work заголовок");
+        assert_eq!(roster_idx[6].as_deref(), Some("rim@netlab.dhis.org"));
+    }
+
+
+    #[test]
+    fn test_build_grouped_roster_empty() {
+        let app = make_app();
+        let (items, idx) = build_grouped_roster(&app);
+        assert!(items.is_empty());
+        assert!(idx.is_empty());
+    }
+
+
+    #[test]
+    fn test_build_grouped_roster_all_no_group() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+        let items = vec![
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "alice@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        // General заголовок + 2 контакта
+        assert_eq!(list_items.len(), 3);
+        assert_eq!(roster_idx[0], None, "General");
+        assert_eq!(
+            roster_idx[1].as_deref(),
+            Some("alice@example.org"),
+            "alice раньше по алфавиту"
+        );
+        assert_eq!(roster_idx[2].as_deref(), Some("bob@example.org"));
+    }
+
+
+    #[test]
+    fn test_build_grouped_roster_escaped_jid() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+        let items = vec![RosterItem {
+            jid: "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into(),
+            name: Some("Pozitron".into()),
+            groups: vec!["Friends".into()],
+        }];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+        assert_eq!(app.roster.len(), 1);
+
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        // Friends заголовок + контакт
+        assert_eq!(list_items.len(), 2);
+        assert_eq!(
+            roster_idx[1].as_deref(),
+            Some("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net")
+        );
+    }
+
+
+    #[test]
+    fn test_build_grouped_roster_presence_only() {
+        let mut app = make_app();
+        let from = Jid::from_str("rim@netlab.dhis.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            from,
+        ));
+
+        let (items, roster_idx) = build_grouped_roster(&app);
+        // General заголовок + контакт
+        assert_eq!(items.len(), 2);
+        assert_eq!(roster_idx[1].as_deref(), Some("rim@netlab.dhis.org"));
+        // Контакт без ростера — display = ● rim
+        assert_eq!(
+            app.roster.get("rim@netlab.dhis.org").unwrap().display,
+            "● rim"
+        );
+    }
+
+
+    #[test]
+    fn test_end_to_end_via_parse_roster_query() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // XML, который приходит от сервера в IQ-result
+        let roster_xml: minidom::Element = "<query xmlns='jabber:iq:roster'>
+                <item jid='RIM@netlab.dhis.org' name='Иван' subscription='both'>
+                    <group>Work</group>
+                </item>
+                <item jid='alice@Example.ORG' name='Alice' subscription='both'>
+                    <group>Friends</group>
+                </item>
+                <item jid='bob@example.org' subscription='none'/>
+                <item jid='pozitron\\40jabber.ru@xmpp2.dark-alexandr.net' name='Pozitron'>
+                    <group>Friends</group>
+                </item>
+            </query>"
+            .parse()
+            .unwrap();
+
+        let items = crate::xmpp::parse_roster_query(&roster_xml);
+        assert_eq!(items.len(), 4);
+
+        // Отправляем в TUI
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        // Проверяем ключи в HashMap
+        assert!(
+            app.roster.contains_key("rim@netlab.dhis.org"),
+            "RIM нормализован в rim"
+        );
+        assert!(app.roster.contains_key("alice@example.org"));
+        assert!(app.roster.contains_key("bob@example.org"));
+        assert!(app
+            .roster
+            .contains_key("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net"));
+
+        // Все Offline — presence ещё не было
+        for entry in app.roster.values() {
+            assert_eq!(entry.presence, RosterPresence::Offline);
+        }
+
+        // Приходят presences
+        let rim = Jid::from_str("RIM@netlab.dhis.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            rim,
+        ));
+
+        let poz = Jid::from_str("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net/phone").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            poz,
+        ));
+
+        // Проверяем после presence
+        let rim_entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        assert_eq!(
+            rim_entry.presence,
+            RosterPresence::Online,
+            "rim Online после presence"
+        );
+        assert!(
+            rim_entry.display.starts_with("●"),
+            "rim иконка Online: {}",
+            rim_entry.display
+        );
+        assert!(
+            rim_entry.display.contains("Иван"),
+            "rim display c именем: {}",
+            rim_entry.display
+        );
+        assert_eq!(rim_entry.roster_name, Some("Иван".into()));
+        assert_eq!(rim_entry.groups, vec!["Work"]);
+
+        let poz_entry = app
+            .roster
+            .get("pozitron\\40jabber.ru@xmpp2.dark-alexandr.net")
+            .unwrap();
+        assert_eq!(
+            poz_entry.presence,
+            RosterPresence::Online,
+            "Pozitron Online после presence"
+        );
+        assert!(
+            poz_entry.display.contains("Pozitron"),
+            "Pozitron display: {}",
+            poz_entry.display
+        );
+
+        // build_grouped_roster после всего
+        let (list_items, roster_idx) = build_grouped_roster(&app);
+        assert!(
+            list_items.len() >= 4,
+            "как минимум 2 заголовка + 2 контакта"
+        );
+
+        // Все 4 контакта есть в roster_idx
+        let keys: Vec<Option<String>> = roster_idx;
+        assert!(keys.contains(&Some("rim@netlab.dhis.org".into())));
+        assert!(keys.contains(&Some("alice@example.org".into())));
+        assert!(keys.contains(&Some("bob@example.org".into())));
+        assert!(keys.contains(&Some(
+            "pozitron\\40jabber.ru@xmpp2.dark-alexandr.net".into()
+        )));
+    }
+
+
+    #[test]
+    fn test_simulation_roster_iq_then_presence_display_strings() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // === Фаза 1: Roster IQ с 4 контактами ===
+        // - rim@netlab.dhis.org — без roster_name (отображается как JID node "rim")
+        // - alice@example.org — с roster_name "Alice"
+        // - bob@example.org — без roster_name
+        // - charlie@example.org — с roster_name "Charlie Brown"
+        //
+        // Все jid в нижнем регистре (как выдает parse_roster_query)
+        let raw_items = vec![
+            RosterItem {
+                jid: "rim@netlab.dhis.org".into(),
+                name: None,
+                groups: vec!["Friends".into()],
+            },
+            RosterItem {
+                jid: "alice@example.org".into(),
+                name: Some("Alice".into()),
+                groups: vec!["Friends".into()],
+            },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+            RosterItem {
+                jid: "charlie@example.org".into(),
+                name: Some("Charlie Brown".into()),
+                groups: vec!["Work".into()],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items: raw_items });
+        assert_eq!(app.roster.len(), 4, "4 контакта из ростера");
+
+        // Все пока Offline (presence ещё не было)
+        for entry in app.roster.values() {
+            assert_eq!(
+                entry.presence,
+                RosterPresence::Offline,
+                "{} должен быть Offline до presence",
+                entry.jid
+            );
+        }
+
+        // Проверяем начальные display-строки (иконка Offline + имя/JID node)
+        //
+        // rim: roster_name=None → JID node "rim"
+        assert!(
+            app.roster
+                .get("rim@netlab.dhis.org")
+                .unwrap()
+                .display
+                .starts_with("– rim"),
+            "rim display (offline): {}",
+            app.roster.get("rim@netlab.dhis.org").unwrap().display
+        );
+        // alice: roster_name=Some("Alice")
+        assert!(
+            app.roster
+                .get("alice@example.org")
+                .unwrap()
+                .display
+                .starts_with("– Alice"),
+            "alice display (offline): {}",
+            app.roster.get("alice@example.org").unwrap().display
+        );
+        // bob: roster_name=None → JID node "bob"
+        assert!(
+            app.roster
+                .get("bob@example.org")
+                .unwrap()
+                .display
+                .starts_with("– bob"),
+            "bob display (offline): {}",
+            app.roster.get("bob@example.org").unwrap().display
+        );
+        // charlie: roster_name=Some("Charlie Brown")
+        assert!(
+            app.roster
+                .get("charlie@example.org")
+                .unwrap()
+                .display
+                .starts_with("– Charlie Brown"),
+            "charlie display (offline): {}",
+            app.roster.get("charlie@example.org").unwrap().display
+        );
+
+        // === Фаза 2: Presences приходят с разных ресурсов ===
+        // rim → Online (нет show)
+        let rim = Jid::from_str("rim@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            rim,
+        ));
+
+        // alice → Away (show=Away)
+        let alice = Jid::from_str("alice@example.org/Smack").unwrap();
+        let mut pres_alice =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres_alice.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres_alice, alice));
+
+        // bob → Dnd
+        let bob = Jid::from_str("bob@example.org/pidgin").unwrap();
+        let mut pres_bob =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres_bob.show = Some(xmpp_parsers::presence::Show::Dnd);
+        app.handle_xmpp_event(XmppEvent::Presence(pres_bob, bob));
+
+        // charlie → Online (с другого ресурса потом придёт Away)
+        let charlie1 = Jid::from_str("charlie@example.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            charlie1,
+        ));
+
+        // Всё ещё 4 записи — ни одного дубля
+        assert_eq!(app.roster.len(), 4, "не должно быть дублей после presence");
+
+        // === Фаза 3: Проверяем display-строки ===
+
+        // rim: Online → иконка "● ", JID node "rim"
+        let rim_entry = app.roster.get("rim@netlab.dhis.org").unwrap();
+        eprintln!(
+            "rim display:    '{}' presence={:?}",
+            rim_entry.display, rim_entry.presence
+        );
+        assert!(
+            rim_entry.display.starts_with("● "),
+            "rim должен иметь Online-иконку '●', got: '{}'",
+            rim_entry.display
+        );
+        assert!(
+            rim_entry.display.contains("rim"),
+            "rim display должен содержать 'rim', got: '{}'",
+            rim_entry.display
+        );
+        assert_eq!(rim_entry.presence, RosterPresence::Online);
+
+        // alice: Away → иконка "○ ", roster_name "Alice"
+        let alice_entry = app.roster.get("alice@example.org").unwrap();
+        eprintln!(
+            "alice display:  '{}' presence={:?}",
+            alice_entry.display, alice_entry.presence
+        );
+        assert!(
+            alice_entry.display.starts_with("○ "),
+            "alice должен иметь Away-иконку '○', got: '{}'",
+            alice_entry.display
+        );
+        assert!(
+            alice_entry.display.contains("Alice"),
+            "alice display должен содержать 'Alice', got: '{}'",
+            alice_entry.display
+        );
+        assert_eq!(alice_entry.presence, RosterPresence::Away);
+
+        // bob: Dnd → иконка "⛔ ", JID node "bob"
+        let bob_entry = app.roster.get("bob@example.org").unwrap();
+        eprintln!(
+            "bob display:    '{}' presence={:?}",
+            bob_entry.display, bob_entry.presence
+        );
+        assert!(
+            bob_entry.display.starts_with("⛔ "),
+            "bob должен иметь Dnd-иконку '⛔', got: '{}'",
+            bob_entry.display
+        );
+        assert!(
+            bob_entry.display.contains("bob"),
+            "bob display должен содержать 'bob', got: '{}'",
+            bob_entry.display
+        );
+        assert_eq!(bob_entry.presence, RosterPresence::Dnd);
+
+        // charlie: Online → иконка "● ", roster_name "Charlie Brown"
+        let charlie_entry = app.roster.get("charlie@example.org").unwrap();
+        eprintln!(
+            "charlie display:'{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert!(
+            charlie_entry.display.starts_with("● "),
+            "charlie должен иметь Online-иконку '●', got: '{}'",
+            charlie_entry.display
+        );
+        assert!(
+            charlie_entry.display.contains("Charlie Brown"),
+            "charlie display должен содержать 'Charlie Brown', got: '{}'",
+            charlie_entry.display
+        );
+        assert_eq!(charlie_entry.presence, RosterPresence::Online);
+
+        // === Фаза 4: charlie меняет статус на Away с другого ресурса ===
+        // Приходит presence с Away от второго девайса.
+        // В priority: Dnd > Away > Xa > Online > Offline.
+        // Charlie имеет Online(laptop) + Away(phone). max(Away=3, Online=1) = Away.
+        let charlie2 = Jid::from_str("charlie@example.org/phone").unwrap();
+        let mut pres_charlie2 =
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres_charlie2.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres_charlie2, charlie2));
+
+        // charlie теперь Away (Away > Online по ordinal: Away=3, Online=1)
+        let charlie_entry = app.roster.get("charlie@example.org").unwrap();
+        eprintln!(
+            "charlie after Away: display='{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert!(
+            charlie_entry.display.starts_with("○ "),
+            "charlie должен иметь Away-иконку (Away > Online в агрегате), got: '{}'",
+            charlie_entry.display
+        );
+        assert!(
+            charlie_entry.display.contains("Charlie Brown"),
+            "charlie display должен сохранить roster_name, got: '{}'",
+            charlie_entry.display
+        );
+        assert_eq!(charlie_entry.presence, RosterPresence::Away);
+
+        // === Фаза 5: Один девайс charlie уходит в офлайн, второй остаётся ===
+        // laptop (из Фазы 2) был Online, потом стал unavailable
+        let charlie_laptop = Jid::from_str("charlie@example.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable),
+            charlie_laptop,
+        ));
+
+        // Должен остаться Away (phone всё ещё Away)
+        let charlie_entry = app.roster.get("charlie@example.org").unwrap();
+        eprintln!(
+            "charlie after laptop offline: display='{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert_eq!(
+            charlie_entry.presence,
+            RosterPresence::Away,
+            "charlie должен остаться Away после ухода одного из двух девайсов"
+        );
+
+        // === Фаза 6: Все девайсы offline → charlie Offline ===
+        let charlie_phone = Jid::from_str("charlie@example.org/phone").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable),
+            charlie_phone,
+        ));
+
+        let charlie_entry = app.roster.get("charlie@example.org").unwrap();
+        eprintln!(
+            "charlie after all offline: display='{}' presence={:?}",
+            charlie_entry.display, charlie_entry.presence
+        );
+        assert_eq!(
+            charlie_entry.presence,
+            RosterPresence::Offline,
+            "charlie должен стать Offline после ухода всех девайсов"
+        );
+        assert!(
+            charlie_entry.display.starts_with("– "),
+            "charlie должен иметь Offline-иконку '–', got: '{}'",
+            charlie_entry.display
+        );
+        // roster_name сохраняется даже в офлайне
+        assert!(
+            charlie_entry.display.contains("Charlie Brown"),
+            "charlie display должен сохранить roster_name в офлайне, got: '{}'",
+            charlie_entry.display
+        );
+    }
+
+
+    #[test]
+    fn test_simulation_presence_before_roster_iq_named_contact() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // === Фаза 1: Приходит presence от контакта (ещё нет в ростере) ===
+        let alice = Jid::from_str("alice@example.org/Smack").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pres, alice));
+
+        // Создана запись с roster_name=None, display="○ alice"
+        let entry = app.roster.get("alice@example.org").unwrap();
+        eprintln!(
+            "after presence only: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
+        assert_eq!(app.roster.len(), 1);
+        assert!(
+            entry.display.starts_with("○ "),
+            "иконка Away, got: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("alice"),
+            "без roster_name — JID node, got: '{}'",
+            entry.display
+        );
+        assert_eq!(entry.presence, RosterPresence::Away);
+        assert!(entry.roster_name.is_none(), "roster_name ещё не пришёл");
+
+        // === Фаза 2: Приходит Roster IQ с именем ===
+        let items = vec![RosterItem {
+            jid: "alice@example.org".into(),
+            name: Some("Алиса".into()),
+            groups: vec!["Friends".into()],
+        }];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        // Запись та же, обновлён roster_name и display
+        let entry = app.roster.get("alice@example.org").unwrap();
+        eprintln!(
+            "after roster IQ: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
+        assert_eq!(app.roster.len(), 1, "никаких дублей");
+        assert!(
+            entry.display.starts_with("○ "),
+            "иконка Away должна сохраниться, got: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Алиса"),
+            "display должен содержать roster_name, got: '{}'",
+            entry.display
+        );
+        assert_eq!(entry.roster_name.as_deref(), Some("Алиса"));
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Away,
+            "presence не должен потеряться"
+        );
+
+        // === Фаза 3: Ещё один presence (Online) — агрегат: Away > Online ===
+        // Приходит Online с другого ресурса: max(Away=3, Online=1) = Away
+        let alice2 = Jid::from_str("alice@example.org/phone").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            alice2,
+        ));
+
+        let entry = app.roster.get("alice@example.org").unwrap();
+        eprintln!(
+            "after second presence: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
+        assert!(
+            entry.display.starts_with("○ "),
+            "Away иконка должна сохраниться (Away > Online), got: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Алиса"),
+            "roster_name сохраняется, got: '{}'",
+            entry.display
+        );
+        assert_eq!(
+            entry.presence,
+            RosterPresence::Away,
+            "presence должен остаться Away (Away > Online)"
+        );
+        assert_eq!(entry.roster_name.as_deref(), Some("Алиса"));
+
+        // === Фаза 4: Убираем оба ресурса → Offline ===
+        let smack = Jid::from_str("alice@example.org/Smack").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable),
+            smack,
+        ));
+        let phone = Jid::from_str("alice@example.org/phone").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable),
+            phone,
+        ));
+
+        let entry = app.roster.get("alice@example.org").unwrap();
+        eprintln!(
+            "after all offline: display='{}' roster_name={:?} presence={:?}",
+            entry.display, entry.roster_name, entry.presence
+        );
+        assert_eq!(entry.presence, RosterPresence::Offline);
+        assert!(entry.display.starts_with("– "));
+        assert!(
+            entry.display.contains("Алиса"),
+            "roster_name сохраняется даже в офлайне"
+        );
+        assert_eq!(entry.roster_name.as_deref(), Some("Алиса"));
+    }
+
+
+    #[test]
+    fn test_simulation_jid_case_insensitivity_no_duplicates() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // Roster IQ с JID в нормализованном виде (как от parse_roster_query)
+        let items = vec![RosterItem {
+            jid: "uppercase@example.org".into(),
+            name: Some("Upper".into()),
+            groups: vec![],
+        }];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        // Ключ в нижнем регистре
+        assert!(app.roster.contains_key("uppercase@example.org"));
+        assert_eq!(app.roster.len(), 1);
+
+        // Presence приходит с тем же JID (to_bare нормализует в нижний)
+        let from = Jid::from_str("Uppercase@Example.org/desktop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            from,
+        ));
+
+        // Всё ещё одна запись — не раздвоилась
+        assert_eq!(
+            app.roster.len(),
+            1,
+            "JID в разном регистре не должны плодить дубли"
+        );
+        let entry = app.roster.get("uppercase@example.org").unwrap();
+        assert_eq!(entry.presence, RosterPresence::Online);
+        assert!(entry.display.starts_with("● "));
+        assert!(entry.display.contains("Upper"));
+    }
+
+
+    #[test]
+    fn test_simulation_build_grouped_roster_with_presence() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // Загружаем ростер
+        let items = vec![
+            RosterItem {
+                jid: "alice@example.org".into(),
+                name: Some("Алиса".into()),
+                groups: vec!["Друзья".into()],
+            },
+            RosterItem {
+                jid: "bob@example.org".into(),
+                name: None,
+                groups: vec!["Друзья".into()],
+            },
+            RosterItem {
+                jid: "charlie@example.org".into(),
+                name: Some("Charlie".into()),
+                groups: vec!["Work".into()],
+            },
+            RosterItem {
+                jid: "una@example.org".into(),
+                name: None,
+                groups: vec![],
+            },
+        ];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        // Присылаем presences
+        let alice = Jid::from_str("alice@example.org/laptop").unwrap();
+        let mut pa = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pa.show = Some(xmpp_parsers::presence::Show::Away);
+        app.handle_xmpp_event(XmppEvent::Presence(pa, alice));
+
+        let bob = Jid::from_str("bob@example.org/phone").unwrap();
+        let mut pb = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pb.show = Some(xmpp_parsers::presence::Show::Dnd);
+        app.handle_xmpp_event(XmppEvent::Presence(pb, bob));
+
+        let charlie = Jid::from_str("charlie@example.org/desktop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            charlie,
+        ));
+
+        let una = Jid::from_str("una@example.org/mobile").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            una,
+        ));
+
+        // Строим grouped roster и проверяем display строки через entry.display
+        let (_items, keys) = build_grouped_roster(&app);
+
+        // Проверяем, что ключи содержат все контакты
+        assert!(keys.contains(&Some("alice@example.org".to_string())));
+        assert!(keys.contains(&Some("bob@example.org".to_string())));
+        assert!(keys.contains(&Some("charlie@example.org".to_string())));
+        assert!(keys.contains(&Some("una@example.org".to_string())));
+
+        // Проверяем display строки напрямую из roster
+        let alice = app.roster.get("alice@example.org").unwrap();
+        eprintln!("alice display: '{}'", alice.display);
+        assert!(alice.display.starts_with("○ "), "alice Away");
+        assert!(alice.display.contains("Алиса"), "alice roster_name");
+
+        let bob = app.roster.get("bob@example.org").unwrap();
+        eprintln!("bob display: '{}'", bob.display);
+        assert!(
+            bob.display.starts_with("⛔ "),
+            "bob Dnd, got: '{}'",
+            bob.display
+        );
+        assert!(
+            bob.display.contains("bob"),
+            "bob JID node, got: '{}'",
+            bob.display
+        );
+
+        let charlie = app.roster.get("charlie@example.org").unwrap();
+        eprintln!("charlie display: '{}'", charlie.display);
+        assert!(charlie.display.starts_with("● "), "charlie Online");
+        assert!(charlie.display.contains("Charlie"), "charlie roster_name");
+
+        let una = app.roster.get("una@example.org").unwrap();
+        eprintln!("una display: '{}'", una.display);
+        assert!(una.display.starts_with("● "), "una Online");
+        assert!(una.display.contains("una"), "una JID node");
+    }
+
+
+    #[test]
+    fn test_simulation_roster_with_mood_and_presence() {
+        use crate::xmpp::RosterItem;
+
+        let mut app = make_app();
+
+        // Roster IQ
+        let items = vec![RosterItem {
+            jid: "alice@example.org".into(),
+            name: Some("Alice".into()),
+            groups: vec![],
+        }];
+        app.handle_xmpp_event(XmppEvent::Roster { items });
+
+        // Presence Online
+        let alice = Jid::from_str("alice@example.org/laptop").unwrap();
+        app.handle_xmpp_event(XmppEvent::Presence(
+            xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None),
+            alice,
+        ));
+
+        assert!(app
+            .roster
+            .get("alice@example.org")
+            .unwrap()
+            .display
+            .starts_with("● "));
+
+        // Mood
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: Jid::from_str("alice@example.org/laptop").unwrap(),
+            mood: "happy".into(),
+            text: None,
+        });
+
+        assert_eq!(
+            app.contact_moods
+                .get("alice@example.org")
+                .map(|s| s.as_str()),
+            Some("happy")
+        );
+
+        // build_grouped_roster не затирает display
+        let (_items, keys) = build_grouped_roster(&app);
+        assert!(
+            keys.contains(&Some("alice@example.org".to_string())),
+            "alice должна быть в списке ключей ростера"
+        );
+        let entry = app.roster.get("alice@example.org").unwrap();
+        assert!(
+            entry.display.starts_with("● "),
+            "display не должен потерять presence иконку: '{}'",
+            entry.display
+        );
+        assert!(
+            entry.display.contains("Alice"),
+            "display должен содержать roster_name: '{}'",
+            entry.display
+        );
+    }
+
+
+    #[test]
+    fn test_close_buffer_then_mam_messages_no_panic() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let buf_idx = app.buffers.get_or_create_chat("bob@test");
+        app.buffers.activate(buf_idx);
+        app.buffers.buffers[buf_idx].push("initial".into());
+
+        // Close buffer
+        app.buffers.remove(buf_idx);
+
+        // После закрытия — MAM сообщение приходит
+        let from: Jid = "bob@test/laptop".parse().unwrap();
+        let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "after close".into());
+        // Не должно паниковать: handle_xmpp_event создаёт новый буфер через get_or_create_chat
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(9999)));
+
+        // Новый буфер должен быть создан
+        let new_idx = app.buffers.find_by_jid("bob@test");
+        assert!(new_idx.is_some(), "buffer must be re-created after close");
+        if let Some(idx) = new_idx {
+            let msgs = &app.buffers.buffers[idx].messages;
+            assert!(
+                msgs.iter().any(|m| m.contains("after close")),
+                "MAM message after close must appear: {:?}",
+                msgs
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_close_buffer_then_mam_finished_no_panic() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("carol@test");
+        app.buffers.activate(idx);
+        app.buffers.buffers[idx].push("msg".into());
+
+        // Создаём MAM-сессию
+        let jid: Jid = "carol@test".parse().unwrap();
+        let _ = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 100,
+            oldest: 200,
+            groupchat: false,
+        });
+
+        // Close buffer
+        app.buffers.remove(idx);
+
+        // MamFinished приходит после закрытия — не должно паниковать
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        // Сессия должна быть завершена (finish_session удаляет сессию)
+        assert!(
+            !app.mam_engine.has_session("carol@test"),
+            "session must be cleaned up after MamFinished"
+        );
+    }
+
+

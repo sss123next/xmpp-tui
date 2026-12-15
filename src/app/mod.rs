@@ -384,6 +384,9 @@ pub struct App {
     /// `Some(buf_idx)` — пользователь набрал команду, ждёт того же снова.
     /// При втором вводе — начинаем синхронизацию.
     pub mam_sync_pending: Option<usize>,
+    /// XEP-0184: отправленные сообщения, ожидающие подтверждения доставки.
+    /// id сообщения → (buf_idx, msg_idx).
+    pub pending_receipts: std::collections::HashMap<String, (usize, usize)>,
     /// Режим поиска по буферу (Ctrl+F).
     pub search_active: bool,
     /// Текущий поисковый запрос.
@@ -481,6 +484,7 @@ impl App {
             tofu_challenge: None,
             bookmarks: Vec::new(),
             mam_sync_pending: None,
+            pending_receipts: std::collections::HashMap::new(),
             search_active: false,
             search_query: String::new(),
             search_matches: Vec::new(),

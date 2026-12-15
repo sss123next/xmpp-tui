@@ -1188,4 +1188,146 @@ mod tests {
             "pre 3 survives (newest prepend)"
         );
     }
+
+    // ===================================================================
+    // find_insert_pos — граничные случаи (из tests.rs)
+    // ===================================================================
+
+    #[test]
+    fn test_find_insert_pos_empty_buffer() {
+        let buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        assert_eq!(buf.messages.len(), 0);
+        assert_eq!(buf.stamps.len(), 0);
+        assert_eq!(buf.find_insert_pos(100), 0);
+    }
+
+    #[test]
+    fn test_find_insert_pos_single_element() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push_stamped("first".into(), Some(100));
+        assert_eq!(buf.messages.len(), 1);
+        assert_eq!(buf.find_insert_pos(50), 0);
+        assert_eq!(buf.find_insert_pos(100), 1);
+        assert_eq!(buf.find_insert_pos(150), 1);
+    }
+
+    #[test]
+    fn test_find_insert_pos_all_none_stamps() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push("live1".into());
+        buf.push("live2".into());
+        assert_eq!(buf.find_insert_pos(999), 0);
+        assert_eq!(buf.find_insert_pos(0), 0);
+    }
+
+    #[test]
+    fn test_find_insert_pos_mixed_stamps() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push_stamped("old".into(), Some(100));
+        buf.push_stamped("mid".into(), Some(200));
+        buf.push("live".into());
+        assert_eq!(buf.find_insert_pos(50), 0);
+        assert_eq!(buf.find_insert_pos(100), 1);
+        assert_eq!(buf.find_insert_pos(150), 1);
+        assert_eq!(buf.find_insert_pos(200), 2);
+        assert_eq!(buf.find_insert_pos(999), 2);
+    }
+
+    #[test]
+    fn test_insert_at_with_shorter_stamps() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.messages.push("A".into());
+        buf.messages.push("B".into());
+        buf.messages.push("C".into());
+        buf.stamps.push(Some(100));
+
+        let pos = buf.find_insert_pos(50);
+        assert_eq!(pos, 0);
+        buf.insert_at(pos, "Z".into(), Some(50));
+        assert_eq!(buf.messages.len(), 4);
+        assert_eq!(buf.messages[0], "Z");
+        assert_eq!(buf.stamps[0], Some(50));
+
+        let pos2 = buf.find_insert_pos(999);
+        assert_eq!(pos2, 2);
+        buf.insert_at(pos2, "Y".into(), Some(999));
+        assert_eq!(buf.messages.len(), 5);
+        assert_eq!(buf.messages[2], "Y");
+        assert_eq!(buf.stamps[2], Some(999));
+        for i in 3..buf.messages.len() {
+            assert!(buf.stamps[i].is_none(), "stamp at {i} must be None, got {:?}", buf.stamps[i]);
+        }
+    }
+
+    #[test]
+    fn test_find_insert_pos_after_all_none() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push("first".into());
+        buf.push("second".into());
+
+        assert_eq!(buf.find_insert_pos(0), 0);
+        assert_eq!(buf.find_insert_pos(i64::MAX), 0);
+
+        buf.insert_at(0, "stamped".into(), Some(500));
+        assert_eq!(buf.messages[0], "stamped");
+        assert_eq!(buf.find_insert_pos(1000), 1);
+    }
+
+    // ===================================================================
+    // max_lines + drain (из tests.rs)
+    // ===================================================================
+
+    #[test]
+    fn test_max_lines_overflow_with_mam_inserts() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(10);
+
+        for ts in 0i64..20 {
+            buf.insert_at(buf.find_insert_pos(ts), format!("mam {ts}"), Some(ts));
+        }
+        assert_eq!(buf.messages.len(), 10, "max_lines=10 → 10 messages");
+        let stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        assert_eq!(*stamps.first().unwrap(), 10, "first stamp = 10");
+        assert_eq!(*stamps.last().unwrap(), 19, "last stamp = 19");
+        assert!(buf.messages[0].contains("mam 10"), "first msg = 'mam 10': {}", buf.messages[0]);
+    }
+
+    #[test]
+    fn test_max_lines_interleaved_push_and_insert() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(20);
+
+        for i in 0..15 {
+            buf.push(format!("live {}", i));
+            buf.insert_at(
+                buf.find_insert_pos(i as i64 * 10),
+                format!("mam {}", i),
+                Some(i as i64 * 10),
+            );
+        }
+        assert_eq!(buf.messages.len(), 20, "max_lines=20 → 20 survived");
+
+        let last_some = buf.stamps.iter().rposition(|s| s.is_some());
+        if let Some(idx) = last_some {
+            for j in (idx + 1)..buf.messages.len() {
+                assert!(
+                    buf.stamps[j].is_none(),
+                    "after last Some stamp must be None at {j}, got {:?}",
+                    buf.stamps[j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_max_lines_prepend_overflow() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(5);
+        for i in 0..10 {
+            buf.prepend_stamped(format!("pre {i}"), Some(i as i64));
+        }
+        assert_eq!(buf.messages.len(), 5);
+        assert!(buf.messages.iter().any(|m| m.contains("pre 9")), "pre 9 must survive: {:?}", buf.messages);
+        assert!(buf.messages.iter().any(|m| m.contains("pre 0")), "pre 0 must survive: {:?}", buf.messages);
+    }
 }

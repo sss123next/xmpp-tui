@@ -1,0 +1,2798 @@
+use crate::test_harness::*;
+use tempfile::TempDir;
+
+    #[test]
+    fn test_mam_finished_engine_delegation() {
+        let mut app = make_app();
+        let jid: Jid = "bob@example.org".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("bob@example.org");
+        app.activate_buffer(buf_idx);
+
+        // Запускаем SyncAll через engine
+        let result = app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(),
+            groupchat: false,
+        });
+        assert_eq!(result.commands.len(), 1, "SyncAll → 1 команда");
+
+        // MamFinished с cursor → engine продолжает RSM
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(jid.clone()),
+            rsm_after: Some("cursor-1".into()),
+            rsm_first: None,
+        });
+        // Команда отправилась через cmd_tx (но его нет в тесте — проверяем, что не упало)
+    }
+
+
+    #[test]
+    fn test_mam_finished_incomplete_sends_next_request() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        app.buffers.push_message(idx, "only one".into());
+        app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
+
+        // Запускаем expand через engine (а не через app.mam_expanding)
+        let jid: Jid = "friend@example.org".parse().unwrap();
+        let result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 990_000,
+            oldest: 1_000_000,
+            groupchat: false,
+        });
+        assert!(
+            !result.commands.is_empty(),
+            "Expand должен выдать RequestMam"
+        );
+
+        // MamFinished с target=None (не относится к expand-сессии)
+        // → не должно ничего сломать
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        // Сессия expand всё ещё активна
+        assert!(
+            app.mam_engine.is_expanding("friend@example.org"),
+            "expand-сессия не должна сброситься от MamFinished с target=None"
+        );
+    }
+
+
+    #[test]
+    fn test_try_auto_load_more_not_near_top() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        for i in 0..20 {
+            app.buffers.push_message(idx, format!("msg {i}"));
+        }
+        app.buffers.buffers[idx].scroll = 10;
+        app.try_auto_load_more(Some(5));
+        assert!(
+            !app.mam_engine.is_expanding("friend@example.org"),
+            "скролл далеко от верха → без действия"
+        );
+    }
+
+
+    #[test]
+    fn test_try_auto_load_more_no_jid() {
+        let mut app = make_app();
+        let idx = app.buffers.active; // Status — без jid
+        app.buffers.push_message(idx, "msg".into());
+        app.buffers.buffers[idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        // Status buffer has no JID, so no JID available for engine check
+        // Just ensure no crash
+    }
+
+
+    #[test]
+    fn test_try_auto_load_more_starts_expansion() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.activate(idx);
+        app.buffers.push_message(idx, "only one".into());
+        // oldest_stamp нужен, чтобы Expand, а не Older
+        app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
+
+        app.try_auto_load_more(Some(30));
+
+        assert!(
+            app.mam_engine.is_expanding("friend@example.org"),
+            "MAM-расширение запущено"
+        );
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "должен отправить MAM-запрос: {cmds:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_activate_buffer_loads_history() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-activate-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // Вставляем тестовые сообщения
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "hello from history",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("hist-1", IdKind::Origin)],
+            )
+            .expect("insert OK");
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "second message",
+                history::Direction::Incoming,
+                1_000_001,
+                &[MessageId::new("hist-2", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        // Выключаем tab_bar для тестов
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        assert!(
+            app.buffers.buffers[idx].messages.is_empty(),
+            "буфер пока пуст"
+        );
+
+        app.activate_buffer(idx);
+
+        // После активации сообщения из истории должны быть загружены
+        assert!(
+            !app.buffers.buffers[idx].messages.is_empty(),
+            "история загружена в буфер"
+        );
+        let msgs = &app.buffers.buffers[idx].messages;
+        assert!(
+            msgs.iter().any(|m| m.contains("hello from history")),
+            "первое сообщение истории: {msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("second message")),
+            "второе сообщение истории: {msgs:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_activate_buffer_requests_mam_if_still_empty() {
+        use crate::history::History;
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-mam-empty-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+        // Пустая история — нет сообщений для friend@example.org
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "пустой буфер после истории → запрос MAM: {cmds:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_activate_buffer_non_empty_does_not_load_history() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-nonempty-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // Вставляем сообщение в историю
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "should not load",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("no-load", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        // Заранее наполняем буфер — история подгружаться НЕ должна
+        app.buffers.push_message(idx, "existing message".into());
+        app.activate_buffer(idx);
+
+        let msgs = &app.buffers.buffers[idx].messages;
+        // Теперь история грузится всегда. В буфере должно быть и existing,
+        // и сообщение из SQLite (дедуп по direction+body не должен их путать).
+        assert_eq!(msgs.len(), 2, "и existing, и история загружены");
+        assert!(
+            msgs.iter().any(|m| m.contains("existing message")),
+            "original message preserved: {:?}",
+            msgs
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("should not load")),
+            "history message also loaded: {:?}",
+            msgs
+        );
+    }
+
+
+    #[test]
+    fn test_load_history_if_empty_loads_messages() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-load-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "loaded message",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("load-1", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        assert!(app.buffers.buffers[idx].messages.is_empty());
+
+        app.load_history_if_empty(idx);
+        assert!(
+            !app.buffers.buffers[idx].messages.is_empty(),
+            "история загружена"
+        );
+        assert!(
+            app.buffers.buffers[idx]
+                .messages
+                .iter()
+                .any(|m| m.contains("loaded message")),
+            "сообщение из истории: {:?}",
+            app.buffers.buffers[idx].messages
+        );
+    }
+
+
+    #[test]
+    fn test_load_history_if_empty_skips_non_empty_buffer() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-skip-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@example.org",
+                "friend@example.org",
+                "should be skipped",
+                history::Direction::Incoming,
+                1_000_000,
+                &[MessageId::new("skip-1", IdKind::Origin)],
+            )
+            .expect("insert OK");
+        }
+
+        let mut app = App::new(
+            "me@example.org".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.push_message(idx, "already here".into());
+
+        app.load_history_if_empty(idx);
+        assert_eq!(
+            app.buffers.buffers[idx].messages.len(),
+            1,
+            "непустой буфер не трогаем"
+        );
+        assert!(app.buffers.buffers[idx].messages[0].contains("already here"));
+    }
+
+
+    #[test]
+    fn test_simulation_mam_message_lands_in_correct_buffer() {
+        let mut app = make_app();
+
+        // Создаём буфер для контакта
+        let buf_idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(buf_idx);
+
+        // Симулируем MAM-сообщение: XmppEvent::Message с stamp != None
+        // (именно так MAM-сообщения приходят из extract_mam_forwarded)
+        let from = Jid::from_str("alice@example.org/resource").unwrap();
+        let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "hello from MAM".into(),
+        );
+        let mam_stamp = 1_700_000_000i64; // некий timestamp
+
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(mam_stamp)));
+
+        // Сообщение должно быть в буфере alice
+        let alice_buf = app
+            .buffers
+            .find_by_jid("alice@example.org")
+            .expect("buffer for alice should exist");
+        let last_msg = app.buffers.buffers[alice_buf].messages.last().unwrap();
+        assert!(
+            last_msg.contains("hello from MAM"),
+            "MAM-сообщение должно быть в буфере: {last_msg}"
+        );
+
+        // oldest_stamp должен обновиться
+        let buf = &app.buffers.buffers[alice_buf];
+        assert_eq!(
+            buf.oldest_stamp,
+            Some(mam_stamp),
+            "oldest_stamp должен быть {mam_stamp}, got: {:?}",
+            buf.oldest_stamp
+        );
+    }
+
+
+    #[test]
+    fn test_simulation_mam_fillgaps_sends_request() {
+        let mut app = make_app();
+
+        let buf_idx = app.buffers.get_or_create_chat("bob@example.org");
+        app.activate_buffer(buf_idx);
+        // oldest_stamp — близко к now, чтобы получился ровно 1 сегмент
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(now - 1000);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+
+        let cmds = drain_commands(&mut cmd_rx);
+        let mam_cmd = cmds
+            .iter()
+            .find(|c| matches!(c, XmppCommand::RequestMam { .. }));
+        assert!(
+            mam_cmd.is_some(),
+            "/mam fillgaps должен отправить RequestMam: {cmds:?}"
+        );
+
+        if let Some(XmppCommand::RequestMam {
+            to,
+            max,
+            start,
+            end,
+            groupchat,
+            no_with_filter: _,
+            rsm_before,
+            rsm_after: _,
+        }) = mam_cmd
+        {
+            assert_eq!(to.to_string(), "bob@example.org");
+            assert_eq!(*max, 50);
+            // Единственный сегмент: от now-86400 до now
+            assert!(
+                rsm_before.is_none(),
+                "fillgaps должен использовать time-range"
+            );
+            let start_ts = start.expect("start должен быть Some (now - 1 day)");
+            let end_ts = end.expect("end должен быть Some (now)");
+            assert!(
+                start_ts >= 1_790_000_000i64,
+                "start (={start_ts}) должен быть около now - 1 day (>=1790000000)"
+            );
+            assert!(end_ts > start_ts, "end={end_ts} > start={start_ts}");
+            assert!(
+                end_ts - start_ts <= 86400,
+                "сегмент должен быть ≤ 1 дня, разница={}",
+                end_ts - start_ts
+            );
+            assert!(!groupchat);
+        }
+
+        // Проверяем сообщение в буфере
+        let active = app.buffers.active().messages.join("\n");
+        assert!(
+            active.contains("Запрашиваю пропущенные сообщения"),
+            "активный буфер после /mam fillgaps: {active}"
+        );
+
+        // Повторный вызов тоже отправляет запрос (guard убран)
+        let (cmd_tx2, mut cmd_rx2) = mpsc::unbounded_channel();
+        handle_command("/mam fillgaps", &mut app, &cmd_tx2);
+        let cmds2 = drain_commands(&mut cmd_rx2);
+        assert!(
+            cmds2
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "повторный /mam fillgaps должен отправить запрос: {cmds2:?}"
+        );
+
+        // MamFinished для того же JID снимает блокировку (единственный сегмент завершён)
+        let bob_jid = Jid::from_str("bob@example.org").ok();
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: bob_jid,
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(
+            !app.mam_engine.is_filling("bob@example.org"),
+            "MamFinished очищает fill-сессию"
+        );
+
+        // После MamFinished новый /mam fillgaps снова работает
+        let (cmd_tx3, mut cmd_rx3) = mpsc::unbounded_channel();
+        handle_command("/mam fillgaps", &mut app, &cmd_tx3);
+        let cmds3 = drain_commands(&mut cmd_rx3);
+        assert!(
+            cmds3
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "/mam fillgaps после MamFinished: {cmds3:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_simulation_mam_dedup_same_message_twice() {
+        let mut app = make_app();
+
+        // Создаём буфер для контакта
+        let buf_idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(buf_idx);
+
+        // Первое MAM-сообщение
+        let from = Jid::from_str("alice@example.org/res").unwrap();
+        let mut msg1 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg1.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "first MAM msg".into(),
+        );
+        app.handle_xmpp_event(XmppEvent::Message(
+            msg1,
+            from.clone(),
+            Some(1_700_000_000i64),
+        ));
+
+        // Второе MAM-сообщение (другое тело, другой timestamp)
+        let mut msg2 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg2.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "second MAM msg".into(),
+        );
+        app.handle_xmpp_event(XmppEvent::Message(msg2, from, Some(1_700_000_001i64)));
+
+        let alice_buf = app.buffers.find_by_jid("alice@example.org").unwrap();
+        let msgs = &app.buffers.buffers[alice_buf].messages;
+        assert_eq!(msgs.len(), 2, "должно быть 2 разных MAM-сообщения");
+
+        assert!(msgs.iter().any(|m| m.contains("first MAM msg")));
+        assert!(msgs.iter().any(|m| m.contains("second MAM msg")));
+
+        // oldest_stamp должен быть наименьшим
+        assert_eq!(
+            app.buffers.buffers[alice_buf].oldest_stamp,
+            Some(1_700_000_000i64)
+        );
+    }
+
+
+    #[test]
+    fn test_expand_does_not_lose_most_recent_message() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let jid = "friend@example.org";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.activate_buffer(buf_idx);
+
+        // Шаг 1: Latest MAM — 5 сообщений с Dec 13 timestamps
+        // Используем «ранний Dec 13» (now - 7d ... now)
+        let now = 1_738_368_000i64; // ~2025-02-01 — любая стабильная дата
+        let oldest_latest = now - 300; // 5 минут интервал
+        for i in 0..5 {
+            let ts = oldest_latest + i as i64 * 60;
+            let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("Latest msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+        }
+        // MamFinished для Latest
+        let target = xmpp_parsers::jid::Jid::from_str(jid).ok();
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: target.clone(),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        // oldest_stamp = самый старый Latest
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(oldest_latest);
+
+        // Проверяем базовое состояние
+        let buf = &app.buffers.buffers[buf_idx];
+        let data_msgs: Vec<&str> = buf
+            .messages
+            .iter()
+            .map(|s| s.as_str())
+            .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
+            .collect();
+        assert_eq!(data_msgs.len(), 5, "после Latest 5 data сообщений");
+        assert!(
+            data_msgs.last().unwrap().contains("Latest msg 4"),
+            "последнее = Latest msg 4: {}",
+            data_msgs.last().unwrap()
+        );
+
+        // Шаг 2: Симулируем scroll-top → try_auto_load_more
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        assert!(
+            app.mam_engine.is_expanding(jid),
+            "должен запуститься Expand"
+        );
+
+        // Шаг 3: 7 сегментов Expand, каждый со своими сообщениями
+        let seg_count = 7;
+        for seg_idx in 0..seg_count {
+            let seg_start = oldest_latest - (seg_count - seg_idx) as i64 * 86400;
+            let seg_end = oldest_latest - (seg_count - 1 - seg_idx) as i64 * 86400;
+
+            // По 3 сообщения на сегмент (все < page_size)
+            for msg_in_seg in 0..3 {
+                let ts = seg_start + msg_in_seg as i64 * 3600;
+                let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("Seg{seg_idx} msg{msg_in_seg}"),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+            }
+            // MamFinished для ЭТОГО сегмента
+            // Первые 6 сегментов — complete:true (без RSM-продолжения)
+            // Последний — тоже complete:true (но триггерит финиш сессии)
+            app.handle_xmpp_event(XmppEvent::MamFinished {
+                complete: true,
+                target: target.clone(),
+                rsm_after: None,
+                rsm_first: None,
+            });
+        }
+
+        // Шаг 4: Проверяем что последнее ДАННОЕ сообщение — самое новое Latest
+        let buf = &app.buffers.buffers[buf_idx];
+        eprintln!(
+            "\nПосле 7 сегментов Expand: {} сообщений",
+            buf.messages.len()
+        );
+        for (i, m) in buf.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
+        }
+
+        let data_msgs: Vec<&str> = buf
+            .messages
+            .iter()
+            .map(|s| s.as_str())
+            .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
+            .collect();
+        let last_data = data_msgs.last().unwrap();
+        assert!(
+            last_data.contains("Latest msg 4"),
+            "последнее данное = Latest msg 4, а оно: {last_data}"
+        );
+
+        // stamps строго по возрастанию
+        let real_stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..real_stamps.len() {
+            assert!(
+                real_stamps[i - 1] <= real_stamps[i],
+                "stamps должны по возрастанию: {} > {} at index {}",
+                real_stamps[i - 1],
+                real_stamps[i],
+                i
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_double_scroll_keeps_ordering() {
+        let mut app = make_app();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let jid = "friend@example.org";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.activate_buffer(buf_idx);
+
+        // Latest: 5 сообщений
+        let now = 1_738_368_000i64;
+        let oldest_latest = now - 300;
+        for i in 0..5 {
+            let ts = oldest_latest + i as i64 * 60;
+            let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("Latest msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+        }
+        let target = xmpp_parsers::jid::Jid::from_str(jid).ok();
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: target.clone(),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(oldest_latest);
+
+        // Expand 1: 3 сегмента
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        for seg_idx in 0..3 {
+            let seg_start = oldest_latest - (3 - seg_idx) as i64 * 86400;
+            for mi in 0..2 {
+                let ts = seg_start + mi as i64 * 3600;
+                let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("Expand1 seg{seg_idx} msg{mi}"),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+            }
+            app.handle_xmpp_event(XmppEvent::MamFinished {
+                complete: true,
+                target: target.clone(),
+                rsm_after: None,
+                rsm_first: None,
+            });
+        }
+
+        // Expand 2: ещё 3 сегмента (ещё древнее)
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(30));
+        for seg_idx in 0..3 {
+            let seg_start = oldest_latest - (6 - seg_idx) as i64 * 86400;
+            for mi in 0..2 {
+                let ts = seg_start + mi as i64 * 3600;
+                let from = xmpp_parsers::jid::Jid::from_str("friend@example.org").unwrap();
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("Expand2 seg{seg_idx} msg{mi}"),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(ts)));
+            }
+            app.handle_xmpp_event(XmppEvent::MamFinished {
+                complete: true,
+                target: target.clone(),
+                rsm_after: None,
+                rsm_first: None,
+            });
+        }
+
+        // Финальная проверка
+        let buf = &app.buffers.buffers[buf_idx];
+        eprintln!("\nПосле double scroll: {} сообщений", buf.messages.len());
+        for (i, m) in buf.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
+        }
+
+        let data_msgs: Vec<&str> = buf
+            .messages
+            .iter()
+            .map(|s| s.as_str())
+            .filter(|s| !s.starts_with('✓') && !s.starts_with('→'))
+            .collect();
+        let last_data = data_msgs.last().unwrap();
+        assert!(
+            last_data.contains("Latest msg 4"),
+            "после double scroll последнее данное = Latest msg 4, а оно: {last_data}"
+        );
+
+        let real_stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..real_stamps.len() {
+            assert!(
+                real_stamps[i - 1] <= real_stamps[i],
+                "stamps должны по возрастанию: {} > {} at index {}",
+                real_stamps[i - 1],
+                real_stamps[i],
+                i
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_activate_buffer_with_prior_mam_messages() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-test-prior-mam-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 3 сообщения
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@test",
+                "them@test",
+                "sql msg 0",
+                history::Direction::Incoming,
+                1000,
+                &[MessageId::new("id-sql-0", IdKind::Origin)],
+            )
+            .ok();
+            h.insert_with_ids(
+                "me@test",
+                "them@test",
+                "sql msg 1",
+                history::Direction::Incoming,
+                2000,
+                &[MessageId::new("id-sql-1", IdKind::Origin)],
+            )
+            .ok();
+            h.insert_with_ids(
+                "me@test",
+                "them@test",
+                "sql msg 2",
+                history::Direction::Incoming,
+                3000,
+                &[MessageId::new("id-sql-2", IdKind::Origin)],
+            )
+            .ok();
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        // Шаг 1: MAM-сообщения приходят ДО activate_buffer (stale session)
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        let from: Jid = "them@test/res".parse().unwrap();
+        let mam_msgs = vec![
+            (1500, "mam msg 0"), // между sql msg 0 и sql msg 1
+            (2500, "mam msg 1"), // между sql msg 1 и sql msg 2
+            (3500, "mam msg 2"), // после sql msg 2
+        ];
+        for (ts, body) in &mam_msgs {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body.to_string());
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
+        }
+
+        // Шаг 2: activate_buffer — грузит SQLite (с дедупом)
+        app.activate_buffer(buf_idx);
+
+        let buf = &app.buffers.buffers[buf_idx];
+        eprintln!("\nПосле stale MAM + activate_buffer:");
+        for (i, m) in buf.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", buf.stamps.get(i));
+        }
+
+        // Проверки:
+        // 1. Ни одно сообщение не потеряно (3 SQL + 3 MAM = 6)
+        assert_eq!(
+            buf.messages.len(),
+            6,
+            "должно быть 6 сообщений (3 SQL + 3 MAM)"
+        );
+
+        // 2. Сообщения в хронологическом порядке
+        let stamps: Vec<i64> = buf.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "stamps по возрастанию: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+
+        // 3. Последнее сообщение — самое новое
+        assert!(
+            buf.messages.last().unwrap().contains("mam msg 2"),
+            "последнее = mam msg 2: {:?}",
+            buf.messages.last()
+        );
+
+        // 4. Самое старое — sql msg 0 (oldest stamp)
+        assert!(
+            buf.messages.first().unwrap().contains("sql msg 0"),
+            "первое = sql msg 0: {:?}",
+            buf.messages.first()
+        );
+        assert_eq!(
+            buf.oldest_stamp,
+            Some(1000),
+            "oldest_stamp должен быть 1000"
+        );
+
+        // Шаг 3: имитация скролла — try_auto_load_more
+        // При scroll=msg_len-1 (наверху) триггерит MAM Expand
+        let msg_count = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(msg_count - 1);
+        app.try_auto_load_more(Some(30));
+
+        // После try_auto_load_more буфер не должен схлопнуться
+        let buf = &app.buffers.buffers[buf_idx];
+        assert!(
+            buf.messages.len() >= 6,
+            "после скролла буфер не должен уменьшиться: {}",
+            buf.messages.len()
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_load_full_cycle_integrity() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-scroll-cycle-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 20 сообщений (1000-1019)
+        {
+            let h = history.lock().unwrap();
+            for i in 0..20 {
+                let ts = 1000 + i as i64;
+                let body = format!("sql msg {i}");
+                h.insert_with_ids(
+                    "me@test",
+                    "them@test",
+                    &body,
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{i}"), IdKind::Origin)],
+                )
+                .ok();
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let from: Jid = "them@test/res".parse().unwrap();
+
+        // Шаг 1: activate_buffer — грузит SQLite (1000-1019)
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        app.activate_buffer(buf_idx);
+
+        let dump = |step: &str, app: &App| {
+            let b = &app.buffers.buffers[buf_idx];
+            eprintln!("\n=== {step} ===");
+            for (i, m) in b.messages.iter().enumerate() {
+                eprintln!("  [{i}] stamp={:?} {m}", b.stamps.get(i));
+            }
+            eprintln!("oldest_stamp={:?}", b.oldest_stamp);
+        };
+
+        dump("after activate_buffer (SQLite loaded)", &app);
+
+        // Проверка: 20 SQLite-сообщений
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            assert_eq!(b.messages.len(), 20, "только SQLite после activate");
+            // Все сообщения в порядке возрастания timestamp
+            let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+            for i in 1..stamps.len() {
+                assert!(
+                    stamps[i - 1] <= stamps[i],
+                    "chrono: {} > {} at idx {}",
+                    stamps[i - 1],
+                    stamps[i],
+                    i
+                );
+            }
+            assert_eq!(b.oldest_stamp, Some(1000), "oldest_stamp = 1000");
+            assert_eq!(*stamps.last().unwrap(), 1019, "last sql msg stamp = 1019");
+        }
+
+        // Шаг 2: MAM Latest приносит 5 свежих сообщений (1020-1024)
+        let mam_latest_stamps = [1020i64, 1021, 1022, 1023, 1024];
+        for ts in &mam_latest_stamps {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            let body = format!("mam latest {}", ts - 1020);
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body);
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
+        }
+
+        dump("after MAM Latest arrived", &app);
+
+        // Проверка: буфер вырос на 5, хронология, last=1024, oldest=1000
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            assert_eq!(b.messages.len(), 25, "20 SQL + 5 MAM Latest");
+            let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+            for i in 1..stamps.len() {
+                assert!(
+                    stamps[i - 1] <= stamps[i],
+                    "chrono after MAM Latest: {} > {} at idx {}",
+                    stamps[i - 1],
+                    stamps[i],
+                    i
+                );
+            }
+            assert_eq!(*stamps.last().unwrap(), 1024, "last stamp = 1024");
+            assert_eq!(b.oldest_stamp, Some(1000), "oldest_stamp still 1000");
+            // Последнее сообщение — mam latest 4
+            assert!(
+                b.messages.last().unwrap().contains("mam latest 4"),
+                "last msg = mam latest 4: {:?}",
+                b.messages.last()
+            );
+        }
+
+        // Шаг 3: скролл наверх
+        let msg_count = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(msg_count - 1);
+        app.try_auto_load_more(Some(30));
+
+        dump("after try_auto_load_more (scroll up)", &app);
+
+        // Шаг 4: MAM Expand — приносят сообщения до SQLite (900-999)
+        // Всего 100 сообщений: 900-999
+        let mam_expand_stamps: Vec<i64> = (900..1000).collect();
+        for ts in &mam_expand_stamps {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            let body = format!("mam expand {}", ts - 900);
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body);
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
+        }
+
+        dump("after MAM Expand arrived", &app);
+
+        // Финальная проверка
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            let total = b.messages.len();
+
+            // Должно быть 125 сообщений: 100 MAM Expand + 20 SQL + 5 MAM Latest
+            assert_eq!(
+                total, 125,
+                "100 expand + 20 sql + 5 latest = 125, got {total}"
+            );
+
+            // Хронологический порядок
+            let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+            // Может быть меньше stamps чем messages из-за None (live/status)
+            let total_with_stamps = stamps.len();
+            assert!(
+                total_with_stamps >= 100,
+                "as many stamps as possible: {total_with_stamps}"
+            );
+
+            for i in 1..stamps.len() {
+                assert!(
+                    stamps[i - 1] <= stamps[i],
+                    "FINAL chrono break: {} > {} at idx {} (stamp #{})",
+                    stamps[i - 1],
+                    stamps[i],
+                    i,
+                    i
+                );
+            }
+
+            // Последний stamp = 1024 (MAM Latest newest)
+            assert_eq!(
+                *stamps.last().unwrap(),
+                1024,
+                "last stamp must be 1024 (newest MAM Latest), got {}",
+                stamps.last().unwrap()
+            );
+
+            // Последнее сообщение = "mam latest 4"
+            if let Some(last_msg) = b.messages.last() {
+                assert!(
+                    last_msg.contains("mam latest 4"),
+                    "last msg must be mam latest 4, got: {last_msg:?}"
+                );
+            }
+
+            // oldest_stamp = 900
+            assert_eq!(
+                b.oldest_stamp,
+                Some(900),
+                "oldest_stamp must be 900, got {:?}",
+                b.oldest_stamp
+            );
+        }
+
+        // Шаг 5: второй скролл — load более старых из SQLite
+        // (MAM Expand уже исчерпала архив)
+        let msg_count2 = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(msg_count2 - 1);
+        app.try_auto_load_more(Some(30));
+
+        dump("after second scroll (try_auto_load_more)", &app);
+
+        // Буфер не должен уменьшиться
+        assert!(
+            app.buffers.buffers[buf_idx].messages.len() >= 125,
+            "buffer must not shrink: {}",
+            app.buffers.buffers[buf_idx].messages.len()
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_load_no_duplicates_on_overlap() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-no-dup-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 5 сообщений (1000-1004)
+        {
+            let h = history.lock().unwrap();
+            for i in 0..5 {
+                let ts = 1000 + i as i64;
+                let body = format!("dup test msg {i}");
+                h.insert_with_ids(
+                    "me@test",
+                    "them@test",
+                    &body,
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("dup-{i}"), IdKind::Origin)],
+                )
+                .ok();
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let from: Jid = "them@test/phone".parse().unwrap();
+
+        // Шаг 1: activate_buffer — грузит SQLite
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        app.activate_buffer(buf_idx);
+
+        eprintln!("\n--- after activate (SQLite) ---");
+        for (i, m) in app.buffers.buffers[buf_idx].messages.iter().enumerate() {
+            eprintln!("  [{i}] {}", m);
+        }
+
+        // Шаг 2: MAM Latest с перекрытием + новые
+        // timestamps 995-1004: 995-999 новые, 1000-1004 дубли SQLite
+        let mam_stamps: Vec<i64> = (995..=1004).collect();
+        for ts in &mam_stamps {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            let idx = ts - 995;
+            let body = format!("dup test msg {idx}");
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body);
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(*ts)));
+        }
+
+        eprintln!("\n--- after MAM Latest (overlap) ---");
+        for (i, m) in app.buffers.buffers[buf_idx].messages.iter().enumerate() {
+            eprintln!(
+                "  [{i}] stamp={:?} {}",
+                app.buffers.buffers[buf_idx].stamps.get(i),
+                m
+            );
+        }
+
+        // Проверка: MAM dedup при вставке фильтрует дубликаты по (bare_jid, body).
+        // Сообщения 0-4 с тем же телом, что и в SQLite, должны быть пропущены.
+        let msgs = &app.buffers.buffers[buf_idx].messages;
+        for i in 0..5 {
+            let body_sql = format!("dup test msg {i}");
+            let count_sql = msgs.iter().filter(|m| m.contains(&body_sql)).count();
+            eprintln!("  body '{body_sql}': count = {count_sql}");
+            // Ровно одно вхождение — SQLite-версия; MAM-дубль отфильтрован
+            assert_eq!(
+                count_sql, 1,
+                "body '{}' must NOT duplicate after MAM fix",
+                body_sql
+            );
+        }
+
+        // Проверка хронологии (допускаем равные stamp — дубли same timestamp)
+
+        // Проверка хронологии (допускаем равные stamp — дубли same timestamp)
+        let stamps: Vec<_> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+        assert_eq!(
+            *stamps.last().unwrap(),
+            1004,
+            "last stamp = 1004, got {}",
+            stamps.last().unwrap()
+        );
+
+        // Шаг 3: скролл → try_auto_load_more
+        let msg_count = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(msg_count - 1);
+        app.try_auto_load_more(Some(30));
+
+        eprintln!("\n--- after try_auto_load_more ---");
+        for (i, m) in app.buffers.buffers[buf_idx].messages.iter().enumerate() {
+            eprintln!(
+                "  [{i}] stamp={:?} {}",
+                app.buffers.buffers[buf_idx].stamps.get(i),
+                m
+            );
+        }
+
+        // Буфер не должен уменьшиться
+        assert!(
+            app.buffers.buffers[buf_idx].messages.len() >= 10,
+            "buffer must not shrink: {}",
+            app.buffers.buffers[buf_idx].messages.len()
+        );
+
+        // Хронология после скролла
+        let stamps2: Vec<_> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
+        for i in 1..stamps2.len() {
+            assert!(
+                stamps2[i - 1] <= stamps2[i],
+                "chrono after scroll: {} > {} at idx {}",
+                stamps2[i - 1],
+                stamps2[i],
+                i
+            );
+        }
+        assert_eq!(
+            *stamps2.last().unwrap(),
+            1004,
+            "last stamp after scroll = 1004, got {}",
+            stamps2.last().unwrap()
+        );
+    }
+
+
+    #[test]
+    fn test_status_messages_dont_break_stamped_order() {
+        use crate::history::{self, History, IdKind, MessageId};
+        use crate::mam::{MamConfig, MamUserCmd};
+
+        let dir = TempDir::with_prefix("xmpp-tui-status-order-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 5 сообщений (1000-1004)
+        {
+            let h = history.lock().unwrap();
+            for i in 0..5 {
+                h.insert_with_ids(
+                    "me@test",
+                    "them@test",
+                    &format!("hist {i}"),
+                    history::Direction::Incoming,
+                    1000 + i as i64,
+                    &[MessageId::new(&format!("h-{i}"), IdKind::Origin)],
+                )
+                .ok();
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100); // не триггерить ExpandNext
+
+        // Шаг 1: activate_buffer → SQLite 1000-1004
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        app.activate_buffer(buf_idx);
+
+        // Шаг 2: MAM Latest 1020-1024 (5 свежих)
+        let from: Jid = "them@test/dev".parse().unwrap();
+        for ts in [1020i64, 1021, 1022, 1023, 1024] {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("latest {}", ts - 1020),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Шаг 3: скролл → SQLite догрузка уже есть, добавим MAM Expand
+        let msg_count = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(msg_count - 1);
+
+        // Создаём Expand-сессию вручную, чтобы потом получить MamFinished → статус
+        let target: Jid = "them@test".parse().unwrap();
+        let expand_result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: target.clone(),
+            newest: 900,
+            oldest: 999,
+            groupchat: false,
+        });
+        if !expand_result.commands.is_empty() {
+            // симулируем, что пришли результаты Expand (900-999)
+            for ts in 900i64..1000 {
+                let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+                msg.bodies.insert(
+                    xmpp_parsers::message::Lang::default(),
+                    format!("expand {}", ts - 900),
+                );
+                app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+            }
+        }
+
+        // Шаг 4: MamFinished — завершение Expand → статусное сообщение
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(target.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        // Дамп
+        let b = &app.buffers.buffers[buf_idx];
+        eprintln!("\n--- after MamFinished ---");
+        for (i, m) in b.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", b.stamps.get(i));
+        }
+
+        // Проверки
+        let all_stamps: Vec<Option<i64>> = b.stamps.clone();
+        let stamped_count = all_stamps.iter().filter(|s| s.is_some()).count();
+
+        // Должно быть ~110 stamped сообщений (100 expand + 5 sql + 5 latest)
+        assert!(
+            stamped_count >= 100,
+            "expected >=100 stamped msgs, got {stamped_count}"
+        );
+
+        // Последний Some(stamp) = 1024
+        let last_some = all_stamps.iter().rev().find(|s| s.is_some());
+        assert_eq!(
+            last_some,
+            Some(&Some(1024)),
+            "last stamp must be 1024, got {:?}",
+            last_some
+        );
+
+        // Последнее stamped сообщение — latest 4
+        let last_stamped_idx = all_stamps.iter().rposition(|s| s.is_some()).unwrap();
+        assert!(
+            b.messages[last_stamped_idx].contains("latest 4"),
+            "last stamped msg must be 'latest 4', got: {}",
+            b.messages[last_stamped_idx]
+        );
+
+        // Есть статусное (содержит '→' или '✓')
+        let has_status = b
+            .messages
+            .iter()
+            .any(|m| m.contains('→') || m.contains('✓'));
+        assert!(has_status, "expected status message (→ or ✓) in buffer");
+
+        // Статусные сообщения после последнего stamped
+        for i in (last_stamped_idx + 1)..b.messages.len() {
+            assert!(
+                b.stamps[i].is_none(),
+                "msg after last stamped must have None stamp, idx {i} has {:?}",
+                b.stamps[i]
+            );
+        }
+
+        // Хронология stamped
+        let stamps_only: Vec<i64> = all_stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps_only.len() {
+            assert!(
+                stamps_only[i - 1] <= stamps_only[i],
+                "chrono: {} > {} at idx {}",
+                stamps_only[i - 1],
+                stamps_only[i],
+                i
+            );
+        }
+
+        // oldest_stamp = 900
+        assert_eq!(
+            b.oldest_stamp,
+            Some(900),
+            "oldest_stamp=900, got {:?}",
+            b.oldest_stamp
+        );
+    }
+
+
+    #[test]
+    fn test_mam_latest_expand_live_interleaving() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-interleave-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 10 сообщений (0-9)
+        {
+            let h = history.lock().unwrap();
+            for i in 0..10 {
+                h.insert_with_ids(
+                    "me@test",
+                    "them@test",
+                    &format!("sql {i}"),
+                    history::Direction::Incoming,
+                    i as i64,
+                    &[MessageId::new(&format!("s-{i}"), IdKind::Origin)],
+                )
+                .ok();
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(500);
+
+        let from: Jid = "them@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        app.activate_buffer(buf_idx);
+
+        // После activate: SQLite 0-9 (10 msg)
+
+        // Симулируем перемежающиеся события:
+        // 1. MAM Latest 20-24 (5 свежих)
+        // 2. Live "ping" (stamp=None)
+        // 3. MAM Latest 15-19 (ещё 5, между SQLite и первым Latest)
+        // 4. Live "pong"
+        // 5. MAM Expand -10..-1 (10 старых)
+        // 6. Live "end"
+
+        // Шаг 1: Latest 20-24
+        for ts in 20i64..=24 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("l1 {}", ts));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Шаг 2: Live "ping"
+        let mut ping = xmpp_parsers::message::Message::new(Some(from.clone()));
+        ping.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "ping".into());
+        app.handle_xmpp_event(XmppEvent::Message(ping, from.clone(), None));
+
+        // Шаг 3: Latest 15-19
+        for ts in 15i64..=19 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("l2 {}", ts));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Шаг 4: Live "pong"
+        let mut pong = xmpp_parsers::message::Message::new(Some(from.clone()));
+        pong.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "pong".into());
+        app.handle_xmpp_event(XmppEvent::Message(pong, from.clone(), None));
+
+        // Шаг 5: Expand -10..-1
+        for ts in -10i64..0 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("exp {}", ts),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Шаг 6: Live "end"
+        let mut end = xmpp_parsers::message::Message::new(Some(from.clone()));
+        end.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "end".into());
+        app.handle_xmpp_event(XmppEvent::Message(end, from.clone(), None));
+
+        // Дамп
+        let b = &app.buffers.buffers[buf_idx];
+        eprintln!("\n=== Interleaving result ===");
+        for (i, m) in b.messages.iter().enumerate() {
+            eprintln!("  [{i}] stamp={:?} {m}", b.stamps.get(i));
+        }
+
+        // Проверки
+        // 1. Хронология
+        let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..ss.len() {
+            assert!(
+                ss[i - 1] <= ss[i],
+                "interleave chrono: {} > {} at idx {}",
+                ss[i - 1],
+                ss[i],
+                i
+            );
+        }
+
+        // 2. Live сообщения (stamp=None) — после всех stamped
+        let last_stamped = b.stamps.iter().rposition(|s| s.is_some());
+        if let Some(idx) = last_stamped {
+            assert!(
+                idx < b.messages.len() - 1,
+                "there must be live msgs after stamped, stamped ends at {idx} of {}",
+                b.messages.len()
+            );
+            // "ping", "pong", "end" — все с stamp=None
+        }
+
+        // 3. oldstamp = -10
+        assert_eq!(
+            b.oldest_stamp,
+            Some(-10),
+            "oldest_stamp = -10, got {:?}",
+            b.oldest_stamp
+        );
+
+        // 4. Последнее stamped = 24 (latest 1 newest)
+        let last_stamp = b.stamps.iter().filter_map(|s| *s).last();
+        assert_eq!(
+            last_stamp,
+            Some(24),
+            "last stamp must be 24, got {:?}",
+            last_stamp
+        );
+
+        // 5. Live сообщения в конце: "ping", "pong", "end"
+        // Порядок live = порядок вставки
+        let live_msgs: Vec<&str> = b
+            .messages
+            .iter()
+            .filter(|m| !m.contains('[')) // без timestamp → служебные/live
+            .map(|m| m.as_str())
+            .collect();
+        eprintln!("live-only msgs: {:?}", live_msgs);
+    }
+
+
+    #[test]
+    fn test_massive_mam_batch_preserves_order() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(500);
+
+        let from: Jid = "them@test/mass".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        app.activate_buffer(buf_idx);
+
+        // 500 MAM-сообщений с timestamps 0-499
+        for ts in 0i64..500 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("bulk {ts}"));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Добавляем live сообщение в конце
+        let mut live = xmpp_parsers::message::Message::new(Some(from.clone()));
+        live.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "final live".into());
+        app.handle_xmpp_event(XmppEvent::Message(live, from, None));
+
+        let b = &app.buffers.buffers[buf_idx];
+        eprintln!("\n=== Massive MAM batch ===");
+        eprintln!(
+            "total: {}, stamped: {}",
+            b.messages.len(),
+            b.stamps.iter().filter(|s| s.is_some()).count()
+        );
+
+        // Хронология
+        let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..ss.len() {
+            assert!(
+                ss[i - 1] <= ss[i],
+                "BULK chrono break: {} > {} at idx {}",
+                ss[i - 1],
+                ss[i],
+                i
+            );
+        }
+
+        // Последний stamp = 499
+        assert_eq!(
+            *ss.last().unwrap(),
+            499,
+            "last stamp = 499, got {}",
+            ss.last().unwrap()
+        );
+
+        // oldest_stamp = 0 (от первого MAM сообщения)
+        assert_eq!(
+            b.oldest_stamp,
+            Some(0),
+            "oldest_stamp after bulk = 0, got {:?}",
+            b.oldest_stamp
+        );
+
+        // live сообщение в конце
+        let last_msg = b.messages.last().unwrap();
+        assert!(
+            last_msg.contains("final live"),
+            "last msg must be 'final live', got: {last_msg}"
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_with_mam_overlap_offset() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-offset-race-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 100 сообщений (0-99)
+        {
+            let h = history.lock().unwrap();
+            for i in 0..100 {
+                h.insert_with_ids(
+                    "me@test",
+                    "them@test",
+                    &format!("sql {i}"),
+                    history::Direction::Incoming,
+                    i as i64,
+                    &[MessageId::new(&format!("s-{i}"), IdKind::Origin)],
+                )
+                .ok();
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(500);
+
+        let from: Jid = "them@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("them@test");
+        app.activate_buffer(buf_idx);
+
+        // activate_buffer грузит 50 SQLite (0-49, не 0-99)
+        // (limit=50 в load_history_for_buffer)
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            eprintln!("after activate: {} msgs", b.messages.len());
+            assert_eq!(
+                b.messages.len(),
+                50,
+                "activate loads 50 SQL msgs, got {}",
+                b.messages.len()
+            );
+        }
+
+        // MAM Latest: 50 сообщений (50-99) — дубли SQLite 50-99
+        // Плюс 5 свежих (100-104), которых нет в SQLite
+        for ts in 50i64..=104 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            let idx = ts - 50;
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("mam latest {idx}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            eprintln!("after MAM Latest: {} msgs", b.messages.len());
+            let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
+            eprintln!(
+                "  stamps: {}..{}, oldest={:?}",
+                ss.first().copied().unwrap_or(0),
+                ss.last().copied().unwrap_or(0),
+                b.oldest_stamp
+            );
+            // buffer: SQLite 0-49 (50) + MAM 50-104 (55) = 105
+            assert_eq!(
+                b.messages.len(),
+                105,
+                "50 SQL + 55 MAM = 105, got {}",
+                b.messages.len()
+            );
+        }
+
+        // Scroll: SQLite offset=105 (empty), MAM Expand -50..-1
+        let pre_len = app.buffers.buffers[buf_idx].messages.len();
+        app.buffers.buffers[buf_idx].set_scroll(pre_len.saturating_sub(1));
+        app.try_auto_load_more(Some(30));
+
+        for ts in -50i64..0 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("mam expand {}", ts + 50),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        {
+            let b = &app.buffers.buffers[buf_idx];
+            eprintln!("after scroll+expand: {} msgs", b.messages.len());
+            let ss: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
+            for i in 1..ss.len() {
+                assert!(
+                    ss[i - 1] <= ss[i],
+                    "final chrono: {} > {} at idx {}",
+                    ss[i - 1],
+                    ss[i],
+                    i
+                );
+            }
+            assert_eq!(
+                *ss.last().unwrap(),
+                104,
+                "last stamp = 104, got {}",
+                ss.last().unwrap()
+            );
+            assert_eq!(
+                b.oldest_stamp,
+                Some(-50),
+                "oldest_stamp = -50, got {:?}",
+                b.oldest_stamp
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_mam_message_without_body_no_crash() {
+        // MAM-сообщение без bodies — не должно паниковать
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let from: Jid = "bob@test/laptop".parse().unwrap();
+        let msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        // msg.bodies пуст по умолчанию
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(1000)));
+        // Сообщение без body не добавляется в буфер (нет текста для отображения)
+        let buf_idx = app.buffers.find_by_jid("bob@test");
+        assert!(buf_idx.is_none() || app.buffers.buffers[buf_idx.unwrap()].messages.is_empty());
+    }
+
+
+    #[test]
+    fn test_mam_identical_timestamps() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("alice@test");
+        let from: Jid = "alice@test/home".parse().unwrap();
+
+        // 5 сообщений с одинаковым timestamp 1000
+        for i in 0..5 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("same ts msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(1000)));
+        }
+
+        // Все 5 — с stamp=1000, хронология сохраняется
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 5);
+        for s in &b.stamps {
+            assert_eq!(*s, Some(1000));
+        }
+        // Порядок: msg 0, 1, 2, 3, 4
+        for i in 0..5 {
+            assert!(
+                b.messages[i].contains(&format!("same ts msg {i}")),
+                "order: msg {i} at idx {i}: {:?}",
+                b.messages[i]
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_massive_mam_batch_1000() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("mass@test");
+        let from: Jid = "mass@test/bulk".parse().unwrap();
+
+        // 1000 MAM-сообщений с timestamps 0..999
+        for i in 0..1000 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("massive msg {i}"),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(i)));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // max_lines=2000, messages влезают без overflow
+        assert_eq!(b.messages.len(), 1000);
+
+        // Хронология не нарушена
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono breach: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+        assert_eq!(stamps[0], 0);
+        assert_eq!(*stamps.last().unwrap(), 999);
+
+        // Каждое сообщение на своём месте
+        for i in 0..1000 {
+            assert!(
+                b.messages[i].contains(&format!("massive msg {i}")),
+                "msg {i} at idx {i}: {:?}",
+                b.messages[i]
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_mam_latest_expand_overlapping_same_jid() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100); // не триггерить ExpandNext
+
+        let buf_idx = app.buffers.get_or_create_chat("overlap@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "overlap@test/dev".parse().unwrap();
+
+        // Пакет A: сообщения 500-504 (как MAM Latest)
+        for ts in 500i64..=504 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batchA {}", ts - 500),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Пакет B: сообщения 100-199 (как MAM Expand — другой диапазон, без перекрытия)
+        for ts in 100i64..200 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batchB {}", ts - 100),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // Должны быть все: 100..199 + 500..504 = 105 сообщений
+        assert_eq!(
+            b.messages.len(),
+            105,
+            "all messages from both batches: {}",
+            b.messages.len()
+        );
+
+        // Хронология
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono with overlapping sessions: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+        assert_eq!(stamps[0], 100);
+        assert_eq!(*stamps.last().unwrap(), 504);
+    }
+
+
+    #[test]
+    fn test_mam_live_interleaving_same_timestamp() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        let buf_idx = app.buffers.get_or_create_chat("interleave@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "interleave@test/phone".parse().unwrap();
+
+        // 1. Живое сообщение (без timestamp)
+        let mut live = xmpp_parsers::message::Message::new(Some(from.clone()));
+        live.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "live first".into());
+        app.handle_xmpp_event(XmppEvent::Message(live, from.clone(), None));
+
+        // 2. MAM с timestamp 100
+        let mut mam1 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        mam1.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "mam ts 100".into());
+        app.handle_xmpp_event(XmppEvent::Message(mam1, from.clone(), Some(100)));
+
+        // 3. Ещё одно живое
+        let mut live2 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        live2
+            .bodies
+            .insert(xmpp_parsers::message::Lang::default(), "live second".into());
+        app.handle_xmpp_event(XmppEvent::Message(live2, from.clone(), None));
+
+        // 4. MAM с тем же timestamp 100
+        let mut mam2 = xmpp_parsers::message::Message::new(Some(from.clone()));
+        mam2.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "mam ts 100 dup".into(),
+        );
+        app.handle_xmpp_event(XmppEvent::Message(mam2, from.clone(), Some(100)));
+
+        // Порядок в буфере (от старых к новым):
+        // [mam ts 100 (stamp=100), mam ts 100 dup (stamp=100),
+        //  live first (None), live second (None)]
+        // Живые (None) — после всех штампованных.
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 4);
+        assert!(b.messages[0].contains("mam ts 100"), "0: MAM first");
+        assert!(b.messages[1].contains("mam ts 100 dup"), "1: MAM second");
+        assert!(b.messages[2].contains("live first"), "2: live first");
+        assert!(b.messages[3].contains("live second"), "3: live second");
+    }
+
+
+    #[test]
+    fn test_mam_finished_between_batches() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100);
+        let buf_idx = app.buffers.get_or_create_chat("batch@test");
+        app.buffers.activate(buf_idx);
+        let from: Jid = "batch@test/dev".parse().unwrap();
+        let target: Jid = "batch@test".parse().unwrap();
+
+        // Пачка 1: MAM с timestamps 100-104
+        for ts in 100i64..=104 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batch1 {}", ts - 100),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // MamFinished для сессии (даже без Expand — просто проверяем, что
+        // статусное сообщение не ломает хронологию)
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(target.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        // Пачка 2: MAM с timestamps 50-99 (старше первой пачки)
+        for ts in 50i64..100 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies.insert(
+                xmpp_parsers::message::Lang::default(),
+                format!("batch2 {}", ts - 50),
+            );
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(ts)));
+        }
+
+        // Ещё один MamFinished
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(target.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+
+        let b = &app.buffers.buffers[buf_idx];
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+
+        // Хронология не нарушена статусными сообщениями (None stamps)
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono after MamFinished between batches: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+        // Все MAM-сообщения присутствуют: 50..104 = 55 сообщений
+        assert_eq!(stamps.len(), 55, "total stamped messages: {}", stamps.len());
+        assert_eq!(stamps[0], 50);
+        assert_eq!(*stamps.last().unwrap(), 104);
+    }
+
+
+    #[test]
+    fn test_buffer_overflow_with_continuous_mam() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        // Установим лимит строк в 100
+        app.buffers.set_max_lines(100);
+
+        let buf_idx = app.buffers.get_or_create_chat("overflow@test");
+        let from: Jid = "overflow@test/bulk".parse().unwrap();
+
+        // 500 MAM-сообщений — буфер должен держаться в рамках max_lines
+        for i in 0..500 {
+            let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::default(), format!("flood {i}"));
+            app.handle_xmpp_event(XmppEvent::Message(msg, from.clone(), Some(i)));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(
+            b.messages.len(),
+            100,
+            "buffer must be capped at max_lines=100, got {}",
+            b.messages.len()
+        );
+
+        // Выжили самые новые (400-499)
+        assert!(
+            b.messages.iter().any(|m| m.contains("flood 499")),
+            "newest flood 499 must survive"
+        );
+        assert!(
+            !b.messages.iter().any(|m| m.contains("flood 0")),
+            "oldest flood 0 must be drained"
+        );
+
+        // Хронология не нарушена
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono after overflow: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_mam_scroll_up_does_not_lose_messages() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100); // не лезем в ExpandNext
+
+        let from: Jid = "friend@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx);
+
+        // Шаг 1: MAM Latest — 3 свежих сообщения (stamps 100, 101, 102)
+        for ts in 100i64..=102 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("fresh {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 3, "3 свежих после Latest");
+        assert_eq!(b.oldest_stamp, Some(100));
+
+        // Шаг 2: MAM Expand — 4 старых сообщения (stamps 10, 11, 12, 13),
+        // которые сервер может отдать в любом порядке (RSM backward = newest-first)
+        // Симулируем оба варианта
+        for ts in [13i64, 12, 11, 10] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // Должны быть ВСЕ: 10, 11, 12, 13, 100, 101, 102 = 7
+        assert_eq!(
+            b.messages.len(),
+            7,
+            "total msg count after Expand: {} (expected 7)",
+            b.messages.len()
+        );
+
+        // Каждое сообщение физически присутствует
+        let expected_bodies: Vec<String> = [
+            (10, "old"),
+            (11, "old"),
+            (12, "old"),
+            (13, "old"),
+            (100, "fresh"),
+            (101, "fresh"),
+            (102, "fresh"),
+        ]
+        .iter()
+        .map(|(ts, prefix)| format!("{prefix} {ts}"))
+        .collect();
+        for body in &expected_bodies {
+            let found = b.messages.iter().any(|m| m.contains(body.as_str()));
+            assert!(found, "message '{body}' must exist in buffer");
+        }
+
+        // Хронологический порядок (stamps не убывают)
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono broken: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+
+        // oldest_stamp обновлён
+        assert_eq!(b.oldest_stamp, Some(10));
+
+        // scroll=0 (конец) — видим самые свежие
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let b2 = &app.buffers.buffers[buf_idx];
+        let (start, end) = b2.visible_window(10);
+        let recent_bodies: Vec<&str> = b2.messages[start..end]
+            .iter()
+            .map(|m| m.split("> ").nth(1).unwrap_or(m))
+            .collect();
+        // Последние visible_window строк должны включать свежие сообщения
+        assert!(
+            recent_bodies.iter().any(|s| s.contains("fresh 102")),
+            "scroll=0 должен показывать свежие: {:?}",
+            recent_bodies
+        );
+    }
+
+
+    #[test]
+    fn test_mam_scroll_up_survives_close_reopen() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100);
+
+        let from: Jid = "friend@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx);
+
+        // Latest
+        for ts in 100i64..=102 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("fresh {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 3);
+
+        // Expand
+        for ts in [13i64, 12, 11, 10] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 7);
+
+        // Симуляция /close + reopen буфера
+        app.buffers.remove(buf_idx);
+        let buf_idx2 = app.buffers.get_or_create_chat("friend@test");
+        app.buffers.activate(buf_idx2);
+
+        // После reopen буфер пуст (close стёр) — MAM Latest должен
+        // заново подгрузить последние сообщения
+        for ts in 100i64..=102 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("fresh {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx2];
+        assert_eq!(
+            b.messages.len(),
+            3,
+            "после reopen + Latest должно быть 3, got {}",
+            b.messages.len()
+        );
+
+        let stamps: Vec<_> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(stamps[i - 1] <= stamps[i], "chrono broken after reopen");
+        }
+    }
+
+
+    #[test]
+    fn test_mam_scroll_up_with_scroll_integrity() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(100);
+
+        let from: Jid = "jane@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("jane@test");
+        app.buffers.activate(buf_idx);
+        app.buffers.buffers[buf_idx].set_max_lines(1000);
+
+        // Latest: 50 сообщений
+        for ts in 100i64..150 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("late {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 50);
+
+        // Симулируем скролл: scroll=40 (показывает 40-е от конца)
+        let height = 10usize;
+        app.buffers.buffers[buf_idx].set_scroll(40);
+        let (start, end) = app.buffers.buffers[buf_idx].visible_window(height);
+        // Проверяем, что окно не вылезло за границы
+        assert!(
+            start < end,
+            "visible window should be valid: {start}..{end}"
+        );
+        assert!(
+            end <= app.buffers.buffers[buf_idx].messages.len(),
+            "visible window end {} <= msg.len {}",
+            end,
+            app.buffers.buffers[buf_idx].messages.len()
+        );
+
+        // Expand: 30 сообщений ДО existing (stamps 70-99)
+        for ts in (70i64..100).rev() {
+            // newest-first, как RSM backward
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("old {ts}"), ts));
+        }
+
+        let b = &app.buffers.buffers[buf_idx];
+        // Должно быть 80 сообщений
+        assert_eq!(
+            b.messages.len(),
+            80,
+            "total = 50 latest + 30 expand = 80, got {}",
+            b.messages.len()
+        );
+
+        // scroll=40, окно height=10 — показывает что-то осмысленное
+        let (start2, end2) = b.visible_window(height);
+        let win_msgs: Vec<&str> = b.messages[start2..end2]
+            .iter()
+            .map(|m| m.split("> ").nth(1).unwrap_or(m))
+            .collect();
+
+        // После расширения окно должно показывать корректный диапазон
+        assert!(!win_msgs.is_empty(), "window should have messages");
+        assert!(end2 <= b.messages.len(), "end within bounds");
+
+        // Возврат scroll=0 должен показать последние (самые свежие)
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let b2 = &app.buffers.buffers[buf_idx];
+        let (s3, e3) = b2.visible_window(height);
+        let tail: Vec<&str> = b2.messages[s3..e3]
+            .iter()
+            .map(|m| m.split("> ").nth(1).unwrap_or(m))
+            .collect();
+        assert!(
+            tail.iter().any(|s| s.contains("late 149")),
+            "scroll=0 must show the newest: {:?}",
+            tail
+        );
+        assert!(
+            tail.iter().any(|s| s.contains("late 140")),
+            "scroll=0 must include original messages: {:?}",
+            tail
+        );
+    }
+
+
+    #[test]
+    fn test_mam_engine_expand_full_cycle() {
+        let mut app = make_app();
+        app.ui.tab_bar.enabled = false;
+        // min_messages=0 чтобы ExpandNext не триггерился
+        app.mam_engine.set_min_messages(0);
+
+        let from: Jid = "alice@test/dev".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("alice@test");
+        app.buffers.activate(buf_idx);
+        app.buffers.buffers[buf_idx].set_max_lines(1000);
+
+        // Шаг 1: MAM Latest — 5 сообщений
+        for ts in 100i64..=104 {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("late {ts}"), ts));
+        }
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 5);
+        assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, Some(100));
+
+        // Шаг 2: Expand через MamEngine
+        let jid: Jid = "alice@test".parse().unwrap();
+        let result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 50,
+            oldest: 100,
+            groupchat: false,
+        });
+        // Должна быть создана сессия и отправлена 1 команда
+        assert!(app.mam_engine.has_session("alice@test"));
+        assert_eq!(result.commands.len(), 1);
+        let cmd = &result.commands[0];
+        // Команда — RequestMam с start=50, end=100
+        if let XmppCommand::RequestMam { to, start, end, .. } = cmd {
+            assert_eq!(to.to_string(), "alice@test");
+            assert_eq!(*start, Some(50));
+            assert_eq!(*end, Some(100));
+        } else {
+            panic!("expected RequestMam");
+        }
+
+        // Шаг 3: симулируем ответ сервера — 3 сообщения + MamFinished incomplete
+        for ts in [60i64, 70, 80] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("exp {ts}"), ts));
+        }
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            8,
+            "буфер: 5 latest + 3 expand = 8"
+        );
+
+        // MamFinished с complete=false и RSM-after (есть ещё страницы)
+        let fin_result =
+            app.mam_engine
+                .on_finished(&jid, false, Some("rsm-cursor-1".into()), None, 8);
+        // Должно быть RSM-продолжение
+        assert_eq!(
+            fin_result.commands.len(),
+            1,
+            "on_finished incomplete должен вернуть RSM-продолжение"
+        );
+        if let Some(XmppCommand::RequestMam { rsm_after, .. }) = fin_result.commands.first() {
+            assert_eq!(
+                rsm_after.as_deref(),
+                Some("rsm-cursor-1"),
+                "RSM forward: rsm_after = cursor"
+            );
+        } else {
+            panic!("expected RequestMam с rsm_after");
+        }
+
+        // Шаг 4: вторая страница Expand — 2 сообщения + MamFinished complete
+        for ts in [55i64, 58] {
+            app.handle_xmpp_event(make_mam_msg(&from, &format!("exp {ts}"), ts));
+        }
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            10,
+            "буфер: 5 latest + 5 expand = 10"
+        );
+
+        let fin_result2 = app.mam_engine.on_finished(&jid, true, None, None, 10);
+        // Должно быть Complete + SessionDone (сегмент завершён, больше нет)
+        assert!(
+            fin_result2
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::Complete { .. })),
+            "должен быть Complete"
+        );
+        assert!(
+            fin_result2
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::SessionDone { .. })),
+            "должен быть SessionDone"
+        );
+        // Сессия должна быть удалена, JID exhausted
+        assert!(
+            !app.mam_engine.has_session("alice@test"),
+            "сессия удалена после Complete"
+        );
+        assert!(
+            app.mam_engine.is_exhausted("alice@test"),
+            "JID exhausted после полного Expand"
+        );
+
+        // Шаг 5: проверка буфера
+        let b = &app.buffers.buffers[buf_idx];
+        assert_eq!(b.messages.len(), 10);
+        // Хронологический порядок
+        let stamps: Vec<i64> = b.stamps.iter().filter_map(|s| *s).collect();
+        for i in 1..stamps.len() {
+            assert!(
+                stamps[i - 1] <= stamps[i],
+                "chrono: {} > {} at idx {}",
+                stamps[i - 1],
+                stamps[i],
+                i
+            );
+        }
+        // oldest_stamp = 55 (самое старое expand сообщение)
+        assert_eq!(b.oldest_stamp, Some(55));
+
+        // scroll=0 показывает последние (latest 104)
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let b = &app.buffers.buffers[buf_idx];
+        let (s, e) = b.visible_window(5);
+        assert!(s < e, "visible window не пустой");
+        let tail: Vec<&str> = b.messages[s..e].iter().map(|m| m.as_str()).collect();
+        assert!(
+            tail.iter().any(|m| m.contains("late 104")),
+            "scroll=0 должен показывать самые свежие: {:?}",
+            tail
+        );
+
+        // Шаг 6: try_auto_load_more с exhausted JID (cmd_tx=None, поэтому
+        // команды не уходят). Проверяем, что буфер не сломан.
+        {
+            let pre_len = app.buffers.buffers[buf_idx].messages.len();
+            app.try_auto_load_more(Some(30));
+            // После try_auto_load_more буфер не должен уменьшиться
+            assert_eq!(
+                app.buffers.buffers[buf_idx].messages.len(),
+                pre_len,
+                "try_auto_load_more не удаляет сообщения из буфера"
+            );
+            // И самое свежее сообщение всё ещё на месте
+            let b = &app.buffers.buffers[buf_idx];
+            assert!(
+                b.messages.iter().any(|m| m.contains("late 104")),
+                "latest message survives try_auto_load_more"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_scroll_near_top_sends_expand() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid_key = "bob@test";
+        let jid: Jid = jid_key.parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, jid_key);
+
+        insert_mam_batch(&mut app, &jid, 100, 5, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+        drain_commands(&mut cmd_rx);
+
+        // Симулируем scroll near top
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(5));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "scroll near top должен слать Expand: {cmds:?}"
+        );
+        assert!(
+            app.mam_engine.is_expanding(jid_key),
+            "должна быть активна expand-сессия"
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_near_top_sends_older_when_no_stamp() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid_key = "bob@test";
+        let buf_idx = setup_buffer_no_mam(&mut app, jid_key);
+
+        // Буфер пуст, oldest_stamp = None
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(5));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { end: Some(0), .. })),
+            "scroll near top без oldest_stamp должен слать Older {{ from: 0 }}: {cmds:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_far_from_top_does_nothing() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid_key = "bob@test";
+        let buf_idx = setup_mam_buffer(&mut app, jid_key);
+        let jid: Jid = jid_key.parse().unwrap();
+
+        insert_mam_batch(&mut app, &jid, 100, 20, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+        drain_commands(&mut cmd_rx);
+
+        // scroll=5 при msg_len=20, height=10: max_scroll=10, scroll+3=8 < 10 → не наверху
+        app.buffers.buffers[buf_idx].scroll = 5;
+        app.try_auto_load_more(Some(10));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.is_empty(),
+            "scroll far from top → без команд: {cmds:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_scroll_while_session_active_is_guarded() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid_key = "bob@test";
+        let jid: Jid = jid_key.parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, jid_key);
+
+        insert_mam_batch(&mut app, &jid, 100, 3, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+        drain_commands(&mut cmd_rx);
+
+        // Запускаем Expand вручную (создаём сессию)
+        let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
+        });
+        assert!(!eng_result.commands.is_empty());
+        assert!(app.mam_engine.has_session(jid_key));
+        drain_commands(&mut cmd_rx);
+
+        // Повторный scroll → guard срабатывает (has_session)
+        app.buffers.buffers[buf_idx].scroll = 0;
+        app.try_auto_load_more(Some(5));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.is_empty(),
+            "scroll while session active → guard: {cmds:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_expand_normal_updates_buffer() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid: Jid = "bob@test".parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, "bob@test");
+
+        // Latest 3 сообщения
+        insert_mam_batch(&mut app, &jid, 100, 3, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+        drain_commands(&mut cmd_rx);
+
+        // Expand: 3 старых сообщения
+        let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
+        });
+        assert!(!eng_result.commands.is_empty());
+        drain_commands(&mut cmd_rx);
+
+        insert_mam_batch(&mut app, &jid, 10, 3, "exp");
+        sim_mam_finished(&mut app, &jid, true, None);
+
+        // 3 latest + 3 expand + 1 Complete (latest) + 1 Complete (expand) = 8 total
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 8);
+        assert_eq!(
+            data_count(&app, buf_idx),
+            6,
+            "6 data messages: 3 latest + 3 expand"
+        );
+        // Хронология: exp 10, 11, 12, late 100, 101, 102
+        let stamps: Vec<i64> = app.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .filter_map(|s| *s)
+            .collect();
+        assert_eq!(stamps, vec![10, 11, 12, 100, 101, 102]);
+        assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, Some(10));
+        assert!(
+            app.mam_engine.is_exhausted("bob@test"),
+            "Expand complete → exhausted"
+        );
+    }
+
+
+    #[test]
+    fn test_expand_multi_segment() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        app.mam_engine = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            ..Default::default()
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, "bob@test");
+
+        // Latest 1 сообщение (ts=2_000_000)
+        insert_mam_batch(&mut app, &jid, 2_000_000, 1, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(2_000_000);
+        drain_commands(&mut cmd_rx);
+
+        // Expand с range ~3.5 дня → 4 сегмента (step=86400)
+        let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 1_700_000,
+            oldest: 2_000_000,
+            groupchat: false,
+        });
+        assert!(!eng_result.commands.is_empty());
+        drain_commands(&mut cmd_rx);
+
+        // Сегмент 1
+        insert_mam_batch(&mut app, &jid, 1_913_600, 2, "seg1");
+        sim_mam_finished(&mut app, &jid, true, None);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "после сегмента 1 должен быть сегмент 2: {cmds:?}"
+        );
+
+        // Сегмент 2
+        insert_mam_batch(&mut app, &jid, 1_827_200, 2, "seg2");
+        sim_mam_finished(&mut app, &jid, true, None);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "после сегмента 2 должен быть сегмент 3: {cmds:?}"
+        );
+
+        // Сегмент 3
+        insert_mam_batch(&mut app, &jid, 1_740_800, 2, "seg3");
+        sim_mam_finished(&mut app, &jid, true, None);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "после сегмента 3 должен быть сегмент 4: {cmds:?}"
+        );
+
+        // Сегмент 4 (последний)
+        insert_mam_batch(&mut app, &jid, 1_700_000, 2, "seg4");
+        sim_mam_finished(&mut app, &jid, true, None);
+
+        assert_eq!(
+            data_count(&app, buf_idx),
+            1 + 2 * 4,
+            "1 latest + 4 segs×2 = 9 data messages"
+        );
+        assert!(
+            app.mam_engine.is_exhausted("bob@test"),
+            "после всех сегментов → exhausted"
+        );
+    }
+
+
+    #[test]
+    fn test_expand_paginated_within_segment() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid: Jid = "bob@test".parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, "bob@test");
+
+        insert_mam_batch(&mut app, &jid, 100, 3, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+        drain_commands(&mut cmd_rx);
+
+        let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
+        });
+        assert!(!eng_result.commands.is_empty());
+        drain_commands(&mut cmd_rx);
+
+        // Страница 1: incomplete + RSM
+        insert_mam_batch(&mut app, &jid, 10, 2, "exp");
+        sim_mam_finished(&mut app, &jid, false, Some("rsm-page2"));
+        let cont = drain_commands(&mut cmd_rx);
+        assert!(
+            cont.iter().any(
+                |c| matches!(c, XmppCommand::RequestMam { rsm_after: Some(a), .. }
+                if a == "rsm-page2")
+            ),
+            "должен быть RSM continuation с rsm_after=rsm-page2: {cont:?}"
+        );
+
+        // Страница 2: complete
+        insert_mam_batch(&mut app, &jid, 8, 2, "exp");
+        sim_mam_finished(&mut app, &jid, true, None);
+
+        // 3 latest + 4 expand (2 pages) + 1 Complete (latest) + 1 Complete (expand)
+        assert_eq!(
+            data_count(&app, buf_idx),
+            7,
+            "3 latest + 4 expand = 7 data messages"
+        );
+    }
+
+
+    #[test]
+    fn test_expand_empty_segment_exhausts() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid: Jid = "bob@test".parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, "bob@test");
+
+        insert_mam_batch(&mut app, &jid, 100, 3, "late");
+        sim_mam_finished(&mut app, &jid, true, None);
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+        drain_commands(&mut cmd_rx);
+
+        let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 0,
+            oldest: 100,
+            groupchat: false,
+        });
+        assert!(!eng_result.commands.is_empty());
+        drain_commands(&mut cmd_rx);
+
+        // Пустой ответ
+        sim_mam_finished(&mut app, &jid, true, None);
+
+        // 3 latest data + 1 Complete (latest) + 0 expand + 1 Complete (expand)
+        assert_eq!(
+            data_count(&app, buf_idx),
+            3,
+            "пустой сегмент не добавляет data-сообщений"
+        );
+        assert!(
+            app.mam_engine.is_exhausted("bob@test"),
+            "пустой Expand → exhausted"
+        );
+    }
+
+
+    #[test]
+    fn test_mam_dedup_same_body_same_sender() {
+        let (mut app, _cmd_rx) = make_app_with_cmd();
+        let jid: Jid = "alice@test".parse().unwrap();
+        let buf_idx = setup_mam_buffer(&mut app, "alice@test");
+
+        // Отправляем одно и то же сообщение дважды
+        for _ in 0..2 {
+            app.handle_xmpp_event(make_mam_msg(&jid, "hello world", 100));
+        }
+
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            1,
+            "дубликат тела не вставляется (dedup)"
+        );
+    }
+
+
