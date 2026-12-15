@@ -26,6 +26,8 @@ const COMMANDS: &[&str] = &[
     "bookmark",
     "config",
     "memory",
+    "upload",
+    "ft-status", "ft",
     "quit", "q",
 ];
 

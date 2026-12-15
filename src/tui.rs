@@ -42,6 +42,9 @@ const STATUS_HEIGHT: u16 = 1;
 /// сессии.
 const TYPING_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Счётчик для уникальных ID upload-запросов.
+static UPLOAD_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Статус присутствия в ростере.
 ///
 /// Порядок вариантов — не «слабше → сильнее», а «мало тревоги → много
@@ -419,6 +422,99 @@ impl App {
         if let Some(ref cmd_tx) = self.cmd_tx {
             for cmd in commands {
                 let _ = cmd_tx.send(cmd);
+            }
+        }
+    }
+
+    // ── File Transfer (HTTP Upload / IBB) ─────────────────────────────
+
+    /// Обработать событие файлообмена.
+    fn handle_ft_event(&mut self, event: crate::ft::FtEvent) {
+        let status_idx = 0;
+        match event {
+            crate::ft::FtEvent::UploadSlotFailed { id, error } => {
+                self.buffers.push_message(status_idx,
+                    format!("⚠ Upload slot request failed (id={id}): {error}"));
+            }
+            crate::ft::FtEvent::UploadComplete { id, get_url, peer } => {
+                self.buffers.push_message(status_idx,
+                    format!("✓ Upload complete (id={id}): {get_url}"));
+
+                // Если указан peer — отправляем ссылку через XEP-0066 Out-of-Band Data
+                let jid = peer.clone().or_else(|| {
+                    self.current_target.clone()
+                        .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
+                });
+
+                if let (Some(ref cmd_tx), Some(to)) = (self.cmd_tx.as_ref(), jid) {
+                    // По XEP-0363 §7, URL рекомендуется отправлять через
+                    // Out-of-Band Data (XEP-0066): тело сообщения + OOB-элемент.
+                    // Строим полную станцию через SendStanza.
+                    let oob_xml = crate::ft::build_oob_xml(&get_url);
+                    let body = get_url.clone();
+                    let target_jid = to.to_string();
+                    let groupchat = {
+                        let active = self.buffers.active();
+                        active.kind == crate::buffer::BufferKind::Muc
+                    };
+
+                    // Собираем message с body + OOB payload
+                    let mut msg = xmpp_parsers::message::Message::new(Some(to));
+                    if groupchat {
+                        msg.type_ = xmpp_parsers::message::MessageType::Groupchat;
+                    }
+                    msg.bodies.insert(
+                        xmpp_parsers::message::Lang::default(),
+                        body.clone(),
+                    );
+                    if let Ok(oob_el) = oob_xml.parse::<minidom::Element>() {
+                        msg.payloads.push(oob_el);
+                    }
+                    let _ = cmd_tx.send(XmppCommand::SendStanza(msg.into()));
+
+                    // Показываем в локальном чате
+                    let echo = format!("📁 sent file: {get_url}");
+                    let buf_idx = self.buffers.get_or_create_chat(&target_jid);
+                    let ts = self.now_formatted();
+                    self.buffers.push_message(buf_idx, format!("[{ts}] <me> {echo}"));
+                }
+            }
+            crate::ft::FtEvent::UploadFailed { id, error } => {
+                self.buffers.push_message(status_idx,
+                    format!("⚠ Upload failed (id={id}): {error}"));
+            }
+            crate::ft::FtEvent::UploadServiceDiscovered { service, max_file_size } => {
+                let size_msg = match max_file_size {
+                    Some(s) => format!(", max file size: {} bytes ({} MiB)", s, s / 1_048_576),
+                    None => String::new(),
+                };
+                self.buffers.push_message(status_idx,
+                    format!("📁 Upload service: {service}{size_msg}"));
+            }
+            crate::ft::FtEvent::UploadServiceDiscoveryFailed { error } => {
+                self.buffers.push_message(status_idx,
+                    format!("⚠ Upload service discovery failed: {error}"));
+            }
+            crate::ft::FtEvent::IbbSessionOpened { sid, from, block_size } => {
+                self.buffers.push_message(status_idx,
+                    format!("📁 IBB session opened (sid={sid}) from {from}, block-size={block_size}"));
+            }
+            crate::ft::FtEvent::IbbData { sid, seq, received, total } => {
+                let total_str = total.map(|t| format!(" / {t}")).unwrap_or_default();
+                self.buffers.push_message(status_idx,
+                    format!("📁 IBB {sid}: chunk {seq} ({received}{total_str} bytes)"));
+            }
+            crate::ft::FtEvent::IbbSessionClosed { sid, from, data } => {
+                self.buffers.push_message(status_idx,
+                    format!("📁 IBB session closed (sid={sid}) from {from}, {} bytes received", data.len()));
+            }
+            crate::ft::FtEvent::IbbSessionFailed { sid, error } => {
+                self.buffers.push_message(status_idx,
+                    format!("⚠ IBB session failed (sid={sid}): {error}"));
+            }
+            crate::ft::FtEvent::IbbSent { sid, peer } => {
+                self.buffers.push_message(status_idx,
+                    format!("✓ IBB transfer complete (sid={sid}) to {peer}"));
             }
         }
     }
@@ -1634,6 +1730,9 @@ impl App {
                     }
                 }
                 tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
+            }
+            XmppEvent::FileTransfer(event) => {
+                self.handle_ft_event(event);
             }
             XmppEvent::SearchResult { query, items, lines } => {
                 let idx = match &query {
@@ -4147,6 +4246,122 @@ fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<Xmp
                     Err(e) => active_chat_log_mut(app).push(format!("⚠ Cannot determine config path: {e}")),
                 }
             }
+        }
+        "/upload" if !args.is_empty() => {
+            // /upload <filepath> [--jid JID] [--mime MIME]
+            let mut filepath = String::new();
+            let mut target_jid: Option<String> = None;
+            let mut mime_override: Option<String> = None;
+
+            let tokens: Vec<&str> = args.split_whitespace().collect();
+            let mut i = 0;
+            while i < tokens.len() {
+                match tokens[i] {
+                    "--jid" | "-j" => {
+                        i += 1;
+                        if i < tokens.len() { target_jid = Some(tokens[i].to_string()); }
+                    }
+                    "--mime" | "-m" => {
+                        i += 1;
+                        if i < tokens.len() { mime_override = Some(tokens[i].to_string()); }
+                    }
+                    token if filepath.is_empty() => {
+                        filepath = token.to_string();
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+
+            if filepath.is_empty() {
+                active_chat_log_mut(app).push("Usage: /upload <file> [--jid JID] [--mime MIME]".into());
+                return;
+            }
+
+            let path = std::path::Path::new(&filepath);
+            if !path.exists() {
+                active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+                return;
+            }
+            if !path.is_file() {
+                active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+                return;
+            }
+
+            let file_size = match std::fs::metadata(path) {
+                Ok(m) => m.len(),
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot read file metadata: {e}"));
+                    return;
+                }
+            };
+
+            if file_size == 0 {
+                active_chat_log_mut(app).push("⚠ Cannot upload an empty file.".into());
+                return;
+            }
+
+            let filename = path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+
+            let mime_type = match mime_override {
+                Some(m) => m,
+                None => {
+                    // Пытаемся угадать MIME по расширению
+                    mime_guess::from_path(path)
+                        .first_or_octet_stream()
+                        .to_string()
+                }
+            };
+
+            // Определяем, кому отправить ссылку
+            let peer: Option<xmpp_parsers::jid::Jid> = match target_jid {
+                Some(j) => j.parse::<xmpp_parsers::jid::Jid>().ok(),
+                None => app.current_target.clone()
+                    .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok()),
+            };
+
+            // Читаем файл в память
+            let data = match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    active_chat_log_mut(app).push(format!("⚠ Cannot read file: {e}"));
+                    return;
+                }
+            };
+
+            if file_size > 50 * 1024 * 1024 {
+                active_chat_log_mut(app).push(
+                    "⚠ File is larger than 50 MiB; reading into memory may cause high memory usage.".into()
+                );
+            }
+
+            let id = format!("upload-{}", UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+
+            let cmd = XmppCommand::FileTransfer(crate::ft::FtCommand::RequestSlot {
+                id: id.clone(),
+                filename,
+                file_size,
+                mime_type,
+                data,
+                peer,
+            });
+
+            let _ = cmd_tx.send(cmd);
+            active_chat_log_mut(app).push(format!("→ Requesting upload slot (id={id})…"));
+        }
+        "/ft-status" | "/ft" => {
+            active_chat_log_mut(app).push(
+                "📁 File Transfer status: see status buffer above for active transfers.".into()
+            );
+            active_chat_log_mut(app).push(
+                "  • /upload <file> [--jid JID] — HTTP Upload (XEP-0363)".into()
+            );
+            active_chat_log_mut(app).push(
+                "  • /ibb <jid> <file> — In-Band Bytestreams (XEP-0047, coming soon)".into()
+            );
         }
         "/mood" => {
             if args.is_empty() {

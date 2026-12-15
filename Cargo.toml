@@ -66,6 +66,10 @@ time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 # Spell checking (Hunspell-compatible)
 zspell = { version = "0.5", features = ["unstable-suggestions"] }
 
+# File Transfer (XEP-0363 HTTP Upload)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+mime_guess = "2"
+
 # OpenPGP for XMPP (XEP-0373) — rpgp backend
 pgp = "0.21"
 smallvec = "1"

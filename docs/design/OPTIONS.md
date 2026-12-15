@@ -299,6 +299,13 @@ auto_publish = false
 
 [account.bookmarks]
 autojoin = true                     # автоматически входить в комнаты с autojoin=true
+
+[account.upload]
+enabled = true                      # HTTP File Upload (XEP-0363)
+service = "upload.example.org"      # JID upload-компонента
+ibb_enabled = false                 # In-Band Bytestreams (XEP-0047)
+ibb_block_size = 4096               # блок IBB (1-65535)
+ibb_max_size = 10485760             # макс. размер файла для IBB (10 MiB)
 ```
 
 Минимум, достаточный для запуска:

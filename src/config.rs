@@ -234,7 +234,46 @@ pub struct AccountConfig {
     pub openpgp: OxConfig,
     #[serde(default)]
     pub bookmarks: BookmarksConfig,
+    #[serde(default)]
+    pub upload: UploadConfig,
 }
+
+/// Настройки файлообмена (HTTP Upload / IBB).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UploadConfig {
+    /// HTTP Upload service JID. Если не задан — ищем через disco#items.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// HTTP Upload включен (disco + slot request).
+    #[serde(default = "default_upload_enabled")]
+    pub enabled: bool,
+    /// In-Band Bytestreams (XEP-0047) включен.
+    #[serde(default)]
+    pub ibb_enabled: bool,
+    /// Block-size для IBB (1-65535).
+    #[serde(default = "default_ibb_block_size")]
+    pub ibb_block_size: u16,
+    /// Максимальный размер файла для IBB (байт; 0 = без лимита).
+    #[serde(default = "default_ibb_max_size")]
+    pub ibb_max_size: u64,
+}
+
+impl Default for UploadConfig {
+    fn default() -> Self {
+        Self {
+            service: None,
+            enabled: default_upload_enabled(),
+            ibb_enabled: false,
+            ibb_block_size: default_ibb_block_size(),
+            ibb_max_size: default_ibb_max_size(),
+        }
+    }
+}
+
+fn default_upload_enabled() -> bool { true }
+fn default_ibb_block_size() -> u16 { 4096 }
+fn default_ibb_max_size() -> u64 { 10_485_760 } // 10 MiB
 
 /// Параметры сети.
 #[derive(Debug, Deserialize)]

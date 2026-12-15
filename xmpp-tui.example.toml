@@ -63,6 +63,17 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # Auto-publish public key via PEP on connect.
   auto_publish = false
 
+  [account.upload]
+  # HTTP File Upload (XEP-0363) — enabled by default.
+  # If service is not set, the client will try to discover it automatically
+  # (auto-discovery not yet implemented; please set it explicitly for now).
+  enabled = true
+  # service = "upload.example.org"
+  # In-Band Bytestreams (XEP-0047) — disabled by default.
+  ibb_enabled = false
+  # ibb_block_size = 4096
+  # ibb_max_size = 10485760  # 10 MiB
+
 # ── UI ──────────────────────────────────────────────────────────────────────
 [ui]
 # Roster panel width in columns.

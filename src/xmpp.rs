@@ -24,6 +24,7 @@ use xmpp_parsers::{
 };
 
 use crate::config::AccountConfig;
+use crate::ft::{self, FtCommand, FtEvent};
 use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem, parse_search_query};
 use crate::openpgp::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
@@ -159,6 +160,8 @@ pub enum XmppEvent {
     RosterRemove { jid: String },
     /// Список PEP-букмарков (XEP-0402) обновлён.
     BookmarksUpdated { items: Vec<crate::bookmarks::Bookmark> },
+    /// Событие файлообмена (HTTP Upload / IBB).
+    FileTransfer(FtEvent),
     Error(String),
 }
 
@@ -240,6 +243,8 @@ pub enum XmppCommand {
     /// Запросить список букмарков с сервера.
     RequestBookmarks,
     PublishOxKey,
+    /// Команда файлообмена (HTTP Upload / IBB).
+    FileTransfer(FtCommand),
     /// Ответ пользователя на TOFU-вызов (TofuChallenge).
     TofuResponse { host: String, accept: bool },
     Disconnect,
@@ -586,6 +591,9 @@ async fn run(
         let mut mam_targets: std::collections::HashMap<String, Jid> = std::collections::HashMap::new();
         // Движок PEP-букмарков (XEP-0402).
         let mut bookmark_engine = crate::bookmarks::BookmarkEngine::new();
+        // Состояние файлообмена (HTTP Upload / IBB).
+        let mut ft_state = ft::FtState::new();
+        ft_state.upload_service = account.upload.service.clone();
 
         'connection: loop {
             tokio::select! {
@@ -597,7 +605,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, ox_manager.as_ref(), &mut ox_key_cache, &mut joined_rooms, &mut mam_targets, &mut bookmark_engine).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, ox_manager.as_ref(), &mut ox_key_cache, &mut joined_rooms, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -612,6 +620,15 @@ async fn run(
                                     if let Some(ref mgr) = ox_manager {
                                         publish_ox_key(&mut client, mgr).await;
                                     }
+                                }
+                                // Авто-discovery HTTP Upload сервиса при каждом Online
+                                // (включая SM resume — ft_state свежий, сервис мог измениться).
+                                if account.upload.enabled {
+                                    discover_upload_service(
+                                        &mut client,
+                                        &account,
+                                        &mut ft_state,
+                                    ).await;
                                 }
                             }
                         }
@@ -888,6 +905,12 @@ async fn run(
                                 }
                             }
                         }
+                        Some(XmppCommand::FileTransfer(cmd)) => {
+                            handle_ft_command(
+                                cmd, &mut client, event_tx, &mut ft_state,
+                                &account.upload, &history, &account.jid,
+                            ).await;
+                        }
                         Some(XmppCommand::Disconnect) | None => {
                             client.send_end().await?;
                             let _ = event_tx.send(XmppEvent::Disconnected(
@@ -1058,6 +1081,7 @@ async fn handle_event(
     joined_rooms: &mut HashSet<BareJid>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
     bookmark_engine: &mut crate::bookmarks::BookmarkEngine,
+    ft_state: &mut ft::FtState,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
@@ -1570,6 +1594,71 @@ async fn handle_event(
                                     joined_rooms,
                                 ).await;
                                 return true; // Не пробрасывать дальше как Iq-событие
+                            }
+
+                            // HTTP Upload (XEP-0363): slot request, disco#info.
+                            if iq_id.starts_with("upload-") || iq_id.starts_with("disco-upload-") {
+                                let handled = handle_ft_iq(
+                                    &other, &iq_id, event_tx, ft_state,
+                                ).await;
+                                if handled {
+                                    return true;
+                                }
+                            }
+
+                            // Disco#items: поиск upload-компонента на сервере (требует client).
+                            if iq_id.starts_with("disco-items-") {
+                                if let Iq::Result { payload: Some(el), .. } = &other {
+                                    if el.is("query", ft::NS_DISCO_ITEMS) {
+                                        ft_state.discovery_in_flight = false;
+                                        ft_state.disco_items_id = None;
+
+                                        // Ищем первый store/file компонент
+                                        let upload_item = el.children()
+                                            .find(|c| ft::is_store_file_component(c));
+
+                                        if let Some(item) = upload_item {
+                                            if let Some(jid) = ft::item_jid(item) {
+                                                ft_state.upload_service = Some(jid.to_string());
+                                                // Запрашиваем disco#info для max-file-size
+                                                let info_id = format!("disco-upload-{}",
+                                                    PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                                                let query_el: minidom::Element = minidom::Element::builder("query", ft::NS_DISCO_INFO)
+                                                    .build();
+                                                let header = IqHeader {
+                                                    from: None,
+                                                    to: Some(jid.clone()),
+                                                    id: info_id,
+                                                };
+                                                let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
+                                                if let Err(e) = client.send_stanza(disco_iq.into()).await {
+                                                    tracing::warn!("disco#info for upload service {jid} failed: {e}");
+                                                }
+                                                return true;
+                                            }
+                                        }
+
+                                        // Не нашли — сообщаем
+                                        let _ = event_tx.send(XmppEvent::FileTransfer(
+                                            FtEvent::UploadServiceDiscoveryFailed {
+                                                error: "No HTTP Upload (store/file) component found on server. Set [account.upload].service explicitly.".into(),
+                                            },
+                                        ));
+                                        return true;
+                                    }
+                                }
+                                // Ошибка disco#items
+                                if let Iq::Error { .. } = &other {
+                                    ft_state.discovery_in_flight = false;
+                                    ft_state.disco_items_id = None;
+                                    let error_text = extract_iq_error_text(&other);
+                                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                                        FtEvent::UploadServiceDiscoveryFailed {
+                                            error: format!("Server discovery failed: {error_text}"),
+                                        },
+                                    ));
+                                    return true;
+                                }
                             }
 
                             // Ростер: ответ на наш запрос или push-обновление
@@ -2667,6 +2756,453 @@ fn search_items(history: &Arc<Mutex<History>>, query: &str) -> Vec<SearchResultI
 }
 
 // ---------------------------------------------------------------------------
+// File Transfer — command handler & IQ handler
+// ---------------------------------------------------------------------------
+
+/// Обработать FT-related IQ результат/ошибку (slot + disco#info).
+async fn handle_ft_iq(
+    iq: &Iq,
+    iq_id: &str,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    ft_state: &mut ft::FtState,
+) -> bool {
+    match iq {
+        Iq::Result { id, payload: Some(el), .. } if id == iq_id => {
+            // --- Слот HTTP Upload получен ---
+            if el.is("slot", ft::NS_HTTP_UPLOAD) {
+                if let Some(slot) = ft::parse_slot_response(el) {
+                    if let Some(pending) = ft_state.pending_slots.remove(id) {
+                        // Извлекаем данные до spawn, чтобы не заимствовать
+                        let tx = event_tx.clone();
+                        let get_url = slot.get_url.clone();
+                        let peer = pending.peer.clone();
+                        let id = id.clone();
+                        tokio::spawn(async move {
+                            match perform_http_put(&slot, &pending.data, &pending.mime_type).await {
+                                Ok(()) => {
+                                    tracing::info!("HTTP Upload successful: {get_url}");
+                                    let _ = tx.send(XmppEvent::FileTransfer(
+                                        FtEvent::UploadComplete {
+                                            id,
+                                            get_url,
+                                            peer,
+                                        },
+                                    ));
+                                }
+                                Err(e) => {
+                                    tracing::error!("HTTP Upload PUT failed: {e}");
+                                    let _ = tx.send(XmppEvent::FileTransfer(
+                                        FtEvent::UploadFailed {
+                                            id,
+                                            error: format!("HTTP PUT failed: {e}"),
+                                        },
+                                    ));
+                                }
+                            }
+                        });
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // --- Disco#info результат (max-file-size для upload-сервиса) ---
+            if el.is("query", ft::NS_DISCO_INFO) && id.starts_with("disco-upload-") {
+                if ft::is_http_upload_service(el) {
+                    ft_state.max_file_size = el.children()
+                        .find(|c| c.is("x", "jabber:x:data"))
+                        .and_then(|x| ft::parse_max_file_size(x));
+                    let service = ft_state.upload_service.clone().unwrap_or_default();
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadServiceDiscovered {
+                            service,
+                            max_file_size: ft_state.max_file_size,
+                        },
+                    ));
+                } else {
+                    // Сервис не поддерживает HTTP Upload — сбрасываем
+                    let bad = ft_state.upload_service.take();
+                    ft_state.max_file_size = None;
+                    let svc_name = bad.as_deref().unwrap_or("unknown");
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadServiceDiscoveryFailed {
+                            error: format!("{svc_name} does not support HTTP Upload (missing feature urn:xmpp:http:upload:0)"),
+                        },
+                    ));
+                }
+                return true;
+            }
+
+            false
+        }
+        Iq::Error { id, payload: Some(el), .. } if id == iq_id => {
+            if id.starts_with("upload-") {
+                if let Some(_pending) = ft_state.pending_slots.remove(id) {
+                    let slot_err = ft::parse_slot_error(el);
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadSlotFailed {
+                            id: id.clone(),
+                            error: slot_err,
+                        },
+                    ));
+                    return true;
+                }
+            }
+            if id.starts_with("disco-upload-") {
+                ft_state.discovery_in_flight = false;
+                let error_text = extract_iq_error_text(iq);
+                let _ = event_tx.send(XmppEvent::FileTransfer(
+                    FtEvent::UploadServiceDiscoveryFailed {
+                        error: format!("disco#info failed: {error_text}"),
+                    },
+                ));
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Обработать команду файлообмена (HTTP Upload / IBB).
+async fn handle_ft_command(
+    cmd: FtCommand,
+    client: &mut Client,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    ft_state: &mut ft::FtState,
+    upload_config: &crate::config::UploadConfig,
+    _history: &Arc<Mutex<History>>,
+    local_jid: &str,
+) {
+    match cmd {
+        FtCommand::RequestSlot { id, filename, file_size, mime_type, data, peer } => {
+            // Проверка: включён ли HTTP Upload в конфиге
+            if !upload_config.enabled {
+                let _ = event_tx.send(XmppEvent::FileTransfer(
+                    FtEvent::UploadSlotFailed {
+                        id,
+                        error: ft::UploadSlotError::Other {
+                            condition: "not-allowed".into(),
+                            text: "HTTP Upload is disabled in config ([account.upload].enabled = false)".into(),
+                        },
+                    },
+                ));
+                return;
+            }
+
+            // Если upload-сервис не известен — пытаемся discover или сообщаем контекстную ошибку
+            let service = match &ft_state.upload_service {
+                Some(s) => s.clone(),
+                None => {
+                    let context = if ft_state.discovery_in_flight {
+                        "Upload service discovery is in progress, please retry in a moment."
+                    } else if upload_config.service.is_some() {
+                        "Upload service configured but discovery failed. Check [account.upload].service JID and connectivity."
+                    } else {
+                        "No upload service discovered. Reconnect to trigger discovery, or set [account.upload].service explicitly."
+                    };
+                    // Если discovery не идёт и есть явный сервис в конфиге — пробуем disco#info сейчас
+                    if !ft_state.discovery_in_flight && upload_config.service.is_some() {
+                        // Запускаем discovery: disco#info на явно заданном сервисе
+                        let svc = upload_config.service.as_ref().unwrap().clone();
+                        ft_state.upload_service = Some(svc.clone());
+                        if let Ok(jid) = svc.parse::<Jid>() {
+                            let info_id = format!("disco-upload-{}",
+                                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                            let query_el = minidom::Element::builder("query", ft::NS_DISCO_INFO).build();
+                            let header = IqHeader {
+                                from: None,
+                                to: Some(jid),
+                                id: info_id,
+                            };
+                            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
+                            if let Err(e) = client.send_stanza(disco_iq.into()).await {
+                                tracing::warn!("disco#info for configured upload service triggered from /upload failed: {e}");
+                            }
+                        }
+                    } else if !ft_state.discovery_in_flight && upload_config.service.is_none() {
+                        // Нет ни сервиса, ни discovery — пробуем найти через disco#items
+                        if let Ok(jid) = local_jid.parse::<Jid>() {
+                            ft_state.discovery_in_flight = true;
+                            let items_id = format!("disco-items-{}",
+                                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                            ft_state.disco_items_id = Some(items_id.clone());
+                            let query_el = minidom::Element::builder("query", ft::NS_DISCO_ITEMS).build();
+                            let header = IqHeader {
+                                from: None,
+                                to: Some(jid),
+                                id: items_id,
+                            };
+                            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
+                            if let Err(e) = client.send_stanza(disco_iq.into()).await {
+                                ft_state.discovery_in_flight = false;
+                                ft_state.disco_items_id = None;
+                                tracing::warn!("disco#items for upload service triggered from /upload failed: {e}");
+                            }
+                        }
+                    }
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadSlotFailed {
+                            id,
+                            error: ft::UploadSlotError::Other {
+                                condition: "service-not-found".into(),
+                                text: context.into(),
+                            },
+                        },
+                    ));
+                    return;
+                }
+            };
+
+            // Валидация: если знаем max-file-size — проверяем
+            if let Some(max_size) = ft_state.max_file_size {
+                if file_size > max_size {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadSlotFailed {
+                            error: ft::UploadSlotError::FileTooLarge { max_size },
+                            id,
+                        },
+                    ));
+                    return;
+                }
+            }
+
+            let service_jid = match service.parse::<Jid>() {
+                Ok(j) => j,
+                Err(e) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadSlotFailed {
+                            error: ft::UploadSlotError::Other {
+                                condition: "invalid-jid".into(),
+                                text: format!("Invalid upload service JID '{service}': {e}"),
+                            },
+                            id,
+                        },
+                    ));
+                    return;
+                }
+            };
+
+            // Строим IQ-get запрос слота
+            let slot_xml = ft::build_slot_request(&filename, file_size, &mime_type);
+            let slot_el: minidom::Element = match slot_xml.parse() {
+                Ok(el) => el,
+                Err(e) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadSlotFailed {
+                            error: ft::UploadSlotError::Other {
+                                condition: "xml-error".into(),
+                                text: format!("Failed to build slot request XML: {e}"),
+                            },
+                            id,
+                        },
+                    ));
+                    return;
+                }
+            };
+
+            let header = IqHeader {
+                from: None,
+                to: Some(service_jid),
+                id: id.clone(),
+            };
+            let iq = Iq::assemble(header, IqPayload::Get(slot_el));
+
+            // Сохраняем pending-запрос
+            ft_state.pending_slots.insert(id.clone(), ft::PendingSlot {
+                filename,
+                file_size,
+                mime_type,
+                data,
+                peer,
+            });
+
+            if let Err(e) = client.send_stanza(iq.into()).await {
+                ft_state.pending_slots.remove(&id);
+                let _ = event_tx.send(XmppEvent::FileTransfer(
+                    FtEvent::UploadSlotFailed {
+                        error: ft::UploadSlotError::Other {
+                            condition: "send-failed".into(),
+                            text: format!("Failed to send slot request: {e}"),
+                        },
+                        id,
+                    },
+                ));
+            } else {
+                tracing::info!("HTTP Upload slot request sent (id={id})");
+            }
+        }
+        FtCommand::DiscoverService { server_jid } => {
+            // Если сервис уже известен или discovery в процессе — ничего не делаем
+            if ft_state.upload_service.is_some() || ft_state.discovery_in_flight {
+                return;
+            }
+
+            ft_state.discovery_in_flight = true;
+            let items_id = format!("disco-items-{}",
+                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            ft_state.disco_items_id = Some(items_id.clone());
+
+            let query_el: minidom::Element = minidom::Element::builder("query", ft::NS_DISCO_ITEMS)
+                .build();
+            let header = IqHeader {
+                from: None,
+                to: Some(server_jid.clone()),
+                id: items_id,
+            };
+            let iq = Iq::assemble(header, IqPayload::Get(query_el));
+
+            if let Err(e) = client.send_stanza(iq.into()).await {
+                ft_state.discovery_in_flight = false;
+                ft_state.disco_items_id = None;
+                let _ = event_tx.send(XmppEvent::FileTransfer(
+                    FtEvent::UploadServiceDiscoveryFailed {
+                        error: format!("disco#items failed: {e}"),
+                    },
+                ));
+            } else {
+                tracing::info!("disco#items sent to {server_jid} to find upload component");
+            }
+        }
+        FtCommand::DiscoverServiceInfo { service } => {
+            let info_id = format!("disco-upload-{}",
+                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let query_el: minidom::Element = minidom::Element::builder("query", ft::NS_DISCO_INFO)
+                .build();
+            let header = IqHeader {
+                from: None,
+                to: Some(service),
+                id: info_id,
+            };
+            let iq = Iq::assemble(header, IqPayload::Get(query_el));
+            if let Err(e) = client.send_stanza(iq.into()).await {
+                tracing::warn!("disco#info request for upload service failed: {e}");
+            }
+        }
+        FtCommand::IbbSend { .. } => {
+            // IBB будет реализован в Фазе 2
+            let _ = event_tx.send(XmppEvent::FileTransfer(
+                FtEvent::IbbSessionFailed {
+                    sid: String::new(),
+                    error: "IBB not yet implemented".into(),
+                },
+            ));
+        }
+    }
+}
+
+/// Выполнить HTTP PUT для загрузки файла по полученному слоту (XEP-0363 §4-5).
+async fn perform_http_put(
+    slot: &ft::UploadSlot,
+    data: &[u8],
+    mime_type: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let client = reqwest::Client::builder()
+        .build()?;
+
+    let mut req = client.put(&slot.put_url)
+        .body(data.to_vec())
+        .header(reqwest::header::CONTENT_TYPE, mime_type);
+
+    // Добавляем заголовки из ответа сервера (Authorization, Cookie, Expires)
+    for (name, value) in &slot.headers {
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        if let (Ok(h_name), Ok(h_value)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+            reqwest::header::HeaderValue::from_str(value),
+        ) {
+            req = req.header(h_name, h_value);
+        } else {
+            tracing::warn!("Skipping invalid upload header: {name}: {value}");
+        }
+    }
+
+    let resp = req.send().await?;
+    let status = resp.status();
+    if status.is_success() || status.as_u16() == 201 {
+        Ok(())
+    } else {
+        let body = resp.text().await.unwrap_or_default();
+        Err(format!("HTTP {status}: {body}").into())
+    }
+}
+
+/// Извлечь текст ошибки из IQ error (для disco-ошибок, подаётся как `String`).
+fn extract_iq_error_text(iq: &Iq) -> String {
+    if let Iq::Error { payload: Some(el), .. } = iq {
+        let text = el.text();
+        let clean = text.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+        if let Some(cond) = el.children()
+            .find(|c| c.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && c.name() != "text")
+        {
+            return cond.name().to_string();
+        }
+    }
+    "unknown error".to_string()
+}
+
+/// Авто-discovery HTTP Upload сервиса при Online (resumed: false).
+///
+/// Если сервис явно задан в конфиге — сразу запрашиваем disco#info для лимитов.
+/// Иначе — ищем через disco#items на сервере компонент store/file.
+async fn discover_upload_service(
+    client: &mut Client,
+    account: &crate::config::AccountConfig,
+    ft_state: &mut ft::FtState,
+) {
+    if let Some(ref service) = account.upload.service {
+        // Явно заданный сервис — сразу узнаём лимиты
+        ft_state.upload_service = Some(service.clone());
+        if let Ok(jid) = service.parse::<Jid>() {
+            let info_id = format!("disco-upload-{}",
+                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let query_el = minidom::Element::builder("query", ft::NS_DISCO_INFO).build();
+            let header = IqHeader {
+                from: None,
+                to: Some(jid),
+                id: info_id,
+            };
+            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
+            if let Err(e) = client.send_stanza(disco_iq.into()).await {
+                tracing::warn!("disco#info for configured upload service failed: {e}");
+            }
+        }
+    } else {
+        // Нет явного сервиса — ищем через disco#items на сервере
+        let server_jid = match account.jid.parse::<Jid>() {
+            Ok(j) => j,
+            Err(_) => {
+                tracing::warn!("Cannot parse own JID '{}' for upload service discovery", account.jid);
+                return;
+            }
+        };
+        if !ft_state.discovery_in_flight && ft_state.upload_service.is_none() {
+            ft_state.discovery_in_flight = true;
+            let items_id = format!("disco-items-{}",
+                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            ft_state.disco_items_id = Some(items_id.clone());
+            let query_el = minidom::Element::builder("query", ft::NS_DISCO_ITEMS).build();
+            let header = IqHeader {
+                from: None,
+                to: Some(server_jid),
+                id: items_id,
+            };
+            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
+            if let Err(e) = client.send_stanza(disco_iq.into()).await {
+                ft_state.discovery_in_flight = false;
+                ft_state.disco_items_id = None;
+                tracing::warn!("disco#items for upload service failed: {e}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -3383,6 +3919,7 @@ mod tests {
             mam: MamConfig::default(),
             openpgp: crate::config::OxConfig::default(),
             bookmarks: crate::config::BookmarksConfig::default(),
+            upload: crate::config::UploadConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();
@@ -3414,6 +3951,7 @@ mod tests {
             mam: MamConfig::default(),
             openpgp: crate::config::OxConfig::default(),
             bookmarks: crate::config::BookmarksConfig::default(),
+            upload: crate::config::UploadConfig::default(),
         };
 
         let (_hist, _dir) = mock_history();

@@ -11,6 +11,7 @@ pub mod secret;
 pub mod spell;
 pub mod terminal;
 pub mod theme;
+pub mod ft;
 pub mod tui;
 pub mod tls_pin;
 pub mod xmpp;
