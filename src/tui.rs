@@ -290,6 +290,9 @@ pub struct App {
     pub ox_fingerprint: Option<String>,
     /// OX (XEP-0373) — кэшированные ключи контактов: (jid, fingerprint).
     pub ox_cached_keys: Vec<(String, String)>,
+    /// OX (XEP-0373) — результат последней проверки подписи по JID отправителя.
+    /// Используется для показа 🔑/⚠ на сообщениях в чате.
+    pub ox_sig_status: std::collections::HashMap<String, bool>,
     /// Команда `/quit` попросила завершиться. Цикл `run_loop` смотрит на этот
     /// флаг и выходит штатно, через `TerminalGuard::restore`: `process::exit`
     /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
@@ -386,6 +389,7 @@ impl App {
             ox_active: ox_enabled,
             ox_fingerprint: None,
             ox_cached_keys: Vec::new(),
+            ox_sig_status: std::collections::HashMap::new(),
             quit_requested: false,
             cmd_tx: None,
             mam_engine: MamEngine::new(MamConfig {
@@ -1327,7 +1331,18 @@ impl App {
                     .map(|s| self.format_stamp(s))
                     .unwrap_or_else(|| self.now_formatted());
                 let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
-                let line = format!("[{ts}] {prefix}<{from}> {body}");
+                // OX-статус сообщения: 🔑 для подписанных, ⚠ для невалидных
+                let bare_from = crate::xmpp::bare_key(&from.to_string());
+                let ox_prefix = if self.ox_active {
+                    match self.ox_sig_status.get(&bare_from) {
+                        Some(true) => "🔑 ",
+                        Some(false) => "⚠ ",
+                        None => "",
+                    }
+                } else {
+                    ""
+                };
+                let line = format!("[{ts}] {prefix}{ox_prefix}<{from}> {body}");
 
                 // Буфер — по ключу разговора: голый JID контакта (иначе каждый
                 // ресурс — `.../телефон`, `.../десктоп` — заводил бы вкладку),
@@ -1343,7 +1358,6 @@ impl App {
                     // Дедуп: проверяем, нет ли уже в буфере сообщения
                     // от того же отправителя с тем же телом (MAM vs SQLite).
                     {
-                        let bare_from = bare_key(&from.to_string());
                         let buf = &self.buffers.buffers[buf_idx];
                         if buf.messages.iter().any(|m| {
                             line_to_message_key(m).map_or(false, |(b, bod)| b == bare_from && bod == body)
@@ -1411,7 +1425,9 @@ impl App {
                     return;
                 }
                 let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
-                let line = format!("[{ts}] {prefix}<me> {body}");
+                // Собственные сообщения всегда подписаны, если OX активен
+                let ox_prefix = if self.ox_active { "🔑 " } else { "" };
+                let line = format!("[{ts}] {prefix}{ox_prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
                 let pre_len = self.buffers.buffers[buf_idx].messages.len();
@@ -1719,6 +1735,9 @@ impl App {
             }
             XmppEvent::OxSignature { from, valid, fingerprint } => {
                 let from_str = from.to_string();
+                let bare = crate::xmpp::bare_key(&from_str);
+                // Сохраняем результат подписи для маркировки следующего сообщения
+                self.ox_sig_status.insert(bare.clone(), valid);
                 let nick: &str = from.node()
                     .map(|n| n.as_ref())
                     .unwrap_or(&from_str);
