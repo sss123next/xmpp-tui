@@ -12,9 +12,17 @@ use crate::test_harness::*;
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
         terminal.draw(|f| ui(f, &app)).unwrap();
         let buf = terminal.backend().buffer().clone();
+        // Тело сообщения должно быть окрашено в один из цветов темы
+        // (chat_self, chat_other или из chat_palette), а не быть Color::Reset.
         assert!(
-            buf.content().iter().any(|c| c.fg == app.theme.chat_other),
-            "тело чата дошло до экрана цветом терминала — значит оно всё ещё Span::raw"
+            buf.content().iter().any(|c| {
+                let fg = c.fg;
+                fg != Color::Reset
+                    && (fg == app.theme.chat_self
+                        || fg == app.theme.chat_other
+                        || app.theme.chat_palette.contains(&fg))
+            }),
+            "тело чата дошло до экрана с цветом темы"
         );
     }
 
@@ -1324,7 +1332,7 @@ use crate::test_harness::*;
     #[test]
     fn test_message_line_paints_time_and_own_text() {
         let theme = Theme::edge();
-        let lines = make_message_line("[12:34] <me> привет", &theme);
+        let lines = make_message_line("[12:34] <me> привет", theme.chat_self, &theme);
         assert_eq!(lines.len(), 1, "однострочное сообщение — один Line");
         let text: String = lines[0]
             .spans
@@ -1352,20 +1360,19 @@ use crate::test_harness::*;
             "предпосылка: в edge это разные цвета"
         );
 
-        let other = make_message_line("[12:34] <peer@example.org> привет", &theme);
+        let other = make_message_line("[12:34] <peer@example.org> привет", theme.chat_other, &theme);
         assert_eq!(other[0].spans[1].style.fg, Some(theme.chat_other));
 
-        // Комната: своя реплика пишется без тега комнаты, так что участник с
-        // ником `me` — не мы.
-        let room = make_message_line("[12:34] [conf@room.example] <me> привет", &theme);
+        // Комната: своя реплика пишется с <me> — это мы.
+        let room = make_message_line("[12:34] [conf@room.example] <me> привет", theme.chat_self, &theme);
         assert_eq!(
             room[0].spans[1].style.fg,
-            Some(theme.chat_other),
-            "ник me в комнате — не мы"
+            Some(theme.chat_self),
+            "<me> — всегда свой цвет"
         );
 
         // Сообщения из архива помечены часами — собственное остаётся собственным.
-        let back = make_message_line("[12:34] 🕰️ <me> привет", &theme);
+        let back = make_message_line("[12:34] 🕰️ <me> привет", theme.chat_self, &theme);
         assert_eq!(
             back[0].spans[1].style.fg,
             Some(theme.chat_self),
@@ -1377,7 +1384,7 @@ use crate::test_harness::*;
     #[test]
     fn test_message_line_keeps_url_style_and_paints_bare_lines() {
         let theme = Theme::edge();
-        let lines = make_message_line("[12:34] смотри https://example.org/x", &theme);
+        let lines = make_message_line("[12:34] смотри https://example.org/x", theme.chat_other, &theme);
         assert_eq!(lines.len(), 1, "однострочное сообщение");
         assert_eq!(lines[0].spans.len(), 3, "время / текст до ссылки / ссылка");
         assert_eq!(
@@ -1391,7 +1398,7 @@ use crate::test_harness::*;
         );
 
         // Строка без времени — заголовок буфера, `✓ Connected as …`, версия.
-        let bare = make_message_line("xmpp-tui v0.1.0", &theme);
+        let bare = make_message_line("xmpp-tui v0.1.0", theme.chat_other, &theme);
         assert_eq!(bare[0].spans.len(), 1);
         assert_eq!(bare[0].spans[0].style.fg, Some(theme.chat_other));
     }
@@ -1400,7 +1407,7 @@ use crate::test_harness::*;
     #[test]
     fn test_make_message_line_handles_newlines() {
         let theme = Theme::edge();
-        let lines = make_message_line("[12:34] <me> строка1\nстрока2\nстрока3", &theme);
+        let lines = make_message_line("[12:34] <me> строка1\nстрока2\nстрока3", theme.chat_self, &theme);
         assert_eq!(lines.len(), 3, "три строки в многострочном сообщении");
         // Первая строка — с [время]
         assert!(lines[0].spans[0].content.to_string().contains("[12:34]"));
@@ -1520,6 +1527,7 @@ use crate::test_harness::*;
         let theme = Theme::edge();
         let lines = make_message_line(
             "[12:34] <me> перед\n```\ncode block\nещё строка\n```\nпосле",
+            theme.chat_self,
             &theme,
         );
         assert_eq!(lines.len(), 6, "5 строк + ```");
@@ -1554,7 +1562,7 @@ use crate::test_harness::*;
     #[test]
     fn test_make_message_line_code_block_with_lang() {
         let theme = Theme::edge();
-        let lines = make_message_line("[12:34] <me> text\n```rust\nfn main() {}\n```\nend", &theme);
+        let lines = make_message_line("[12:34] <me> text\n```rust\nfn main() {}\n```\nend", theme.chat_self, &theme);
         assert_eq!(lines.len(), 5);
         // 1: ```rust
         assert!(lines[1].spans.iter().any(|s| s.content.contains("rust")));

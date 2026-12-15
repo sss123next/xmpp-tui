@@ -10,7 +10,7 @@ use std::time::Instant;
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
@@ -791,6 +791,28 @@ pub fn line_to_message_key(line: &str) -> Option<(String, String)> {
     None
 }
 
+/// Извлечь отправителя из форматированной строки сообщения.
+///
+/// `[2020-01-01T00:00:00Z] 🕰️ 🔑 <bob@test> hello` → `"bob@test"`
+/// `[12:34] <me> привет` → `"me"`
+/// Если отправитель не найден — пустая строка.
+pub fn parse_sender(msg: &str) -> &str {
+    let msg = msg.trim_start();
+    let msg = msg.strip_prefix(BACKFILL_MARK).unwrap_or(msg);
+    if let Some(rest) = msg.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            let after_bracket = &rest[close + 1..];
+            if let Some(open_angle) = after_bracket.find('<') {
+                let after_open = &after_bracket[open_angle + 1..];
+                if let Some(close_angle) = after_open.find('>') {
+                    return &after_open[..close_angle];
+                }
+            }
+        }
+    }
+    ""
+}
+
 /// Разобрать строку сообщения на Spans: время, текст (свой или собеседника) и
 /// URL своим стилем. Без цвета здесь оставался только `Span::raw`, у которого
 /// цвета нет по определению — то есть чат печатался цветом терминала и палитра
@@ -1152,14 +1174,10 @@ mod tests_strip_markdown {
 
 /// Разобрать сообщение в стилизованные строки (Line) для рендера в чате.
 /// Поддерживает Markdown (bold, italic, code, ссылки, URL) и fenced code blocks.
-pub fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
+pub fn make_message_line(msg: &str, body_color: Color, theme: &Theme) -> Vec<Line<'static>> {
     let url_style = theme.url_style();
     let (time, body) = split_timestamp(msg);
-    let body_style = Style::default().fg(if is_own_chat_line(body) {
-        theme.chat_self
-    } else {
-        theme.chat_other
-    });
+    let body_style = Style::default().fg(body_color);
 
     // Разбиваем тело на строки по \n (многострочные сообщения)
     let segments: Vec<&str> = body.split('\n').collect();
@@ -1618,11 +1636,19 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
                 let found = items.iter().find(|item| body_part.contains(&item.body));
                 match found {
                     Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
-                    None => chat_lines.extend(make_message_line(msg, &app.theme)),
+                    None => {
+                        let sender = parse_sender(msg);
+                        let bc = if sender == "me" || sender.is_empty() {
+                            app.theme.chat_self
+                        } else {
+                            app.theme.sender_color(sender)
+                        };
+                        chat_lines.extend(make_message_line(msg, bc, &app.theme));
+                    }
                 }
             } else {
                 // Заголовок буфера, пустая строка, разделитель
-                chat_lines.extend(make_message_line(msg, &app.theme));
+                chat_lines.extend(make_message_line(msg, app.theme.chat_other, &app.theme));
             }
         }
     } else {
@@ -1640,7 +1666,14 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
             let msg = &messages[abs];
-            let lines = make_message_line(msg, &app.theme);
+            // Цвет тела сообщения — по отправителю.
+            let sender = parse_sender(msg);
+            let body_color = if sender == "me" || sender.is_empty() {
+                app.theme.chat_self
+            } else {
+                app.theme.sender_color(sender)
+            };
+            let lines = make_message_line(msg, body_color, &app.theme);
             // Сколько строк экрана займут эти Lines после переноса.
             let display_rows: usize = lines.iter().map(|line| {
                 let w: usize = line.spans.iter().map(|s| s.width()).sum();

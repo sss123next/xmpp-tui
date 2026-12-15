@@ -72,6 +72,13 @@ pub struct Theme {
     /// Модификатор URL (обычно Underlined).
     pub chat_url_modifier: Modifier,
 
+    /// Палитра цветов для участников беседы (MUC) и собеседников (direct chat).
+    /// Индекс выбирается детерминированно по хэшу ника/JID.
+    /// Каждая тема определяет свой набор — от 6 до 12 различимых цветов,
+    /// совместимых с её фоном. Для `dark`/`light` используются ANSI-цвета
+    /// (работают на 16-цветных терминалах), для `edge` — RGB.
+    pub chat_palette: Vec<Color>,
+
     // Input
     pub input_border: Color,
     pub input_title: Color,
@@ -141,6 +148,18 @@ impl Theme {
 
             error: rgb(0xf7, 0x76, 0x8e),
             error_modifier: Modifier::UNDERLINED,
+
+            // 8 различимых цветов для участников беседы на тёмном фоне.
+            chat_palette: vec![
+                rgb(0xf7, 0x76, 0x8e), // red
+                rgb(0x9e, 0xce, 0x6a), // green
+                rgb(0xe0, 0xaf, 0x68), // orange
+                rgb(0x7a, 0xa2, 0xf7), // blue
+                rgb(0xbb, 0x9a, 0xf7), // purple
+                rgb(0x7d, 0xce, 0x94), // mint
+                rgb(0x7d, 0xcf, 0xff), // cyan
+                rgb(0xff, 0x9e, 0x64), // bright orange
+            ],
         }
     }
 
@@ -181,6 +200,18 @@ impl Theme {
 
             error: Color::Red,
             error_modifier: Modifier::UNDERLINED,
+
+            // 8 ANSI-цветов, различимых на тёмном фоне 16-цветного терминала.
+            chat_palette: vec![
+                Color::Red,
+                Color::Green,
+                Color::Yellow,
+                Color::Blue,
+                Color::Magenta,
+                Color::Cyan,
+                Color::White,
+                Color::DarkGray,
+            ],
         }
     }
 
@@ -221,6 +252,18 @@ impl Theme {
 
             error: Color::Red,
             error_modifier: Modifier::UNDERLINED,
+
+            // 8 ANSI-цветов, различимых на светлом фоне 16-цветного терминала.
+            chat_palette: vec![
+                Color::Red,
+                Color::Green,
+                Color::Blue,
+                Color::Magenta,
+                Color::Cyan,
+                Color::DarkGray,
+                Color::Gray,
+                Color::Black,
+            ],
         }
     }
 
@@ -261,6 +304,30 @@ impl Theme {
         Style::default()
             .fg(self.chat_other)
             .add_modifier(Modifier::REVERSED)
+    }
+
+    /// Цвет тела сообщения для отправителя `sender`.
+    ///
+    /// * `"me"` → [`Self::chat_self`]
+    /// * всё остальное → детерминированный выбор из [`Self::chat_palette`]
+    ///   по хэшу ника/JID
+    pub fn sender_color(&self, sender: &str) -> Color {
+        if sender == "me" {
+            return self.chat_self;
+        }
+        if self.chat_palette.is_empty() {
+            return self.chat_other;
+        }
+        // djb2 — простой, детерминированный, без импортов
+        let hash = {
+            let mut h: u64 = 5381;
+            for &b in sender.as_bytes() {
+                h = h.wrapping_mul(33).wrapping_add(b as u64);
+            }
+            h
+        };
+        let idx = (hash as usize) % self.chat_palette.len();
+        self.chat_palette[idx]
     }
 
     /// Создать тему по имени. Регистр не важен.
