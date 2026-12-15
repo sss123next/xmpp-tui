@@ -2391,8 +2391,10 @@ fn test_mam_render_massive_batch() {
     let rows = render(&app, 60, 20);
     assert_eq!(rows.len(), 20, "ровно 20 строк в терминале 60×20");
     let all = rows.join("\n");
-    // Visible window показывает последние ~7 сообщений
-    assert!(all.contains("bulk 186"), "visible bulk msg: {all}");
+    // После фикса overflow: окно показывает только последние ~7 сообщений,
+    // чтобы ничего не обрезалось. Самое свежее (bulk 199) — на экране.
+    assert!(!all.contains("bulk 186"), "bulk 186 должен быть сброшен overflow: {all}");
+    assert!(all.contains("bulk 199"), "самое свежее видно: {all}");
     assert!(rows.iter().any(|r| r.contains('↑')), "scroll indicator visible");
 }
 
@@ -2877,10 +2879,90 @@ fn test_mam_render_history_and_mam_scroll_stable() {
     assert!(buf.messages.len() >= 15, "sql + mam in buffer");
     assert_eq!(buf.scroll, 0, "scroll 0 at bottom after sql + mam");
 
-    // Рендер не падает; проверяем что видно хотя бы одно MAM-сообщение
+    // Рендер не падает; проверяем что видно последнее MAM-сообщение
     let rows = render(&app, 60, 20);
     let all = rows.join("\n");
-    assert!(all.contains("mam 200"), "MAM visible: {all}");
+    assert!(all.contains("mam 209"), "last MAM visible: {all}");
+}
+
+// ===================================================================
+// Scroll boundary: render-level tests
+// ===================================================================
+
+/// При scroll=0 (дно) последнее сообщение буфера должно быть видно
+/// на экране — overflow не должен его обрезать.
+#[test]
+fn test_scroll_bottom_shows_last_message_render() {
+    let mut app = make_app();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+    app.buffers.buffers[idx].set_max_lines(200);
+
+    // Вставляем 100 сообщений — больше чем влезает на экран
+    let jid: Jid = "bob@test".parse().unwrap();
+    insert_mam_batch(&mut app, &jid, 0, 100, "scroll-bottom");
+    assert!(app.buffers.buffers[idx].messages.len() >= 100);
+
+    // scroll=0 (дно)
+    app.buffers.buffers[idx].set_scroll(0);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    // Последнее сообщение "scroll-bottom 99" должно быть на экране
+    assert!(
+        all.contains("scroll-bottom 99"),
+        "last msg visible at scroll=0:\n{all}"
+    );
+    // В заголовке есть ↑N — сообщения над окном есть (overflow сбросил старые)
+    let title_line = &rows[0];
+    assert!(title_line.contains('↑'), "scroll indicator at bottom shows msgs above window: {title_line}");
+}
+
+/// При скролле наверх индикатор ↑ показывает правильное число,
+/// и после overflow-коррекции не зависает.
+#[test]
+fn test_scroll_top_shows_correct_indicator() {
+    let mut app = make_app();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+    app.buffers.buffers[idx].set_max_lines(200);
+    app.ui.tab_bar.enabled = false;
+
+    let jid: Jid = "bob@test".parse().unwrap();
+    insert_mam_batch(&mut app, &jid, 0, 100, "indicator");
+
+    // Проматываем на самый верх
+    let msg_len = app.buffers.buffers[idx].messages.len();
+    app.buffers.buffers[idx].set_scroll(msg_len.saturating_sub(1));
+
+    let rows = render(&app, 60, 20);
+    let title_line = &rows[0];
+    // На самом верху: ↓N — сообщений снизу (scroll > 0, above = 0)
+    assert!(title_line.contains('↓'), "scroll down indicator at top: {title_line}");
+    assert!(!title_line.contains('↑'), "no up indicator at top: {title_line}");
+}
+
+/// Проверка: после вставки большого количества сообщений overflow
+/// сбрасывает ровно столько, чтобы последние сообщения остались.
+#[test]
+fn test_scroll_overflow_keeps_last_messages() {
+    let mut app = make_app();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+    app.buffers.buffers[idx].set_max_lines(500);
+    app.ui.tab_bar.enabled = false;
+
+    let jid: Jid = "bob@test".parse().unwrap();
+    // 300 сообщений — огромный буфер
+    insert_mam_batch(&mut app, &jid, 0, 300, "overflow-keep");
+
+    app.buffers.buffers[idx].set_scroll(0);
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+
+    // Самое свежее — обязательно на экране
+    assert!(all.contains("overflow-keep 299"), "latest msg visible: …299");
+    // Самое старое (0) — НЕ на экране (слишком далеко в истории)
+    assert!(!all.contains("overflow-keep 0"), "oldest msg not visible");
 }
 
 

@@ -2753,3 +2753,124 @@ use tempfile::TempDir;
             "MAM с другим телом проходит"
         );
     }
+
+    // ===================================================================
+    // Scroll boundary condition tests
+    // ===================================================================
+
+    /// Проверка: scroll_to_bottom (scroll=0) гарантирует, что последнее
+    /// сообщение буфера входит в visible_window при любом размере окна.
+    #[test]
+    fn test_scroll_to_bottom_shows_last_message() {
+        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(100);
+
+        // Пустой буфер: scroll=0, visible_window пуста
+        buf.set_scroll(0);
+        let (start, end) = buf.visible_window(10);
+        assert_eq!(start, 0);
+        assert_eq!(end, 0);
+
+        // 1 сообщение: scroll=0, window должна включать msg 0
+        buf.push("first".into());
+        let (start, end) = buf.visible_window(5);
+        assert_eq!(start, 0);
+        assert_eq!(end, 1);
+        assert!(start <= 0 && 0 < end, "msg 0 in window");
+
+        // 20 сообщений: scroll=0, window должна заканчиваться на последнем
+        for i in 1..20 {
+            buf.push(format!("msg {i}"));
+        }
+        assert_eq!(buf.messages.len(), 20);
+        buf.set_scroll(0);
+        // visible_window(5): end = 20, start = 15
+        let (start, end) = buf.visible_window(5);
+        assert_eq!(start, 15);
+        assert_eq!(end, 20);
+        assert!(start <= 19 && 19 < end, "last msg 19 in window at scroll=0");
+    }
+
+    /// Проверка: scroll_chat достигает scroll=0 (дна) за конечное число шагов.
+    /// Эмулирует последовательные PageDown до упора.
+    #[test]
+    fn test_scroll_chat_reaches_bottom() {
+        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(100);
+
+        // 50 сообщений, height = 14, max_offset = 36
+        for i in 0..50 {
+            buf.push(format!("msg {i}"));
+        }
+
+        // Стартуем с самого верха
+        buf.set_scroll(buf.messages.len().saturating_sub(1));
+        let max_scroll = buf.scroll;
+        assert!(max_scroll > 0, "scroll should be > 0 at top");
+
+        // Эмулируем PageDown (scroll -= height) пока не достигнем scroll=0
+        let height = 14;
+        let mut steps = 0;
+        while buf.scroll > 0 && steps < 100 {
+            let current = buf.scroll as isize;
+            let max_offset = buf.messages.len().saturating_sub(height);
+            let next = (current - height as isize).clamp(0, max_offset as isize);
+            buf.set_scroll(next as usize);
+            steps += 1;
+        }
+        assert_eq!(buf.scroll, 0, "PageDown should reach scroll=0 in {} steps", steps);
+        assert!(steps < 50, "should reach bottom in reasonable steps");
+
+        // Проверяем что последнее сообщение в окне
+        let (start, end) = buf.visible_window(height);
+        assert!(start <= 49 && 49 < end, "last msg in window at bottom after PageDown");
+    }
+
+    /// Проверка: scroll_to_top достигает начала буфера.
+    #[test]
+    fn test_scroll_to_top_shows_first_message() {
+        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(100);
+
+        for i in 0..50 {
+            buf.push(format!("msg {i}"));
+        }
+
+        buf.scroll_to_top();
+        // scroll_to_top ставит scroll = max(0, len - 1)
+        let expected = buf.messages.len().saturating_sub(1);
+        assert_eq!(buf.scroll, expected, "scroll_to_top should set scroll = len-1");
+
+        // Самое старое сообщение должно быть в окне (первое)
+        let (start, end) = buf.visible_window(10);
+        assert!(start <= 0 && 0 < end, "first msg 0 in window at top: ({start}, {end})");
+    }
+
+    /// Проверка: clamp_scroll не позволяет scroll уйти за len-1.
+    #[test]
+    fn test_clamp_scroll_bounds() {
+        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(100);
+
+        // Пустой буфер: scroll должен остаться 0
+        buf.scroll = 5; // force-invalid
+        buf.clamp_scroll();
+        assert_eq!(buf.scroll, 0, "clamp on empty buffer sets scroll to 0");
+
+        // 10 сообщений: clamp не затрагивает scroll < len
+        for i in 0..10 {
+            buf.push(format!("msg {i}"));
+        }
+        buf.scroll = 5;
+        buf.clamp_scroll();
+        assert_eq!(buf.scroll, 5, "valid scroll unchanged");
+
+        // scroll > len-1: clamp обрезает
+        buf.scroll = 20;
+        buf.clamp_scroll();
+        assert_eq!(buf.scroll, 9, "clamp limits scroll to len-1 = 9");
+
+        // После очистки: scroll обратно в 0
+        buf.clear_lines();
+        assert_eq!(buf.scroll, 0, "clear_lines resets scroll");
+    }

@@ -1564,7 +1564,7 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // chat_start может быть скорректирован ниже для многострочных сообщений.
     let mut chat_start = chat_start;
 
-    let chat_above = chat_start; // older lines above the visible window
+    let mut chat_above = chat_start; // older lines above the visible window
                                  // Индикатор относится к открытому разговору, поэтому спрашивается адресом
                                  // его буфера. У комнаты он горит, когда печатает любой участник: станция
                                  // приезжает под ником (`room@conf/nick`), а сопоставляется по голому JID.
@@ -1574,7 +1574,7 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         .jid
         .as_deref()
         .is_some_and(|jid| app.is_typing(jid, Instant::now()));
-    let chat_header = chat_title(app.connected, chat_above, scroll, typing);
+    let mut chat_header = chat_title(app.connected, chat_above, scroll, typing);
 
     // Строим Lines с гиперссылками для URL
     // Если активен поиск, подсвечиваем совпадающие строки.
@@ -1629,21 +1629,31 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         // Обычный буфер или search-буфер без структурированных данных
         // Сначала соберём все Lines и per-message метрики, чтобы не обрезать
         // сообщение на полпути, если многострочное.
+        // total_display_rows считается по РЕАЛЬНЫМ строкам экрана после
+        // переноса (Line -> Wrap), а не по количеству Line-объектов.
+        // Иначе каждое сообщение в 1 Line (обычный случай) занимает
+        // 2+ строк экрана из-за timestamp + body, а overflow не
+        // срабатывает — Paragraph тупо обрезает нижние сообщения.
+        let pane_width = screen.chat_inner.width as usize;
         let mut per_msg_lines: Vec<(usize, Vec<Line<'static>>)> = Vec::new();
-        let mut total_rendered = 0usize;
+        let mut total_display_rows = 0usize;
         for rel in 0..(chat_end - chat_start) {
             let abs = chat_start + rel;
             let msg = &messages[abs];
             let lines = make_message_line(msg, &app.theme);
-            let n = lines.len();
+            // Сколько строк экрана займут эти Lines после переноса.
+            let display_rows: usize = lines.iter().map(|line| {
+                let w: usize = line.spans.iter().map(|s| s.width()).sum();
+                if w == 0 { 1 } else { (w + pane_width - 1) / pane_width }
+            }).sum();
             if app.search_active && app.search_matches.contains(&abs) {
                 let hl = app.theme.chat_search_highlight();
                 let hl_lines: Vec<Line<'static>> = lines
                     .into_iter()
                     .map(|mut l| { l.style = hl; l })
                     .collect();
-                total_rendered += hl_lines.len();
-                per_msg_lines.push((hl_lines.len(), hl_lines));
+                total_display_rows += display_rows;
+                per_msg_lines.push((display_rows, hl_lines));
             } else if app.copy_mode && app.copy_selection.contains(&abs) {
                 let hl = Style::default()
                     .fg(app.theme.chat_other)
@@ -1652,17 +1662,17 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
                     .into_iter()
                     .map(|mut l| { l.style = hl; l })
                     .collect();
-                total_rendered += hl_lines.len();
-                per_msg_lines.push((hl_lines.len(), hl_lines));
+                total_display_rows += display_rows;
+                per_msg_lines.push((display_rows, hl_lines));
             } else {
-                total_rendered += n;
-                per_msg_lines.push((n, lines));
+                total_display_rows += display_rows;
+                per_msg_lines.push((display_rows, lines));
             }
         }
-        // Если многострочные сообщения переполнили окно — сбрасываем самые
+        // Если сообщения с переносом не влезают в окно — сбрасываем самые
         // старые целиком, чтобы новые остались на экране целиком.
-        if total_rendered > chat_height {
-            let mut drop = total_rendered.saturating_sub(chat_height);
+        if total_display_rows > chat_height {
+            let mut drop = total_display_rows.saturating_sub(chat_height);
             let mut i = 0;
             while i < per_msg_lines.len() && drop > 0 {
                 let n = per_msg_lines[i].0;
@@ -1687,8 +1697,8 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
                 per_msg_lines.into_iter().skip(i).flat_map(|(_, lines)| lines),
             );
             tracing::trace!(
-                "multi-line overflow: chat_lines {} -> {} (dropped {} msgs, start {} -> {})",
-                total_rendered,
+                "multi-line overflow: display_rows {} -> {} (dropped {} msgs, start {} -> {})",
+                total_display_rows,
                 chat_lines.len(),
                 i,
                 old_chat_start,
@@ -1701,6 +1711,10 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
             }
         }
     }
+    // После overflow-коррекции chat_start мог измениться.
+    // Пересчитываем заголовок, чтобы ↑N показывал правильное число.
+    chat_above = chat_start;
+    chat_header = chat_title(app.connected, chat_above, scroll, typing);
     let chat_block_title = if search_info.is_empty() {
         chat_header
     } else {
