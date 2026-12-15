@@ -3772,6 +3772,7 @@ fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
     // Разбиваем тело на строки по \n (многострочные сообщения)
     let segments: Vec<&str> = body.split('\n').collect();
     let mut result = Vec::with_capacity(segments.len());
+    let mut in_code_block = false;
 
     for (i, segment) in segments.iter().enumerate() {
         let mut spans: Vec<Span<'static>> = Vec::new();
@@ -3793,14 +3794,48 @@ fn make_message_line(msg: &str, theme: &Theme) -> Vec<Line<'static>> {
             ));
         }
 
-        // Парсим Markdown + URL в сегменте
         let code_style = Style::default().fg(theme.chat_url).add_modifier(Modifier::DIM);
+
+        // Обработка fenced code blocks (```)
+        let trimmed = segment.trim();
+        let is_opening_fence = trimmed.starts_with("```");
+        let is_closing_fence = in_code_block && is_opening_fence;
+
+        if is_opening_fence && !in_code_block {
+            // Открывающий ``` — переключаем режим, рисуем маркер
+            in_code_block = true;
+            let lang = trimmed.strip_prefix("```").unwrap_or("").trim();
+            let marker = if lang.is_empty() { "```".to_string() } else { format!("```{lang}") };
+            spans.push(Span::styled(marker, code_style));
+            result.push(Line::from(spans));
+            continue;
+        }
+
+        if is_closing_fence {
+            // Закрывающий ``` — переключаем режим, рисуем маркер
+            in_code_block = false;
+            spans.push(Span::styled("```".to_string(), code_style));
+            result.push(Line::from(spans));
+            continue;
+        }
+
+        if in_code_block {
+            // Строка внутри code block: без md-парсинга, вся в code_style
+            spans.push(Span::styled((*segment).to_string(), code_style));
+            result.push(Line::from(spans));
+            continue;
+        }
+
+        // Парсим Markdown + URL в сегменте
         let body_spans = parse_inline_md(segment, body_style, code_style, url_style);
         spans.extend(body_spans);
 
         result.push(Line::from(spans));
     }
 
+    // Если блок кода остался незакрытым — закрываем принудительно для
+    // корректного отображения следующих сообщений (состояние in_code_block
+    // не сохраняется между сообщениями).
     result
 }
 
@@ -7306,6 +7341,40 @@ mod tests {
         assert_eq!(spans[0].content, "смотри ");
         assert_eq!(spans[1].content, "https://example.org/x");
         assert_eq!(spans[1].style.fg, Some(Color::Cyan));
+    }
+
+    /// Fenced code block (```) в многострочном сообщении.
+    #[test]
+    fn test_make_message_line_code_block() {
+        let theme = Theme::edge();
+        let lines = make_message_line(
+            "[12:34] <me> перед\n```\ncode block\nещё строка\n```\nпосле", &theme);
+        assert_eq!(lines.len(), 6, "5 строк + ```");
+        // 0: перед
+        assert!(lines[0].spans.iter().any(|s| s.content.contains("перед")));
+        // 1: открывающий ``` — с отступом (i=1), в code_style
+        let line1_joined: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(line1_joined.contains("```"), "должен быть ```: {line1_joined:?}");
+        // 2-3: строки внутри блока — в code_style (dim)
+        assert!(lines[2].spans.last().map_or(false, |s| s.content.contains("code block")));
+        assert!(lines[3].spans.last().map_or(false, |s| s.content.contains("ещё строка")));
+        // 4: закрывающий ``` — i=4, с отступом
+        let line4_joined: String = lines[4].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(line4_joined.contains("```"), "должен быть ```: {line4_joined:?}");
+        // 5: после
+        assert!(lines[5].spans.iter().any(|s| s.content.contains("после")));
+    }
+
+    /// Fenced code block с указанием языка.
+    #[test]
+    fn test_make_message_line_code_block_with_lang() {
+        let theme = Theme::edge();
+        let lines = make_message_line("[12:34] <me> text\n```rust\nfn main() {}\n```\nend", &theme);
+        assert_eq!(lines.len(), 5);
+        // 1: ```rust
+        assert!(lines[1].spans.iter().any(|s| s.content.contains("rust")));
+        // 2: строка кода
+        assert!(lines[2].spans.last().map_or(false, |s| s.content.contains("fn main")));
     }
 
     /// THEMES.md упрекал тесты правдой: они смотрели в `Cell::symbol()` и ни разу
