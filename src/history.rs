@@ -153,6 +153,73 @@ pub struct SearchResultItem {
 }
 
 /// Результат поиска с контекстными строками вокруг совпадения.
+// ---------------------------------------------------------------------------
+// HistoryStore trait — тестируемость через реализацию
+// ---------------------------------------------------------------------------
+
+/// Хранилище истории сообщений.
+///
+/// Позволяет подменять SQLite-реализацию на `MockHistory` в тестах.
+/// Все методы принимают `&self`; конкретные реализации используют внутреннюю
+/// мутабельность (Mutex / SQLite).
+pub trait HistoryStore: std::fmt::Debug + Send {
+    /// Вставить сообщение, пропустив уже известную станзу (дедупликация).
+    /// Возвращает `Some(row_id)` для новой строки, `None` — дубликат.
+    fn insert_with_ids(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>>;
+
+    /// Самый свежий timestamp в истории (нижняя граница MAM-докачки).
+    fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>>;
+
+    /// Количество строк в истории (для тестов и отладки).
+    fn count(&self) -> Result<i64, Box<dyn std::error::Error>>;
+
+    /// Сообщения с контактом с пагинацией (limit + offset).
+    fn recent_with_offset(
+        &self,
+        jid_remote: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>>;
+
+    /// Сообщения с контактом от `since` (timestamp) до новейших.
+    fn recent_since(
+        &self,
+        jid_remote: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>>;
+
+    /// Знает ли история станзу с таким идентификатором?
+    fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>>;
+
+    /// Поиск по FTS5 с контекстом (N строк до/после совпадения).
+    fn search_with_context(
+        &self,
+        query: &str,
+        limit: usize,
+        context_lines: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>>;
+
+    /// Удалить все сообщения для контакта (jid_remote).
+    fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>>;
+
+    /// Получить сохранённый отпечаток TLS-сертификата (TOFU).
+    fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>>;
+
+    /// Сохранить отпечаток TLS-сертификата (TOFU).
+    fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>>;
+}
+
+/// Результат поиска с контекстными строками вокруг совпадения.
 #[derive(Debug, Clone)]
 pub struct SearchResultWithContext {
     /// Совпавшее сообщение.
@@ -905,6 +972,249 @@ impl History {
             params![host, fingerprint, now],
         )?;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HistoryStore impl — делегирование существующим методам
+// ---------------------------------------------------------------------------
+
+impl HistoryStore for History {
+    fn insert_with_ids(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        self.insert_with_ids(jid_local, jid_remote, body, direction, timestamp, ids)
+    }
+
+    fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        self.last_timestamp()
+    }
+
+    fn count(&self) -> Result<i64, Box<dyn std::error::Error>> {
+        self.count()
+    }
+
+    fn recent_with_offset(
+        &self,
+        jid_remote: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        self.recent_with_offset(jid_remote, limit, offset)
+    }
+
+    fn recent_since(
+        &self,
+        jid_remote: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        self.recent_since(jid_remote, since, limit)
+    }
+
+    fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        self.knows_id(sid)
+    }
+
+    fn search_with_context(
+        &self,
+        query: &str,
+        limit: usize,
+        context_lines: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+        self.search_with_context(query, limit, context_lines, filter)
+    }
+
+    fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.delete_thread(jid_remote)
+    }
+
+    fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        self.get_tls_pin(host)
+    }
+
+    fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.set_tls_pin(host, fingerprint)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MockHistory — in-memory реализация для тестов
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+pub(crate) mod mock {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// In-memory хранилище истории для тестов.
+    #[derive(Debug, Default)]
+    pub struct MockHistory {
+        inner: Mutex<MockInner>,
+    }
+
+    #[derive(Debug, Default)]
+    struct MockInner {
+        messages: HashMap<String, Vec<HistoryMessage>>,
+        known_ids: HashMap<String, i64>,
+        next_id: i64,
+        tls_pins: HashMap<String, String>,
+    }
+
+    impl MockHistory {
+        pub fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl HistoryStore for MockHistory {
+        fn insert_with_ids(
+            &self,
+            jid_local: &str,
+            jid_remote: &str,
+            body: &str,
+            direction: Direction,
+            timestamp: i64,
+            ids: &[MessageId<'_>],
+        ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+
+            for id in ids {
+                if inner.known_ids.contains_key(id.value) {
+                    return Ok(None);
+                }
+            }
+
+            let row_id = inner.next_id;
+            inner.next_id += 1;
+
+            let stanza_id = ids.iter().find(|m| m.kind != IdKind::Result).map(|m| m.value.to_string());
+            let mam_id = ids.iter().find(|m| m.kind == IdKind::Result).map(|m| m.value.to_string());
+
+            let msg = HistoryMessage {
+                id: row_id,
+                jid_local: jid_local.to_string(),
+                jid_remote: jid_remote.to_string(),
+                body: body.to_string(),
+                direction,
+                timestamp,
+                stanza_id,
+                mam_id,
+            };
+
+            inner.messages.entry(jid_remote.to_string()).or_default().push(msg);
+
+            for id in ids {
+                inner.known_ids.insert(id.value.to_string(), row_id);
+            }
+
+            Ok(Some(row_id))
+        }
+
+        fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.messages.values().flatten().map(|m| m.timestamp).max())
+        }
+
+        fn count(&self) -> Result<i64, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.messages.values().map(|v| v.len() as i64).sum())
+        }
+
+        fn recent_with_offset(
+            &self,
+            jid_remote: &str,
+            limit: usize,
+            offset: usize,
+        ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            let mut msgs = inner.messages.get(jid_remote).cloned().unwrap_or_default();
+            msgs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+            let msgs: Vec<HistoryMessage> = msgs.into_iter().skip(offset).take(limit).collect();
+            Ok(msgs)
+        }
+
+        fn recent_since(
+            &self,
+            jid_remote: &str,
+            since: i64,
+            limit: usize,
+        ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            let mut msgs = inner.messages.get(jid_remote).cloned().unwrap_or_default();
+            msgs.retain(|m| m.timestamp >= since);
+            msgs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+            msgs.truncate(limit);
+            Ok(msgs)
+        }
+
+        fn knows_id(&self, sid: &str) -> Result<bool, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.known_ids.contains_key(sid))
+        }
+
+        fn search_with_context(
+            &self,
+            query: &str,
+            _limit: usize,
+            _context_lines: usize,
+            _filter: &SearchFilter,
+        ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            let query_lower = query.to_lowercase();
+            let mut items = Vec::new();
+            for msgs in inner.messages.values() {
+                for msg in msgs {
+                    if msg.body.to_lowercase().contains(&query_lower) {
+                        items.push(SearchResultItem {
+                            id: msg.id,
+                            jid_local: msg.jid_local.clone(),
+                            jid_remote: msg.jid_remote.clone(),
+                            body: msg.body.clone(),
+                            body_hl: msg.body.clone(),
+                            direction: msg.direction,
+                            timestamp: msg.timestamp,
+                            stanza_id: msg.stanza_id.clone(),
+                            mam_id: msg.mam_id.clone(),
+                            context_before: vec![],
+                            context_after: vec![],
+                        });
+                    }
+                }
+            }
+            items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            Ok(items)
+        }
+
+        fn delete_thread(&self, jid_remote: &str) -> Result<(), Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(msgs) = inner.messages.remove(jid_remote) {
+                for msg in msgs {
+                    if let Some(ref sid) = msg.stanza_id { inner.known_ids.remove(sid); }
+                    if let Some(ref mid) = msg.mam_id { inner.known_ids.remove(mid); }
+                }
+            }
+            Ok(())
+        }
+
+        fn get_tls_pin(&self, host: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.tls_pins.get(host).cloned())
+        }
+
+        fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+            inner.tls_pins.insert(host.to_string(), fingerprint.to_string());
+            Ok(())
+        }
     }
 }
 

@@ -1,20 +1,21 @@
+pub mod app;
 pub mod mam;
-pub mod bookmarks;
 pub mod buffer;
 pub mod completion;
 pub mod config;
 pub mod control;
 pub mod history;
-pub mod omemo;
-pub mod openpgp;
 pub mod secret;
 pub mod spell;
 pub mod terminal;
 pub mod theme;
-pub mod ft;
 pub mod tui;
-pub mod tls_pin;
 pub mod xmpp;
+pub mod xep_0363;
+pub mod xep_0373;
+pub mod xep_0384;
+pub mod xep_0402;
+pub mod tofu;
 
 use std::path::PathBuf;
 

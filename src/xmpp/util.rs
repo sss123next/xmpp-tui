@@ -1,0 +1,153 @@
+//! Утилиты XMPP: чистые функции для работы с JID, временем, станзами.
+//!
+//! Все функции в этом модуле — чистые (без side-эффектов, без I/O).
+
+use std::collections::HashSet;
+use std::str::FromStr;
+use xmpp_parsers::jid::{BareJid, Jid};
+use xmpp_parsers::message::Message;
+
+/// Нормализовать JID до голой части (без ресурса).
+///
+/// Живые станзы приходят с ресурсом (`alice@example.org/телефон`), архивная и
+/// carbon-копии — без него или с другим. Ключу по полному JID одна переписка
+/// расползается на несколько строк истории, и `/recent` показывает её кусками.
+pub fn bare_key(jid: &str) -> String {
+    Jid::from_str(jid)
+        .map(|j| j.to_bare().to_string())
+        .unwrap_or_else(|_| jid.to_string())
+}
+
+/// Наш ли это JID? Сравниваем голые части.
+pub fn is_own(from: &Jid, local_jid: &str) -> bool {
+    from.to_bare().to_string() == bare_key(local_jid)
+}
+
+/// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).
+pub fn extract_delay(msg: &Message) -> Option<i64> {
+    for payload in &msg.payloads {
+        if payload.is("delay", "urn:xmpp:delay") {
+            let stamp_attr = payload.attr("stamp")?;
+            return parse_xep0082_stamp(stamp_attr);
+        }
+    }
+    None
+}
+
+/// Распарсить XEP-0082 метку (`2026-12-14T15:30:00Z`) в Unix timestamp.
+pub fn parse_xep0082_stamp(s: &str) -> Option<i64> {
+    // XEP-0082: CCYY-MM-DDThh:mm:ss[.sss][TZD]
+    use time::format_description::well_known::Rfc3339;
+    time::OffsetDateTime::parse(s, &Rfc3339)
+        .ok()
+        .map(|dt| dt.unix_timestamp())
+}
+
+/// Текущее время в Unix timestamp.
+pub fn now_unix() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// Разобрать JID комнаты на (bare_room, nick). Если ресурса нет — nick = "?".
+pub fn split_muc_from(from: &Jid) -> (String, String) {
+    let room = from.to_bare().to_string();
+    let nick = from.resource().map(|s| s.to_string()).unwrap_or_else(|| "?".into());
+    (room, nick)
+}
+
+/// Является ли presence комнатным (MUC)?
+///
+/// Проверяет, есть ли у `from` ресурс И (есть MUC-элемент в payload ИЛИ комната
+/// уже в списке присоединённых).
+pub fn presence_is_muc(
+    from: &Jid,
+    has_muc_payload: bool,
+    joined_rooms: &HashSet<BareJid>,
+) -> bool {
+    from.resource().is_some()
+        && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
+}
+
+/// JID по умолчанию (для сообщений без from).
+pub fn default_jid() -> Jid {
+    Jid::from(
+        BareJid::from_str("unknown@invalid")
+            .expect("static JID is valid"),
+    )
+}
+
+/// Форматировать timestamp в HH:MM для отображения.
+pub fn format_ts(timestamp: i64) -> String {
+    if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(timestamp) {
+        format!("{:02}:{:02}", dt.hour(), dt.minute())
+    } else {
+        "--:--".into()
+    }
+}
+
+/// Форматировать timestamp в RFC 3339 для MAM-запроса.
+pub fn format_rfc3339(ts: i64) -> Option<String> {
+    let dt = time::OffsetDateTime::from_unix_timestamp(ts).ok()?;
+    Some(dt.format(&time::format_description::well_known::Rfc3339).ok()?)
+}
+
+/// Извлечь текст ошибки из IQ error (для disco-ошибок, подаётся как `String`).
+pub fn extract_iq_error_text(iq: &xmpp_parsers::iq::Iq) -> String {
+    if let xmpp_parsers::iq::Iq::Error { payload: Some(el), .. } = iq {
+        let text = el.text();
+        let clean = text.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+        if let Some(cond) = el.children()
+            .find(|c| c.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && c.name() != "text")
+        {
+            return cond.name().to_string();
+        }
+    }
+    "unknown error".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_bare_key_strips_resource() {
+        assert_eq!(bare_key("alice@example.org/phone"), "alice@example.org");
+        assert_eq!(bare_key("alice@example.org"), "alice@example.org");
+        assert_eq!(bare_key("room@conference.test/nick"), "room@conference.test");
+        // Invalid JID passes through
+        assert_eq!(bare_key("not a jid"), "not a jid");
+    }
+
+    #[test]
+    fn test_now_unix_is_positive() {
+        let now = now_unix();
+        assert!(now > 1_700_000_000, "now_unix must be current: {now}");
+    }
+
+    #[test]
+    fn test_parse_xep0082_stamp_valid() {
+        let ts = parse_xep0082_stamp("2026-12-14T15:30:00Z").unwrap();
+        assert!(ts > 0);
+    }
+
+    #[test]
+    fn test_parse_xep0082_stamp_invalid() {
+        assert!(parse_xep0082_stamp("not-a-date").is_none());
+        assert!(parse_xep0082_stamp("").is_none());
+    }
+
+    #[test]
+    fn test_format_ts() {
+        let ts = 1_700_000_000;
+        let formatted = format_ts(ts);
+        assert!(!formatted.is_empty());
+        assert!(formatted.contains(':'), "HH:MM format expected, got {formatted}");
+    }
+}

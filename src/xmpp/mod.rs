@@ -7,6 +7,13 @@
 //!   - echo_bot.rs: https://gitlab.com/xmpp-rs/xmpp-rs/-/blob/main/tokio-xmpp/examples/echo_bot.rs
 //!   - docs: https://docs.rs/tokio-xmpp/6.0.0/tokio_xmpp/
 
+pub mod util;
+pub mod ox;
+
+// Ре-экспорт ключевых утилит для обратной совместимости.
+pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, default_jid, format_ts, format_rfc3339, is_own, extract_iq_error_text};
+pub use ox::{OxState, OxKeyCache};
+
 use futures::stream::StreamExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
@@ -24,9 +31,9 @@ use xmpp_parsers::{
 };
 
 use crate::config::AccountConfig;
-use crate::ft::{self, FtCommand, FtEvent};
+use crate::xep_0363::{self, FtCommand, FtEvent};
 use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem, parse_search_query};
-use crate::openpgp::{
+use crate::xep_0373::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
 };
 
@@ -161,7 +168,7 @@ pub enum XmppEvent {
     /// TUI выполняет локальную зачистку: буфер, SQLite-история.
     RosterRemove { jid: String },
     /// Список PEP-букмарков (XEP-0402) обновлён.
-    BookmarksUpdated { items: Vec<crate::bookmarks::Bookmark> },
+    BookmarksUpdated { items: Vec<crate::xep_0402::Bookmark> },
     /// Событие файлообмена (HTTP Upload / IBB).
     FileTransfer(FtEvent),
     Error(String),
@@ -252,6 +259,46 @@ pub enum XmppCommand {
     Disconnect,
 }
 
+// ---------------------------------------------------------------------------
+// CommandBus — шина команд из TUI в XMPP-задачу
+// ---------------------------------------------------------------------------
+
+/// Отправитель команд XMPP. Позволяет подменять `mpsc::UnboundedSender` на
+/// `TestCommandBus` в тестах.
+pub trait CommandBus: Send + std::fmt::Debug {
+    fn send(&self, cmd: XmppCommand);
+}
+
+impl CommandBus for mpsc::UnboundedSender<XmppCommand> {
+    fn send(&self, cmd: XmppCommand) {
+        let _ = self.send(cmd);
+    }
+}
+
+#[cfg(test)]
+pub mod mock {
+    use super::*;
+
+    /// CommandBus, сохраняющий команды в вектор для проверки.
+    #[derive(Debug, Default)]
+    pub struct TestCommandBus {
+        /// Все команды, отправленные через `send`.
+        pub sent: std::sync::Mutex<Vec<XmppCommand>>,
+    }
+
+    impl TestCommandBus {
+        pub fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl CommandBus for TestCommandBus {
+        fn send(&self, cmd: XmppCommand) {
+            self.sent.lock().unwrap().push(cmd);
+        }
+    }
+}
+
 /// Ник по умолчанию, если не назван ни в команде, ни в `[account] nick`.
 const DEFAULT_MUC_NICK: &str = "xmpp-tui";
 
@@ -270,74 +317,6 @@ fn resolve_muc_nick<'a>(cmd: Option<&'a str>, account_nick: Option<&'a str>) -> 
         .filter(|s| !s.is_empty())
         .or_else(|| account_nick.map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or(DEFAULT_MUC_NICK)
-}
-
-/// Кэш публичных ключей контактов (BareJid → ASCII-armored public key).
-///
-/// Писатель в нём один: уведомление PEP, которое разбирает `handle_event`
-/// (`extract_pep_public_key`). Пока станция была неразобрана, кэш пустел
-/// навсегда — и проверка подписи входящих не запускалась ни разу.
-type OxKeyCache = std::collections::HashMap<xmpp_parsers::jid::BareJid, String>;
-
-/// Состояние OX (XEP-0373): менеджер ключей, кэш чужих ключей, флаг включения.
-///
-/// Объединяет три сущности, которые раньше передавались россыпью параметров.
-/// При выключенном OX `manager` всегда `None`, а `key_cache` пуст.
-#[derive(Debug)]
-pub struct OxState {
-    /// OX включён в конфиге аккаунта.
-    pub enabled: bool,
-    /// Менеджер ключей (генерация, подпись, верификация).
-    pub manager: Option<OxManager>,
-    /// Кэш публичных ключей контактов (BareJid → ASCII-armor).
-    pub key_cache: OxKeyCache,
-}
-
-impl OxState {
-    /// Открыть OX-состояние по конфигу аккаунта.
-    pub fn from_config(ox_enabled: bool) -> Self {
-        let manager = if ox_enabled {
-            match OxManager::open() {
-                Ok(mut mgr) => {
-                    if let Err(e) = mgr.ensure_key() {
-                        tracing::warn!("OX key setup failed: {e}");
-                    }
-                    Some(mgr)
-                }
-                Err(e) => {
-                    tracing::warn!("OX init failed: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        OxState {
-            enabled: ox_enabled,
-            manager,
-            key_cache: OxKeyCache::new(),
-        }
-    }
-
-    /// Есть ли менеджер (OX полноценно работает).
-    pub fn is_active(&self) -> bool {
-        self.manager.is_some()
-    }
-
-    /// Ссылка на менеджер, если активен.
-    pub fn manager_ref(&self) -> Option<&OxManager> {
-        self.manager.as_ref()
-    }
-
-    /// Отпечаток собственного ключа, если доступен.
-    pub fn fingerprint(&self) -> Option<String> {
-        self.manager.as_ref().and_then(|m| m.fingerprint().ok())
-    }
-
-    /// Количество кэшированных ключей.
-    pub fn cached_key_count(&self) -> usize {
-        self.key_cache.len()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -422,10 +401,10 @@ fn connection_jid(bare: &BareJid, resource: Option<&str>) -> Result<Jid, String>
 /// фича `insecure-tcp` — иначе `disabled` было бы невыполнимым обещанием.
 ///
 /// Если `network.tls_pins` непуст, используется
-/// [`PinnedStartTlsConnector`](crate::tls_pin::PinnedStartTlsConnector)
+/// [`PinnedStartTlsConnector`](crate::tofu::PinnedStartTlsConnector)
 /// вместо стандартного `StartTlsServerConnector`. Если `network.tls_tofu`
 /// включён и `tls_pins` пуст, используется
-/// [`TofuStartTlsConnector`](crate::tls_pin::TofuStartTlsConnector).
+/// [`TofuStartTlsConnector`](crate::tofu::TofuStartTlsConnector).
 fn build_client(
     dns: DnsConfig,
     account: &AccountConfig,
@@ -439,7 +418,7 @@ fn build_client(
     if !account.network.tls_pins.is_empty()
         && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic)
     {
-        let connector = crate::tls_pin::PinnedStartTlsConnector::new(dns, account.network.tls_pins.clone());
+        let connector = crate::tofu::PinnedStartTlsConnector::new(dns, account.network.tls_pins.clone());
         return Client::new_with_connector(jid, password, connector, timeouts);
     }
 
@@ -448,7 +427,7 @@ fn build_client(
         && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic)
     {
         let host = jid.domain().as_str().to_owned();
-        let connector = crate::tls_pin::TofuStartTlsConnector::new(dns, host, history);
+        let connector = crate::tofu::TofuStartTlsConnector::new(dns, host, history);
         return Client::new_with_connector(jid, password, connector, timeouts);
     }
 
@@ -542,7 +521,7 @@ async fn run(
                 if known {
                     false // уже есть pin — не спрашиваем
                 } else {
-                    match crate::tls_pin::tofu_probe_fingerprint(
+                    match crate::tofu::tofu_probe_fingerprint(
                         dns.clone(),
                         connect_jid.domain().as_str(),
                         "jabber:client",
@@ -636,9 +615,9 @@ async fn run(
         // знать, для кого запрашивалась история.
         let mut mam_targets: std::collections::HashMap<String, Jid> = std::collections::HashMap::new();
         // Движок PEP-букмарков (XEP-0402).
-        let mut bookmark_engine = crate::bookmarks::BookmarkEngine::new();
+        let mut bookmark_engine = crate::xep_0402::BookmarkEngine::new();
         // Состояние файлообмена (HTTP Upload / IBB).
-        let mut ft_state = ft::FtState::new();
+        let mut ft_state = xep_0363::FtState::new();
         ft_state.upload_service = account.upload.service.clone();
 
         'connection: loop {
@@ -895,7 +874,7 @@ async fn run(
                                     continue;
                                 }
                             };
-                            let bm = crate::bookmarks::Bookmark {
+                            let bm = crate::xep_0402::Bookmark {
                                 room: room_jid,
                                 name,
                                 nick,
@@ -1023,7 +1002,7 @@ fn cache_pep_key(
 /// Обработать IQ-ответ на запрос букмарков (XEP-0402). Извлекает элементы
 /// из pubsub-ответа, обновляет engine, авто-join комнаты если включено.
 async fn handle_bookmark_iq_result(
-    engine: &mut crate::bookmarks::BookmarkEngine,
+    engine: &mut crate::xep_0402::BookmarkEngine,
     iq: &xmpp_parsers::iq::Iq,
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
@@ -1031,7 +1010,7 @@ async fn handle_bookmark_iq_result(
     joined_rooms: &mut HashSet<BareJid>,
 ) {
     let Iq::Result { payload: Some(payload), .. } = iq else { return };
-    let items = match crate::bookmarks::extract_bookmarks_items(payload) {
+    let items = match crate::xep_0402::extract_bookmarks_items(payload) {
         Some(items) => items,
         None => return,
     };
@@ -1073,12 +1052,12 @@ async fn handle_bookmark_iq_result(
 /// букмарков (XEP-0402). Если да — обновить engine и авто-join.
 async fn handle_bookmark_pep_event(
     msg: &Message,
-    engine: &mut crate::bookmarks::BookmarkEngine,
+    engine: &mut crate::xep_0402::BookmarkEngine,
     client: &mut Client,
     bookmarks_config: &crate::config::BookmarksConfig,
 ) -> bool {
     for payload in &msg.payloads {
-        let (items, retracted) = match crate::bookmarks::extract_bookmarks_event(payload) {
+        let (items, retracted) = match crate::xep_0402::extract_bookmarks_event(payload) {
             Some(v) => v,
             None => continue,
         };
@@ -1131,8 +1110,8 @@ async fn handle_event(
     ox_state: &mut OxState,
     joined_rooms: &mut HashSet<BareJid>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
-    bookmark_engine: &mut crate::bookmarks::BookmarkEngine,
-    ft_state: &mut ft::FtState,
+    bookmark_engine: &mut crate::xep_0402::BookmarkEngine,
+    ft_state: &mut xep_0363::FtState,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
@@ -1662,21 +1641,21 @@ async fn handle_event(
                             // Disco#items: поиск upload-компонента на сервере (требует client).
                             if iq_id.starts_with("disco-items-") {
                                 if let Iq::Result { payload: Some(el), .. } = &other {
-                                    if el.is("query", ft::NS_DISCO_ITEMS) {
+                                    if el.is("query", xep_0363::NS_DISCO_ITEMS) {
                                         ft_state.discovery_in_flight = false;
                                         ft_state.disco_items_id = None;
 
                                         // Ищем первый store/file компонент
                                         let upload_item = el.children()
-                                            .find(|c| ft::is_store_file_component(c));
+                                            .find(|c| xep_0363::is_store_file_component(c));
 
                                         if let Some(item) = upload_item {
-                                            if let Some(jid) = ft::item_jid(item) {
+                                            if let Some(jid) = xep_0363::item_jid(item) {
                                                 ft_state.upload_service = Some(jid.to_string());
                                                 // Запрашиваем disco#info для max-file-size
                                                 let info_id = format!("disco-upload-{}",
                                                     PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                                                let query_el: minidom::Element = minidom::Element::builder("query", ft::NS_DISCO_INFO)
+                                                let query_el: minidom::Element = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO)
                                                     .build();
                                                 let header = IqHeader {
                                                     from: None,
@@ -1719,12 +1698,12 @@ async fn handle_event(
                                 let sid = &iq_id["ibb-open-".len()..];
                                 if let Iq::Result { .. } = &other {
                                     if let Some(pending) = ft_state.pending_ibb_opens.remove(&iq_id) {
-                                        let chunks = ft::chunk_data(
+                                        let chunks = xep_0363::chunk_data(
                                             &pending.data,
                                             pending.block_size as usize,
                                         );
                                         let total = chunks.len();
-                                        let out = ft::OutgoingIbb {
+                                        let out = xep_0363::OutgoingIbb {
                                             peer: pending.peer.clone(),
                                             filename: pending.filename,
                                             chunks,
@@ -2031,21 +2010,8 @@ fn extract_room_topic(msg: &Message) -> Option<String> {
 }
 
 /// Jid по умолчанию (для сообщений без from).
-fn default_jid() -> Jid {
-    Jid::from(
-        BareJid::from_str("unknown@invalid")
-            .expect("static JID is valid"),
-    )
-}
 
 /// Разобрать MUC JID (room@conference/nick) на комнату и ник.
-fn split_muc_from(from: &Jid) -> (String, String) {
-    let room = from.to_bare().to_string();
-    let nick = from.resource()
-        .map(|r| r.to_string())
-        .unwrap_or_else(|| "?".into());
-    (room, nick)
-}
 
 /// Нагрузка `muc#user` в presence'е (XEP-0045 §8.5): `jid`/`affiliation`/`role`
 /// из `<item/>`. `None` — нагрузки нет, значит станз к комнате не относится.
@@ -2085,22 +2051,8 @@ fn extract_muc_item(
 /// девайс обычного контакта, а раньше такой стенз записывался в комнату
 /// `иван@example.org` с участником `телефон`. Presence от голого JID комнаты
 /// (смена темы, анонс) участником тоже не является.
-fn presence_is_muc(
-    from: &Jid,
-    has_muc_payload: bool,
-    joined_rooms: &HashSet<BareJid>,
-) -> bool {
-    from.resource().is_some()
-        && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
-}
 
 /// Unix-время сейчас (секунды).
-fn now_unix() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
 
 /// Сколько часов архива просить при пустой истории (первый запуск).
 const MAM_FIRST_RUN_WINDOW_SECS: i64 = 24 * 3600;
@@ -2337,35 +2289,11 @@ fn stores_in_history(groupchat: bool, log_muc: bool) -> bool {
     !groupchat || log_muc
 }
 
-/// Ключ разговора — голый JID без ресурса.
-///
-/// Живые станзы приходят с ресурсом (`alice@example.org/телефон`), архивная и
-/// carbon-копии — без него или с другим. Ключу по полному JID одна переписка
-/// расползается на несколько строк истории, и `/recent` показывает её кусками.
-pub(crate) fn bare_key(jid: &str) -> String {
-    Jid::from_str(jid)
-        .map(|j| j.to_bare().to_string())
-        .unwrap_or_else(|_| jid.to_string())
-}
-
-/// Наш ли это JID? Сравниваем голые части: у carbon/MAM-копии ресурс всегда
-/// свой, а не тот, что лежит в конфиге.
-fn is_own(from: &Jid, local_jid: &str) -> bool {
-    from.to_bare().to_string() == bare_key(local_jid)
-}
-
 /// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).
 ///
 /// Три дороги несут сообщение позже, чем оно было отправлено: MAM-выкладка,
 /// carbon-копия и отложенная доставка. Без `stamp` все они записывались с
 /// «сейчас», и история показывала вчерашний разговор сегодняшним числом.
-fn extract_delay(msg: &Message) -> Option<i64> {
-    msg.payloads
-        .iter()
-        .find(|el| el.is("delay", "urn:xmpp:delay"))
-        .and_then(|el| el.attr("stamp"))
-        .and_then(parse_xep0082_stamp)
-}
 
 /// Идентификаторы станции для дедупликации (XEP-0359).
 ///
@@ -2504,7 +2432,13 @@ fn store_message(
     }
 }
 
-/// Архивная копия станции из MAM-выкладки (XEP-0313).
+
+
+/// Извлечённое из MAM-обёртки сообщение.
+///
+/// MAM-архивные сообщения приходят как `<message>` с
+/// `<result xmlns='urn:xmpp:mam:2'>` → `<forwarded xmlns='urn:xmpp:forward:0'>`
+/// → `<message xmlns='jabber:client'>`.
 struct Archived {
     /// Автор оригинальной станции.
     from: Jid,
@@ -2654,19 +2588,8 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
 /// локальным поясом; станция без даты садилась в ленту и в архив как
 /// «сейчас». Разбирается RFC 3339 — тот же профиль, которым `mam_start`
 /// границу докачки и пишет.
-fn parse_xep0082_stamp(s: &str) -> Option<i64> {
-    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(|stamp| stamp.unix_timestamp())
-}
 
 /// Обратная [`parse_xep0082_stamp`]: Unix-метка → RFC 3339.
-fn format_rfc3339(ts: i64) -> Option<String> {
-    time::OffsetDateTime::from_unix_timestamp(ts)
-        .ok()?
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok()
-}
 
 /// Разобрать `<query xmlns='jabber:iq:roster'>` из IQ-ответа или push.
 pub(crate) fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
@@ -2844,12 +2767,6 @@ async fn send_receipt(client: &mut Client, to: &Jid, msg_id: Option<&str>) {
 }
 
 /// Форматировать Unix-таймстамп как HH:MM (UTC).
-fn format_ts(timestamp: i64) -> String {
-    let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(timestamp) else {
-        return "--:--".into();
-    };
-    format!("{:02}:{:02}", dt.hour(), dt.minute())
-}
 
 /// Структурированные результаты поиска по FTS5 с highlight-маркерами.
 ///
@@ -2901,13 +2818,13 @@ async fn handle_ft_iq(
     iq: &Iq,
     iq_id: &str,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
-    ft_state: &mut ft::FtState,
+    ft_state: &mut xep_0363::FtState,
 ) -> bool {
     match iq {
         Iq::Result { id, payload: Some(el), .. } if id == iq_id => {
             // --- Слот HTTP Upload получен ---
-            if el.is("slot", ft::NS_HTTP_UPLOAD) {
-                if let Some(slot) = ft::parse_slot_response(el) {
+            if el.is("slot", xep_0363::NS_HTTP_UPLOAD) {
+                if let Some(slot) = xep_0363::parse_slot_response(el) {
                     if let Some(pending) = ft_state.pending_slots.remove(id) {
                         // Извлекаем данные до spawn, чтобы не заимствовать
                         let tx = event_tx.clone();
@@ -2949,11 +2866,11 @@ async fn handle_ft_iq(
             }
 
             // --- Disco#info результат (max-file-size для upload-сервиса) ---
-            if el.is("query", ft::NS_DISCO_INFO) && id.starts_with("disco-upload-") {
-                if ft::is_http_upload_service(el) {
+            if el.is("query", xep_0363::NS_DISCO_INFO) && id.starts_with("disco-upload-") {
+                if xep_0363::is_http_upload_service(el) {
                     ft_state.max_file_size = el.children()
                         .find(|c| c.is("x", "jabber:x:data"))
-                        .and_then(|x| ft::parse_max_file_size(x));
+                        .and_then(|x| xep_0363::parse_max_file_size(x));
                     let service = ft_state.upload_service.clone().unwrap_or_default();
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadServiceDiscovered {
@@ -2980,7 +2897,7 @@ async fn handle_ft_iq(
         Iq::Error { id, payload: Some(el), .. } if id == iq_id => {
             if id.starts_with("upload-") {
                 if let Some(_pending) = ft_state.pending_slots.remove(id) {
-                    let slot_err = ft::parse_slot_error(el);
+                    let slot_err = xep_0363::parse_slot_error(el);
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadSlotFailed {
                             id: id.clone(),
@@ -3011,7 +2928,7 @@ async fn handle_ft_command(
     cmd: FtCommand,
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
-    ft_state: &mut ft::FtState,
+    ft_state: &mut xep_0363::FtState,
     upload_config: &crate::config::UploadConfig,
     _history: &Arc<Mutex<History>>,
     local_jid: &str,
@@ -3023,7 +2940,7 @@ async fn handle_ft_command(
                 let _ = event_tx.send(XmppEvent::FileTransfer(
                     FtEvent::UploadSlotFailed {
                         id,
-                        error: ft::UploadSlotError::Other {
+                        error: xep_0363::UploadSlotError::Other {
                             condition: "not-allowed".into(),
                             text: "HTTP Upload is disabled in config ([account.upload].enabled = false)".into(),
                         },
@@ -3051,7 +2968,7 @@ async fn handle_ft_command(
                         if let Ok(jid) = svc.parse::<Jid>() {
                             let info_id = format!("disco-upload-{}",
                                 PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                            let query_el = minidom::Element::builder("query", ft::NS_DISCO_INFO).build();
+                            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO).build();
                             let header = IqHeader {
                                 from: None,
                                 to: Some(jid),
@@ -3069,7 +2986,7 @@ async fn handle_ft_command(
                             let items_id = format!("disco-items-{}",
                                 PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
                             ft_state.disco_items_id = Some(items_id.clone());
-                            let query_el = minidom::Element::builder("query", ft::NS_DISCO_ITEMS).build();
+                            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_ITEMS).build();
                             let header = IqHeader {
                                 from: None,
                                 to: Some(jid),
@@ -3086,7 +3003,7 @@ async fn handle_ft_command(
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadSlotFailed {
                             id,
-                            error: ft::UploadSlotError::Other {
+                            error: xep_0363::UploadSlotError::Other {
                                 condition: "service-not-found".into(),
                                 text: context.into(),
                             },
@@ -3101,7 +3018,7 @@ async fn handle_ft_command(
                 if file_size > max_size {
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadSlotFailed {
-                            error: ft::UploadSlotError::FileTooLarge { max_size },
+                            error: xep_0363::UploadSlotError::FileTooLarge { max_size },
                             id,
                         },
                     ));
@@ -3114,7 +3031,7 @@ async fn handle_ft_command(
                 Err(e) => {
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadSlotFailed {
-                            error: ft::UploadSlotError::Other {
+                            error: xep_0363::UploadSlotError::Other {
                                 condition: "invalid-jid".into(),
                                 text: format!("Invalid upload service JID '{service}': {e}"),
                             },
@@ -3126,13 +3043,13 @@ async fn handle_ft_command(
             };
 
             // Строим IQ-get запрос слота
-            let slot_xml = ft::build_slot_request(&filename, file_size, &mime_type);
+            let slot_xml = xep_0363::build_slot_request(&filename, file_size, &mime_type);
             let slot_el: minidom::Element = match slot_xml.parse() {
                 Ok(el) => el,
                 Err(e) => {
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadSlotFailed {
-                            error: ft::UploadSlotError::Other {
+                            error: xep_0363::UploadSlotError::Other {
                                 condition: "xml-error".into(),
                                 text: format!("Failed to build slot request XML: {e}"),
                             },
@@ -3151,7 +3068,7 @@ async fn handle_ft_command(
             let iq = Iq::assemble(header, IqPayload::Get(slot_el));
 
             // Сохраняем pending-запрос
-            ft_state.pending_slots.insert(id.clone(), ft::PendingSlot {
+            ft_state.pending_slots.insert(id.clone(), xep_0363::PendingSlot {
                 filename,
                 file_size,
                 mime_type,
@@ -3163,7 +3080,7 @@ async fn handle_ft_command(
                 ft_state.pending_slots.remove(&id);
                 let _ = event_tx.send(XmppEvent::FileTransfer(
                     FtEvent::UploadSlotFailed {
-                        error: ft::UploadSlotError::Other {
+                        error: xep_0363::UploadSlotError::Other {
                             condition: "send-failed".into(),
                             text: format!("Failed to send slot request: {e}"),
                         },
@@ -3185,7 +3102,7 @@ async fn handle_ft_command(
                 PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             ft_state.disco_items_id = Some(items_id.clone());
 
-            let query_el: minidom::Element = minidom::Element::builder("query", ft::NS_DISCO_ITEMS)
+            let query_el: minidom::Element = minidom::Element::builder("query", xep_0363::NS_DISCO_ITEMS)
                 .build();
             let header = IqHeader {
                 from: None,
@@ -3209,7 +3126,7 @@ async fn handle_ft_command(
         FtCommand::DiscoverServiceInfo { service } => {
             let info_id = format!("disco-upload-{}",
                 PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            let query_el: minidom::Element = minidom::Element::builder("query", ft::NS_DISCO_INFO)
+            let query_el: minidom::Element = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO)
                 .build();
             let header = IqHeader {
                 from: None,
@@ -3223,9 +3140,9 @@ async fn handle_ft_command(
         }
         FtCommand::IbbSend { peer, data, filename, block_size } => {
             // XEP-0047: IQ-set <open> → IQ-result → <data seq=N>... → ... → <close>
-            let sid = ft::new_ibb_sid(&PING_COUNTER);
+            let sid = xep_0363::new_ibb_sid(&PING_COUNTER);
 
-            let open_xml = ft::build_ibb_open_xml(&sid, block_size);
+            let open_xml = xep_0363::build_ibb_open_xml(&sid, block_size);
             let open_el: minidom::Element = match open_xml.parse() {
                 Ok(el) => el,
                 Err(e) => {
@@ -3250,7 +3167,7 @@ async fn handle_ft_command(
             let iq = Iq::assemble(header, IqPayload::Set(open_el));
 
             // Сохраняем как pending open
-            ft_state.pending_ibb_opens.insert(open_id, ft::PendingIbbOpen {
+            ft_state.pending_ibb_opens.insert(open_id, xep_0363::PendingIbbOpen {
                 peer: peer.clone(),
                 data,
                 filename,
@@ -3293,7 +3210,7 @@ async fn handle_ft_command(
 
 /// Выполнить HTTP PUT для загрузки файла по полученному слоту (XEP-0363 §4-5).
 async fn perform_http_put(
-    slot: &ft::UploadSlot,
+    slot: &xep_0363::UploadSlot,
     data: &[u8],
     mime_type: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -3330,21 +3247,6 @@ async fn perform_http_put(
 }
 
 /// Извлечь текст ошибки из IQ error (для disco-ошибок, подаётся как `String`).
-fn extract_iq_error_text(iq: &Iq) -> String {
-    if let Iq::Error { payload: Some(el), .. } = iq {
-        let text = el.text();
-        let clean = text.trim();
-        if !clean.is_empty() {
-            return clean.to_string();
-        }
-        if let Some(cond) = el.children()
-            .find(|c| c.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && c.name() != "text")
-        {
-            return cond.name().to_string();
-        }
-    }
-    "unknown error".to_string()
-}
 
 // ---------------------------------------------------------------------------
 // IBB helpers (XEP-0047)
@@ -3354,7 +3256,7 @@ fn extract_iq_error_text(iq: &Iq) -> String {
 async fn send_ibb_data(
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
-    ft_state: &mut ft::FtState,
+    ft_state: &mut xep_0363::FtState,
     sid: &str,
     peer: &xmpp_parsers::jid::Jid,
 ) {
@@ -3380,7 +3282,7 @@ async fn send_ibb_data(
 
     let Some(chunk) = data_chunk else { return };
 
-    let data_xml = ft::build_ibb_data_xml(sid, seq, &chunk);
+    let data_xml = xep_0363::build_ibb_data_xml(sid, seq, &chunk);
     let data_el: minidom::Element = match data_xml.parse() {
         Ok(el) => el,
         Err(e) => {
@@ -3423,11 +3325,11 @@ async fn send_ibb_data(
 async fn send_ibb_close(
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
-    ft_state: &mut ft::FtState,
+    ft_state: &mut xep_0363::FtState,
     sid: &str,
     peer: xmpp_parsers::jid::Jid,
 ) {
-    let close_xml = ft::build_ibb_close_xml(sid);
+    let close_xml = xep_0363::build_ibb_close_xml(sid);
     let close_el: minidom::Element = match close_xml.parse() {
         Ok(el) => el,
         Err(e) => {
@@ -3468,7 +3370,7 @@ async fn send_ibb_close(
 async fn discover_upload_service(
     client: &mut Client,
     account: &crate::config::AccountConfig,
-    ft_state: &mut ft::FtState,
+    ft_state: &mut xep_0363::FtState,
 ) {
     if let Some(ref service) = account.upload.service {
         // Явно заданный сервис — сразу узнаём лимиты
@@ -3476,7 +3378,7 @@ async fn discover_upload_service(
         if let Ok(jid) = service.parse::<Jid>() {
             let info_id = format!("disco-upload-{}",
                 PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            let query_el = minidom::Element::builder("query", ft::NS_DISCO_INFO).build();
+            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO).build();
             let header = IqHeader {
                 from: None,
                 to: Some(jid),
@@ -3501,7 +3403,7 @@ async fn discover_upload_service(
             let items_id = format!("disco-items-{}",
                 PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             ft_state.disco_items_id = Some(items_id.clone());
-            let query_el = minidom::Element::builder("query", ft::NS_DISCO_ITEMS).build();
+            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_ITEMS).build();
             let header = IqHeader {
                 from: None,
                 to: Some(server_jid),
@@ -4773,7 +4675,7 @@ mod tests {
     /// звался ни разу, а «🔑 … signed» в статус-буфере был недостижим.
     #[test]
     fn test_pep_key_notification_fills_the_verification_cache() {
-        let (fpr, armor) = crate::openpgp::test_public_key();
+        let (fpr, armor) = crate::xep_0373::test_public_key();
         let mut ox_state = OxState {
             enabled: true,
             manager: None,
@@ -4822,7 +4724,7 @@ mod tests {
     /// нечего: станция всё равно гасится, только кэш остаётся пустым.
     #[test]
     fn test_a_key_notification_is_swallowed_even_without_openpgp() {
-        let (fpr, armor) = crate::openpgp::test_public_key();
+        let (fpr, armor) = crate::xep_0373::test_public_key();
         let mut ox_state = OxState {
             enabled: false,
             manager: None,
@@ -4884,7 +4786,7 @@ mod tests {
     /// извлечь → верифицировать.
     #[test]
     fn test_ox_full_cycle_sign_build_extract_verify() {
-        use crate::openpgp::OxManager;
+        use crate::xep_0373::OxManager;
         use tempfile::TempDir;
 
         let dir = TempDir::with_prefix("xmpp-tui-ox-cycle-").unwrap();
@@ -4895,7 +4797,7 @@ mod tests {
         let signature = mgr.sign(data).expect("sign");
 
         // Строим элемент как при отправке
-        let ox_elem = crate::openpgp::build_ox_element(&signature);
+        let ox_elem = crate::xep_0373::build_ox_element(&signature);
 
         // Создаём сообщение с этим элементом
         let to = Jid::from_str("friend@example.org").expect("valid JID");
