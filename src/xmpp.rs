@@ -279,6 +279,67 @@ fn resolve_muc_nick<'a>(cmd: Option<&'a str>, account_nick: Option<&'a str>) -> 
 /// навсегда — и проверка подписи входящих не запускалась ни разу.
 type OxKeyCache = std::collections::HashMap<xmpp_parsers::jid::BareJid, String>;
 
+/// Состояние OX (XEP-0373): менеджер ключей, кэш чужих ключей, флаг включения.
+///
+/// Объединяет три сущности, которые раньше передавались россыпью параметров.
+/// При выключенном OX `manager` всегда `None`, а `key_cache` пуст.
+#[derive(Debug)]
+pub struct OxState {
+    /// OX включён в конфиге аккаунта.
+    pub enabled: bool,
+    /// Менеджер ключей (генерация, подпись, верификация).
+    pub manager: Option<OxManager>,
+    /// Кэш публичных ключей контактов (BareJid → ASCII-armor).
+    pub key_cache: OxKeyCache,
+}
+
+impl OxState {
+    /// Открыть OX-состояние по конфигу аккаунта.
+    pub fn from_config(ox_enabled: bool) -> Self {
+        let manager = if ox_enabled {
+            match OxManager::open() {
+                Ok(mut mgr) => {
+                    if let Err(e) = mgr.ensure_key() {
+                        tracing::warn!("OX key setup failed: {e}");
+                    }
+                    Some(mgr)
+                }
+                Err(e) => {
+                    tracing::warn!("OX init failed: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        OxState {
+            enabled: ox_enabled,
+            manager,
+            key_cache: OxKeyCache::new(),
+        }
+    }
+
+    /// Есть ли менеджер (OX полноценно работает).
+    pub fn is_active(&self) -> bool {
+        self.manager.is_some()
+    }
+
+    /// Ссылка на менеджер, если активен.
+    pub fn manager_ref(&self) -> Option<&OxManager> {
+        self.manager.as_ref()
+    }
+
+    /// Отпечаток собственного ключа, если доступен.
+    pub fn fingerprint(&self) -> Option<String> {
+        self.manager.as_ref().and_then(|m| m.fingerprint().ok())
+    }
+
+    /// Количество кэшированных ключей.
+    pub fn cached_key_count(&self) -> usize {
+        self.key_cache.len()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // XmppClient — публичный интерфейс
 // ---------------------------------------------------------------------------
@@ -449,24 +510,7 @@ async fn run(
     warn_about_tls(&account.network.tls, event_tx);
 
     // OX (XEP-0373) — инициализация
-    let ox_enabled = account.openpgp.enabled;
-    let ox_manager: Option<OxManager> = if ox_enabled {
-        match OxManager::open() {
-            Ok(mut mgr) => {
-                if let Err(e) = mgr.ensure_key() {
-                    tracing::warn!("OX key setup failed: {e}");
-                }
-                Some(mgr)
-            }
-            Err(e) => {
-                tracing::warn!("OX init failed: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let mut ox_key_cache: OxKeyCache = OxKeyCache::new();
+    let mut ox_state = OxState::from_config(account.openpgp.enabled);
 
     // Основной reconnect-цикл
     #[allow(unused_assignments)]
@@ -607,7 +651,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, ox_manager.as_ref(), &mut ox_key_cache, &mut joined_rooms, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -619,7 +663,7 @@ async fn run(
                             if is_online {
                                 ever_been_online = true;
                                 if account.openpgp.auto_publish {
-                                    if let Some(ref mgr) = ox_manager {
+                                    if let Some(ref mgr) = ox_state.manager {
                                         publish_ox_key(&mut client, mgr).await;
                                     }
                                 }
@@ -665,7 +709,7 @@ async fn run(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body, groupchat }) => {
-                            let id = send_message(&mut client, &to, &body, &current_mood, ox_manager.as_ref(), groupchat).await;
+                            let id = send_message(&mut client, &to, &body, &current_mood, ox_state.manager_ref(), groupchat).await;
                             // В историю — с `@id` ушедшей станции: по нему
                             // carbon-копия и архивная копия того же сообщения не
                             // заведут вторую строку.
@@ -921,7 +965,7 @@ async fn run(
                             return Ok(());
                         }
                         Some(XmppCommand::PublishOxKey) => {
-                            if let Some(ref mgr) = ox_manager {
+                            if let Some(ref mgr) = ox_state.manager {
                                 publish_ox_key(&mut client, mgr).await;
                             } else {
                                 let _ = event_tx.send(XmppEvent::Error(
@@ -956,19 +1000,18 @@ async fn run(
 fn cache_pep_key(
     msg: &Message,
     from: &Jid,
-    ox_enabled: bool,
-    cache: &mut OxKeyCache,
+    ox_state: &mut OxState,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
 ) -> bool {
     let (fpr, armored) = match extract_pep_public_key(msg) {
         Some(found) => found,
         None => return false,
     };
-    if ox_enabled {
+    if ox_state.enabled {
         let bare = from.to_bare();
         let jid_s = bare.to_string();
         tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше");
-        cache.insert(bare, armored);
+        ox_state.key_cache.insert(bare, armored);
         let _ = event_tx.send(XmppEvent::OxKeyCached {
             jid: jid_s,
             fingerprint: fpr,
@@ -1085,8 +1128,7 @@ async fn handle_event(
     local_jid: &str,
     mam_config: &crate::config::MamConfig,
     bookmarks_config: &crate::config::BookmarksConfig,
-    ox_manager: Option<&OxManager>,
-    ox_key_cache: &mut OxKeyCache,
+    ox_state: &mut OxState,
     joined_rooms: &mut HashSet<BareJid>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
     bookmark_engine: &mut crate::bookmarks::BookmarkEngine,
@@ -1109,9 +1151,9 @@ async fn handle_event(
                 resumed,
             });
             // Пробрасываем OX-статус (и fingerprint, если есть) в TUI
-            let fpr = ox_manager.and_then(|m| m.fingerprint().ok());
+            let fpr = ox_state.fingerprint();
             let _ = event_tx.send(XmppEvent::OxStatus {
-                active: ox_manager.is_some(),
+                active: ox_state.is_active(),
                 fingerprint: fpr,
             });
 
@@ -1304,7 +1346,7 @@ async fn handle_event(
                         // единственный источник, из которого клиент узнаёт чужой
                         // ключ: пока станция не разбиралась, `ox_key_cache` был
                         // пуст вечно, и подписи входящих не проверялись ни разу.
-                        if cache_pep_key(&msg, &from, ox_manager.is_some(), ox_key_cache, event_tx) {
+                        if cache_pep_key(&msg, &from, ox_state, event_tx) {
                             return true;
                         }
 
@@ -1420,9 +1462,9 @@ async fn handle_event(
 
                             // OX (XEP-0373): проверка подписи входящего сообщения
                             if let Some(ox_payload) = extract_ox_payload(&msg) {
-                                if ox_manager.is_some() {
+                                if ox_state.is_active() {
                                     let bare_from = from.to_bare();
-                                    if let Some(armored_key) = ox_key_cache.get(&bare_from) {
+                                    if let Some(armored_key) = ox_state.key_cache.get(&bare_from) {
                                         // Отпечаток в событии обязан принадлежать
                                         // подписанту: TUI печатает его рядом с
                                         // «signed», и наш собственный отпечаток в
@@ -4732,19 +4774,21 @@ mod tests {
     #[test]
     fn test_pep_key_notification_fills_the_verification_cache() {
         let (fpr, armor) = crate::openpgp::test_public_key();
-        let mut cache = OxKeyCache::new();
+        let mut ox_state = OxState {
+            enabled: true,
+            manager: None,
+            key_cache: OxKeyCache::new(),
+        };
         let from = Jid::from_str("alice@example.org/tel").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
 
         assert!(
-            cache_pep_key(&pep_key_message(&fpr, &armor), &from, true, &mut cache, &ev_tx),
+            cache_pep_key(&pep_key_message(&fpr, &armor), &from, &mut ox_state, &ev_tx),
             "уведомление о ключе обязано быть погашено: тела у него нет"
         );
-        let stored = cache
+        let stored = ox_state.key_cache
             .get(&from.to_bare())
             .expect("ключ обязан попасть в кэш проверки подписей");
-        // Armor из `test_public_key` кончается переводом строки, а содержимое
-        // XML-узла тримается — в кэше лежит то, что приехало в станции.
         assert_eq!(stored.as_str(), armor.trim(), "в кэше лежит ключ, а не обещание ключа");
         assert_eq!(fingerprint_of_armored(stored).expect("отпечаток"), fpr);
     }
@@ -4754,22 +4798,24 @@ mod tests {
     #[test]
     fn test_an_ordinary_message_is_not_a_key_notification() {
         let mut msg = Message::new(Some(Jid::from_str("alice@example.org").unwrap()));
-        // minidom не терпит документ без неймспейса у корня; в реальном
-        // потоке `xmlns='jabber:client'` наследуется от `<stream:stream/>`.
         msg.payloads.push(
             "<body xmlns='jabber:client'>привет</body>"
                 .parse::<minidom::Element>()
                 .expect("станза тела"),
         );
-        let mut cache = OxKeyCache::new();
+        let mut ox_state = OxState {
+            enabled: true,
+            manager: None,
+            key_cache: OxKeyCache::new(),
+        };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
 
         assert!(
-            !cache_pep_key(&msg, &from, true, &mut cache, &ev_tx),
+            !cache_pep_key(&msg, &from, &mut ox_state, &ev_tx),
             "обычное сообщение обязано дойти до ветки сообщений"
         );
-        assert!(cache.is_empty());
+        assert!(ox_state.key_cache.is_empty());
     }
 
     /// Без включённого OpenPGP проверять подписи нечем, но и рисовать в чате
@@ -4777,15 +4823,19 @@ mod tests {
     #[test]
     fn test_a_key_notification_is_swallowed_even_without_openpgp() {
         let (fpr, armor) = crate::openpgp::test_public_key();
-        let mut cache = OxKeyCache::new();
+        let mut ox_state = OxState {
+            enabled: false,
+            manager: None,
+            key_cache: OxKeyCache::new(),
+        };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
 
         assert!(
-            cache_pep_key(&pep_key_message(&fpr, &armor), &from, false, &mut cache, &ev_tx),
+            cache_pep_key(&pep_key_message(&fpr, &armor), &from, &mut ox_state, &ev_tx),
             "пустая строка «<alice@example.org> » — плохая замена ключу"
         );
-        assert!(cache.is_empty(), "без менеджера ключи в памяти не нужны");
+        assert!(ox_state.key_cache.is_empty(), "без менеджера ключи в памяти не нужны");
     }
 
     // -------------------------------------------------------------------
