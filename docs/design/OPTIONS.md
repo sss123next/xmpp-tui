@@ -251,6 +251,7 @@ render_idle_ms = 200                   # минимальный интервал
 max_buffer_lines = 2000                # макс. строк в буфере чата (0 = 2000)
 max_message_size = 50000               # макс. байт тела сообщения (0 = без лимита, разбивается на части)
 input_expand_pct = 30                  # макс. высота поля ввода в % высоты терминала
+newline_modifier = "shift"             # модификатор Enter для новой строки: shift, alt, ctrl
 
 [ui.tab_bar]
 enabled = true

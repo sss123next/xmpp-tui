@@ -78,6 +78,26 @@ pub struct UiConfig {
     /// 1-99, по умолчанию 30.
     #[serde(default = "default_input_expand_pct")]
     pub input_expand_pct: u16,
+    /// Модификатор для вставки новой строки (Enter + modifier):
+    /// `"shift"` (по умолчанию), `"alt"`, `"ctrl"`.
+    /// Полезно под tmux, где Shift+Enter неотличим от обычного Enter.
+    #[serde(default)]
+    pub newline_modifier: NewlineModifier,
+}
+
+/// Модификатор для вставки новой строки в поле ввода.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewlineModifier {
+    Shift,
+    Alt,
+    Ctrl,
+}
+
+impl Default for NewlineModifier {
+    fn default() -> Self {
+        Self::Shift
+    }
 }
 
 impl Default for UiConfig {
@@ -98,6 +118,7 @@ impl Default for UiConfig {
             max_buffer_lines: default_max_buffer_lines(),
             max_message_size: default_max_message_size(),
             input_expand_pct: default_input_expand_pct(),
+            newline_modifier: NewlineModifier::default(),
         }
     }
 }

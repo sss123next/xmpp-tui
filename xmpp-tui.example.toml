@@ -104,6 +104,12 @@ max_message_size = 50000
 # percentage of the terminal height (default 30%).
 input_expand_pct = 30
 
+# Modifier key for inserting a newline in the input area (instead of sending).
+# Under tmux, Shift+Enter may not be distinguishable from plain Enter.
+# Set to "alt" or "ctrl" to use Alt+Enter or Ctrl+Enter instead.
+# Default: "shift"
+newline_modifier = "shift"
+
   [ui.tab_bar]
   # Show tab bar when multiple conversation buffers are open.
   enabled = true

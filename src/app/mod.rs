@@ -4,7 +4,7 @@
 
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
-use crate::config::UiConfig;
+use crate::config::{NewlineModifier, UiConfig};
 use crate::history::{self, History};
 use crate::mam::{MamConfig, MamEngine, MamEvent, MamUserCmd};
 use crate::spell::SpellChecker;
@@ -2265,11 +2265,26 @@ async fn run_loop(
                                 }
                             }
                             // Alt+Enter → отправить (альтернатива)
-                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT)
+                                && app.ui.newline_modifier != NewlineModifier::Alt =>
+                            {
                                 submit_input(app, &xmpp_cmd_tx);
                             }
-                            // Shift+Enter → новая строка
-                            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                            // Enter с настроенным модификатором → новая строка
+                            // (по умолчанию Shift; под tmux можно Alt или Ctrl)
+                            KeyCode::Enter
+                                if match app.ui.newline_modifier {
+                                    NewlineModifier::Shift => {
+                                        key.modifiers.contains(KeyModifiers::SHIFT)
+                                    }
+                                    NewlineModifier::Alt => {
+                                        key.modifiers.contains(KeyModifiers::ALT)
+                                    }
+                                    NewlineModifier::Ctrl => {
+                                        key.modifiers.contains(KeyModifiers::CONTROL)
+                                    }
+                                } =>
+                            {
                                 app.input.input(key);
                                 app.tab_state = None;
                                 app.on_typed(&xmpp_cmd_tx);
