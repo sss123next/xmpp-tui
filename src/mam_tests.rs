@@ -3513,4 +3513,621 @@ use tempfile::TempDir;
         );
     }
 
+    // ===================================================================
+    // Дополнительные тесты загрузки данных (немамные)
+    // ===================================================================
+
+    use crate::buffer::Buffer as Buf;
+
+    /// prepend_stamped не управляет оверфловом — все сообщения сохраняются.
+    #[test]
+    fn test_buffer_prepend_stamped_overflow_head() {
+        let mut buf = Buf::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(5);
+
+        // Заполняем 5 сообщениями (a, b, c, d, e)
+        for ch in 'a'..='e' {
+            buf.push_stamped(format!("{ch}"), None);
+        }
+        assert_eq!(buf.messages.len(), 5);
+
+        // prepend_stamped 3 — без оверфлова все выживают
+        for ch in 'x'..='z' {
+            buf.prepend_stamped(format!("{ch}"), None);
+        }
+
+        // Все 8 сообщений на месте (prepend_stamped не дpаïнит)
+        assert_eq!(buf.messages.len(), 8);
+        assert!(buf.messages.iter().any(|m| m.contains('x')));
+        assert!(buf.messages.iter().any(|m| m.contains('y')));
+        assert!(buf.messages.iter().any(|m| m.contains('z')));
+        assert!(buf.messages.iter().any(|m| m.contains('a')));
+        assert!(buf.messages.iter().any(|m| m.contains('b')));
+        assert!(buf.messages.iter().any(|m| m.contains('c')));
+        assert!(buf.messages.iter().any(|m| m.contains('d')));
+        assert!(buf.messages.iter().any(|m| m.contains('e')));
+    }
+
+    /// insert_at при полном буфере: вставка не теряет сообщения,
+    /// оверфлов — удаление с головы (в insert_at пока сохранён).
+    #[test]
+    fn test_buffer_insert_at_overflow_head() {
+        let mut buf = Buf::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(6);
+
+        // Заполняем 5 сообщений с timestamp 0..4
+        for ts in 0..5 {
+            let pos = buf.find_insert_pos(ts);
+            buf.insert_at(pos, format!("msg {ts}"), Some(ts));
+        }
+        assert_eq!(buf.messages.len(), 5);
+
+        // Вставляем 6-е с ts=5 — 6 <= max_lines, оверфлова нет
+        let pos = buf.find_insert_pos(5);
+        buf.insert_at(pos, "msg 5".into(), Some(5));
+        assert_eq!(buf.messages.len(), 6);
+    }
+
+    /// push_stamped переполняет буфер — удаляются самые старые с головы.
+    #[test]
+    fn test_buffer_push_overflow_head() {
+        let mut buf = Buf::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(4);
+
+        for i in 0..4 {
+            buf.push_stamped(format!("old {i}"), Some(i));
+        }
+        assert_eq!(buf.messages.len(), 4);
+
+        // push 2 новых
+        buf.push_stamped("new 0".into(), Some(100));
+        buf.push_stamped("new 1".into(), Some(101));
+        // overflow: 2 самых старых (old 0, old 1) вытеснены
+        assert_eq!(buf.messages.len(), 4);
+        assert!(buf.messages.iter().any(|m| m.contains("old 2")));
+        assert!(buf.messages.iter().any(|m| m.contains("old 3")));
+        assert!(buf.messages.iter().any(|m| m.contains("new 0")));
+        assert!(buf.messages.iter().any(|m| m.contains("new 1")));
+        assert!(!buf.messages.iter().any(|m| m.contains("old 0")));
+        assert!(!buf.messages.iter().any(|m| m.contains("old 1")));
+    }
+
+    /// load_history_since с уже существующими живыми сообщениями.
+    #[test]
+    fn test_history_load_since_with_existing_live() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlslive-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 3 сообщения (timestamp 100..102)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..103 {
+                h.insert_with_ids(
+                    "me@test",
+                    "carol@test",
+                    &format!("sql {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("carol@test");
+        app.buffers.buffers[buf_idx].set_max_lines(10);
+
+        // Добавляем 2 живых (stamp=None)
+        let now_ts = app.now_formatted();
+        app.buffers.buffers[buf_idx]
+            .push(format!("[{now_ts}] <me> live 0"));
+        app.buffers.buffers[buf_idx]
+            .push(format!("[{now_ts}] <me> live 1"));
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 2);
+
+        // Загружаем историю за последние 1440 минут (сутки)
+        // load_history_since — приватный, используем activate_buffer через обход
+        app.ui.history_auto_load_minutes = 1440;
+        app.load_history_since(buf_idx, "carol@test", 1440);
+
+        let buf = &app.buffers.buffers[buf_idx];
+        // Должны быть: 3 SQLite + 2 живых = 5 (с учетом dedup)
+        assert_eq!(buf.messages.len(), 5, "буфер: 3 SQLite + 2 живых");
+
+        // Живые в хвосте
+        let mut live_positions: Vec<usize> = buf
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.contains("live"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(live_positions.len(), 2, "оба живых на месте");
+        // Живые должны быть после SQLite
+        for pos in live_positions {
+            assert!(pos >= 3, "живое на позиции {pos} >= 3 (после SQLite)");
+        }
+    }
+
+    /// Дедупликация в load_history_since: уже загруженные сообщения
+    /// не вставляются повторно.
+    #[test]
+    fn test_history_load_since_seen_dedup() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlsdedup-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 5 сообщений (timestamp 100..104)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..105 {
+                h.insert_with_ids(
+                    "me@test",
+                    "dave@test",
+                    &format!("dup body {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("dave@test");
+        app.buffers.buffers[buf_idx].set_max_lines(20);
+
+        // Первая загрузка: 5 сообщений
+        app.load_history_at_offset("dave@test", buf_idx, 5, 0);
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 5);
+
+        // Вторая загрузка (с другого offset) — содержит те же сообщения
+        app.load_history_since(buf_idx, "dave@test", 1440 * 365);
+
+        // Дедупликация не должна добавить дубликаты (5 существующих + 0 новых = 5)
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            5,
+            "дедупликация: размер не изменился"
+        );
+    }
+
+    /// load_history_at_offset: повторный вызов с тем же offset не дублирует.
+    #[test]
+    fn test_history_load_at_offset_seen_dedup() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlodup-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..110 {
+                h.insert_with_ids(
+                    "me@test",
+                    "eve@test",
+                    &format!("msg {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("eve@test");
+        app.buffers.buffers[buf_idx].set_max_lines(20);
+
+        // Первый вызов
+        let (c1, _) = app.load_history_at_offset("eve@test", buf_idx, 10, 0);
+        assert_eq!(c1, 10);
+
+        // Второй вызов — все те же сообщения, dedup не вставит
+        let (c2, _) = app.load_history_at_offset("eve@test", buf_idx, 10, 0);
+        assert_eq!(c2, 10, "все 10 есть — загружены, но dedup не вставит");
+        // Буфер не вырос (10 уже было, все пропущены seen)
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            10,
+            "размер не удвоился после повторной загрузки"
+        );
+    }
+
+    /// Множественные вызовы load_history_at_offset с разными offset —
+    /// без дубликатов между вызовами.
+    #[test]
+    fn test_history_load_at_offset_no_duplicates_across_calls() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlonodup-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 10 сообщений (timestamp 100..109)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..110 {
+                h.insert_with_ids(
+                    "me@test",
+                    "faythe@test",
+                    &format!("msg {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("faythe@test");
+        app.buffers.buffers[buf_idx].set_max_lines(20);
+
+        // offset=0: последние 5
+        app.load_history_at_offset("faythe@test", buf_idx, 5, 0);
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 5);
+
+        // offset=5: следующие 5 (более старые)
+        app.load_history_at_offset("faythe@test", buf_idx, 5, 5);
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            10,
+            "все 10 без дубликатов"
+        );
+
+        // offset=0 опять: не должно добавить дубликаты (все уже есть)
+        let (c, _) = app.load_history_at_offset("faythe@test", buf_idx, 5, 0);
+        assert_eq!(c, 5, "запрошено 5, все уже есть");
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            10,
+            "размер не изменился после повторного offset=0"
+        );
+    }
+
+    /// load_history_if_empty не загружает, если буфер непуст.
+    #[test]
+    fn test_history_load_if_empty_skipped_nonempty() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlie-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@test",
+                "grace@test",
+                "should not appear",
+                history::Direction::Incoming,
+                100,
+                &[MessageId::new("hlie-1", IdKind::Origin)],
+            )
+            .expect("insert");
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("grace@test");
+        // Уже есть сообщение в буфере
+        app.buffers.buffers[buf_idx]
+            .push("already here".into());
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 1);
+
+        app.load_history_if_empty(buf_idx);
+        // Буфер не должен измениться
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 1);
+        assert!(
+            app.buffers.buffers[buf_idx].messages[0].contains("already here")
+        );
+    }
+
+    /// load_history_if_empty загружает в пустой буфер.
+    #[test]
+    fn test_history_load_if_empty_loads_on_empty() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlie2-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@test",
+                "heidi@test",
+                "loaded by if_empty",
+                history::Direction::Incoming,
+                100,
+                &[MessageId::new("hlie2-1", IdKind::Origin)],
+            )
+            .expect("insert");
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("heidi@test");
+        assert!(app.buffers.buffers[buf_idx].messages.is_empty());
+
+        app.load_history_if_empty(buf_idx);
+        assert!(!app.buffers.buffers[buf_idx].messages.is_empty());
+        assert!(
+            app.buffers.buffers[buf_idx]
+                .messages
+                .iter()
+                .any(|m| m.contains("loaded by if_empty"))
+        );
+    }
+
+    /// try_auto_load_more не падает, когда истории для JID нет.
+    #[test]
+    fn test_history_try_auto_load_more_no_history() {
+        let dir = TempDir::with_prefix("xmpp-tui-talmnh-").unwrap();
+        let history = Arc::new(Mutex::new(
+            crate::history::History::open_at(dir.path()).expect("test history"),
+        ));
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+
+        let buf_idx = app.buffers.get_or_create_chat("ivan@test");
+        app.buffers.buffers[buf_idx].set_max_lines(10);
+
+        // Добавляем пару сообщений, чтобы не было пусто
+        app.buffers.buffers[buf_idx]
+            .push("msg 1".into());
+        app.buffers.buffers[buf_idx]
+            .push("msg 2".into());
+
+        // Scroll наверх
+        app.buffers.buffers[buf_idx].set_scroll(1);
+
+        // Не должно паниковать
+        app.try_auto_load_more(Some(5));
+        // Буфер не изменился (истории нет)
+        assert_eq!(app.buffers.buffers[buf_idx].messages.len(), 2);
+    }
+
+    /// oldest_stamp не обновляется внутри Buffer (это делают вызывающие
+    /// коды: load_history_since, load_history_at_offset, event handlers).
+    /// Тест проверяет, что методы Buffer не сбрасывают oldest_stamp.
+    #[test]
+    fn test_buffer_oldest_stamp_preserved() {
+        let mut buf = Buf::new(0, BufferKind::Chat, None, "t".into());
+        buf.oldest_stamp = Some(200);
+
+        // prepend_stamped не сбрасывает
+        buf.prepend_stamped("msg 1".into(), Some(200));
+        assert_eq!(buf.oldest_stamp, Some(200), "prepend_stamped не сбросил");
+
+        // insert_at не сбрасывает
+        buf.insert_at(buf.find_insert_pos(100), "msg 0".into(), Some(100));
+        assert_eq!(buf.oldest_stamp, Some(200), "insert_at не сбросил");
+
+        // push_stamped не сбрасывает
+        buf.push_stamped("msg new".into(), Some(300));
+        assert_eq!(buf.oldest_stamp, Some(200), "push_stamped не сбросил");
+    }
+
+    /// load_history_at_offset обновляет oldest_stamp.
+    #[test]
+    fn test_history_load_at_offset_updates_oldest_stamp() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-hlosts-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 3 сообщения (timestamp 100..102)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..103 {
+                h.insert_with_ids(
+                    "me@test",
+                    "mallory@test",
+                    &format!("msg {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history.clone()),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("mallory@test");
+        assert!(
+            app.buffers.buffers[buf_idx].oldest_stamp.is_none()
+        );
+
+        app.load_history_at_offset("mallory@test", buf_idx, 3, 0);
+        // oldest_stamp должен стать 100 (самое старое из загруженных)
+        assert_eq!(
+            app.buffers.buffers[buf_idx].oldest_stamp,
+            Some(100),
+            "oldest_stamp = 100"
+        );
+
+        // Догружаем ещё более старые (offset=3) — oldest_stamp должен уменьшиться
+        // Добавляем ещё сообщения в SQLite
+        {
+            let h = history.lock().unwrap();
+            h.insert_with_ids(
+                "me@test",
+                "mallory@test",
+                "msg 99",
+                history::Direction::Incoming,
+                99,
+                &[MessageId::new("sql-99", IdKind::Origin)],
+            )
+            .expect("insert");
+        }
+        app.load_history_at_offset("mallory@test", buf_idx, 1, 3);
+        assert_eq!(
+            app.buffers.buffers[buf_idx].oldest_stamp,
+            Some(99),
+            "oldest_stamp = 99"
+        );
+    }
+
+    /// scroll корректируется после загрузки истории (не выходит за len).
+    #[test]
+    fn test_scroll_clamped_after_load() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-scroll-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..120 {
+                h.insert_with_ids(
+                    "me@test",
+                    "nancy@test",
+                    &format!("msg {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let buf_idx = app.buffers.get_or_create_chat("nancy@test");
+
+        // Устанавливаем scroll > len (например, 999)
+        app.buffers.buffers[buf_idx].set_scroll(999);
+        // После загрузки scroll должен быть скорректирован
+        app.load_history_at_offset("nancy@test", buf_idx, 5, 0);
+        let buf = &app.buffers.buffers[buf_idx];
+        assert!(
+            buf.scroll < buf.messages.len(),
+            "scroll {} < len {}",
+            buf.scroll,
+            buf.messages.len()
+        );
+
+        // scroll_to_top после загрузки
+        app.buffers.buffers[buf_idx].set_scroll(999);
+        app.buffers.buffers[buf_idx].scroll_to_top();
+        assert_eq!(
+            app.buffers.buffers[buf_idx].scroll,
+            app.buffers.buffers[buf_idx].messages.len().saturating_sub(1),
+            "scroll_to_top = len-1"
+        );
+
+        // scroll_to_bottom после загрузки
+        app.buffers.buffers[buf_idx].set_scroll(999);
+        app.buffers.buffers[buf_idx].scroll_to_bottom();
+        assert_eq!(
+            app.buffers.buffers[buf_idx].scroll,
+            0,
+            "scroll_to_bottom = 0"
+        );
+    }
+
 

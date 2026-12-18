@@ -135,12 +135,9 @@ impl Buffer {
     }
 
     /// Вставить строку с меткой в начало.
+    /// Оверфловом управляет caller (батчевый загрузчик делает один drain
+    /// с головы после цикла).
     pub fn prepend_stamped(&mut self, line: String, stamp: Option<i64>) {
-        if self.messages.len() >= self.max_lines {
-            let excess = self.messages.len() + 1 - self.max_lines;
-            self.messages.drain(..excess);
-            self.stamps.drain(..excess);
-        }
         self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
         self.clamp_scroll();
@@ -975,20 +972,14 @@ mod tests {
     fn test_prepend_overflow_preserves_newest() {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(10);
-        // prepend 25 — drain с головы перед каждой вставкой убирает excess.
-        // После всех prepend'ов выживают самые свежие из prepend'нутых и все
-        // старые, которые не попали под drain.
+        // prepend_stamped не управляет оверфловом — все 25 вставляются.
         for i in 0..25 {
             buf.prepend_stamped(format!("pre {i}"), Some(i));
         }
-        assert_eq!(buf.messages.len(), 10);
-        // Последний prepend (24) на позиции 0 — выжил
-        assert!(buf.messages.iter().any(|m| m.contains("pre 24")),
-            "newest pre 24 must survive");
-        // Самый первый prepend (0) — в хвосте, не под drain'ом → выжил
-        assert!(buf.messages.iter().any(|m| m.contains("pre 0")),
-            "oldest pre 0 must survive (tail not drained)");
-        // Промежуточные prepend'ы (9..=23) drain'улись с головы
+        assert_eq!(buf.messages.len(), 25);
+        // Порядок: последний prepend (24) на позиции 0
+        assert_eq!(buf.messages[0], "pre 24");
+        assert_eq!(*buf.messages.last().unwrap(), "pre 0");
     }
 
     // ===================================================================
@@ -1171,22 +1162,14 @@ mod tests {
         for i in 0..3 {
             buf.push(format!("live {i}"));
         }
-        // Prepend 4
+        // Prepend 4 — prepend_stamped не управляет оверфловом, все 7 выживают
         for i in 0..4 {
             buf.prepend_stamped(format!("pre {i}"), Some(i));
         }
-        // Итого: 7 > max_lines=5, после truncate: 5
-        assert_eq!(buf.messages.len(), 5);
-        // После 4 prepend: pre 3, pre 2, pre 1, pre 0, live 0, live 1, live 2
-        // truncate(5): pre 3, pre 2, pre 1, pre 0, live 0 — живые 1,2 ушли
-        assert!(
-            buf.messages.iter().any(|m| m.contains("live 0")),
-            "live 0 survives (last live)"
-        );
-        assert!(
-            buf.messages.iter().any(|m| m.contains("pre 3")),
-            "pre 3 survives (newest prepend)"
-        );
+        assert_eq!(buf.messages.len(), 7);
+        // Все сообщения на месте
+        assert!(buf.messages.iter().any(|m| m.contains("pre 3")));
+        assert!(buf.messages.iter().any(|m| m.contains("live 2")));
     }
 
     // ===================================================================
@@ -1323,10 +1306,11 @@ mod tests {
     fn test_max_lines_prepend_overflow() {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(5);
+        // prepend_stamped не управляет оверфловом — все 10 вставляются.
         for i in 0..10 {
             buf.prepend_stamped(format!("pre {i}"), Some(i as i64));
         }
-        assert_eq!(buf.messages.len(), 5);
+        assert_eq!(buf.messages.len(), 10);
         assert!(buf.messages.iter().any(|m| m.contains("pre 9")), "pre 9 must survive: {:?}", buf.messages);
         assert!(buf.messages.iter().any(|m| m.contains("pre 0")), "pre 0 must survive: {:?}", buf.messages);
     }

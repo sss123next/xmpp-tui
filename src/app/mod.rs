@@ -1031,7 +1031,7 @@ impl App {
         let _ = self.load_history_at_offset(jid, buf_idx, limit, 0);
     }
 
-    fn load_history_since(&mut self, buf_idx: usize, jid: &str, minutes: u64) {
+    pub(crate) fn load_history_since(&mut self, buf_idx: usize, jid: &str, minutes: u64) {
         let history = match self.history {
             Some(ref h) => h,
             None => return,
@@ -1099,8 +1099,11 @@ impl App {
         // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
         // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
         // хронологический порядок (старые в начале, новые в конце).
-        // prepend_stamped сам обрабатывает overflow, удаляя excess с головы
-        // (самых старых) и сохраняя MAM/живые сообщения в хвосте.
+        //
+        // Вставляем все сообщения без оверфлова (prepend_stamped не дpаïнит).
+        // После цикла — один drain с головы (удаляет самые старые, сохраняя
+        // MAM/живые сообщения в хвосте).
+        let mut inserted = 0usize;
         for msg in msgs.into_iter() {
             let direction_key = match msg.direction {
                 history::Direction::Incoming => bare_key(&msg.jid_remote),
@@ -1118,6 +1121,16 @@ impl App {
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
+            inserted += 1;
+        }
+        // Post-batch overflow: удаляем excess самых старых с головы.
+        if inserted > 0 {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if buf.messages.len() > buf.max_lines {
+                let excess = buf.messages.len() - buf.max_lines;
+                buf.messages.drain(..excess);
+                buf.stamps.drain(..excess);
+            }
         }
         self.buffers.buffers[buf_idx].clamp_scroll();
     }
@@ -1184,8 +1197,11 @@ impl App {
         // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
         // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
         // хронологический порядок (старые в начале, новые в конце).
-        // prepend_stamped сам обрабатывает overflow, удаляя excess с головы
-        // (самых старых) и сохраняя MAM/живые сообщения в хвосте.
+        //
+        // Вставляем все сообщения без оверфлова (prepend_stamped не дpаïнит).
+        // После цикла — один drain с головы (удаляет самые старые, сохраняя
+        // MAM/живые сообщения в хвосте).
+        let mut inserted = 0usize;
         for msg in msgs.into_iter() {
             let direction_key = match msg.direction {
                 history::Direction::Incoming => bare_key(&msg.jid_remote),
@@ -1201,6 +1217,16 @@ impl App {
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
+            inserted += 1;
+        }
+        // Post-batch overflow: удаляем excess самых старых с головы.
+        if inserted > 0 {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if buf.messages.len() > buf.max_lines {
+                let excess = buf.messages.len() - buf.max_lines;
+                buf.messages.drain(..excess);
+                buf.stamps.drain(..excess);
+            }
         }
         self.buffers.buffers[buf_idx].clamp_scroll();
         (count, newest_loaded)
