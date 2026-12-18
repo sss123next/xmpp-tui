@@ -3447,4 +3447,70 @@ use tempfile::TempDir;
         }
     }
 
+    /// End-to-end: OwnMessage (отправленное) и live Message (входящее)
+    /// попадают в буфер и видны в visible_window.
+    #[test]
+    fn test_live_and_own_messages_visible() {
+        use crate::history::History;
+
+        let dir = TempDir::with_prefix("xmpp-tui-e2e-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let peer: Jid = "alice@test/res".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("alice@test");
+
+        // Симулируем отправку: OwnMessage без stamp (живое)
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: peer.clone(),
+            body: "hello from me".into(),
+            stamp: None,
+        });
+
+        // Симулируем входящее: Message без stamp (живое)
+        let mut msg = xmpp_parsers::message::Message::new(Some(peer.clone()));
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "hello back".into());
+        app.handle_xmpp_event(XmppEvent::Message(
+            msg,
+            peer.clone(),
+            None, // живое
+        ));
+
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            2,
+            "два сообщения в буфере"
+        );
+
+        // visible_window на дне показывает последние 10 (если height=10)
+        app.buffers.buffers[buf_idx].set_scroll(0);
+        let (start, end) = app.buffers.buffers[buf_idx].visible_window(10);
+        assert_eq!(start, 0, "visible_window start при height=10");
+        assert_eq!(end, 2, "visible_window end = len = 2");
+
+        // Проверяем, что оба сообщения в окне
+        let buf = &app.buffers.buffers[buf_idx];
+        let visible = &buf.messages[start..end];
+        assert!(
+            visible.iter().any(|m| m.contains("hello from me")),
+            "отправленное сообщение в окне"
+        );
+        assert!(
+            visible.iter().any(|m| m.contains("hello back")),
+            "входящее сообщение в окне"
+        );
+    }
+
 
