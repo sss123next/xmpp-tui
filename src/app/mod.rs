@@ -1121,14 +1121,19 @@ impl App {
                 .insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
-        // Overflow: срезаем лишнее с головы, если буфер перерос max_lines.
+        // Overflow: срезаем лишнее не с головы (0..), а после вставленных
+        // сообщений. Иначе когда буфер полон, новые сообщения (0..inserted)
+        // тут же слетают, и догрузка истории не работает.
+        let inserted = insert_at;
         let overflow = self.buffers.buffers[buf_idx]
             .messages
             .len()
             .saturating_sub(self.buffers.max_lines);
         if overflow > 0 {
-            self.buffers.buffers[buf_idx].messages.drain(..overflow);
-            self.buffers.buffers[buf_idx].stamps.drain(..overflow);
+            let drain_start = inserted;
+            let drain_end = (drain_start + overflow).min(self.buffers.buffers[buf_idx].messages.len());
+            self.buffers.buffers[buf_idx].messages.drain(drain_start..drain_end);
+            self.buffers.buffers[buf_idx].stamps.drain(drain_start..drain_end);
         }
         // Scroll не корректируем: новые сообщения вставлены в начало буфера,
         // а visible_window(end = len - scroll) считает от хвоста — окно
@@ -1221,14 +1226,19 @@ impl App {
                 .insert(insert_at, Some(msg.timestamp));
             insert_at += 1;
         }
-        // Overflow: срезаем лишнее с головы, если буфер перерос max_lines.
+        // Overflow: срезаем лишнее не с головы (0..), а после вставленных
+        // сообщений. Иначе когда буфер полон, новые сообщения (0..inserted)
+        // тут же слетают, и догрузка истории не работает.
+        let inserted = insert_at;
         let overflow = self.buffers.buffers[buf_idx]
             .messages
             .len()
             .saturating_sub(self.buffers.max_lines);
         if overflow > 0 {
-            self.buffers.buffers[buf_idx].messages.drain(..overflow);
-            self.buffers.buffers[buf_idx].stamps.drain(..overflow);
+            let drain_start = inserted;
+            let drain_end = (drain_start + overflow).min(self.buffers.buffers[buf_idx].messages.len());
+            self.buffers.buffers[buf_idx].messages.drain(drain_start..drain_end);
+            self.buffers.buffers[buf_idx].stamps.drain(drain_start..drain_end);
         }
         // Scroll не корректируем (см. load_history_since).
         self.buffers.buffers[buf_idx].clamp_scroll();
