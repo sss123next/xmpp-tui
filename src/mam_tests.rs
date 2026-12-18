@@ -2795,4 +2795,78 @@ use tempfile::TempDir;
         );
     }
 
+    /// Проверяет, что load_history_at_offset не обрезает MAM-хвост при overflow.
+    /// Раньше overflow drain(drain_start..) мог удалить MAM-сообщения,
+    /// находящиеся ПОСЛЕ вновь вставленных SQLite, если оверфлоу превышал
+    /// количество «старых» сообщений.
+    #[test]
+    fn test_load_history_at_offset_keeps_mam_tail() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-tail-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite пустая — наполним её ПОСЛЕ вставки MAM в буфер
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history.clone()),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let jid: Jid = "friend@test".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("friend@test");
+
+        // max_lines = 12
+        app.buffers.buffers[buf_idx].set_max_lines(12);
+
+        // Вставляем 8 MAM-сообщений (timestamp 200..207) — хвост
+        for ts in 200i64..208 {
+            app.handle_xmpp_event(make_mam_msg(&jid, &format!("mam {ts}"), ts));
+        }
+        let pre_len = app.buffers.buffers[buf_idx].messages.len();
+
+        // Теперь наполняем SQLite 30 сообщениями (timestamp 100..129)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..130 {
+                h.insert_with_ids(
+                    "me@test",
+                    "friend@test",
+                    &format!("sql {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        // Загружаем SQLite: 30 сообщений через load_history_at_offset
+        // Это должно вызвать overflow ( > max_lines=12 )
+        app.load_history_at_offset("friend@test", buf_idx, 30, 0);
+
+        let buf = &app.buffers.buffers[buf_idx];
+        // Буфер должен уложиться в max_lines
+        assert!(
+            buf.messages.len() <= 12,
+            "буфер не превышает max_lines=12: {}",
+            buf.messages.len()
+        );
+
+        // Все 8 MAM должны выжить (хвост)
+        for ts in 200i64..208 {
+            assert!(
+                buf.messages.iter().any(|m| m.contains(&format!("mam {ts}"))),
+                "MAM {ts} должен выжить после overflow"
+            );
+        }
+    }
+
 

@@ -1096,8 +1096,13 @@ impl App {
             }
         }
 
-        let mut insert_at = 0usize;
-        for msg in msgs.into_iter().rev() {
+        // Вставляем сообщения через prepend_stamped: он корректно
+        // обрабатывает overflow, удаляя excess с головы (самых старых),
+        // сохраняя MAM/живые сообщения в хвосте.
+        // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
+        // Без .rev() — идём от новых к старым, prepend в начало даёт
+        // хронологический порядок (старые в начале, новые в конце).
+        for msg in msgs.into_iter() {
             let direction_key = match msg.direction {
                 history::Direction::Incoming => bare_key(&msg.jid_remote),
                 history::Direction::Outgoing => "me".to_string(),
@@ -1113,32 +1118,8 @@ impl App {
             };
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
-            self.buffers.buffers[buf_idx]
-                .messages
-                .insert(insert_at, line);
-            self.buffers.buffers[buf_idx]
-                .stamps
-                .insert(insert_at, Some(msg.timestamp));
-            insert_at += 1;
+            self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
         }
-        // Overflow: срезаем лишнее не с головы (0..), а после вставленных
-        // сообщений. Иначе когда буфер полон, новые сообщения (0..inserted)
-        // тут же слетают, и догрузка истории не работает.
-        let inserted = insert_at;
-        let overflow = self.buffers.buffers[buf_idx]
-            .messages
-            .len()
-            .saturating_sub(self.buffers.max_lines);
-        if overflow > 0 {
-            let drain_start = inserted;
-            let drain_end = (drain_start + overflow).min(self.buffers.buffers[buf_idx].messages.len());
-            self.buffers.buffers[buf_idx].messages.drain(drain_start..drain_end);
-            self.buffers.buffers[buf_idx].stamps.drain(drain_start..drain_end);
-        }
-        // Scroll не корректируем: новые сообщения вставлены в начало буфера,
-        // а visible_window(end = len - scroll) считает от хвоста — окно
-        // автоматически показывает те же логические сообщения, что и до
-        // вставки. Увеличение scroll сдвинуло бы окно в прошлое.
         self.buffers.buffers[buf_idx].clamp_scroll();
     }
 
@@ -1201,10 +1182,12 @@ impl App {
                 }
             }
         }
-        // История отдана от свежих к старым; в буфер кладём от старых к свежим.
-        let mut insert_at = 0usize;
-        for msg in msgs.into_iter().rev() {
-            // direction_key нормализуем до bare JID (как в seen).
+        // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
+        // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
+        // хронологический порядок (старые в начале, новые в конце).
+        // prepend_stamped сам обрабатывает overflow, удаляя excess с головы
+        // (самых старых) и сохраняя MAM/живые сообщения в хвосте.
+        for msg in msgs.into_iter() {
             let direction_key = match msg.direction {
                 history::Direction::Incoming => bare_key(&msg.jid_remote),
                 history::Direction::Outgoing => "me".to_string(),
@@ -1218,29 +1201,8 @@ impl App {
             };
             let ts = self.format_stamp(msg.timestamp);
             let line = format!("[{ts}] {direction} {}", msg.body);
-            self.buffers.buffers[buf_idx]
-                .messages
-                .insert(insert_at, line);
-            self.buffers.buffers[buf_idx]
-                .stamps
-                .insert(insert_at, Some(msg.timestamp));
-            insert_at += 1;
+            self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
         }
-        // Overflow: срезаем лишнее не с головы (0..), а после вставленных
-        // сообщений. Иначе когда буфер полон, новые сообщения (0..inserted)
-        // тут же слетают, и догрузка истории не работает.
-        let inserted = insert_at;
-        let overflow = self.buffers.buffers[buf_idx]
-            .messages
-            .len()
-            .saturating_sub(self.buffers.max_lines);
-        if overflow > 0 {
-            let drain_start = inserted;
-            let drain_end = (drain_start + overflow).min(self.buffers.buffers[buf_idx].messages.len());
-            self.buffers.buffers[buf_idx].messages.drain(drain_start..drain_end);
-            self.buffers.buffers[buf_idx].stamps.drain(drain_start..drain_end);
-        }
-        // Scroll не корректируем (см. load_history_since).
         self.buffers.buffers[buf_idx].clamp_scroll();
         (count, newest_loaded)
     }
