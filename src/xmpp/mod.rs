@@ -1285,6 +1285,17 @@ async fn handle_event(
                         }
                     // Carbons (XEP-0280) forwarded message?
                     } else if let Some(carbon) = extract_carbons(&msg) {
+                        // Безопасность (CVE-2017-5591): сервер ДОЛЖЕН слать
+                        // carbon с from=наш-голый-JID (§5). Иначе — подделка.
+                        let from_ok = msg.from.as_ref().is_some_and(|f| {
+                            f.to_bare().to_string() == bare_key(local_jid)
+                        });
+                        if !from_ok {
+                            let from = msg.from.as_ref()
+                                .map(|j| j.to_string()).unwrap_or_default();
+                            tracing::warn!("Carbon from {from} != our bare JID — forged, dropping");
+                            return true;
+                        }
                         let Carbon { sent, inner, from, body, ids, stamp } = carbon;
                         // Для `<sent/>` собеседник — получатель моей же станции,
                         // для `<received/>` — автор. Направление раньше всегда было
