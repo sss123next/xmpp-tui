@@ -1774,7 +1774,7 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // независимо от равенства с предыдущим фреймом.
     for y in screen.chat_inner.top()..screen.chat_inner.bottom() {
         for x in screen.chat_inner.left()..screen.chat_inner.right() {
-            let cell = frame.buffer_mut()[(x, y)];
+            let cell = &mut frame.buffer_mut()[(x, y)];
             if cell.fg == Color::Reset
                 && cell.bg == Color::Reset
                 && cell.modifier == Modifier::empty()
