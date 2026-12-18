@@ -2795,4 +2795,168 @@ use tempfile::TempDir;
         );
     }
 
+    /// Воспроизводит баг: overflow drain в load_history_at_offset вычищает
+    /// MAM-хвост. Когда количество вновь вставленных SQLite сообщений меньше
+    /// overflow, drain(inserted..inserted+overflow) удаляет часть уже
+    /// существовавших MAM-сообщений — хвост теряется.
+    #[test]
+    fn test_tail_cut_by_history_overflow_bug() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-tail-bug-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite пустая — наполним её ПОСЛЕ вставки MAM, чтобы
+        // handle_xmpp_event не загрузил историю раньше времени
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history.clone()),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let jid: Jid = "bob@test".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("bob@test");
+
+        // max_lines = 10 для буфера (обходим MIN_BUFFER_LINES=100)
+        app.buffers.max_lines = 10;
+        app.buffers.buffers[buf_idx].set_max_lines(10);
+
+        // Вставляем 8 MAM (timestamp 200..207) напрямую в буфер,
+        // минуя handle_xmpp_event — чтобы load_history_if_empty не сработал
+        {
+            let stamps: Vec<String> = (200i64..208)
+                .map(|ts| app.format_stamp(ts))
+                .collect();
+            let buf = &mut app.buffers.buffers[buf_idx];
+            for (i, ts) in (200i64..208).enumerate() {
+                let line = format!("[{}] <bob@test> mam {ts}", stamps[i]);
+                let pos = buf.find_insert_pos(ts);
+                buf.insert_at(pos, line, Some(ts));
+            }
+        }
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            8,
+            "8 MAM в буфере"
+        );
+
+        // Теперь наполняем SQLite 8 сообщениями (timestamp 100..107)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..108 {
+                h.insert_with_ids(
+                    "me@test",
+                    "bob@test",
+                    &format!("sql {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        // load_history_at_offset загружает 8 SQLite → в буфере 16 > max=10
+        app.load_history_at_offset("bob@test", buf_idx, 8, 0);
+
+        let buf = &app.buffers.buffers[buf_idx];
+        assert!(
+            buf.messages.len() <= 10,
+            "буфер не превышает max_lines=10: {}",
+            buf.messages.len()
+        );
+
+        // ---- BUG: MAM хвост обрезан ----
+        // После overflow drain(inserted..) выживает меньше 8 MAM.
+        let mam_survivors: Vec<&String> = buf
+            .messages
+            .iter()
+            .filter(|m| m.contains("mam "))
+            .collect();
+        assert!(
+            mam_survivors.len() == 8,
+            "BUG: выжило {} MAM из 8: {:?}",
+            mam_survivors.len(),
+            buf.messages,
+        );
+    }
+
+    /// Проверяет, что хронологический порядок не нарушен после загрузки
+    /// истории: stamps в буфере должны быть неубывающими (старые → новые).
+    /// Живые сообщения (stamp=None) считаются новее любых штампованных.
+    #[test]
+    fn test_history_order_preserved() {
+        use crate::history::{self, History, IdKind, MessageId};
+
+        let dir = TempDir::with_prefix("xmpp-tui-order-").unwrap();
+        let history = Arc::new(Mutex::new(
+            History::open_at(dir.path()).expect("test history"),
+        ));
+
+        // SQLite: 15 сообщений (timestamp 100..114)
+        {
+            let h = history.lock().unwrap();
+            for ts in 100i64..115 {
+                h.insert_with_ids(
+                    "me@test",
+                    "carol@test",
+                    &format!("sql {ts}"),
+                    history::Direction::Incoming,
+                    ts,
+                    &[MessageId::new(&format!("sql-{ts}"), IdKind::Origin)],
+                )
+                .expect("insert");
+            }
+        }
+
+        let mut app = App::new(
+            "me@test".into(),
+            None,
+            UiConfig::default(),
+            crate::theme::Theme::edge(),
+            false,
+            Some(history),
+        );
+        app.ui.tab_bar.enabled = false;
+        app.mam_engine.set_min_messages(0);
+
+        let jid: Jid = "carol@test".parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_chat("carol@test");
+
+        // 5 MAM (timestamp 200..204) — свежее SQLite
+        for ts in 200i64..205 {
+            app.handle_xmpp_event(make_mam_msg(&jid, &format!("mam {ts}"), ts));
+        }
+
+        // Загружаем SQLite
+        app.load_history_at_offset("carol@test", buf_idx, 15, 0);
+
+        let buf = &app.buffers.buffers[buf_idx];
+        let stamps: Vec<Option<i64>> = buf.stamps.iter().take(buf.messages.len()).copied().collect();
+
+        // Все штампованные от SQLite должны идти до MAM (или быть ≤),
+        // а MAM — до живых (None). Проверяем неубывание.
+        let mut prev: Option<i64> = None;
+        for (i, &s) in stamps.iter().enumerate() {
+            match (prev, s) {
+                (_, None) => {} // живое — всё, что угодно после него
+                (None, Some(_)) => prev = s,
+                (Some(p), Some(cur)) => {
+                    assert!(
+                        p <= cur,
+                        "порядок нарушен на индексе {i}: {p} > {cur}, stamps={stamps:?}"
+                    );
+                    prev = s;
+                }
+            }
+        }
+    }
+
 
