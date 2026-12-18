@@ -1069,6 +1069,11 @@ impl App {
         // timestamps разные). Сами stamps в буфере есть, но парсить их из
         // форматированной строки — сложно, а 0-заглушка достаточна, чтобы
         // не вставлять заново весь набор, уже загруженный из SQLite шагом 1.
+        // ВАЖНО: после `[timestamp]` может быть OX-префикс (🔑/⚠) перед
+        // `<sender>`, поэтому sender ищем по динамическому '<' (как в
+        // load_history_at_offset), а не по фиксированному байтовому смещению.
+        // sender нормализуется до bare JID: поле jid_remote в SQLite хранится
+        // через bare_key(), без ресурса.
         let mut seen: std::collections::HashSet<(i64, String, String)> =
             std::collections::HashSet::new();
         for line in &self.buffers.buffers[buf_idx].messages {
@@ -1077,10 +1082,15 @@ impl App {
             if let Some(rest) = line.strip_prefix('[') {
                 if let Some(close) = rest.find(']') {
                     let after = &rest[close + 1..];
-                    if let Some(from_end) = after.find('>') {
-                        let from_part = &after[2..from_end];
-                        let body_part = after[from_end + 2..].to_string();
-                        seen.insert((0, from_part.to_string(), body_part));
+                    if let Some(open_angle) = after.find('<') {
+                        if let Some(close_angle) = after.find('>') {
+                            if close_angle > open_angle {
+                                let from_with_resource = &after[open_angle + 1..close_angle];
+                                let bare = bare_key(from_with_resource);
+                                let body_part = after[close_angle + 2..].to_string();
+                                seen.insert((0, bare, body_part));
+                            }
+                        }
                     }
                 }
             }
@@ -1089,7 +1099,7 @@ impl App {
         let mut insert_at = 0usize;
         for msg in msgs.into_iter().rev() {
             let direction_key = match msg.direction {
-                history::Direction::Incoming => msg.jid_remote.clone(),
+                history::Direction::Incoming => bare_key(&msg.jid_remote),
                 history::Direction::Outgoing => "me".to_string(),
             };
             // Key-формат должен совпадать с seen.insert выше: (0, direction, body)

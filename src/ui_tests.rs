@@ -2974,3 +2974,134 @@ fn test_scroll_overflow_keeps_last_messages() {
 }
 
 
+/// Проверка: живое сообщение (stamp=None) в активном буфере видно
+/// сразу после handle_xmpp_event.
+#[test]
+fn test_live_message_visible_in_active_buffer() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+
+    // Живое сообщение (stamp=None)
+    let ev = make_msg_event("hello live", "bob@test");
+    app.handle_xmpp_event(ev);
+
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("hello live"),
+        "live message should be visible in active buffer after delivery:\n{all}"
+    );
+}
+
+/// Проверка: сообщение с OX-префиксом (стamp=None) в активном буфере
+/// видно сразу.
+#[test]
+fn test_live_message_with_ox_prefix_visible() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.ox_active = true;
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+
+    // Симулируем OX-статус: ключ есть, подпись валидна
+    let bare = crate::xmpp::bare_key("bob@test");
+    app.ox_sig_status.insert(bare, true);
+
+    let ev = make_msg_event("hello ox", "bob@test");
+    app.handle_xmpp_event(ev);
+
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("hello ox"),
+        "live message with OX prefix visible:\n{all}"
+    );
+}
+
+/// Проверка: живое сообщение в неактивный буфер — после activate оно видно.
+#[test]
+fn test_live_message_visible_after_activate() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    // НЕ активируем — сообщение придёт в фоновый буфер
+
+    let ev = make_msg_event("hello after activate", "bob@test");
+    app.handle_xmpp_event(ev);
+
+    // Активируем буфер
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("hello after activate"),
+        "live message visible after switching to its buffer:\n{all}"
+    );
+}
+
+/// Проверка: сообщение приходит в пустой буфер → загружается SQLite-история
+/// (имитированная пустым набором) → живое сообщение видно.
+#[test]
+fn test_first_message_loads_history_and_stays_visible() {
+    use crate::test_harness::*;
+    use std::sync::{Arc, Mutex};
+    use crate::history::History;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    // Открываем историю в temp dir, реальную БД
+    let hist_path = tmp.path().join("test.db");
+    let hist = History::open_at(&hist_path).unwrap();
+
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.history = Some(Arc::new(Mutex::new(hist)));
+
+    // Первое сообщение от bob — буфер пуст, load_history_if_empty загрузит 0 сообщений
+    let jid: Jid = "bob@test".parse().unwrap();
+    let ev = make_msg_event("first message", "bob@test");
+    app.handle_xmpp_event(ev);
+
+    let idx = app.buffers.find_by_jid("bob@test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("first message"),
+        "first message visible after history load:\n{all}"
+    );
+}
+
+/// Проверка: несколько живых сообщений подряд — все видны.
+#[test]
+fn test_multiple_live_messages_visible() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    let jid: Jid = "bob@test".parse().unwrap();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    app.activate_buffer(idx);
+
+    for i in 0..5 {
+        let ev = make_msg_event(&format!("msg {i}"), "bob@test");
+        app.handle_xmpp_event(ev);
+    }
+
+    let rows = render(&app, 60, 20);
+    let all = rows.join("\n");
+    for i in 0..5 {
+        assert!(
+            all.contains(&format!("msg {i}")),
+            "msg {i} visible:\n{all}"
+        );
+    }
+}

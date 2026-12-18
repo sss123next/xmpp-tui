@@ -1760,7 +1760,7 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title_style(Style::default().fg(app.theme.chat_title));
     let log = Paragraph::new(chat_lines)
         .block(chat_block)
-        .wrap(Wrap { trim: false });
+        .wrap(Wrap { trim: true });
     frame.render_widget(log, screen.chat);
 
     // --- Строка ввода ---
