@@ -1324,6 +1324,17 @@ async fn handle_event(
                         // `<received/>` с другого девайса мог прийти и раньше
                         // MAM-выгрузки — второй показ удвоил бы строку.
                         if fresh {
+                            // OX (XEP-0373): проверить подпись на forwarded
+                            // сообщении, если оно входящее.
+                            if !sent {
+                                check_ox_signature(
+                                    &inner,
+                                    ox_state,
+                                    &from,
+                                    &body,
+                                    event_tx,
+                                );
+                            }
                             let _ = event_tx.send(if sent {
                                 XmppEvent::OwnMessage { peer, body, stamp }
                             } else {
@@ -1456,41 +1467,7 @@ async fn handle_event(
                             }
 
                             // OX (XEP-0373): проверка подписи входящего сообщения
-                            if let Some(ox_payload) = extract_ox_payload(&msg) {
-                                if ox_state.is_active() {
-                                    let bare_from = from.to_bare();
-                                    if let Some(armored_key) = ox_state.key_cache.get(&bare_from) {
-                                        // Отпечаток в событии обязан принадлежать
-                                        // подписанту: TUI печатает его рядом с
-                                        // «signed», и наш собственный отпечаток в
-                                        // чужой подписи — это подмена.
-                                        let signer_fpr = fingerprint_of_armored(armored_key).ok();
-                                        match OxManager::verify(armored_key, body.as_bytes(), &ox_payload) {
-                                            Ok(true) => {
-                                                tracing::debug!("OX signature valid from {bare_from}");
-                                                let _ = event_tx.send(XmppEvent::OxSignature {
-                                                    from: from.clone(),
-                                                    valid: true,
-                                                    fingerprint: signer_fpr.clone(),
-                                                });
-                                            }
-                                            Ok(false) => {
-                                                tracing::warn!("OX signature INVALID from {bare_from}");
-                                                let _ = event_tx.send(XmppEvent::OxSignature {
-                                                    from: from.clone(),
-                                                    valid: false,
-                                                    fingerprint: signer_fpr,
-                                                });
-                                            }
-                                            Err(e) => {
-                                                tracing::debug!("OX verify error from {bare_from}: {e}");
-                                            }
-                                        }
-                                    } else {
-                                        tracing::debug!("OX payload from {bare_from} but key not cached");
-                                    }
-                                }
-                            }
+                            check_ox_signature(&msg, ox_state, &from, &body, event_tx);
 
                             // Извлекаем настроение (XEP-0107) до перемещения msg/from
                             let mood = extract_mood(&msg);
@@ -2557,6 +2534,50 @@ async fn enable_carbons(client: &mut Client) -> Result<(), Box<dyn std::error::E
     client.send_stanza(iq.into()).await?;
     tracing::info!("Carbons enable sent");
     Ok(())
+}
+
+/// Проверить OX-подпись (XEP-0373) в сообщении и отправить результат в TUI.
+///
+/// Используется в обоих путях: carbons (forwarded сообщение) и обычные
+/// сообщения. `body` — текст тела, `msg` — вся станция (для payload).
+fn check_ox_signature(
+    msg: &Message,
+    ox_state: &mut OxState,
+    from: &Jid,
+    body: &str,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+) {
+    if let Some(ox_payload) = extract_ox_payload(msg) {
+        if ox_state.is_active() {
+            let bare_from = from.to_bare();
+            if let Some(armored_key) = ox_state.key_cache.get(&bare_from) {
+                let signer_fpr = fingerprint_of_armored(armored_key).ok();
+                match OxManager::verify(armored_key, body.as_bytes(), &ox_payload) {
+                    Ok(true) => {
+                        tracing::debug!("OX signature valid from {bare_from}");
+                        let _ = event_tx.send(XmppEvent::OxSignature {
+                            from: from.clone(),
+                            valid: true,
+                            fingerprint: signer_fpr.clone(),
+                        });
+                    }
+                    Ok(false) => {
+                        tracing::warn!("OX signature INVALID from {bare_from}");
+                        let _ = event_tx.send(XmppEvent::OxSignature {
+                            from: from.clone(),
+                            valid: false,
+                            fingerprint: signer_fpr,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::debug!("OX verify error from {bare_from}: {e}");
+                    }
+                }
+            } else {
+                tracing::debug!("OX payload from {bare_from} but key not cached");
+            }
+        }
+    }
 }
 
 /// Carbon-копия станции (XEP-0280).
