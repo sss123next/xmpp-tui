@@ -1335,11 +1335,30 @@ async fn handle_event(
                                     event_tx,
                                 );
                             }
-                            let _ = event_tx.send(if sent {
-                                XmppEvent::OwnMessage { peer, body, stamp }
+                            if sent {
+                                let _ = event_tx.send(XmppEvent::OwnMessage { peer, body, stamp });
+                            } else if body.is_empty() {
+                                // Carbon без body: chat state или receipt
+                                if let Some(state) = extract_chat_state(&inner) {
+                                    let _ = event_tx.send(
+                                        XmppEvent::ChatState { from, state },
+                                    );
+                                } else if let Some(receipt_id) = extract_receipt(&inner) {
+                                    let _ = event_tx.send(
+                                        XmppEvent::MessageReceipt {
+                                            id: receipt_id, from,
+                                        },
+                                    );
+                                } else {
+                                    let _ = event_tx.send(
+                                        XmppEvent::Message(inner, from, stamp),
+                                    );
+                                }
                             } else {
-                                XmppEvent::Message(inner, from, stamp)
-                            });
+                                let _ = event_tx.send(
+                                    XmppEvent::Message(inner, from, stamp),
+                                );
+                            }
                         } else {
                             tracing::debug!("Carbons: станза уже в истории, показ пропускаем");
                         }
