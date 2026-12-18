@@ -1386,9 +1386,9 @@ async fn handle_event(
                                 let _ = event_tx.send(XmppEvent::RoomTopic { room, nick, topic });
                                 return true;
                             }
-                            let body = msg.bodies.get(
-                                &xmpp_parsers::message::Lang::default()
-                            ).cloned().unwrap_or_default();
+                            let body = msg.get_best_body_cloned(vec![])
+                                .map(|(_, b)| b)
+                                .unwrap_or_default();
                             let ids = message_ids(&msg);
                             // Вердикт показа — до записи: сама запись
                             // регистрирует id станции в `message_ids`, и
@@ -1418,9 +1418,9 @@ async fn handle_event(
                                 );
                             }
                         } else {
-                            let body = msg.bodies.get(
-                                &xmpp_parsers::message::Lang::default()
-                            ).cloned().unwrap_or_default();
+                            let body = msg.get_best_body_cloned(vec![])
+                                .map(|(_, b)| b)
+                                .unwrap_or_default();
                             let stamp = extract_delay(&msg);
                             let ids = message_ids(&msg);
                             let mine = from_known && is_own(&from, local_jid);

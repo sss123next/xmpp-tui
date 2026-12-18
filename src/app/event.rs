@@ -65,11 +65,12 @@ impl App {
                 // а `get_or_create_chat` заводил вкладку разговора, в котором
                 // собеседник не сказал ничего. Пустое `<body></body>` — другое
                 // дело: тело у станции есть, просто оно пустое.
-                let Some(body) = msg.bodies.get("") else {
+                // get_best_body учитывает xml:lang на <body/> (иначе тело
+                // с <body xml:lang='en'> не находится через bodies.get("")).
+                let Some((_lang, body)) = msg.get_best_body(vec![]) else {
                     tracing::debug!("Сообщение от {from} без <body/> — показываем нечего");
                     return;
                 };
-                let body = body.as_str();
                 if body.is_empty() {
                     tracing::debug!("Сообщение от {from} с пустым телом — показываем нечего");
                     return;
@@ -108,7 +109,7 @@ impl App {
                         let buf = &self.buffers.buffers[buf_idx];
                         if buf.messages.iter().any(|m| {
                             line_to_message_key(m)
-                                .map_or(false, |(b, bod)| b == bare_from && bod == body)
+                                .map_or(false, |(b, bod)| b == bare_from && bod == *body)
                         }) {
                             tracing::debug!("MAM dedup: пропускаем «{body}» от {bare_from}");
                             return;
