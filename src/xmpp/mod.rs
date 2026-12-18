@@ -136,6 +136,11 @@ pub enum XmppEvent {
     RoomTopic { room: String, nick: String, topic: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
+    /// Отметка о прочтении (XEP-0333): `<received/>`, `<displayed/>`,
+    /// `<acknowledged/>` указывают, что сообщение `marker_id` дошло,
+    /// показано пользователю или получило ответ. Приходит из carbons
+    /// без body, когда контакт прочитал сообщение на другом устройстве.
+    ChatMarker { from: Jid, marker: String, marker_id: Option<String> },
     /// Результат поиска по истории.
     SearchResult {
         query: Option<String>,
@@ -1338,7 +1343,7 @@ async fn handle_event(
                             if sent {
                                 let _ = event_tx.send(XmppEvent::OwnMessage { peer, body, stamp });
                             } else if body.is_empty() {
-                                // Carbon без body: chat state или receipt
+                                // Carbon без body: chat state, receipt, marker или subject
                                 if let Some(state) = extract_chat_state(&inner) {
                                     let _ = event_tx.send(
                                         XmppEvent::ChatState { from, state },
@@ -1349,12 +1354,56 @@ async fn handle_event(
                                             id: receipt_id, from,
                                         },
                                     );
+                                } else if has_receipt_request(&inner) {
+                                    // Запрос подтверждения без body (край маловероятно,
+                                    // но теоретически возможно).
+                                    if should_answer_receipt(&inner, local_jid) {
+                                        let receipt_id = inner.id.as_ref()
+                                            .map(|id| id.0.as_str());
+                                        send_receipt(client, &from, receipt_id).await;
+                                    }
+                                } else if let Some(marker) = extract_chat_marker(&inner) {
+                                    // Chat marker (XEP-0333): контакт отметил
+                                    // сообщение как полученное/прочитанное.
+                                    let _ = event_tx.send(
+                                        XmppEvent::ChatMarker {
+                                            from,
+                                            marker: marker.0,
+                                            marker_id: marker.1,
+                                        },
+                                    );
+                                } else if let Some(subject) = inner.subjects
+                                    .values().next()
+                                {
+                                    // Subject без body (XEP-0045 §8.2 style
+                                    // для 1-на-1, хотя обычно тема только в
+                                    // комнатах). Показываем как обычное
+                                    // сообщение с телом из subject.
+                                    let mut synthetic = Message::new(
+                                        inner.to.clone(),
+                                    );
+                                    synthetic.type_ = inner.type_.clone();
+                                    synthetic.bodies.insert(
+                                        xmpp_parsers::message::Lang::default(),
+                                        format!("Subject: {subject}"),
+                                    );
+                                    let _ = event_tx.send(
+                                        XmppEvent::Message(synthetic, from, stamp),
+                                    );
                                 } else {
                                     let _ = event_tx.send(
                                         XmppEvent::Message(inner, from, stamp),
                                     );
                                 }
                             } else {
+                                // XEP-0184: ответить на запрос подтверждения
+                                // внутри carbon-пересланного сообщения до
+                                // отправки события (inner уходит в Message).
+                                if should_answer_receipt(&inner, local_jid) {
+                                    let receipt_id = inner.id.as_ref()
+                                        .map(|id| id.0.as_str());
+                                    send_receipt(client, &from, receipt_id).await;
+                                }
                                 let _ = event_tx.send(
                                     XmppEvent::Message(inner, from, stamp),
                                 );
@@ -1402,7 +1451,7 @@ async fn handle_event(
 
                         // XEP-0184: запрос подтверждения — отвечаем
                         // автоматически, но не комнатный (`should_answer_receipt`)
-                        if should_answer_receipt(&msg) {
+                        if should_answer_receipt(&msg, local_jid) {
                             let receipt_id = msg.id.as_ref().map(|id| id.0.as_str());
                             send_receipt(client, &from, receipt_id).await;
                         }
@@ -1411,6 +1460,25 @@ async fn handle_event(
                         if msg.bodies.is_empty() {
                             if let Some(state) = extract_chat_state(&msg) {
                                 let _ = event_tx.send(XmppEvent::ChatState { from, state });
+                                return true;
+                            }
+                            // Chat Marker (XEP-0333) без body?
+                            if let Some((marker, mid)) = extract_chat_marker(&msg) {
+                                let _ = event_tx.send(
+                                    XmppEvent::ChatMarker { from, marker, marker_id: mid },
+                                );
+                                return true;
+                            }
+                            // Subject без body (1-на-1, XEP-0045 §8.2 style).
+                            // Не groupchat — тогда ушло бы в RoomTopic выше.
+                            if let Some(subject) = msg.subjects.values().next() {
+                                let mut synthetic = Message::new(None);
+                                synthetic.type_ = msg.type_.clone();
+                                synthetic.bodies.insert(
+                                    xmpp_parsers::message::Lang::default(),
+                                    format!("Subject: {subject}"),
+                                );
+                                let _ = event_tx.send(XmppEvent::Message(synthetic, from, None));
                                 return true;
                             }
                         }
@@ -2640,9 +2708,15 @@ fn extract_carbons(msg: &Message) -> Option<Carbon> {
                 };
                 // `from`/`to` берём из разобранной станции, а не из атрибутов
                 // обёртки: их значения означают разное в `<sent/>` и `<received/>`.
+                // Проверяем и `from`, и `to` (как mcabber): malformed carbon
+                // без одного из них — подозрительная станция.
                 let Some(from) = inner.from.clone().or_else(|| inner.to.clone()) else {
                     continue;
                 };
+                if inner.to.is_none() {
+                    tracing::debug!("Malformed carbon: inner message has no 'to'");
+                    continue;
+                }
                 let body = msg_el.children()
                     .find(|e| e.is("body", "jabber:client"))
                     .map(|e| e.text())
@@ -2675,6 +2749,25 @@ fn extract_chat_state(msg: &Message) -> Option<String> {
     None
 }
 
+/// Извлечь chat marker (XEP-0333) из сообщения.
+///
+/// Проверяет payloads на элементы:
+/// `<received xmlns='urn:xmpp:chat-markers:0' id='...'/>`,
+/// `<displayed xmlns='...' id='...'/>`, `<acknowledged xmlns='...' id='...'/>`.
+/// Возвращает (тип_маркера, id_маркируемого_сообщения).
+fn extract_chat_marker(msg: &Message) -> Option<(String, Option<String>)> {
+    let ns = "urn:xmpp:chat-markers:0";
+    let markers = ["received", "displayed", "acknowledged"];
+    for el in &msg.payloads {
+        if el.ns() == ns && markers.contains(&el.name()) {
+            let marker = el.name().to_string();
+            let mid = el.attr("id").map(|s| s.to_string());
+            return Some((marker, mid));
+        }
+    }
+    None
+}
+
 /// XEP-0184: проверить, содержит ли сообщение запрос подтверждения.
 fn has_receipt_request(msg: &Message) -> bool {
     let ns = "urn:xmpp:receipts";
@@ -2692,8 +2785,26 @@ fn has_receipt_request(msg: &Message) -> bool {
 /// «по-правильному»: XEP-0184 §7 требует слать такой рекорд на голый JID
 /// комнаты, а не участнику. Не отвечаем вовсе — см. [`body_message`], куда
 /// запрос в комнату больше не уходит.
-fn should_answer_receipt(msg: &Message) -> bool {
-    msg.type_ != xmpp_parsers::message::MessageType::Groupchat && has_receipt_request(msg)
+///
+/// `local_bare` — голый JID текущего пользователя (строка), чтобы не отвечать
+/// на запросы от самих себя (carbons `<sent/>` содержат наше же сообщение
+/// с `<request/>`, отвечать на него не надо).
+fn should_answer_receipt(msg: &Message, local_bare: &str) -> bool {
+    if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
+        return false;
+    }
+    if !has_receipt_request(msg) {
+        return false;
+    }
+    // Не отвечаем на запросы от самих себя: carbon `<sent/>` пересылает
+    // наше же исходящее сообщение с `<request/>`, отвечать на него — значит
+    // слать рекорд самому себе.
+    if let Some(from) = &msg.from {
+        if bare_key(&from.to_string()) == local_bare {
+            return false;
+        }
+    }
+    true
 }
 
 /// XEP-0184: извлечь id подтверждения доставки из сообщения.
@@ -3989,11 +4100,18 @@ mod tests {
         inner_body: &str,
         inner_extra: &str,
     ) -> Message {
+        // Все реальные серверы включают `to` в inner-сообщение carbon.
+        // Если вызывающий не указал `to` явно, добавляем заглушку.
+        let attrs = if inner_attrs.contains("to=") {
+            inner_attrs.to_string()
+        } else {
+            format!("{inner_attrs} to='bob@example.org'")
+        };
         let xml = format!(
             r#"<message xmlns='jabber:client' from='user@example.org/res' type='chat'>
   <{direction} xmlns='urn:xmpp:carbons:2'>
     <forwarded xmlns='urn:xmpp:forward:0'>
-      <message xmlns='jabber:client' {inner_attrs} type='chat'>
+      <message xmlns='jabber:client' {attrs} type='chat'>
         <body>{inner_body}</body>
         {inner_extra}
       </message>
@@ -5015,14 +5133,14 @@ mod tests {
         let mut in_room = Message::groupchat(Some(occupant.clone()));
         in_room.payloads.push(receipt_request());
         assert!(
-            !should_answer_receipt(&in_room),
+            !should_answer_receipt(&in_room, ""),
             "ответ на комнатный запрос — приватное сообщение участнику комнаты"
         );
 
         let mut dm = Message::new(Some(occupant));
         dm.payloads.push(receipt_request());
         assert!(
-            should_answer_receipt(&dm),
+            should_answer_receipt(&dm, "bob@test"),
             "личное сообщение с запросом обязано быть подтверждено"
         );
     }

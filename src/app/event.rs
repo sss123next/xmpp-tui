@@ -518,6 +518,26 @@ impl App {
                         .push_message(status_idx, format!("✓ {nick} received [{id}]"));
                 }
             }
+            XmppEvent::ChatMarker { from, marker, marker_id } => {
+                // XEP-0333: контакт отметил сообщение. Показываем в status.
+                let nick = from.node().map(|n| n.as_ref()).unwrap_or("?");
+                let what = match marker.as_str() {
+                    "received" => "получено",
+                    "displayed" => "прочитано",
+                    "acknowledged" => "отвечено",
+                    m => m,
+                };
+                match &marker_id {
+                    Some(id) => self.buffers.push_message(
+                        status_idx,
+                        format!("◉ {nick} {what} [{id}]"),
+                    ),
+                    None => self.buffers.push_message(
+                        status_idx,
+                        format!("◉ {nick} {what}"),
+                    ),
+                }
+            }
             XmppEvent::MoodReceived { from, mood, text } => {
                 // Настроение принадлежит контакту, а не сессии: `mood`
                 // приходит с ресурсом (`alice@example.org/телефон`), а ростер
