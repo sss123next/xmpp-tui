@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::{
+    buffer::CellDiffOption,
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -1762,6 +1763,26 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         .block(chat_block)
         .wrap(Wrap { trim: true });
     frame.render_widget(log, screen.chat);
+
+    // Принудительная эмиссия пустых ячеек: ratatui diff считает `Cell::EMPTY`
+    // (symbol=None) и обычный пробел равными через `symbol()` -> `" "`.
+    // Если во фрейме N на позиции был wide-символ (🔑/⚠ — OX префиксы), его
+    // трейловая ячейка имеет symbol=None, а во фрейме N+1 после Clear —
+    // тоже None. Diff пропускает такую ячейку, но терминал физически всё ещё
+    // показывает правую половинку wide-символа — «мусор в воздухе».
+    // CellDiffOption::AlwaysUpdate заставляет diff всегда эмитить ячейку,
+    // независимо от равенства с предыдущим фреймом.
+    for y in screen.chat_inner.top()..screen.chat_inner.bottom() {
+        for x in screen.chat_inner.left()..screen.chat_inner.right() {
+            let cell = frame.buffer_mut()[(x, y)];
+            if cell.fg == Color::Reset
+                && cell.bg == Color::Reset
+                && cell.modifier == Modifier::empty()
+            {
+                cell.diff_option = CellDiffOption::AlwaysUpdate;
+            }
+        }
+    }
 
     // --- Строка ввода ---
     frame.render_widget(Clear, screen.input);
