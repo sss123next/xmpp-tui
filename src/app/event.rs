@@ -452,6 +452,16 @@ impl App {
                     }
                 } else {
                     occupants.retain(|o| o.nick != nick);
+                    // После удаления участников корректируем выделение и скролл
+                    if self.occupants_selected >= occupants.len() {
+                        self.occupants_selected = occupants.len().saturating_sub(1);
+                    }
+                    let max_off = occupants.len().saturating_sub(
+                        self.occupants_visible_height.get().max(1),
+                    );
+                    if self.occupants_offset > max_off {
+                        self.occupants_offset = max_off;
+                    }
                 }
                 // Обновляем заголовок буфера с occupant count
                 let current = occupants.len();

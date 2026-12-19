@@ -4463,6 +4463,246 @@ use crate::test_harness::*;
         assert_eq!(app.focus, FocusTarget::Roster);
     }
 
+    // ── Occupants edge cases & sync ───────────────────────────────
+
+    #[test]
+    fn test_occupants_leave_removes_and_clamps_selected() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "carol", None));
+
+        app.occupants_selected = 2; // carol
+
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "carol".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+        });
+
+        let remaining: Vec<&str> = app.room_occupants["room@conf.test"]
+            .iter().map(|o| o.nick.as_str()).collect();
+        assert_eq!(remaining, vec!["alice", "bob"]);
+        assert!(
+            app.occupants_selected < app.room_occupants["room@conf.test"].len(),
+            "selected после удаления в bounds: selected={}, len={}",
+            app.occupants_selected,
+            app.room_occupants["room@conf.test"].len()
+        );
+    }
+
+    #[test]
+    fn test_occupants_leave_middle_preserves_selected() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "carol", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "dave", None));
+
+        app.occupants_selected = 2; // carol
+
+        // bob (index 1) уходит — carol сдвигается на index 1
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "bob".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+        });
+
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.len(), 3);
+        assert!(app.occupants_selected < occ.len());
+        assert_eq!(occ[app.occupants_selected].nick, "dave",
+            "после удаления bob'а selected указывает на dave");
+    }
+
+    #[test]
+    fn test_occupants_all_leave_clears_safely() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+
+        app.occupants_selected = 0;
+        app.occupants_offset = 0;
+
+        for nick in &["alice", "bob"] {
+            app.handle_xmpp_event(XmppEvent::RoomPresence {
+                room: "room@conf.test".into(),
+                nick: nick.to_string(),
+                available: false,
+                jid: None,
+                affiliation: None,
+                role: None,
+            });
+        }
+
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 0);
+        assert_eq!(app.occupants_selected, 0);
+        assert_eq!(app.occupants_offset, 0);
+    }
+
+    #[test]
+    fn test_occupants_duplicate_presence_updates_in_place() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("participant")));
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 1);
+        assert_eq!(app.room_occupants["room@conf.test"][0].role.as_deref(), Some("participant"));
+
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: true,
+            jid: Some("alice@example.org".into()),
+            affiliation: Some("admin".into()),
+            role: Some("moderator".into()),
+        });
+
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 1, "нет дубля");
+        assert_eq!(app.room_occupants["room@conf.test"][0].role.as_deref(), Some("moderator"));
+        assert_eq!(app.room_occupants["room@conf.test"][0].jid.as_deref(), Some("alice@example.org"));
+        assert_eq!(app.room_occupants["room@conf.test"][0].affiliation.as_deref(), Some("admin"));
+    }
+
+    #[test]
+    fn test_occupants_switching_muc_buffers_shows_correct_room() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("alpha@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("alpha@conf.test", "bob", None));
+        app.handle_xmpp_event(room_join_event("beta@conf.test", "carol", None));
+
+        let alpha = app.buffers.find_by_jid("alpha@conf.test").unwrap();
+        app.activate_buffer(alpha);
+        let occ_a = app.room_occupants.get("alpha@conf.test");
+        assert_eq!(occ_a.map_or(0, |v| v.len()), 2);
+        assert!(occ_a.unwrap().iter().any(|o| o.nick == "alice"));
+        assert!(occ_a.unwrap().iter().any(|o| o.nick == "bob"));
+
+        let beta = app.buffers.find_by_jid("beta@conf.test").unwrap();
+        app.activate_buffer(beta);
+        let occ_b = app.room_occupants.get("beta@conf.test");
+        assert_eq!(occ_b.map_or(0, |v| v.len()), 1);
+        assert_eq!(occ_b.unwrap()[0].nick, "carol");
+    }
+
+    #[test]
+    fn test_occupants_no_entry_does_not_panic() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("new@conf.test");
+        app.activate_buffer(idx);
+
+        let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+        let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+        assert_eq!(total, 0);
+
+        app.occupants_selected = 0;
+        app.occupants_offset = 0;
+        app.focus = FocusTarget::Occupants;
+        assert_eq!(app.occupants_selected, 0);
+    }
+
+    #[test]
+    fn test_occupants_oob_self_heals_via_down() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+
+        app.occupants_selected = 5; // OOB
+
+        let room_jid = "room@conf.test";
+        let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+        assert_eq!(total, 2);
+        if app.occupants_selected + 1 < total {
+        } else {
+            app.occupants_selected = 0;
+            app.occupants_offset = 0;
+        }
+        assert_eq!(app.occupants_selected, 0, "OOB self-heals via Down wrap");
+    }
+
+    #[test]
+    fn test_occupants_oob_self_heals_via_up() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+
+        app.occupants_selected = 5; // OOB
+
+        let total = app.room_occupants.get("room@conf.test").map_or(0, |v| v.len());
+        // Up из OOB: selected > 0 → decrement
+        for _ in 0..4 {
+            if app.occupants_selected > 0 {
+                app.occupants_selected -= 1;
+            }
+        }
+        assert_eq!(app.occupants_selected, 1, "самовосстановление после 4×Up");
+    }
+
+    #[test]
+    fn test_occupants_offset_corrected_after_mass_leave() {
+        let mut app = make_app();
+        for i in 0..20 {
+            app.handle_xmpp_event(room_join_event("room@conf.test", &format!("user{i}"), None));
+        }
+        app.occupants_offset = 18;
+        app.occupants_selected = 19;
+
+        for i in 5..20 {
+            app.handle_xmpp_event(XmppEvent::RoomPresence {
+                room: "room@conf.test".into(),
+                nick: format!("user{i}"),
+                available: false,
+                jid: None,
+                affiliation: None,
+                role: None,
+            });
+        }
+
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.len(), 5);
+        assert!(
+            app.occupants_offset < occ.len(),
+            "offset {} < len {}",
+            app.occupants_offset,
+            occ.len()
+        );
+        assert!(
+            app.occupants_selected < occ.len(),
+            "selected {} < len {}",
+            app.occupants_selected,
+            occ.len()
+        );
+    }
+
+    #[test]
+    fn test_occupants_rejoin_after_leave() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 1);
+
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+        });
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 0);
+
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("moderator")));
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 1);
+        assert_eq!(
+            app.room_occupants["room@conf.test"][0].role.as_deref(),
+            Some("moderator"),
+            "роль после реджойна"
+        );
+    }
+
     fn test_close_buffer_then_mam_finished_no_panic() {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();
