@@ -92,11 +92,47 @@ impl Buffer {
         let old = self.max_lines;
         self.max_lines = n;
         if n < old && self.messages.len() > n {
-            let excess = self.messages.len() - n;
-            self.messages.drain(..excess);
-            self.stamps.drain(..excess);
+            self.drain_head(self.messages.len() - n);
             self.scroll = self.scroll.min(self.messages.len());
         }
+    }
+
+    /// Списать `n` самых старых строк, сохраняя параллельность `stamps`.
+    ///
+    /// `stamps` отстаёт от `messages`: системные строки (`[MAM] …`, `/whois`,
+    /// ошибки) пишутся напрямую в `messages` минуя `push_stamped`, так что
+    /// слепой `stamps.drain(..n)` выходит за границу и роняет процесс.
+    fn drain_head(&mut self, n: usize) {
+        let n = n.min(self.messages.len());
+        self.messages.drain(..n);
+        self.stamps.drain(..n.min(self.stamps.len()));
+    }
+
+    /// Дописать `None` в `stamps` до длины `messages`, чтобы индексы снова
+    /// сошлись (вызывать перед вставкой, когда хвост мог нарасти строками
+    /// без метки).
+    fn align_stamps(&mut self) {
+        while self.stamps.len() < self.messages.len() {
+            self.stamps.push(None);
+        }
+    }
+
+    /// Сбросить хвост, если буфер переполнен строками без метки.
+    pub fn trim_to_max(&mut self) {
+        if self.messages.len() > self.max_lines {
+            self.drain_head(self.messages.len() - self.max_lines);
+            self.clamp_scroll();
+        }
+    }
+
+    /// Системная строка, не приходящая из сети (уведомление команды, ошибка,
+    /// служебный статус MAM). Не имеет метки времени и не участвует в дедупе
+    /// архива, но обязана подчиняться `max_lines`.
+    pub fn push_notice<S: Into<String>>(&mut self, line: S) {
+        self.align_stamps();
+        self.messages.push(line.into());
+        self.stamps.push(None);
+        self.trim_to_max();
     }
 
     /// Добавить сообщение в буфер.
@@ -111,15 +147,11 @@ impl Buffer {
 
     /// Добавить сообщение с меткой времени (None = живое, Some(ts) = MAM).
     pub fn push_stamped(&mut self, line: String, stamp: Option<i64>) {
-        while self.stamps.len() < self.messages.len() {
-            self.stamps.push(None);
-        }
+        self.align_stamps();
         self.stamps.push(stamp);
         self.messages.push(line);
         if self.messages.len() > self.max_lines {
-            let excess = self.messages.len() - self.max_lines;
-            self.messages.drain(..excess);
-            self.stamps.drain(..excess);
+            self.drain_head(self.messages.len() - self.max_lines);
             self.clamp_scroll();
         }
         if self.scroll > 0 {
@@ -138,6 +170,7 @@ impl Buffer {
     /// Оверфловом управляет caller (батчевый загрузчик делает один drain
     /// с головы после цикла).
     pub fn prepend_stamped(&mut self, line: String, stamp: Option<i64>) {
+        self.align_stamps();
         self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
         self.clamp_scroll();
@@ -150,16 +183,13 @@ impl Buffer {
     pub fn insert_at(&mut self, pos: usize, line: String, stamp: Option<i64>) {
         let pos = pos.min(self.messages.len());
         // Выравниваем stamps, если он отстаёт от messages.
-        while self.stamps.len() < self.messages.len() {
-            self.stamps.push(None);
-        }
+        self.align_stamps();
         // Освобождаем место с головы ДО вставки, иначе drain после вставки
         // снёс бы только что положенное сообщение вместе с excess'ом (когда
         // вставка в начало — позиция 0 попадает в зону drain'а).
         let drained = if self.messages.len() >= self.max_lines {
             let excess = self.messages.len() + 1 - self.max_lines;
-            self.messages.drain(..excess);
-            self.stamps.drain(..excess);
+            self.drain_head(excess);
             excess
         } else {
             0
@@ -481,10 +511,10 @@ impl BufferManager {
             if pos >= buf.messages.len() {
                 buf.push_stamped(line, None);
             } else {
+                buf.align_stamps();
                 if buf.messages.len() >= buf.max_lines {
                     let excess = buf.messages.len() + 1 - buf.max_lines;
-                    buf.messages.drain(..excess);
-                    buf.stamps.drain(..excess);
+                    buf.drain_head(excess);
                 }
                 let pos = pos.min(buf.messages.len());
                 buf.stamps.insert(pos, None);

@@ -101,13 +101,14 @@ pub fn send_to_target(
                 let key = conversation_key(&app.buffers, &to);
                 let buf_idx = app.buffers.get_or_create_chat(&key);
                 let ts = app.now_formatted();
-                app.buffers
-                    .push_message(buf_idx, format!("[{ts}] <me> {echo_body}"));
+                let echo_line = format!("[{ts}] <me> {echo_body}");
+                app.buffers.push_message(buf_idx, echo_line.clone());
 
-                // XEP-0184: запоминаем позицию сообщения для подтверждения доставки
+                // XEP-0184: запоминаем само сообщение, а не его индекс — к
+                // приходу квитанции строка может уехать из буфера (trim,
+                // `/clear`, MAM-backfill сдвигает индексы вверх).
                 if !groupchat {
-                    let msg_idx = app.buffers.buffers[buf_idx].messages.len() - 1;
-                    app.pending_receipts.insert(msg_id, (buf_idx, msg_idx));
+                    app.pending_receipts.insert(msg_id, (key, echo_line));
                 }
             }
             true

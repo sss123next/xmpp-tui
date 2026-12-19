@@ -436,8 +436,12 @@ pub struct App {
     /// При втором вводе — начинаем синхронизацию.
     pub mam_sync_pending: Option<usize>,
     /// XEP-0184: отправленные сообщения, ожидающие подтверждения доставки.
-    /// id сообщения → (buf_idx, msg_idx).
-    pub pending_receipts: std::collections::HashMap<String, (usize, usize)>,
+    /// id сообщения → (ключ разговора, строка-эхо). Индекс `(buf_idx,
+    /// msg_idx)` не годился: за время ожидания эхо-строка уезжает из окна
+    /// вместе с `max_lines`-trim, буфер пересобирается при `/clear`, а
+    /// `MamBackfill` вставляет сверху пачку — галочка «✓» прилетала в
+    /// соседнее сообщение или в чужой буфер.
+    pub pending_receipts: std::collections::HashMap<String, (String, String)>,
     /// Режим поиска по буферу (Ctrl+F).
     pub search_active: bool,
     /// Текущий поисковый запрос.
@@ -458,6 +462,10 @@ pub struct App {
     /// Индексы выбранных сообщений в активном буфере (для copy mode).
     pub copy_selection: HashSet<usize>,
 }
+
+/// Ключи показанных строк буфера: `(sender, body)` для строк без метки времени
+/// и `(sender, body, timestamp)` для строк с меткой. См. `App::seen_message_keys`.
+type SeenKeys = (HashSet<(String, String)>, HashSet<(String, String, i64)>);
 
 impl App {
     pub fn new(
@@ -1200,6 +1208,33 @@ impl App {
         let _ = self.load_history_at_offset(jid, buf_idx, limit, 0);
     }
 
+    /// Ключи уже показанных в буфере строк для дедупа с архивом.
+    ///
+    /// Два набора, а не один: строка с меткой времени сопоставляется **со своим
+    /// штампом** (`seen_stamped`), строка без метки — только по паре
+    /// `(sender, body)` (`seen_live`). Раньше все строки хешировались с
+    /// нулевой заглушкой вместо штампа, и второй «ок» из архива молча
+    /// пропадал, если человек два раза написал «ок» в живой сессии.
+    ///
+    /// Разбор — один на весь клиент (`ui::line_to_message_key`); раньше здесь
+    /// был своя копия формата, разошедшаяся с рендером.
+    fn seen_message_keys(buf: &crate::buffer::Buffer) -> SeenKeys {
+        let mut live: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        let mut stamped: std::collections::HashSet<(String, String, i64)> =
+            std::collections::HashSet::new();
+        for (i, line) in buf.messages.iter().enumerate() {
+            let Some((sender, body)) = crate::ui::line_to_message_key(line) else {
+                continue;
+            };
+            match buf.stamps.get(i).copied().flatten() {
+                Some(ts) => stamped.insert((sender, body, ts)),
+                None => live.insert((sender, body)),
+            };
+        }
+        (live, stamped)
+    }
+
     pub(crate) fn load_history_since(&mut self, buf_idx: usize, jid: &str, minutes: u64) {
         let history = match self.history {
             Some(ref h) => h,
@@ -1232,44 +1267,16 @@ impl App {
                 buf.oldest_stamp = Some(oldest);
             }
         }
-        // Собираем ключи уже показанных строк: (0, direction_jid, body).
-        // Используем 0 как заглушку timestamp — для дедупа по from+body
-        // (два сообщения с одинаковым from+body считаем одним, даже если
-        // timestamps разные). Сами stamps в буфере есть, но парсить их из
-        // форматированной строки — сложно, а 0-заглушка достаточна, чтобы
-        // не вставлять заново весь набор, уже загруженный из SQLite шагом 1.
-        // ВАЖНО: после `[timestamp]` может быть OX-префикс (🔑/⚠) перед
-        // `<sender>`, поэтому sender ищем по динамическому '<' (как в
-        // load_history_at_offset), а не по фиксированному байтовому смещению.
-        // sender нормализуется до bare JID: поле jid_remote в SQLite хранится
-        // через bare_key(), без ресурса.
-        let mut seen: std::collections::HashSet<(i64, String, String)> =
-            std::collections::HashSet::new();
-        for line in &self.buffers.buffers[buf_idx].messages {
-            let line = line.trim_start();
-            let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
-            if let Some(rest) = line.strip_prefix('[') {
-                if let Some(close) = rest.find(']') {
-                    let after = &rest[close + 1..];
-                    if let Some(open_angle) = after.find('<') {
-                        if let Some(close_angle) = after.find('>') {
-                            if close_angle > open_angle {
-                                let from_with_resource = &after[open_angle + 1..close_angle];
-                                let bare = bare_key(from_with_resource);
-                                let body_part = after[close_angle + 2..].to_string();
-                                seen.insert((0, bare, body_part));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Ключи показанных строк — общие для обоих загрузчиков (см.
+        // `seen_message_keys`). sender нормализуется до bare JID: поле
+        // jid_remote в SQLite хранится через bare_key(), без ресурса.
+        let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
 
         // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
         // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
         // хронологический порядок (старые в начале, новые в конце).
         //
-        // Вставляем все сообщения без оверфлова (prepend_stamped не дpаïнит).
+        // Вставляем все сообщения без оверфлова (prepend_stamped не dren'ит).
         // После цикла — один drain с головы (удаляет самые старые, сохраняя
         // MAM/живые сообщения в хвосте).
         let mut inserted = 0usize;
@@ -1278,16 +1285,17 @@ impl App {
                 history::Direction::Incoming => bare_key(&msg.jid_remote),
                 history::Direction::Outgoing => "me".to_string(),
             };
-            // Key-формат должен совпадать с seen.insert выше: (0, direction, body)
-            let key = (0i64, direction_key.clone(), msg.body.clone());
-            if seen.contains(&key) {
+            let ts = msg.timestamp;
+            if seen_live.contains(&(direction_key.clone(), msg.body.clone()))
+                || seen_stamped.contains(&(direction_key, msg.body.clone(), ts))
+            {
                 continue;
             }
             let direction = match msg.direction {
                 history::Direction::Incoming => format!("<{}>", msg.jid_remote),
                 history::Direction::Outgoing => "<me>".into(),
             };
-            let ts = self.format_stamp(msg.timestamp);
+            let ts = self.format_stamp(ts);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
             inserted += 1;
@@ -1295,11 +1303,7 @@ impl App {
         // Post-batch overflow: удаляем excess самых старых с головы.
         if inserted > 0 {
             let buf = &mut self.buffers.buffers[buf_idx];
-            if buf.messages.len() > buf.max_lines {
-                let excess = buf.messages.len() - buf.max_lines;
-                buf.messages.drain(..excess);
-                buf.stamps.drain(..excess);
-            }
+            buf.trim_to_max();
         }
         self.buffers.buffers[buf_idx].clamp_scroll();
     }
@@ -1334,40 +1338,16 @@ impl App {
                 buf.oldest_stamp = Some(oldest_loaded);
             }
         }
-        // Строим seen-множество по (direction_bare, body) — чтобы не вставлять
-        // сообщения, уже показанные в буфере (дубли после MAM-race).
-        // Нормализуем sender до bare JID, чтобы MAM-строка с ресурсом
-        // совпала с SQLite-строкой без ресурса.
-        // Формат строки: [ts] 🕰️? <sender> body. <sender> может быть
-        // после эмодзи, поэтому ищем '<' динамически, а не через [2..].
-        let mut seen: std::collections::HashSet<(String, String)> =
-            std::collections::HashSet::new();
-        for line in &self.buffers.buffers[buf_idx].messages {
-            let line = line.trim_start();
-            let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
-            if let Some(rest) = line.strip_prefix('[') {
-                if let Some(close) = rest.find(']') {
-                    let after_bracket = &rest[close + 1..];
-                    // Ищем позицию '<' — через неё определяем sender.
-                    if let Some(open_angle) = after_bracket.find('<') {
-                        if let Some(close_angle) = after_bracket.find('>') {
-                            if close_angle > open_angle {
-                                let from_with_resource =
-                                    &after_bracket[open_angle + 1..close_angle];
-                                let bare = bare_key(from_with_resource);
-                                let body_part = after_bracket[close_angle + 2..].to_string();
-                                seen.insert((bare, body_part));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Ключи показанных строк — см. `seen_message_keys`: строка с меткой
+        // дедуплицируется вместе со штампом, строка без метки — только по
+        // паре (sender, body). Нормализация до bare JID нужна, чтобы
+        // MAM-строка с ресурсом совпала с SQLite-строкой без ресурса.
+        let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
         // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
         // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
         // хронологический порядок (старые в начале, новые в конце).
         //
-        // Вставляем все сообщения без оверфлова (prepend_stamped не дpаïнит).
+        // Вставляем все сообщения без оверфлова (prepend_stamped не dren'ит).
         // После цикла — один drain с головы (удаляет самые старые, сохраняя
         // MAM/живые сообщения в хвосте).
         let mut inserted = 0usize;
@@ -1376,14 +1356,17 @@ impl App {
                 history::Direction::Incoming => bare_key(&msg.jid_remote),
                 history::Direction::Outgoing => "me".to_string(),
             };
-            if seen.contains(&(direction_key, msg.body.clone())) {
+            let ts = msg.timestamp;
+            if seen_live.contains(&(direction_key.clone(), msg.body.clone()))
+                || seen_stamped.contains(&(direction_key, msg.body.clone(), ts))
+            {
                 continue;
             }
             let direction = match msg.direction {
                 history::Direction::Incoming => format!("<{}>", msg.jid_remote),
                 history::Direction::Outgoing => "<me>".into(),
             };
-            let ts = self.format_stamp(msg.timestamp);
+            let ts = self.format_stamp(ts);
             let line = format!("[{ts}] {direction} {}", msg.body);
             self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
             inserted += 1;
@@ -1391,11 +1374,7 @@ impl App {
         // Post-batch overflow: удаляем excess самых старых с головы.
         if inserted > 0 {
             let buf = &mut self.buffers.buffers[buf_idx];
-            if buf.messages.len() > buf.max_lines {
-                let excess = buf.messages.len() - buf.max_lines;
-                buf.messages.drain(..excess);
-                buf.stamps.drain(..excess);
-            }
+            buf.trim_to_max();
         }
         self.buffers.buffers[buf_idx].clamp_scroll();
         (count, newest_loaded)

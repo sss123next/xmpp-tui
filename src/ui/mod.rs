@@ -867,22 +867,80 @@ pub fn is_own_chat_line(body: &str) -> bool {
 pub fn line_to_message_key(line: &str) -> Option<(String, String)> {
     let line = line.trim_start();
     let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
-    if let Some(rest) = line.strip_prefix('[') {
-        if let Some(close) = rest.find(']') {
-            let after_bracket = &rest[close + 1..];
-            if let Some(open_angle) = after_bracket.find('<') {
-                if let Some(close_angle) = after_bracket.find('>') {
-                    if close_angle > open_angle {
-                        let sender = &after_bracket[open_angle + 1..close_angle];
-                        let bare = bare_key(sender);
-                        let body = after_bracket[close_angle + 2..].to_string();
-                        return Some((bare, body));
-                    }
-                }
-            }
+    // Галочка XEP-0184 прилетает в начало той же строки. Если её не снять,
+    // подтверждённое сообщение перестанет узнавать собственную копию из
+    // архива и MAM-backfill выложит его вторым экземпляром.
+    let line = line.strip_prefix("✓ ").unwrap_or(line);
+    let after_bracket = line.strip_prefix('[').and_then(|rest| {
+        rest.find(']')
+            .map(|close| (close, &rest[close + 1..]))
+    })?;
+    let (close_bracket, after_bracket) = after_bracket;
+    // Префикс до первой `]` обязан выглядеть как метка времени: строки,
+    // которые пишет клиент сам («[MAM] …», «[!] …»), не сообщения и дедупить
+    // ими архив нельзя.
+    if !timestamp_prefix_ok(&line[..close_bracket + 1]) {
+        return None;
+    }
+    let open_angle = after_bracket.find('<')?;
+    // Между меткой и тегом отправителя не может быть произвольного текста: там
+    // стоит маркер архивной выкладки (`🕰️`), метка OpenPGP и — для комнаты —
+    // тег `[room@conference]`. Всё прочее (например, тема конференции, где
+    // кто-то написал «<me> ok») сообщением не является, а разборщить такой
+    // текст в пару (sender, body) — значит молча подавить настоящую реплику.
+    if !sender_tag_prefix_ok(&after_bracket[..open_angle]) {
+        return None;
+    }
+    let close_angle = after_bracket[open_angle..].find('>')? + open_angle;
+    // Тело — после «> » (`format_chat_line`). Строка может обрываться сразу за
+    // скобкой, поэтому `get`, а не срез: срез за границей — panic, а текст
+    // строк частично приходит с сервера.
+    let body = after_bracket.get(close_angle + 2..)?.to_string();
+    let raw_sender = &after_bracket[open_angle + 1..close_angle];
+    // Пустой отправитель — не сообщение (тема конференции пишется как
+    // «[..] <...>» без никнейма); ключ с пустым отправителем склеил бы
+    // несвязанные строки в одну.
+    if raw_sender.is_empty() {
+        return None;
+    }
+    Some((bare_key(raw_sender), body))
+}
+
+/// true, если префикс похож на метку времени, а не на служебную пометку:
+/// метка всегда начинается с цифры года/часа, «[MAM]» и «[!] …» — нет.
+fn timestamp_prefix_ok(prefix: &str) -> bool {
+    prefix
+        .strip_prefix('[')
+        .unwrap_or(prefix)
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+}
+
+/// true, если между первой `]` и `<` стоит только то, что клиент вставляет сам:
+/// пробелы, эмодзи-маркеры и целиком сбалансированные скобки вроде
+/// `[room@conference]`. ASCII-буквы вне скобок означают, что это текст
+/// сообщения (тема, уведомление), а не заголовок реплики.
+fn sender_tag_prefix_ok(prefix: &str) -> bool {
+    let mut rest = prefix;
+    loop {
+        // Пробелы и не-ASCII (эмодзи-маркеры) пропускаем: в MUC-строке `🕰️`
+        // стоит между временем и тегом комнаты. ASCII-пунктуацию не трогаем —
+        // ведущая `[` здесь знак того, что дальше тег комнаты, её разбирает
+        // ветка ниже.
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || !c.is_ascii());
+        match rest.strip_prefix('[') {
+            Some(after) => match after.find(']') {
+                Some(close) => rest = &after[close + 1..],
+                None => return false,
+            },
+            None => break,
         }
     }
-    None
+    !rest
+        .chars()
+        .take_while(|c| *c != '<')
+        .any(|c| c.is_ascii_alphabetic())
 }
 
 /// Извлечь отправителя из форматированной строки сообщения.

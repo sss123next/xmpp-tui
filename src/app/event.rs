@@ -405,6 +405,26 @@ impl App {
                 self.load_history_if_empty(buf_idx);
 
                 if let Some(ts_i) = stamp {
+                    // Дедуп на уровне буфера: `mam_engine.room_message_is_new`
+                    // помнит id только в пределах архивного окна и молчит, если
+                    // `log_muc` выключен, — а станза с тем же `<result-id>`
+                    // приходит снова на каждой переподключении/перемотке. Без
+                    // проверки комната заполнялась копиями. Сравнение строго по
+                    // (ник, тело, штамп): повторить ту же фразу человек вправе,
+                    // у неё будет другая метка.
+                    let dup = {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        let sender = crate::xmpp::bare_key(&nick);
+                        buf.messages.iter().enumerate().any(|(i, m)| {
+                            buf.stamps.get(i).copied().flatten() == Some(ts_i)
+                                && crate::ui::line_to_message_key(m)
+                                    .is_some_and(|(b, bod)| b == sender && bod == body)
+                        })
+                    };
+                    if dup {
+                        tracing::debug!("MUC: копия реплики {nick} в {room} пропущена");
+                        return;
+                    }
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
                     {
                         let buf = &mut self.buffers.buffers[buf_idx];
@@ -539,21 +559,27 @@ impl App {
                 tracing::debug!("chat state {state} from {from}");
             }
             XmppEvent::MessageReceipt { id, from } => {
-                // XEP-0184: отмечаем сообщение прямо в чат-буфере
-                let marked = self.pending_receipts.remove(&id).is_some_and(
-                    |(buf_idx, msg_idx)| {
-                        self.buffers
-                            .buffers
-                            .get_mut(buf_idx)
-                            .and_then(|buf| buf.messages.get_mut(msg_idx))
-                            .is_some_and(|msg| {
-                                if !msg.starts_with('✓') {
-                                    msg.insert_str(0, "✓ ");
+                // XEP-0184: отмечаем сообщение прямо в чат-буфере. Ищем строку
+                // по содержимому, а не по сохранённому индексу: пока ждали
+                // квитанцию, буфер мог сжаться (`max_lines`), пересобраться
+                // (`/clear`) или сдвинуться вниз MAM-backfill'ом — индекс
+                // указывал бы на соседнее сообщение либо чужой буфер.
+                let marked = self
+                    .pending_receipts
+                    .remove(&id)
+                    .and_then(|(key, line)| self.buffers.find_by_jid(&key).map(|idx| (idx, line)))
+                    .is_some_and(|(buf_idx, line)| {
+                        let buf = &mut self.buffers.buffers[buf_idx];
+                        match buf.messages.iter().position(|m| *m == line) {
+                            Some(pos) => {
+                                if !buf.messages[pos].starts_with('✓') {
+                                    buf.messages[pos].insert_str(0, "✓ ");
                                 }
                                 true
-                            })
-                    },
-                );
+                            }
+                            None => false,
+                        }
+                    });
                 if !marked {
                     let nick = from.node().map(|n| n.as_ref()).unwrap_or("?");
                     self.buffers
@@ -710,10 +736,18 @@ impl App {
                 }
                 // Очищаем SQLite-историю.
                 if let Some(h) = &self.history {
-                    if let Ok(history) = h.lock() {
-                        if let Ok(j) = jid.parse::<Jid>() {
-                            let _ = history.delete_thread(&j.to_bare().to_string());
-                        }
+                    let deleted = h.lock().ok().is_some_and(|history| {
+                        jid.parse::<Jid>().ok().is_some_and(|j| {
+                            history
+                                .delete_thread(&j.to_bare().to_string())
+                                .is_ok()
+                        })
+                    });
+                    // Кеш `/search` отдаёт и пустой ответ, поэтому удалённый
+                    // разговор иначе продолжал бы всплывать в выдаче до
+                    // перезапуска клиента.
+                    if deleted {
+                        crate::xmpp::invalidate_search_cache();
                     }
                 }
                 tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
