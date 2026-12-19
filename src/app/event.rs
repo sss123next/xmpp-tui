@@ -241,8 +241,10 @@ impl App {
             XmppEvent::Presence(pres, from) => {
                 // О доступности говорят только `available` (без `@type`) и
                 // `unavailable`, плюс отписка по подписке — она значит «больше
-                // Presence не придёт». `error` — отказ на нашу станцию, и RFC
-                // 6121 §4.4.2 прямо велит доступность не менять; `probe`,
+                // Presence не придёт». `error` — отказ на станцию, которую мы
+                // сами послали (RFC 6121 §4.7.1: «an error has occurred
+                // regarding processing of a previously sent presence stanza»),
+                // обрабатывать её как присутствие не из чего; `probe`,
                 // `subscribe`, `subscribed` — служебный обмен подпиской. Раньше
                 // все четверо попадали в ветку «онлайн»: отказ конфликта ников
                 // рисовал в ростере живую комнату, а `subscribe` возвращал из
