@@ -384,6 +384,12 @@ pub struct App {
     pub input_history: Vec<String>,
     /// Текущая позиция в истории (None = свежий ввод).
     pub history_pos: Option<usize>,
+    /// Неотправленный черновик, спрятанный на время прогулки по истории.
+    /// Без него Up стирает набранное, а Down за концом истории отдаёт пустое
+    /// поле вместо того, что человек только что печатал. Прячется первой
+    /// стрелкой вверх, возвращается последней стрелкой вниз и стирается
+    /// отправкой — черновик, ушедший на сервер, черновиком быть перестал.
+    pub history_draft: String,
     /// Состояние Tab-completion.
     pub tab_state: Option<TabState>,
     /// fzf-подобный popup завершения (альтернатива tab_state).
@@ -529,6 +535,7 @@ impl App {
             theme,
             input_history: Vec::new(),
             history_pos: None,
+            history_draft: String::new(),
             tab_state: None,
             completion_popup: None,
             jid_candidates: Vec::new(),
@@ -1559,15 +1566,17 @@ impl App {
         }
         let pos = match self.history_pos {
             Some(p) if p > 0 => p - 1,
-            None => self.input_history.len() - 1,
+            None => {
+                // Первая стрелка вверх из свежего ввода: прячем черновик,
+                // чтобы стрелка вниз вернула именно его, а не пустое поле.
+                self.history_draft = self.input.lines().join("\n");
+                self.input_history.len() - 1
+            }
             _ => return,
         };
         self.history_pos = Some(pos);
         let text = self.input_history[pos].clone();
-        // Строка меняется целиком — цикл Tab-дополнения относится к прежней.
-        self.tab_state = None;
-        self.input.clear();
-        self.input.insert_str(&text);
+        self.replace_input(&text);
     }
 
     /// Перейти к следующему сообщению в истории.
@@ -1577,18 +1586,34 @@ impl App {
                 let pos = p + 1;
                 self.history_pos = Some(pos);
                 let text = self.input_history[pos].clone();
-                self.tab_state = None;
-                self.input.clear();
-                self.input.insert_str(&text);
+                self.replace_input(&text);
             }
             Some(_) => {
-                // В конце истории — показываем пустой ввод
+                // За концом истории — не пустой ввод, а тот самый черновик,
+                // который мы спрятали на первой стрелке вверх.
                 self.history_pos = None;
-                self.tab_state = None;
-                self.input.clear();
+                let draft = std::mem::take(&mut self.history_draft);
+                self.replace_input(&draft);
             }
             None => {}
         }
+    }
+
+    /// Заменить содержимое поля ввода целиком — строкой из истории или
+    /// припаркованным черновиком. Многострочный ввод (Shift+Enter) задаётся
+    /// строками, а не вставкой с `\n` внутри одной: так курсор остаётся там,
+    /// где должен, а цикл Tab-дополнения сбрасывается — он относился к прежней
+    /// строке.
+    fn replace_input(&mut self, text: &str) {
+        self.tab_state = None;
+        if text.is_empty() {
+            self.input.clear();
+            return;
+        }
+        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let last_row = lines.len() - 1;
+        let last_col = lines[last_row].chars().count();
+        self.input.set_lines(lines, (last_row, last_col));
     }
 
     /// Форматировать Unix timestamp с учётом настроек UI (show_dates, date_format).
@@ -1605,6 +1630,14 @@ impl App {
     /// Добавить сообщение в историю (без дубликатов, макс. 50).
     pub fn push_history(&mut self, text: &str) {
         let text = text.to_string();
+        // Отправка закрывает прогулку по истории: вызывающий всё равно чистит
+        // поле ввода, а припаркованный черновик ею же и израсходован. Сбрасывать
+        // надо до проверки на дубликат — отправленное «то же самое» выходило по
+        // раннему return, history_pos оставался в середине истории, и следующая
+        // стрелка вверх листала историю дальше, вместо того чтобы начать новую
+        // прогулку и припарковать только что набранное.
+        self.history_pos = None;
+        self.history_draft.clear();
         // Не дублировать последнюю запись
         if self.input_history.last() == Some(&text) {
             return;
@@ -1613,7 +1646,6 @@ impl App {
         if self.input_history.len() > 50 {
             self.input_history.remove(0);
         }
-        self.history_pos = None;
     }
 
     /// Обновить списки кандидатов для автодополнения.

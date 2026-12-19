@@ -2541,11 +2541,127 @@ mod tests {
         assert!(app.history_pos.is_none());
     }
 
+    #[test]
+    fn test_up_arrow_parks_the_unsent_draft_and_down_brings_it_back() {
+        let mut app = make_app();
+        app.push_history("первое");
+        app.push_history("второе");
+        app.input.set_lines(vec!["черновик".to_string()], (0, 8));
+
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "второе");
+        app.history_next();
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "черновик",
+            "стрелка вниз за конец истории обязана вернуть неотправленный черновик"
+        );
+        assert!(app.history_pos.is_none(), "вернулись к свежему вводу");
+    }
+
+    #[test]
+    fn test_a_draft_walked_over_the_whole_history_comes_back_unchanged() {
+        let mut app = make_app();
+        for i in 1..=3 {
+            app.push_history(&format!("msg{i}"));
+        }
+        app.input.set_lines(vec!["не отправлено".to_string()], (0, 12));
+
+        // Up до упора: история короче, чем стрелок
+        for _ in 0..5 {
+            app.history_previous();
+        }
+        assert_eq!(app.input.lines().join("\n"), "msg1");
+        for _ in 0..5 {
+            app.history_next();
+        }
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "не отправлено",
+            "черновик не должен стереться по дороге"
+        );
+    }
+
+    #[test]
+    fn test_a_restored_draft_can_be_replaced_by_a_new_one() {
+        let mut app = make_app();
+        app.push_history("старое");
+        app.input.set_lines(vec!["первый черновик".to_string()], (0, 15));
+        app.history_previous();
+        app.history_next();
+        assert_eq!(app.input.lines().join("\n"), "первый черновик");
+
+        // Исправили черновик — следующая прогулка обязана прятать уже его
+        app.input.set_lines(vec!["второй черновик".to_string()], (0, 15));
+        app.history_previous();
+        app.history_next();
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "второй черновик",
+            "припаркованный черновик обязан обновляться, а не жить вечно"
+        );
+    }
+
+    #[test]
+    fn test_a_multiline_draft_survives_the_history_trip() {
+        let mut app = make_app();
+        app.push_history("сообщение");
+        // Shift+Enter заводит многострочный ввод — черновик бывает и таким
+        app.input
+            .set_lines(vec!["первая строка".to_string(), "вторая".to_string()], (1, 6));
+
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "сообщение");
+        app.history_next();
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "первая строка\nвторая",
+            "многострочный черновик обязан вернуться целиком"
+        );
+    }
+
+    #[test]
+    fn test_sending_forgets_the_parked_draft() {
+        let mut app = make_app();
+        app.push_history("первое");
+        app.input.set_lines(vec!["черновик".to_string()], (0, 8));
+        app.history_previous();
+        assert_eq!(app.history_draft, "черновик");
+
+        // Черновик ушёл на сервер — с этого момента он не черновик
+        app.push_history("черновик");
+        assert!(
+            app.history_draft.is_empty(),
+            "отправленный черновик не должен ждать стрелки вниз: {:?}",
+            app.history_draft
+        );
+    }
+
+    #[test]
+    fn test_typing_after_a_send_starts_a_fresh_history_walk() {
+        let mut app = make_app();
+        app.push_history("a");
+        app.push_history("b");
+        app.push_history("c");
+        app.history_previous(); // вспомнили "c", history_pos = Some(2)
+        app.push_history("c"); // та же строка: в историю не попала, но отправлена
+        app.input.clear();
+        app.input.set_lines(vec!["привет".to_string()], (0, 6));
+
+        app.history_previous();
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "c",
+            "после отправки стрелка вверх обязана начать новую прогулку, а не листать старую"
+        );
+        app.history_next();
+        assert_eq!(app.input.lines().join("\n"), "привет");
+    }
+
 
 
     #[test]
-    fn test_history_max_capacity() {
-        let mut app = make_app();
+    fn test_history_max_capacity() {        let mut app = make_app();
         for i in 0..60 {
             app.push_history(&format!("msg{i}"));
         }
