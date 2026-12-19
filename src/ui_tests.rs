@@ -3101,3 +3101,315 @@ fn test_multiple_live_messages_visible() {
         );
     }
 }
+
+#[test]
+fn test_muc_occupants_panel_renders_instead_of_roster() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Добавляем контакт в ростер
+    app.roster.insert(
+        crate::xmpp::bare_key("alice@example.org"),
+        RosterEntry {
+            jid: "alice@example.org".into(),
+            display: "alice".into(),
+            presence: RosterPresence::Online,
+            groups: Vec::new(),
+            roster_name: None,
+        },
+    );
+
+    // Создаём MUC-комнату с участниками
+    app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+    app.handle_xmpp_event(room_join_event("room@conf.test", "bob", Some("moderator")));
+    app.handle_xmpp_event(room_join_event("room@conf.test", "carol", None));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
+    app.activate_buffer(idx);
+
+    // Рендерим — в правой панели должны быть участники, а не ростер
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("Participants"), "заголовок Participants: {all}");
+    assert!(all.contains("alice"), "участник alice: {all}");
+    assert!(all.contains("bob"), "участник bob: {all}");
+    assert!(all.contains("carol"), "участник carol: {all}");
+    // Ростер не показывается
+    assert!(!all.contains("Roster"), "Roster не отображается: {all}");
+}
+
+#[test]
+fn test_muc_occupants_panel_empty_when_no_participants() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Комната без occupants (только RoomPresence с available=false)
+    app.handle_xmpp_event(XmppEvent::RoomPresence {
+        room: "empty@conf.test".into(),
+        nick: "ghost".into(),
+        available: false,
+        jid: None,
+        affiliation: None,
+        role: None,
+    });
+
+    // Принудительно ставим buffer kind = Muc
+    let idx = app.buffers.get_or_create_muc("empty@conf.test");
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    // Панель участников пуста, но не паникует
+    assert!(
+        all.contains("Participants"),
+        "заголовок Participants виден: {all}"
+    );
+}
+
+#[test]
+fn test_muc_occupants_panel_highlight_when_focused() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+    app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    // Фокус на участниках
+    app.focus = FocusTarget::Occupants;
+    app.occupants_selected = 0;
+
+    // Рендер с Occupants-фокусом не должен паниковать
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("Participants"), "панель Participants: {all}");
+    // ▸ должен быть у первого участника при фокусе
+    assert!(
+        all.contains('▸'),
+        "highlight_symbol виден при Occupants-фокусе: {all}"
+    );
+}
+
+#[test]
+fn test_muc_occupants_shows_role_affiliation_badges() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Участники с разными ролями и аффилиациями
+    app.handle_xmpp_event(XmppEvent::RoomPresence {
+        room: "room@conf.test".into(),
+        nick: "moder".into(),
+        available: true,
+        jid: Some("moder@example.org".into()),
+        affiliation: Some("admin".into()),
+        role: Some("moderator".into()),
+    });
+    app.handle_xmpp_event(XmppEvent::RoomPresence {
+        room: "room@conf.test".into(),
+        nick: "owner".into(),
+        available: true,
+        jid: Some("owner@example.org".into()),
+        affiliation: Some("owner".into()),
+        role: Some("moderator".into()),
+    });
+    app.handle_xmpp_event(XmppEvent::RoomPresence {
+        room: "room@conf.test".into(),
+        nick: "pleb".into(),
+        available: true,
+        jid: None,
+        affiliation: Some("member".into()),
+        role: Some("participant".into()),
+    });
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    // Бейджи ролей/аффилиаций
+    assert!(all.contains("@admin"), "@admin badge: {all}");
+    assert!(all.contains("@owner"), "@owner badge: {all}");
+    // moderator role отображается как +
+    assert!(
+        all.contains('+'),
+        "moderator badge '+': {all}"
+    );
+}
+
+#[test]
+fn test_roster_shown_for_non_muc_buffer() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Добавляем контакт в ростер
+    app.roster.insert(
+        crate::xmpp::bare_key("alice@example.org"),
+        RosterEntry {
+            jid: "alice@example.org".into(),
+            display: "alice@example.org".into(),
+            presence: RosterPresence::Online,
+            groups: Vec::new(),
+            roster_name: None,
+        },
+    );
+
+    // Активируем чат (не MUC)
+    let idx = app.buffers.get_or_create_chat("alice@example.org");
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("Roster"), "Roster виден для чата: {all}");
+    assert!(
+        all.contains("alice"),
+        "контакт alice в ростере: {all}"
+    );
+}
+
+#[test]
+fn test_roster_replaced_by_occupants_when_activating_muc_buffer() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Добавляем контакт в ростер
+    app.roster.insert(
+        crate::xmpp::bare_key("alice@example.org"),
+        RosterEntry {
+            jid: "alice@example.org".into(),
+            display: "alice".into(),
+            presence: RosterPresence::Online,
+            groups: Vec::new(),
+            roster_name: None,
+        },
+    );
+
+    // Создаём комнату и чат
+    app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+    let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    let chat_idx = app.buffers.get_or_create_chat("alice@example.org");
+
+    // Сначала чат — видим Roster
+    app.activate_buffer(chat_idx);
+    let rows = render(&app, 80, 24);
+    assert!(
+        rows.join("\n").contains("Roster"),
+        "чат показывает Roster"
+    );
+
+    // Переключаемся на комнату — видим Participants
+    app.activate_buffer(muc_idx);
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("Participants"), "комната показывает Participants");
+    assert!(!all.contains("Roster"), "Roster скрыт");
+
+    // Обратно на чат — снова Roster
+    app.activate_buffer(chat_idx);
+    let rows = render(&app, 80, 24);
+    assert!(
+        rows.join("\n").contains("Roster"),
+        "после возврата в чат снова Roster"
+    );
+}
+
+#[test]
+fn test_mouse_on_occupants_scrolls_occupants_list() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.ui.mouse.enabled = true;
+    app.ui.mouse.scroll_lines = 3;
+
+    // Добавляем много участников (больше, чем влезает в видимую область)
+    for i in 0..30 {
+        app.handle_xmpp_event(room_join_event("room@conf.test", &format!("user{i}"), None));
+    }
+    let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(muc_idx);
+
+    let area = Rect::new(0, 0, 60, 20); // меньший экран, чтобы скролл был заметен
+    let inner = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    )
+    .roster_inner;
+
+    // Симулируем колёсико вниз
+    let wheel_down = crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: inner.x + 1,
+        row: inner.top() + 1,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    handle_mouse(wheel_down, &mut app, area);
+    assert_eq!(app.occupants_offset, 3, "scroll down 3 строки");
+    assert_eq!(app.roster_offset, 0, "roster offset не тронут");
+
+    // Колёсико вверх
+    let wheel_up = crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: inner.x + 1,
+        row: inner.top() + 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_mouse(wheel_up, &mut app, area);
+    assert_eq!(app.occupants_offset, 0, "scroll up до 0");
+}
+
+#[test]
+fn test_mouse_click_on_occupants_selects() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.ui.mouse.enabled = true;
+
+    app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+    app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+
+    let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(muc_idx);
+
+    let area = Rect::new(0, 0, 80, 24);
+    let inner = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    )
+    .roster_inner;
+
+    // Клик по первому участнику (alice = index 0, строка inner.top()+0)
+    let click = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: inner.x + 1,
+        row: inner.top(), // первая строка элементов
+        modifiers: KeyModifiers::NONE,
+    };
+
+    handle_mouse(click, &mut app, area);
+    assert_eq!(app.occupants_selected, 0, "первый occupant выбран");
+
+    // Клик по второму участнику (bob = index 1, строка inner.top()+1)
+    let click2 = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: inner.x + 1,
+        row: inner.top() + 1, // вторая строка
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_mouse(click2, &mut app, area);
+
+    // occupants_offset = 0, click at row = inner.top()+1 → index = 0 + 1 = 1
+    assert_eq!(app.occupants_selected, 1, "второй occupant выбран");
+}

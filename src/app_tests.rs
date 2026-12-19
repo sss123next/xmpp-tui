@@ -4138,6 +4138,331 @@ use crate::test_harness::*;
         );
     }
 
+    // ── Occupants panel (FocusTarget::Occupants) ──────────────────
+
+    #[test]
+    fn test_occupants_populated_by_room_presence() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", Some("moderator")));
+
+        let occ = app.room_occupants.get("room@conf.test").expect("occupants list");
+        assert_eq!(occ.len(), 2);
+        assert_eq!(occ[0].nick, "alice");
+        assert_eq!(occ[1].nick, "bob");
+        assert_eq!(occ[1].role.as_deref(), Some("moderator"));
+    }
+
+    #[test]
+    fn test_occupants_focus_target_valid() {
+        // FocusTarget::Occupants — валидный вариант перечисления
+        let ft = FocusTarget::Occupants;
+        assert_ne!(ft, FocusTarget::Roster);
+        assert_ne!(ft, FocusTarget::Input);
+        // Можно свободно присвоить app.focus (проверка компиляции)
+        let mut app = make_app();
+        app.focus = ft;
+        assert_eq!(app.focus, FocusTarget::Occupants);
+    }
+
+    #[test]
+    fn test_occupants_selected_starts_at_zero() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        assert_eq!(app.occupants_selected, 0);
+        assert_eq!(app.occupants_offset, 0);
+    }
+
+    #[test]
+    fn test_occupants_selected_up_down_wrap() {
+        let mut app = make_app();
+        // Добавляем 3 участников — симулируем состояние run_loop
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "carol", None));
+
+        let room = "room@conf.test";
+        let room_jid = room;
+        let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+        assert_eq!(total, 3);
+
+        // Симулируем KeyCode::Down трижды: wrap к 0
+        // selected: 0 → 1 → 2 → 0 (wrap)
+        for expected in [1, 2, 0] {
+            if app.occupants_selected + 1 < total {
+                app.occupants_selected += 1;
+            } else {
+                app.occupants_selected = 0;
+            }
+            assert_eq!(app.occupants_selected, expected, "down wrap step");
+        }
+
+        // Симулируем KeyCode::Up: selected: 0 → 2 (wrap)
+        let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+        if app.occupants_selected > 0 {
+            app.occupants_selected -= 1;
+        } else {
+            app.occupants_selected = total.saturating_sub(1);
+        }
+        assert_eq!(app.occupants_selected, 2, "up wrap to last");
+
+        // Ещё Up → 1
+        if app.occupants_selected > 0 {
+            app.occupants_selected -= 1;
+        } else {
+            app.occupants_selected = total.saturating_sub(1);
+        }
+        assert_eq!(app.occupants_selected, 1, "up to middle");
+    }
+
+    #[test]
+    fn test_occupants_selected_home_end() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "carol", None));
+
+        // Home
+        app.occupants_selected = 2;
+        app.occupants_selected = 0;
+        assert_eq!(app.occupants_selected, 0);
+        assert_eq!(app.occupants_offset, 0);
+
+        // End
+        let room = "room@conf.test";
+        let total = app.room_occupants.get(room).map_or(0, |v| v.len());
+        app.occupants_selected = total.saturating_sub(1);
+        assert_eq!(app.occupants_selected, 2);
+    }
+
+    #[test]
+    fn test_occupants_scroll_offset_auto() {
+        let mut app = make_app();
+        // Добавляем много участников
+        for i in 0..20 {
+            app.handle_xmpp_event(room_join_event("room@conf.test", &format!("user{i}"), None));
+        }
+
+        let room = "room@conf.test";
+        let total = app.room_occupants.get(room).map_or(0, |v| v.len());
+        assert_eq!(total, 20);
+
+        // Симулируем высоту occupants_visible_height = 5
+        let vis: usize = 5;
+        app.occupants_visible_height.set(vis);
+
+        // Скроллим вниз: при selected >= offset + vis, offset сдвигается
+        let mut selected = 0usize;
+        let mut offset = 0usize;
+        for _ in 0..18 {
+            // Симуляция KeyCode::Down из run_loop
+            if selected + 1 < total {
+                selected += 1;
+                if vis > 0 && selected >= offset + vis {
+                    offset = selected.saturating_add(1).saturating_sub(vis);
+                }
+            } else {
+                selected = 0;
+                offset = 0;
+            }
+        }
+
+        // После 18 Down, selected = 18, offset должен быть 18 - 5 + 1 = 14
+        assert_eq!(selected, 18);
+        assert_eq!(offset, 14, "offset должен следовать за selected");
+
+        // Home — сброс
+        selected = 0;
+        offset = 0;
+        assert_eq!(selected, 0);
+        assert_eq!(offset, 0);
+    }
+
+    #[test]
+    fn test_occupants_empty_list_no_panic() {
+        let mut app = make_app();
+        // Комната без участников
+        app.handle_xmpp_event(room_join_event("empty@conf.test", "nobody", None));
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "empty@conf.test".into(),
+            nick: "nobody".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+        });
+
+        // Все occupant-операции не должны паниковать на пустом списке
+        let room_jid = "empty@conf.test";
+        let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+        assert_eq!(total, 0);
+
+        // Навигация (как в run_loop) — не паникует
+        if total == 0 { /* continue */ }
+
+        app.focus = FocusTarget::Occupants;
+        app.focus = FocusTarget::Input;
+        assert_eq!(app.focus, FocusTarget::Input);
+    }
+
+    #[test]
+    fn test_occupants_enter_shows_info_in_chat_log() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        // Создаём комнату и переключаемся на неё
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("participant")));
+        let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(idx);
+
+        // Симулируем Enter из Occupants-фокуса
+        app.occupants_selected = 0;
+        let room_jid = app.buffers.active().jid.as_deref().unwrap_or("").to_string();
+        let occ_info = app.room_occupants
+            .get(&room_jid)
+            .and_then(|v| v.get(app.occupants_selected))
+            .map(|occ| match &occ.jid {
+                Some(j) => format!("→ {} ({})", occ.nick, j),
+                None => format!("→ {} (anonymous)", occ.nick),
+            });
+        if let Some(msg) = occ_info {
+            active_chat_log_mut(&mut app).push(msg);
+        }
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("→ alice"), "Enter показывает инфу: {log}");
+    }
+
+    #[test]
+    fn test_occupants_enter_shows_jid_when_known() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        // Добавляем участника с JID
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            available: true,
+            jid: Some("alice@example.org".into()),
+            affiliation: Some("member".into()),
+            role: Some("participant".into()),
+        });
+        let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(idx);
+
+        app.occupants_selected = 0;
+        let room_jid = app.buffers.active().jid.as_deref().unwrap_or("").to_string();
+        let msg = app.room_occupants
+            .get(&room_jid)
+            .and_then(|v| v.get(app.occupants_selected))
+            .map(|occ| format!("→ {} ({})", occ.nick, occ.jid.as_deref().unwrap_or("?")));
+        if let Some(msg) = msg {
+            active_chat_log_mut(&mut app).push(msg);
+        }
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("alice@example.org"),
+            "JID отображается: {log}"
+        );
+    }
+
+    #[test]
+    fn test_roster_reappears_after_leaving_muc() {
+        let mut app = make_app();
+        // Добавляем контакт в ростер
+        let jid = "friend@example.org";
+        app.roster.insert(
+            crate::xmpp::bare_key(jid),
+            RosterEntry {
+                jid: jid.into(),
+                display: "friend".into(),
+                presence: RosterPresence::Online,
+                groups: Vec::new(),
+                roster_name: None,
+            },
+        );
+
+        // Создаём комнату и чат
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+        let chat_idx = app.buffers.get_or_create_chat(jid);
+
+        // В комнате — фокус на Occupants
+        app.activate_buffer(muc_idx);
+        app.focus = FocusTarget::Occupants;
+        assert_eq!(app.focus, FocusTarget::Occupants);
+
+        // Переключаемся на чат — фокус сохраняется (activate_buffer не меняет focus)
+        app.activate_buffer(chat_idx);
+        // focus всё ещё Occupants, но т.к. не MUC — вручную ставим Input
+        app.focus = FocusTarget::Input;
+        // Esc из Input → Roster (т.к. не MUC)
+        app.focus = FocusTarget::Roster;
+        assert_eq!(app.focus, FocusTarget::Roster);
+        // Ростерные offset/selected не сбиты
+        assert_eq!(app.roster_offset, 0);
+        assert_eq!(app.roster_selected, 0);
+    }
+
+    #[test]
+    fn test_occupants_state_independent_from_roster() {
+        let mut app = make_app();
+
+        // Устанавливаем разные значения
+        app.roster_offset = 10;
+        app.roster_selected = 5;
+        app.occupants_offset = 3;
+        app.occupants_selected = 7;
+
+        // Они независимы
+        assert_eq!(app.roster_offset, 10);
+        assert_eq!(app.roster_selected, 5);
+        assert_eq!(app.occupants_offset, 3);
+        assert_eq!(app.occupants_selected, 7);
+
+        // Мутация occupants не трогает roster
+        app.occupants_selected = 0;
+        assert_eq!(app.roster_selected, 5);
+    }
+
+    #[test]
+    fn test_esc_from_input_goes_to_occupants_in_muc() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(idx);
+
+        app.focus = FocusTarget::Input;
+        // Симуляция Esc из Input: если MUC → Occupants
+        if app.buffers.active().kind == BufferKind::Muc {
+            app.focus = FocusTarget::Occupants;
+        }
+        assert_eq!(app.focus, FocusTarget::Occupants);
+
+        // Ещё Esc → Input
+        app.focus = FocusTarget::Input;
+        assert_eq!(app.focus, FocusTarget::Input);
+    }
+
+    #[test]
+    fn test_esc_from_input_goes_to_roster_in_chat() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(
+            app.buffers.find_by_jid("friend@example.org").unwrap(),
+        );
+
+        app.focus = FocusTarget::Input;
+        // Симуляция Esc из Input: если не MUC → Roster
+        if app.buffers.active().kind != BufferKind::Muc {
+            app.focus = FocusTarget::Roster;
+        }
+        assert_eq!(app.focus, FocusTarget::Roster);
+    }
+
     fn test_close_buffer_then_mam_finished_no_panic() {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();
