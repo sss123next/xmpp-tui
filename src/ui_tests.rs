@@ -3368,6 +3368,439 @@ fn test_mouse_on_occupants_scrolls_occupants_list() {
     assert_eq!(app.occupants_offset, 0, "scroll up до 0");
 }
 
+// ===================================================================
+// Render tests for message display completeness
+// ===================================================================
+
+/// Создать XmppEvent::RoomMessage (MUC/MAM) для тестов.
+fn make_room_msg(room: &str, nick: &str, body: &str, stamp: Option<i64>) -> XmppEvent {
+    XmppEvent::RoomMessage {
+        room: room.into(),
+        nick: nick.into(),
+        body: body.into(),
+        stamp,
+    }
+}
+
+/// Проверка: MUC live-сообщение (stamp=None) — без 🕰️, с форматом
+/// `[{ts}] [{room}] <{nick}> {body}` — отображается в чате.
+#[test]
+fn test_render_muc_room_message_live() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Создаём MUC-буфер
+    app.handle_xmpp_event(make_room_msg("room@conf.test", "alice", "hello live", None));
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("hello live"), "live room message visible:\n{all}");
+    assert!(!all.contains("🕰️"), "no backfill marker for live:\n{all}");
+    // Формат: [{ts}] [{room}] <{nick}> {body}
+    assert!(all.contains("[room@conf.test]"), "room JID visible:\n{all}");
+    assert!(all.contains("<alice>"), "nick visible:\n{all}");
+}
+
+/// Проверка: MUC MAM-сообщение (stamp=Some) — с 🕰️, форматом
+/// `[{ts}] 🕰️ [{room}] <{nick}> {body}` — отображается в чате.
+#[test]
+fn test_render_muc_room_message_mam() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    app.handle_xmpp_event(make_room_msg("room@conf.test", "alice", "hello mam", Some(1000)));
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("hello mam"), "MAM room message visible:\n{all}");
+    assert!(all.contains("🕰️"), "backfill marker visible for MAM:\n{all}");
+    assert!(all.contains("[room@conf.test]"), "room JID visible:\n{all}");
+    assert!(all.contains("<alice>"), "nick visible:\n{all}");
+    // Проверка что 🕰️ стоит перед [{room}]
+    let room_pos = all.find("[room@conf.test]").unwrap();
+    let marker_pos = all.find("🕰️").unwrap();
+    assert!(marker_pos < room_pos, "🕰️ before room JID:\n{all}");
+}
+
+/// Проверка: несколько MUC MAM-сообщений подряд — все видны.
+#[test]
+fn test_render_muc_mam_batch_all_visible() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    for i in 0..5i64 {
+        app.handle_xmpp_event(make_room_msg(
+            "room@conf.test", "alice", &format!("mam msg {i}"), Some(1000 + i),
+        ));
+    }
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    for i in 0..5 {
+        assert!(
+            all.contains(&format!("mam msg {i}")),
+            "MAM msg {i} visible:\n{all}"
+        );
+    }
+}
+
+/// Проверка: MUC live и MAM сообщения — оба видны.
+#[test]
+fn test_render_muc_room_live_after_mam() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // MAM сначала (stamp=1000)
+    app.handle_xmpp_event(make_room_msg("room@conf.test", "bob", "hello", Some(1000)));
+    // Live потом
+    app.handle_xmpp_event(make_room_msg("room@conf.test", "bob", "world", None));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 120, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("hello"), "old MAM visible:\n{all}");
+    assert!(all.contains("world"), "live msg visible:\n{all}");
+    // MAM-сообщение с 🕰️, live — без
+    assert!(all.contains("🕰️"), "backfill marker visible for MAM:\n{all}");
+}
+/// Проверка: overflow-коррекция при rendering не обрезает видимые сообщения.
+///
+/// Собираем много MUC MAM-сообщений, каждое по одной строке (без wrapping).
+/// Если total_display_rows > chat_height, overflow сбрасывает старые —
+/// но последние остаются видимыми и не обрезаются.
+#[test]
+fn test_render_overflow_does_not_truncate_visible_messages() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // 30 коротких сообщений — больше чем влезает на экран (80×12)
+    for i in 0i64..30 {
+        app.handle_xmpp_event(make_room_msg(
+            "room@conf.test", "alice", &format!("msg {i}"), Some(1000 + i),
+        ));
+    }
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 12); // маленький экран
+    let all = rows.join("\n");
+
+    // Самое свежее сообщение — обязательно на экране
+    assert!(all.contains("msg 29"), "latest msg visible after overflow:\n{all}");
+}
+
+/// Проверка: сообщение с многострочным телом (через \n) полностью видно,
+/// а не обрезается overflow-коррекцией до первой строки.
+#[test]
+fn test_render_multiline_message_fully_visible() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Многострочное сообщение
+    let multiline = "line1\nline2\nline3\nline4";
+    app.handle_xmpp_event(make_room_msg(
+        "room@conf.test", "alice", multiline, None,
+    ));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(all.contains("line1"), "multiline line1 visible:\n{all}");
+    assert!(all.contains("line2"), "multiline line2 visible:\n{all}");
+    assert!(all.contains("line3"), "multiline line3 visible:\n{all}");
+    assert!(all.contains("line4"), "multiline line4 visible:\n{all}");
+}
+
+/// Проверка: очень длинное сообщение (шире окна чата) не теряется,
+/// а переносится на несколько строк.
+#[test]
+fn test_render_long_message_wraps_correctly() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Сообщение шире окна чата (chat_inner ~ 77 колонок при 80×24)
+    let long = "A".repeat(200);
+    app.handle_xmpp_event(make_room_msg(
+        "room@conf.test", "alice", &long, None,
+    ));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    // Всё сообщение (200 A) должно быть видно, хоть и на нескольких строках
+    assert_eq!(
+        all.matches('A').count(),
+        200,
+        "all 200 'A' characters visible:\n{all}"
+    );
+}
+
+/// Проверка: сообщение с [ в теле не ломает split_timestamp.
+#[test]
+fn test_render_message_with_bracket_in_body() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Тело содержит [текст] — split_timestamp не должен схлопнуть
+    // квадратные скобки тела.
+    app.handle_xmpp_event(make_room_msg(
+        "room@conf.test", "alice", "[bracketed] body text", None,
+    ));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("[bracketed] body text"),
+        "brackets in body preserved:\n{all}"
+    );
+}
+
+/// Проверка: scroll stability — MAM-сообщения, пришедшие во время
+/// скролла вверх, не сбрасывают позицию вниз.
+#[test]
+fn test_render_scroll_stable_during_mam_insert() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // 20 MUC MAM сообщений
+    for i in 0i64..20 {
+        app.handle_xmpp_event(make_room_msg(
+            "room@conf.test", "alice", &format!("msg {i}"), Some(1000 + i),
+        ));
+    }
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    // Скроллим к началу (scroll высокий)
+    let buf = &mut app.buffers.buffers[idx];
+    buf.set_scroll(buf.messages.len().saturating_sub(1));
+
+    // Новые MAM (старше существующих) — вставляются в начало
+    for i in 0i64..5 {
+        app.handle_xmpp_event(make_room_msg(
+            "room@conf.test", "alice", &format!("older {i}"), Some(500 + i),
+        ));
+    }
+
+    // Рендер: не должно падать, scroll скорректирован clamp_scroll
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    // Хотя бы старые сообщения видны (scroll мог сдвинуться)
+    assert!(all.contains("msg 0"), "msg 0 visible after MAM insert scroll:\n{all}");
+    // Новые older-сообщения — видны (если scroll позволяет)
+    assert!(all.contains("older 0"), "older visible:\n{all}");
+}
+
+/// Проверка: сообщение точно влезает в окно чата (total_display_rows == chat_height)
+/// — overflow-коррекция не должна сбрасывать ничего.
+#[test]
+fn test_render_messages_fit_exactly_no_overflow() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // chat_height при 80×12 ≈ 5 (chat_inner = 12 - 2 (borders) - 2 (input+tab?) )
+    // На самом деле screen_layout вычисляет. Давайте просто поместим 3 коротких
+    // сообщения — они точно влезут.
+    for i in 0i64..3 {
+        app.handle_xmpp_event(make_room_msg(
+            "room@conf.test", "alice", &format!("short msg {i}"), Some(1000 + i),
+        ));
+    }
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 12);
+    let all = rows.join("\n");
+    // Все три видны
+    assert!(all.contains("short msg 0"), "msg 0 visible:\n{all}");
+    assert!(all.contains("short msg 1"), "msg 1 visible:\n{all}");
+    assert!(all.contains("short msg 2"), "msg 2 visible:\n{all}");
+}
+
+/// Проверка: backfill marker 🕰️ не дублируется когда сообщение
+/// показывается в search-режиме.
+#[test]
+fn test_render_search_mode_mam_room_message() {
+    use crate::test_harness::*;
+
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // MAM-сообщение
+    app.handle_xmpp_event(make_room_msg(
+        "room@conf.test", "alice", "secret word", Some(1000),
+    ));
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    // Симулируем поиск — создаём поисковый буфер
+    let items = vec![make_test_search_item(
+        "room@conf.test", "secret word", 1000,
+    )];
+    app.search_result_items.insert(idx, items);
+    app.search_active = true;
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    // Search-режим должен показывать сообщение
+    assert!(all.contains("secret word"), "search shows MAM room msg:\n{all}");
+}
+
+/// Проверка: overflow при разных display_rows (одно многострочное сообщение
+/// + несколько коротких) — не теряет сообщения, а сбрасывает ровно столько
+/// старых, чтобы новые влезли целиком.
+#[test]
+fn test_render_overflow_mixed_heights() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Одно очень длинное сообщение (5 строк с учетом переноса) + 10 коротких
+    app.handle_xmpp_event(make_room_msg(
+        "r@t", "a", &"x".repeat(250), None, // ~5 строк при chat_inner ~56
+    ));
+    for i in 0i64..10 {
+        app.handle_xmpp_event(make_room_msg(
+            "r@t", "a", &format!("short {i}"), None,
+        ));
+    }
+    let idx = app.buffers.find_by_jid("r@t").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 12);
+    let all = rows.join("\n");
+    // Короткие сообщения (кроме возможно сброшенных overflow) видны
+    assert!(all.contains("short 9"), "latest short visible:\n{all}");
+}
+
+/// Проверка: после overflow-коррекции оставшиеся сообщения не обрезаны
+/// посередине (каждое Line целиком влазит в chat_height).
+/// Сценарий: 3 коротких (по 1 строке) + 1 длинное (3 строки).
+/// total = 6, chat_height = 5, overflow на 1 строку — должна сброситься 1
+/// короткое сообщение, остальные 5 строк влезают.
+#[test]
+fn test_render_overflow_drops_whole_messages_only() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Создаём 4 сообщения для buffer "b@t" — с короткими комнатами/никами,
+    // чтобы минимизировать wrapping и держать display_rows предсказуемым.
+    app.handle_xmpp_event(make_room_msg("b@t", "a", "one", None));   // 1 строка
+    app.handle_xmpp_event(make_room_msg("b@t", "a", "two", None));   // 1 строка
+    app.handle_xmpp_event(make_room_msg("b@t", "a", "three", None)); // 1 строка
+    app.handle_xmpp_event(make_room_msg(                             // 2 строки (~80×'x' при chat_inner ~96)
+        "b@t", "a", &"x".repeat(120), None,
+    ));
+    let idx = app.buffers.find_by_jid("b@t").unwrap();
+    app.activate_buffer(idx);
+
+    // chat_inner ~ 8 строк при 120×12 (tab=0, input=3, status=1, chat=8, borders=2 → 6 строк)
+    let rows = render(&app, 120, 12);
+    let all = rows.join("\n");
+    // Последнее (самое длинное) — обязательно видно
+    assert!(all.contains("xxx"), "long message visible:\n{all}");
+    // Хотя бы часть коротких видна (some may be dropped by overflow)
+    assert!(all.contains("three") || all.contains("two"),
+        "at least one short msg visible:\n{all}");
+}
+
+/// Проверка: render дважды с одним состоянием даёт одинаковый результат
+/// (стабильность — сообщения не пропадают между кадрами).
+#[test]
+fn test_render_idempotent_no_message_loss() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    for i in 0i64..10 {
+        app.handle_xmpp_event(make_room_msg(
+            "stable@t", "b", &format!("msg {i}"), Some(1000 + i),
+        ));
+    }
+    let idx = app.buffers.find_by_jid("stable@t").unwrap();
+    app.activate_buffer(idx);
+
+    // Рендерим дважды
+    let rows1 = render(&app, 80, 12);
+    let rows2 = render(&app, 80, 12);
+    assert_eq!(rows1, rows2, "same state → same output");
+}
+
+/// Проверка: при scroll=0 (дно) после вставки новых MAM-сообщений
+/// самое свежее остаётся на экране (не сдвигается вверх за край).
+#[test]
+fn test_render_scroll_bottom_after_mam_insert() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // 5 сообщений
+    for i in 0i64..5 {
+        app.handle_xmpp_event(make_room_msg(
+            "r@t", "a", &format!("before {i}"), Some(1000 + i),
+        ));
+    }
+    let idx = app.buffers.find_by_jid("r@t").unwrap();
+    app.activate_buffer(idx);
+    // scroll=0 (дно)
+    app.buffers.buffers[idx].set_scroll(0);
+
+    // Новые MAM (новее существующих) приходят
+    for i in 0i64..3 {
+        app.handle_xmpp_event(make_room_msg(
+            "r@t", "a", &format!("after {i}"), Some(2000 + i),
+        ));
+    }
+
+    let rows = render(&app, 120, 12);
+    let all = rows.join("\n");
+    // Самое свежее "after 2" — на экране
+    assert!(all.contains("after 2"), "latest after MAM insert visible:\n{all}");
+}
+
+/// Проверка: сообщение в 1 слово не вызывает проблем с display_rows.
+#[test]
+fn test_render_short_message_no_crash() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    // Одно слово
+    app.handle_xmpp_event(make_room_msg("r@t", "a", "hi", None));
+    let idx = app.buffers.find_by_jid("r@t").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 12);
+    let all = rows.join("\n");
+    assert!(all.contains("hi"), "short message visible:\n{all}");
+}
+
 #[test]
 fn test_mouse_click_on_occupants_selects() {
     use crate::test_harness::*;

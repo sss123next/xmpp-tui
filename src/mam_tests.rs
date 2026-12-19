@@ -4311,4 +4311,423 @@ use tempfile::TempDir;
         );
     }
 
+    // ── Concurrent / multi-buffer MAM sessions ──────────────
+
+    #[test]
+    fn test_two_independent_mam_sessions() {
+        let mut app = make_app();
+        let alice: Jid = "alice@test".parse().unwrap();
+        let bob: Jid = "bob@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: alice.clone(),
+            until: None,
+            groupchat: false,
+        });
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: bob.clone(),
+            until: None,
+            groupchat: false,
+        });
+        assert!(app.mam_engine.has_session("alice@test"));
+        assert!(app.mam_engine.has_session("bob@test"));
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(alice.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("alice@test"));
+        assert!(app.mam_engine.has_session("bob@test"));
+        assert!(app.mam_engine.is_exhausted("alice@test"));
+        assert!(!app.mam_engine.is_exhausted("bob@test"));
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(bob),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("bob@test"));
+        assert!(app.mam_engine.is_exhausted("bob@test"));
+    }
+
+    #[test]
+    fn test_mam_session_independent_clear_exhausted() {
+        let mut app = make_app();
+        let alice: Jid = "alice@test".parse().unwrap();
+        let bob: Jid = "bob@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: alice.clone(),
+            until: None,
+            groupchat: false,
+        });
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: bob.clone(),
+            until: None,
+            groupchat: false,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(alice),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(bob),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(app.mam_engine.is_exhausted("alice@test"));
+        assert!(app.mam_engine.is_exhausted("bob@test"));
+
+        app.handle_xmpp_event(XmppEvent::Message(
+            {
+                let mut msg = xmpp_parsers::message::Message::new(
+                    Some("alice@test".parse().unwrap()),
+                );
+                msg.bodies
+                    .insert(xmpp_parsers::message::Lang::default(), "hi".into());
+                msg
+            },
+            "alice@test".parse().unwrap(),
+            Some(1_000_000),
+        ));
+        assert!(!app.mam_engine.is_exhausted("alice@test"));
+        assert!(app.mam_engine.is_exhausted("bob@test"));
+    }
+
+    #[test]
+    fn test_older_completion_does_not_exhaust() {
+        let mut app = make_app();
+        let jid: Jid = "friend@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Older {
+            jid: jid.clone(),
+            from: 500,
+            groupchat: false,
+        });
+        assert!(app.mam_engine.has_session("friend@test"));
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("friend@test"));
+        // Older не входит в список exhaust-режимов
+        assert!(!app.mam_engine.is_exhausted("friend@test"));
+    }
+
+    #[test]
+    fn test_older_interrupted_does_not_exhaust() {
+        let mut app = make_app();
+        let jid: Jid = "friend@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Older {
+            jid: jid.clone(),
+            from: 500,
+            groupchat: false,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(jid),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("friend@test"));
+        assert!(!app.mam_engine.is_exhausted("friend@test"));
+    }
+
+    #[test]
+    fn test_mam_finished_no_cursor_finishes_session() {
+        let mut app = make_app();
+        let jid: Jid = "room@conference.test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(),
+            groupchat: true,
+        });
+        assert!(app.mam_engine.has_session("room@conference.test"));
+
+        // target=None — игнорируется
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: None,
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(app.mam_engine.has_session("room@conference.test"));
+
+        // target=Some, complete=false, без курсоров — finish_session(true)
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(jid),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("room@conference.test"));
+        // SyncAll: complete=true → exhaust, но тут complete=false → не exhaust
+        assert!(!app.mam_engine.is_exhausted("room@conference.test"));
+    }
+
+    #[test]
+    fn test_mam_finished_no_cursor_time_range() {
+        let mut app = make_app();
+        let jid: Jid = "friend@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: 100,
+            oldest: 200,
+            groupchat: false,
+        });
+        assert!(app.mam_engine.has_session("friend@test"));
+
+        // incomplete без курсора → finish_session(true) → exhausted
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(jid),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("friend@test"));
+        assert!(app.mam_engine.is_exhausted("friend@test"));
+    }
+
+    #[test]
+    fn test_gap_fill_trigger_in_try_auto_load_more() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let jid = "friend@test";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.buffers.activate(buf_idx);
+
+        app.handle_xmpp_event(make_mam_msg(
+            &"friend@test".parse::<Jid>().unwrap(),
+            "old msg",
+            100,
+        ));
+        app.handle_xmpp_event(make_mam_msg(
+            &"friend@test".parse::<Jid>().unwrap(),
+            "new msg",
+            1_000_000,
+        ));
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
+
+        // gap_fill_days=7, разрыв ~11.5 дней > 7
+        app.mam_engine = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+
+        let top = app.buffers.buffers[buf_idx].messages.len().saturating_sub(1);
+        app.buffers.buffers[buf_idx].set_scroll(top);
+        app.try_auto_load_more(Some(2));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "gap > gap_fill_days должен вызвать Expand: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_gap_fill_not_triggered_small_gap() {
+        let mut app = make_app();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let jid = "friend@test";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.buffers.activate(buf_idx);
+
+        app.handle_xmpp_event(make_mam_msg(
+            &"friend@test".parse::<Jid>().unwrap(),
+            "old msg",
+            1_000_000,
+        ));
+        app.handle_xmpp_event(make_mam_msg(
+            &"friend@test".parse::<Jid>().unwrap(),
+            "new msg",
+            1_000_100,
+        ));
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(1_000_000);
+
+        app.mam_engine = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+
+        let top = app.buffers.buffers[buf_idx].messages.len().saturating_sub(1);
+        app.buffers.buffers[buf_idx].set_scroll(top);
+        app.try_auto_load_more(Some(2));
+
+        // Малый gap не вызывает gap-fill (первая ветка try_auto_load_more
+        // с gap detection), но scroll-up отправляет MAM через вторую ветку
+        // (count < limit → Expand/Older). Проверяем, что команда ушла.
+        // Сессия может быть Expand (если есть oldest_stamp) или Older.
+        assert!(
+            app.mam_engine.has_session(jid) || app.mam_engine.is_expanding(jid),
+            "scroll-up при малом gap всё равно шлёт MAM-запрос"
+        );
+    }
+
+    #[test]
+    fn test_interleaved_mam_two_rooms() {
+        let mut app = make_app();
+        let room_a = "alpha@conference.test";
+        let room_b = "beta@conference.test";
+
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room_a.into(),
+            nick: "alice".into(),
+            body: "in alpha".into(),
+            stamp: Some(100),
+        });
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room_b.into(),
+            nick: "bob".into(),
+            body: "in beta".into(),
+            stamp: Some(200),
+        });
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room_a.into(),
+            nick: "alice".into(),
+            body: "also in alpha".into(),
+            stamp: Some(300),
+        });
+
+        let buf_a = app.buffers.find_by_jid(room_a).unwrap();
+        let buf_b = app.buffers.find_by_jid(room_b).unwrap();
+
+        assert_eq!(app.buffers.buffers[buf_a].messages.len(), 2);
+        assert_eq!(app.buffers.buffers[buf_b].messages.len(), 1);
+        assert_eq!(app.buffers.buffers[buf_a].oldest_stamp, Some(100));
+        assert_eq!(app.buffers.buffers[buf_b].oldest_stamp, Some(200));
+    }
+
+    #[test]
+    fn test_clear_jid_state_removes_exhausted_and_session() {
+        let mut app = make_app();
+        let jid: Jid = "friend@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(),
+            until: None,
+            groupchat: false,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(app.mam_engine.is_exhausted("friend@test"));
+
+        app.mam_engine.clear_jid_state("friend@test");
+        assert!(!app.mam_engine.is_exhausted("friend@test"));
+        assert!(!app.mam_engine.has_session("friend@test"));
+
+        let result = app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid,
+            until: None,
+            groupchat: false,
+        });
+        assert_eq!(result.commands.len(), 1);
+        assert!(app.mam_engine.has_session("friend@test"));
+    }
+
+    #[test]
+    fn test_older_with_non_zero_from() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+        app.mam_engine.set_min_messages(0);
+
+        let jid = "friend@test";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.buffers.activate(buf_idx);
+
+        app.handle_xmpp_event(make_mam_msg(
+            &"friend@test".parse::<Jid>().unwrap(),
+            "the msg",
+            500,
+        ));
+        assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, Some(500));
+
+        let top = app.buffers.buffers[buf_idx].messages.len().saturating_sub(1);
+        app.buffers.buffers[buf_idx].set_scroll(top);
+        app.try_auto_load_more(Some(2));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        if let Some(XmppCommand::RequestMam {
+            end: Some(end_ts),
+            groupchat: false,
+            ..
+        }) = cmds.iter().find(|c| matches!(c, XmppCommand::RequestMam { .. }))
+        {
+            assert!(*end_ts <= 500, "Older/Expand end ≤ oldest_stamp: {end_ts}");
+        } else {
+            assert!(!cmds.is_empty(), "должна быть команда: {cmds:?}");
+        }
+    }
+
+    #[test]
+    fn test_latest_interrupted_exhausts() {
+        let mut app = make_app();
+        let jid: Jid = "friend@test".parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(),
+            until: None,
+            groupchat: false,
+        });
+        // Latest incomplete → finish_session(true) → exhausted
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(jid.clone()),
+            rsm_after: Some("cursor".into()),
+            rsm_first: None,
+        });
+        assert!(!app.mam_engine.has_session("friend@test"));
+        assert!(app.mam_engine.is_exhausted("friend@test"));
+    }
+
+    #[test]
+    fn test_load_history_at_offset_empty() {
+        let mut app = make_app();
+        let jid = "nobody@test";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+        app.buffers.activate(buf_idx);
+
+        let (count, newest) = app.load_history_at_offset(jid, buf_idx, 50, 0);
+        assert_eq!(count, 0);
+        assert_eq!(newest, None);
+    }
+
+    #[test]
+    fn test_load_history_at_offset_no_history_engine() {
+        let mut app = make_app();
+        app.history = None;
+        let jid = "someone@test";
+        let buf_idx = app.buffers.get_or_create_chat(jid);
+
+        let (count, newest) = app.load_history_at_offset(jid, buf_idx, 50, 0);
+        assert_eq!(count, 0);
+        assert_eq!(newest, None);
+    }
+
 
