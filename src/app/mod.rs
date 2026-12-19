@@ -341,19 +341,6 @@ impl CompletionPopup {
             .collect()
     }
 }
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-struct MamLastParams {
-    max: u32,
-    start: Option<i64>,
-    end: Option<i64>,
-    groupchat: bool,
-    no_with_filter: bool,
-    /// None → нет `before`.
-    /// Some("") → `<before/>` (последняя страница).
-    /// Some(cursor) → `<before>cursor</before>` (назад от курсора).
-    rsm_before: Option<String>,
-}
 
 /// Приложение TUI.
 pub struct App {

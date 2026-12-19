@@ -407,3 +407,124 @@ fn test_every_test_function_carries_the_test_attribute() {
         orphaned.join("\n")
     );
 }
+
+/// Все `#[allow(dead_code)]` дерева с тем, к чему они приклеены. Исключение
+/// обязано быть названо здесь: молча выключенный `rustc` — это молча живущий в
+/// дереве неисзываемый код, а он обрастает документацией, которая со временем
+/// начинает описывать соседа (см. `request_mam`, над которым висело
+/// «Unix-время сейчас (секунды)»).
+const DEAD_CODE_EXCEPTIONS: &[(&str, &str)] = &[
+    // Значение поля-хранителя не читает никто — в этом и смысл RAII: guard
+    // держит lock до `Drop`, и «мёртвое» поле здесь единственное живое.
+    ("src/lib.rs", "std::sync::MutexGuard<'static, ()>,"),
+];
+
+/// Документирующий блок, отделённый пустой строкой от следующего документирующего
+/// блока, — не второй абзац той же документации, а осиротевший комментарий:
+/// компилятор склеивает все `///` перед элементом, и висячий текст доезжает до
+/// чужой функции. Так над `presence_show_name` стояло «Разобрать MUC JID
+/// (room@conference/nick) на комнату и ник.», а над `message_ids` — рассказ про
+/// `<delay/>`. Домашний стиль — пустая строка *внутри* блока (голый `///`),
+/// поэтому пустая строка между блоками не несёт смысла и обязана исчезнуть
+/// вместе с осиротевшим текстом.
+#[test]
+fn test_no_doc_block_dangles_over_the_next_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    files.sort();
+    assert!(
+        files.len() > 20,
+        "нет исходников рядом с {root:?} — проверка теряет смысл"
+    );
+
+    let mut dangling = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("читаемый исходник");
+        let mut after_doc = false;
+        let mut blank = false;
+        for (i, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("///") {
+                if after_doc && blank {
+                    dangling.push(format!("{}:{}: {}", path.display(), i + 1, trimmed));
+                }
+                after_doc = true;
+                blank = false;
+            } else if trimmed.is_empty() {
+                blank = true;
+            } else {
+                after_doc = false;
+                blank = false;
+            }
+        }
+    }
+
+    assert!(
+        dangling.is_empty(),
+        "документирующие блоки висят над другим документирующим блоком, то есть \
+         приклеятся к элементу ниже него, а не к тому, о котором пишут:\n{}",
+        dangling.join("\n")
+    );
+}
+
+/// Единственный бесплатный сторож мёртвого кода — предупреждение `rustc`;
+/// `#[allow(dead_code)]` выключает его навсегда, и дерево начинает копить
+/// функции, которые никто не вызывает. Каждое исключение перечислено в
+/// `DEAD_CODE_EXCEPTIONS` и обязано объяснять причину.
+#[test]
+fn test_dead_code_allowances_are_only_the_listed_ones() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(&root.join("src"), &mut files);
+    files.sort();
+
+    let mut found = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("читаемый исходник");
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(path.as_path())
+            .display()
+            .to_string();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with("#[allow(dead_code") {
+                continue;
+            }
+            // Атрибут может стоять и в той же строке, что и поле (кортежное
+            // поле-хранитель), и над следующим элементом через другие атрибуты.
+            let tail = line.trim_start_matches("#[allow(dead_code)]").trim();
+            let item = if tail.is_empty() {
+                lines[i + 1..]
+                    .iter()
+                    .find(|next| !next.is_empty() && !next.starts_with('#'))
+                    .copied()
+                    .unwrap_or("<конец файла>")
+            } else {
+                tail
+            };
+            found.push((relative.clone(), item.to_string()));
+        }
+    }
+
+    let mut extra = Vec::new();
+    let mut listed = DEAD_CODE_EXCEPTIONS.to_vec();
+    for (file, item) in &found {
+        if let Some(hit) = listed.iter().position(|(f, i)| f == file && i == item) {
+            listed.remove(hit);
+        } else {
+            extra.push(format!("{file}: {item}"));
+        }
+    }
+    let forgotten: Vec<String> = listed.iter().map(|(f, i)| format!("{f}: {i}")).collect();
+
+    assert!(
+        extra.is_empty() && forgotten.is_empty(),
+        "белый список `#[allow(dead_code)]` разошёлся с деревом.\nлишние в дереве (их нет в \
+         списке — это выключенный сторож мёртвого кода):\n{}\nзабытые в списке (в дереве их \
+         больше нет):\n{}",
+        extra.join("\n"),
+        forgotten.join("\n")
+    );
+}

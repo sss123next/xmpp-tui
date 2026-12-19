@@ -2305,10 +2305,6 @@ fn room_topic_of(msg: &Message, addr: &Jid) -> Option<(String, String, String)> 
     Some((room, nick, topic))
 }
 
-/// Jid по умолчанию (для сообщений без from).
-
-/// Разобрать MUC JID (room@conference/nick) на комнату и ник.
-
 /// Доступность участника из `<show/>` (XEP-0045 §7.7) — словом протокола, а
 /// не `Debug` перечисления: человек читает `dnd`, а не `Dnd`. `None` — станции
 /// без `<show/>`, то есть обычная доступность.
@@ -2378,54 +2374,6 @@ fn extract_muc_item(
         return Some((None, None, None));
     }
     None
-}
-
-/// Относится ли presence к присутствию участника комнаты (XEP-0045)?
-///
-/// Признак — нагрузка `muc#user` либо членство в комнате-отправителе, и
-/// обязательно ресурс (ник оккупанта). Само по себе наличие ресурса признаком
-/// не было и не является: `<presence from='иван@example.org/телефон'/>` — это
-/// девайс обычного контакта, а раньше такой стенз записывался в комнату
-/// `иван@example.org` с участником `телефон`. Presence от голого JID комнаты
-/// (смена темы, анонс) участником тоже не является.
-
-/// Unix-время сейчас (секунды).
-///
-/// Формирует RSM-пагинацию (XEP-0059) если `max_stanzas > 0`.
-#[allow(dead_code)]
-async fn request_mam(client: &mut Client, cfg: &crate::config::MamConfig, local_bare: &BareJid, start_str: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut query_xml = format!(
-        r#"<query xmlns='urn:xmpp:mam:2'>
-  <x xmlns='jabber:x:data' type='submit'>
-    <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>
-    <field var='start'><value>{start_str}</value></field>
-  </x>"#
-    );
-
-    // RSM paging (XEP-0059)
-    if cfg.max_stanzas > 0 {
-        query_xml.push_str(&format!(
-            r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <max>{max}</max>
-  </set>"#,
-            max = cfg.max_stanzas,
-        ));
-    }
-
-    query_xml.push_str("</query>");
-
-    let query: minidom::Element = query_xml.parse()
-        .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
-
-    let header = IqHeader {
-        from: None,
-        to: Some(local_bare.clone().into()),
-        id: format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
-    };
-    let iq = Iq::assemble(header, IqPayload::Set(query));
-    client.send_stanza(iq.into()).await?;
-    tracing::info!("MAM query sent (since {start_str})");
-    Ok(())
 }
 
 /// Запросить MAM-архив для конкретного адресата — комнаты, контакта или
@@ -2536,12 +2484,6 @@ async fn request_mam_for_jid(
     tracing::info!("MAM query sent for {target} (groupchat={groupchat}, start={start:?}, end={end:?})");
     Ok(())
 }
-
-/// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).
-///
-/// Три дороги несут сообщение позже, чем оно было отправлено: MAM-выкладка,
-/// carbon-копия и отложенная доставка. Без `stamp` все они записывались с
-/// «сейчас», и история показывала вчерашний разговор сегодняшним числом.
 
 /// Идентификаторы станции для дедупликации (XEP-0359).
 ///
@@ -2826,18 +2768,6 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
         tracing::info!("OX public key published (fpr: {fingerprint})");
     }
 }
-
-/// Парсинг XEP-0082 timestamp (§3.2.1 DateTime) в Unix timestamp.
-///
-/// Пояс обязателен и допускается в обеих формах стандарта — «Z» и числовом
-/// смещении (`+03:00`), — как и дробные секунды любой длины. Прежний
-/// самодельный разбор признавал только «Z» и отвечал `None` на
-/// `2020-01-01T03:00:00+03:00` — законную дату `<delay/>` от транспорта с
-/// локальным поясом; станция без даты садилась в ленту и в архив как
-/// «сейчас». Разбирается RFC 3339 — тот же профиль, которым `mam_start`
-/// границу докачки и пишет.
-
-/// Обратная [`parse_xep0082_stamp`]: Unix-метка → RFC 3339.
 
 /// Нормализовать JID ростер-записи через BareJid: сервер может прислать любую
 /// раскладку регистра, а `from.to_bare()` в presence-хендлере даёт нижний
@@ -3190,8 +3120,6 @@ async fn send_receipt(client: &mut Client, to: &Jid, msg_id: Option<&str>) {
         tracing::error!("send receipt failed: {e}");
     }
 }
-
-/// Форматировать Unix-таймстамп как HH:MM (UTC).
 
 /// Структурированные результаты поиска по FTS5 с highlight-маркерами.
 ///

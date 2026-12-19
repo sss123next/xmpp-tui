@@ -69,6 +69,7 @@ pub(crate) fn room_presence_with_show(
     }
 }
 
+/// Слить всё, что команда успела положить в канал.
 pub(crate) fn drain_commands(
     cmd_rx: &mut mpsc::UnboundedReceiver<XmppCommand>,
 ) -> Vec<XmppCommand> {
@@ -79,6 +80,7 @@ pub(crate) fn drain_commands(
     got
 }
 
+/// Создать SearchResultItem для тестов.
 pub(crate) fn make_test_search_item(
     jid: &str,
     body: &str,
@@ -103,6 +105,7 @@ pub(crate) fn make_test_search_item(
 // URL / аргументы
 // ---------------------------------------------------------------------------
 
+/// Строковый список → argv для `ui.mouse.url_open_cmd`.
 pub(crate) fn argv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
@@ -111,6 +114,7 @@ pub(crate) fn argv(items: &[&str]) -> Vec<String> {
 // Присутствия (Presence)
 // ---------------------------------------------------------------------------
 
+/// Presence-станция от имени `from` с указанным `type`.
 pub(crate) fn presence_event(from: &str, kind: xmpp_parsers::presence::Type) -> XmppEvent {
     XmppEvent::Presence(
         xmpp_parsers::presence::Presence::new(kind),
@@ -118,6 +122,7 @@ pub(crate) fn presence_event(from: &str, kind: xmpp_parsers::presence::Type) -> 
     )
 }
 
+/// Presence-станция с `show` (тип — обычный `available`).
 pub(crate) fn presence_with_show(
     from: &str,
     show: xmpp_parsers::presence::Show,
@@ -127,6 +132,8 @@ pub(crate) fn presence_with_show(
     XmppEvent::Presence(pres, from.parse::<Jid>().expect("valid test JID"))
 }
 
+/// `<error/>` внутри presence-станции: в `Presence` отдельного поля для
+/// ошибки нет, сервер кладёт её в `payloads`.
 pub(crate) fn presence_error_payload(condition: &str, text: &str) -> minidom::Element {
     use minidom::Element;
     let stanza_ns = "urn:ietf:params:xml:ns:xmpp-stanzas";
@@ -142,6 +149,8 @@ pub(crate) fn presence_error_payload(condition: &str, text: &str) -> minidom::El
 // Ввод с клавиатуры
 // ---------------------------------------------------------------------------
 
+/// Клавиатурный помощник: нажатие с модификаторами (`kind = Press` —
+/// ровно то, что фильтрует `run_loop`).
 pub(crate) fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
     KeyEvent::new(code, modifiers)
 }
@@ -150,6 +159,8 @@ pub(crate) fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 // UI / рендер
 // ---------------------------------------------------------------------------
 
+/// Клик по пункту меню: `(col, row)` — смещения от левого верхнего угла
+/// прямоугольника [`menu_rect`].
 pub(crate) fn click_menu_at(app: &mut App, screen: Rect, col: u16, row: u16) {
     let rect = menu_rect(&app.context_menu, screen);
     handle_context_menu_click(
@@ -164,6 +175,8 @@ pub(crate) fn click_menu_at(app: &mut App, screen: Rect, col: u16, row: u16) {
     );
 }
 
+/// Текст собранного кадра построчно — чтобы тест смотрел на интерфейс, а
+/// не на внутренние поля.
 pub(crate) fn frame_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
     let buffer = terminal.backend().buffer();
     let width = buffer.area.width as usize;
@@ -174,6 +187,9 @@ pub(crate) fn frame_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
         .collect()
 }
 
+/// Настроение в ростере стоит ПОСЛЕ имени контакта, а в строке журнала
+/// (`🎭 alice mood: happy`) — перед ним; без этого различия «🎭 в кадре»
+/// ничего не доказывало бы: журнал видит тот же смайл.
 pub(crate) fn mood_beside_contact(rows: &[String]) -> bool {
     rows.iter().any(|row| {
         matches!(
@@ -187,6 +203,7 @@ pub(crate) fn mood_beside_contact(rows: &[String]) -> bool {
 // Спелл-чек
 // ---------------------------------------------------------------------------
 
+/// App со спелл-чекером на словарике из двух слов.
 pub(crate) fn make_app_with_spell() -> App {
     let mut ui = UiConfig::default();
     ui.tab_bar.enabled = false;
@@ -200,6 +217,8 @@ pub(crate) fn make_app_with_spell() -> App {
     )
 }
 
+/// Сколько ячеек поля ввода нарисовано цветом ошибки из темы: в поле
+/// ввода его ставит только подсветка опечаток (`error_style`).
 pub(crate) fn error_cells(app: &App) -> usize {
     let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
     terminal
@@ -214,6 +233,7 @@ pub(crate) fn error_cells(app: &App) -> usize {
         .count()
 }
 
+/// Сколько ячеек поля ввода нарисовано подчёркиванием.
 pub(crate) fn underlined_cells(app: &App) -> usize {
     let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
     terminal
@@ -243,6 +263,7 @@ pub(crate) fn make_mam_msg(from: &Jid, body: &str, stamp: i64) -> XmppEvent {
     XmppEvent::Message(msg, from.clone(), Some(stamp))
 }
 
+/// Создать App с `cmd_tx` для перехвата команд.
 pub(crate) fn make_app_with_cmd() -> (App, mpsc::UnboundedReceiver<XmppCommand>) {
     let mut app = make_app();
     app.ui.tab_bar.enabled = false;
@@ -252,6 +273,8 @@ pub(crate) fn make_app_with_cmd() -> (App, mpsc::UnboundedReceiver<XmppCommand>)
     (app, cmd_rx)
 }
 
+/// Настроить буфер для тестов MAM (создать, активировать, задать max_lines).
+/// Вызывает App::activate_buffer, которая триггерит MAM Latest.
 pub(crate) fn setup_mam_buffer(app: &mut App, jid: &str) -> usize {
     let buf_idx = app.buffers.get_or_create_chat(jid);
     app.activate_buffer(buf_idx);
@@ -259,6 +282,7 @@ pub(crate) fn setup_mam_buffer(app: &mut App, jid: &str) -> usize {
     buf_idx
 }
 
+/// Создать и активировать буфер без триггера MAM Latest.
 pub(crate) fn setup_buffer_no_mam(app: &mut App, jid: &str) -> usize {
     let buf_idx = app.buffers.get_or_create_chat(jid);
     app.buffers.activate(buf_idx);
@@ -266,6 +290,7 @@ pub(crate) fn setup_buffer_no_mam(app: &mut App, jid: &str) -> usize {
     buf_idx
 }
 
+/// Вставить N MAM-сообщений, отсчитывая timestamp от указанного базового.
 pub(crate) fn insert_mam_batch(
     app: &mut App,
     from: &Jid,
@@ -282,6 +307,7 @@ pub(crate) fn insert_mam_batch(
     }
 }
 
+/// Симулировать MamFinished для JID.
 pub(crate) fn sim_mam_finished(
     app: &mut App,
     jid: &Jid,
@@ -296,6 +322,7 @@ pub(crate) fn sim_mam_finished(
     });
 }
 
+/// Количество data-сообщений (с timestamp) в указанном буфере.
 pub(crate) fn data_count(app: &App, buf_idx: usize) -> usize {
     app.buffers.buffers[buf_idx]
         .stamps

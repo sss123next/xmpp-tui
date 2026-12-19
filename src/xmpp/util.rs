@@ -24,6 +24,10 @@ pub fn is_own(from: &Jid, local_jid: &str) -> bool {
 }
 
 /// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).
+///
+/// Три дороги несут сообщение позже, чем оно было отправлено: MAM-выкладка,
+/// carbon-копия и отложенная доставка. Без `stamp` все они записывались с
+/// «сейчас», и история показывала вчерашний разговор сегодняшним числом.
 pub fn extract_delay(msg: &Message) -> Option<i64> {
     for payload in &msg.payloads {
         if payload.is("delay", "urn:xmpp:delay") {
@@ -34,7 +38,15 @@ pub fn extract_delay(msg: &Message) -> Option<i64> {
     None
 }
 
-/// Распарсить XEP-0082 метку (`2026-12-14T15:30:00Z`) в Unix timestamp.
+/// Парсинг XEP-0082 DateTime (§3.2) в Unix timestamp.
+///
+/// Пояс обязателен и допускается в обеих формах стандарта — «Z» и числовом
+/// смещении (`+03:00`), — как и дробные секунды любой длины. Прежний самодельный
+/// разбор признавал только «Z» и отвечал `None` на
+/// `2020-01-01T03:00:00+03:00` — законную дату `<delay/>` от транспорта с
+/// локальным поясом; станция без даты садилась в ленту и в архив как «сейчас».
+/// Разбирается RFC 3339 — тот же профиль, которым `mam_start` пишет границу
+/// докачки.
 pub fn parse_xep0082_stamp(s: &str) -> Option<i64> {
     // XEP-0082: CCYY-MM-DDThh:mm:ss[.sss][TZD]
     use time::format_description::well_known::Rfc3339;
@@ -62,10 +74,14 @@ pub fn split_muc_from(from: &Jid) -> (String, String) {
     (room, nick)
 }
 
-/// Является ли presence комнатным (MUC)?
+/// Относится ли presence к присутствию участника комнаты (XEP-0045)?
 ///
-/// Проверяет, есть ли у `from` ресурс И (есть MUC-элемент в payload ИЛИ комната
-/// уже в списке присоединённых).
+/// Признак — ресурс (ник оккупанта) И нагрузка `muc#user` либо членство в
+/// комнате-отправителе. Само по себе наличие ресурса признаком не было и не
+/// является: `<presence from='иван@example.org/телефон'/>` — это девайс обычного
+/// контакта, а раньше такой стенз записывался в комнату `иван@example.org` с
+/// участником `телефон`. Presence от голого JID комнаты (смена темы, анонс)
+/// участником тоже не является.
 pub fn presence_is_muc(from: &Jid, has_muc_payload: bool, joined_rooms: &HashSet<BareJid>) -> bool {
     from.resource().is_some() && (has_muc_payload || joined_rooms.contains(&from.to_bare()))
 }
@@ -84,7 +100,8 @@ pub fn format_ts(timestamp: i64) -> String {
     }
 }
 
-/// Форматировать timestamp в RFC 3339 для MAM-запроса.
+/// Форматировать timestamp в RFC 3339 для MAM-запроса — функция, обратная
+/// [`parse_xep0082_stamp`].
 pub fn format_rfc3339(ts: i64) -> Option<String> {
     let dt = time::OffsetDateTime::from_unix_timestamp(ts).ok()?;
     Some(
