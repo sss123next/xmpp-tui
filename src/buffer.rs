@@ -25,10 +25,11 @@ pub enum BufferKind {
     Chat,
     /// MUC-комната.
     Muc,
-    /// Специальный буфер «Roster». Сам список контактов рисует боковая панель
-    /// (`App::roster` в `src/tui.rs`), в буфер не пишет никто: вкладка есть,
-    /// строк в ней нет.
-    Roster,
+    /// Список непрочитанного. Строки вкладке не принадлежат: их пересобирает
+    /// [`BufferManager::refresh_hotlist`] из `unread` остальных буферов.
+    /// Собственного непрочитанного у неё нет никогда — список, который считает
+    /// себя самого, позвал бы читать самого себя.
+    Hotlist,
     /// Специальный буфер: системные сообщения (статус, ошибки).
     Status,
     /// Специальный буфер под отладочный вывод станций. Ни один код его не
@@ -39,6 +40,23 @@ pub enum BufferKind {
     Search,
     /// Список PEP-букмарков (XEP-0402).
     Bookmarks,
+}
+
+impl BufferKind {
+    /// Символ типа. Одна таблица на таб-бар ([`crate::ui::tab_label`]) и на
+    /// строки hotlist: две копии означают, что иконка в списке и на вкладке
+    /// разойдётся при первой же правке одной из них.
+    pub fn icon(self) -> &'static str {
+        match self {
+            BufferKind::Chat => "",
+            BufferKind::Muc => "#",
+            BufferKind::Hotlist => "☰",
+            BufferKind::Status => "ℹ",
+            BufferKind::Debug => "⚙",
+            BufferKind::Search => "🔍",
+            BufferKind::Bookmarks => "📑",
+        }
+    }
 }
 
 /// Один буфер — чат/канал/спец-окно.
@@ -358,6 +376,29 @@ impl Buffer {
     }
 }
 
+/// Строка hotlist-вкладки, когда непрочитанного нет. Пустая вкладка на этот
+/// вопрос отвечает хуже всего: непонятно, пустая она или сломанная.
+const HOTLIST_EMPTY: &str = "ℹ непрочитанного нет";
+
+/// Одна строка hotlist: `{иконка}{заголовок} ({unread}) · {последняя строка}`.
+///
+/// Последняя строка — за предсказуемостью: счётчик на самой вкладке говорит
+/// «сколько», но вкладки с unread влезают не все (`tab_window` режет строку
+/// вкладки), а «что там» по числу не угадать. Перенос длинного хвоста делает
+/// окно чата, поэтому здесь он не режется.
+fn hotlist_entry(buf: &Buffer) -> String {
+    match buf.messages.last() {
+        Some(last) if !last.is_empty() => format!(
+            "{}{} ({}) · {}",
+            buf.kind.icon(),
+            buf.title,
+            buf.unread,
+            last
+        ),
+        _ => format!("{}{} ({})", buf.kind.icon(), buf.title, buf.unread),
+    }
+}
+
 /// Менеджер буферов — владеет всеми буферами, управляет активным.
 #[derive(Debug, Clone)]
 pub struct BufferManager {
@@ -369,6 +410,10 @@ pub struct BufferManager {
     next_id: usize,
     /// Лимит строк для новых буферов (может быть изменён после создания).
     pub max_lines: usize,
+    /// Куда ведёт каждая строка hotlist-вкладки — `Buffer::id`, а не индекс:
+    /// вкладки справа от удалённой уезжают на шаг, а идентификатор нет.
+    /// Заполняет [`BufferManager::refresh_hotlist`], вместе с её строками.
+    pub hotlist_targets: Vec<usize>,
 }
 
 impl Default for BufferManager {
@@ -378,18 +423,19 @@ impl Default for BufferManager {
 }
 
 impl BufferManager {
-    /// Создать менеджер со стандартными буферами: Status и Roster.
+    /// Создать менеджер со стандартными буферами: Status и Hotlist.
     pub fn new() -> Self {
         let mut bm = Self {
             buffers: Vec::new(),
             active: 0,
             next_id: 0,
             max_lines: MAX_BUFFER_LINES,
+            hotlist_targets: Vec::new(),
         };
         // Статус-буфер (системные сообщения)
         bm.add(BufferKind::Status, None, "Status".into());
-        // Ростер
-        bm.add(BufferKind::Roster, None, "Roster".into());
+        // Список непрочитанного
+        bm.add(BufferKind::Hotlist, None, "Hotlist".into());
         bm
     }
 
@@ -401,6 +447,7 @@ impl BufferManager {
         let mut buf = Buffer::new(id, kind, jid, title);
         buf.max_lines = self.max_lines;
         self.buffers.push(buf);
+        self.refresh_hotlist();
         idx
     }
 
@@ -462,7 +509,7 @@ impl BufferManager {
     }
 
     /// Ни одного буфера. На практике пусто не бывает: `new` сеет Status и
-    /// Roster, а буферы отсюда не удаляются.
+    /// Hotlist, а буферы отсюда не удаляются.
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty()
     }
@@ -503,6 +550,7 @@ impl BufferManager {
             // Сброс unread у старого активного не делаем — это делается при активации нового
             self.active = idx;
             self.buffers[idx].focus();
+            self.refresh_hotlist();
         }
     }
 
@@ -519,7 +567,7 @@ impl BufferManager {
             .sum()
     }
 
-    /// Удалить буфер по индексу. Status, Roster и Debug не удаляются.
+    /// Удалить буфер по индексу. Status, Hotlist и Debug не удаляются.
     /// Возвращает true, если буфер был удалён, false если удаление запрещено.
     pub fn remove(&mut self, idx: usize) -> bool {
         if idx >= self.buffers.len() {
@@ -529,7 +577,7 @@ impl BufferManager {
         let kind = self.buffers[idx].kind;
         if matches!(
             kind,
-            BufferKind::Status | BufferKind::Roster | BufferKind::Debug
+            BufferKind::Status | BufferKind::Hotlist | BufferKind::Debug
         ) {
             return false;
         }
@@ -540,6 +588,7 @@ impl BufferManager {
         } else if idx < self.active {
             self.active -= 1;
         }
+        self.refresh_hotlist();
         true
     }
 
@@ -560,6 +609,7 @@ impl BufferManager {
                 buf.unread += 1;
             }
         }
+        self.refresh_hotlist();
     }
 
     /// Вставить сообщение в начало буфера (MAM-пагинация). Не увеличивает unread.
@@ -567,6 +617,7 @@ impl BufferManager {
         if let Some(buf) = self.buffers.get_mut(idx) {
             buf.prepend(line);
         }
+        self.refresh_hotlist();
     }
 
     /// Вставить сообщение на указанную позицию от начала буфера (MAM-пагинация).
@@ -590,6 +641,71 @@ impl BufferManager {
                 buf.clamp_scroll();
             }
         }
+        // Хвостовая вставка (`pos >= len`) идёт через `push_stamped`, а тот
+        // считает непрочитанное ниже окна — значит список может измениться и
+        // здесь, а не только в `push_message`.
+        self.refresh_hotlist();
+    }
+
+    /// Пересобрать hotlist-вкладку из текущего `unread`.
+    ///
+    /// Строки производные, поэтому не дописываются, а пишутся заново:
+    /// дописываемый список показывал бы прочитанное в середине и непрочитанное
+    /// в хвосте, притворяясь журналом. Пересбор живёт здесь, а не в рендере,
+    /// потому что `ui` принимает `App` неизменяемым, а строки обязаны жить в
+    /// том же буфере, где уже работают перенос, прокрутка и хит-тест мыши.
+    ///
+    /// Вызывается на всякой мутации менеджера, способной изменить `unread`
+    /// или состав вкладок; прямые правки `Buffer` (`set_scroll`, `clear_lines`)
+    /// менеджера не спрашивают, поэтому на них страховка — вызов перед рендером
+    /// в основном цикле.
+    ///
+    /// Пересборка пропускается, если начало вкладки уже равно нужным строкам.
+    /// Страховка вызывается на каждый кадр, а `clear_lines` обнуляет прокрутку:
+    /// без проверки список нельзя было бы прочитать, когда непрочитанного больше,
+    /// чем строк на экран. Хвост длиннее списка не мешает — это строки команд,
+    /// напечатанных, пока вкладка открыта; они живут до ближайшей пересборки, а
+    /// указатели (`hotlist_targets`) от них не съезжают: съедет начало, и
+    /// пересборка вернёт его на место вместе с указателями.
+    pub fn refresh_hotlist(&mut self) {
+        let Some(hot) = self.buffers.iter().position(|b| b.kind == BufferKind::Hotlist) else {
+            return;
+        };
+        // Саму вкладку не перечисляем: непрочитанного у неё нет по построению,
+        // но полагаться на «нет по построению» в её же содержимом — способ
+        // получить список, который показывает себя самого.
+        let mut listed: Vec<usize> = (0..self.buffers.len())
+            .filter(|&i| i != hot)
+            .filter(|&i| self.buffers[i].unread > 0)
+            .collect();
+        // Порядок — по убыванию непрочитанного: на вопрос «куда бежать» счётчик
+        // отвечает лучше порядка открытия вкладок. При равных счётчиках порядок
+        // совпадает с таб-баром, чтобы список не переставлялся без причины.
+        listed.sort_by(|&a, &b| {
+            self.buffers[b]
+                .unread
+                .cmp(&self.buffers[a].unread)
+                .then(a.cmp(&b))
+        });
+        let lines: Vec<String> = if listed.is_empty() {
+            vec![HOTLIST_EMPTY.to_string()]
+        } else {
+            listed
+                .iter()
+                .map(|&i| hotlist_entry(&self.buffers[i]))
+                .collect()
+        };
+        self.hotlist_targets = listed.iter().map(|&i| self.buffers[i].id).collect();
+        if self.buffers[hot].messages.starts_with(&lines) {
+            return;
+        }
+        let buf = &mut self.buffers[hot];
+        // `clear_lines` уносит и `unread`: строки были, а окно со счётчиком
+        // отмеряются по строкам.
+        buf.clear_lines();
+        for line in lines {
+            buf.push_notice(line);
+        }
     }
 
     /// Итератор по буферам для отрисовки tab bar.
@@ -609,7 +725,7 @@ mod tests {
     #[test]
     fn test_buffer_creation() {
         let bm = BufferManager::new();
-        assert_eq!(bm.len(), 2); // Status + Roster
+        assert_eq!(bm.len(), 2); // Status + Hotlist
         assert_eq!(bm.active, 0);
     }
 
@@ -623,7 +739,7 @@ mod tests {
         );
         assert!(
             !def.is_empty(),
-            "менеджер пуст не бывает: `new` сеет Status и Roster"
+            "менеджер пуст не бывает: `new` сеет Status и Hotlist"
         );
     }
 
@@ -696,7 +812,7 @@ mod tests {
         let mut bm = BufferManager::new();
         assert_eq!(bm.active, 0); // Status
 
-        bm.activate(1); // Roster
+        bm.activate(1); // Hotlist
         assert_eq!(bm.active, 1);
     }
 
@@ -739,7 +855,7 @@ mod tests {
     #[test]
     fn test_next_prev_with_two_buffers() {
         let mut bm = BufferManager::new();
-        // Status + Roster по умолчанию = 2 буфера
+        // Status + Hotlist по умолчанию = 2 буфера
         let active = bm.active;
         bm.next(false);
         assert_ne!(bm.active, active, "next should switch buffer when >1 exist");
@@ -785,6 +901,260 @@ mod tests {
         assert_eq!(bm.total_unread(), 2);
     }
 
+    /// Вкладка списка непрочитанного обязана показывать, где что лежит.
+    /// Раньше в неё не писал никто: счётчик жил на самих вкладках, а вкладка
+    /// оставалась пустой при любом количестве непрочитанного — то есть список
+    /// «где читать» не отвечал ни на один вопрос.
+    #[test]
+    fn test_hotlist_tab_lists_the_buffers_with_unread() {
+        let mut bm = BufferManager::new();
+        let alice = bm.get_or_create_chat("alice@example.org");
+        let room = bm.get_or_create_muc("room@conf.test");
+        bm.push_message(alice, "привет".into());
+        bm.push_message(room, "первая".into());
+        bm.push_message(room, "вторая".into());
+
+        let hot = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Hotlist)
+            .expect("вкладка списка непрочитанного есть всегда");
+        let lines = bm.buffers[hot].messages.join("\n");
+        assert!(
+            lines.contains("alice@example.org"),
+            "чата с unread нет в списке:\n{lines}"
+        );
+        assert!(
+            lines.contains("room@conf.test"),
+            "комнаты с unread нет в списке:\n{lines}"
+        );
+    }
+
+    /// Строки hotlist. Хелпер, а не `bm.buffers[1]`: номер вкладки у неё ровно
+    /// один до первой созданной беседы, после чего держаться на нём глупо.
+    fn hot_lines(bm: &BufferManager) -> Vec<String> {
+        let hot = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Hotlist)
+            .expect("вкладка списка непрочитанного есть всегда");
+        bm.buffers[hot].messages.clone()
+    }
+
+    /// Вкладка не должна быть пустой никогда: при нулевом непрочитанном она
+    /// отвечает на вопрос прямо, а не молчанием, из-за которого список не
+    /// отличить от сломанного.
+    #[test]
+    fn test_hotlist_says_so_when_there_is_nothing_to_read() {
+        let bm = BufferManager::new();
+        assert_eq!(
+            hot_lines(&bm),
+            vec![HOTLIST_EMPTY.to_string()],
+            "пустой список обязан быть подписан"
+        );
+    }
+
+    /// Число и последний хвост — заголовок строки. Одна «галочка» на вкладке
+    /// не отвечает, о чём непрочитанное, а порядок вкладок не отвечает, где
+    /// лежит самое громкое.
+    #[test]
+    fn test_hotlist_row_names_the_count_and_the_last_line() {
+        let mut bm = BufferManager::new();
+        let alice = bm.get_or_create_chat("alice@example.org");
+        bm.push_message(alice, "первая".into());
+        bm.push_message(alice, "вторая".into());
+        let lines = hot_lines(&bm);
+        assert_eq!(lines.len(), 1, "у списка одна строка на буфер: {lines:?}");
+        assert!(
+            lines[0].starts_with(BufferKind::Chat.icon()),
+            "иконка типа обязана совпадать с таб-баром: {:?}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("(2)"),
+            "счётчика непрочитанного в строке нет: {:?}",
+            lines[0]
+        );
+        assert!(
+            lines[0].ends_with("вторая"),
+            "последней реплики в строке нет: {:?}",
+            lines[0]
+        );
+    }
+
+    /// Порядок — по убыванию счётчика. Вкладка отвечает на вопрос «куда бежать»,
+    /// а порядок открытия вкладок на него не отвечает.
+    #[test]
+    fn test_hotlist_puts_the_noisiest_buffer_first() {
+        let mut bm = BufferManager::new();
+        let quiet = bm.get_or_create_chat("quiet@t.org");
+        let loud = bm.get_or_create_chat("loud@t.org");
+        bm.push_message(quiet, "раз".into());
+        for i in 0..3 {
+            bm.push_message(loud, format!("л{i}"));
+        }
+        let lines = hot_lines(&bm);
+        assert_eq!(lines.len(), 2, "в списке оба буфера: {lines:?}");
+        assert!(
+            lines[0].contains("loud@t.org"),
+            "громкий буфер должен быть первым: {lines:?}"
+        );
+        assert!(
+            lines[1].contains("quiet@t.org"),
+            "тихий — вторым: {lines:?}"
+        );
+    }
+
+    /// Прочитали — вышли из списка. Иначе список показал бы буфер, который
+    /// человек держит открытым, и позвал бы читать то, что уже читается.
+    #[test]
+    fn test_reading_a_buffer_takes_it_out_of_the_hotlist() {
+        let mut bm = BufferManager::new();
+        let alice = bm.get_or_create_chat("alice@t.org");
+        bm.push_message(alice, "привет".into());
+        assert_eq!(hot_lines(&bm).len(), 1);
+        bm.activate(alice);
+        assert_eq!(
+            hot_lines(&bm),
+            vec![HOTLIST_EMPTY.to_string()],
+            "прочитанный буфер остался в списке"
+        );
+    }
+
+    /// Список не перечисляет самого себя, даже если счётчик на нём вздулся по
+    /// чужой халатности: строка «☰Hotlist (3)» позвала бы читать список.
+    #[test]
+    fn test_hotlist_never_lists_itself() {
+        let mut bm = BufferManager::new();
+        let hot = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Hotlist)
+            .unwrap();
+        bm.buffers[hot].unread = 3;
+        bm.refresh_hotlist();
+        let lines = hot_lines(&bm);
+        assert_eq!(lines, vec![HOTLIST_EMPTY.to_string()], "{lines:?}");
+    }
+
+    /// Указатели строк живут по `Buffer::id`: удаление вкладки левее сдвигает
+    /// индексы всего, что правее, и переход по индексу повёл бы не туда.
+    #[test]
+    fn test_hotlist_targets_survive_removing_a_tab_to_the_left() {
+        let mut bm = BufferManager::new();
+        let doomed = bm.get_or_create_chat("doomed@t.org");
+        let a = bm.get_or_create_chat("a@t.org");
+        let b = bm.get_or_create_chat("b@t.org");
+        let (id_a, id_b) = (bm.buffers[a].id, bm.buffers[b].id);
+        bm.push_message(a, "а".into());
+        bm.push_message(b, "б".into());
+        bm.remove(doomed);
+        assert_eq!(
+            bm.hotlist_targets,
+            vec![id_a, id_b],
+            "указатели строк уехали вместе с индексами"
+        );
+    }
+
+    /// `/close` разговора обязан убрать и его строку. Счётчик непрочитанного
+    /// закрытого буфера не обнуляет никто — осиротевшая строка звала бы читать
+    /// вкладку, которой больше нет, и вела бы в несуществующий индекс.
+    #[test]
+    fn test_closing_a_listed_buffer_takes_its_row_out_of_the_hotlist() {
+        let mut bm = BufferManager::new();
+        let doomed = bm.get_or_create_chat("doomed@t.org");
+        let kept = bm.get_or_create_chat("kept@t.org");
+        let id_kept = bm.buffers[kept].id;
+        bm.push_message(doomed, "ухожу".into());
+        bm.push_message(kept, "остаюсь".into());
+        assert_eq!(hot_lines(&bm).len(), 2, "в списке оба буфера");
+
+        bm.remove(doomed);
+        let lines = hot_lines(&bm);
+        assert_eq!(lines.len(), 1, "строка закрытого буфера осталась: {lines:?}");
+        assert!(lines[0].contains("kept@t.org"), "{lines:?}");
+        assert_eq!(
+            bm.hotlist_targets,
+            vec![id_kept],
+            "указатель строки пережил закрытие соседа"
+        );
+    }
+
+    /// Холостой вызов не имеет права трогать вкладку: страховка зовётся перед
+    /// каждым кадром, а `clear_lines` обнуляет прокрутку — без этой проверки
+    /// список нельзя было бы прочитать, когда он длиннее экрана.
+    #[test]
+    fn test_hotlist_refresh_keeps_the_scroll_of_an_unchanged_list() {
+        let mut bm = BufferManager::new();
+        for n in 0..4 {
+            let chat = bm.get_or_create_chat(&format!("c{n}@t.org"));
+            bm.push_message(chat, "реплика".into());
+        }
+        let hot = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Hotlist)
+            .unwrap();
+        bm.buffers[hot].scroll = 2;
+        bm.refresh_hotlist();
+        assert_eq!(bm.buffers[hot].scroll, 2, "прокрутка списка сброшена");
+    }
+
+    /// `/clear` стирает строки мимо менеджера. Страховка перед кадром обязана
+    /// вернуть список: пустая вкладка при живом непрочитанном — это ровно та
+    /// поломка, из-за которой её и делали.
+    #[test]
+    fn test_hotlist_comes_back_after_the_tab_was_cleared() {
+        let mut bm = BufferManager::new();
+        let alice = bm.get_or_create_chat("alice@t.org");
+        bm.push_message(alice, "привет".into());
+        let hot = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Hotlist)
+            .unwrap();
+        bm.buffers[hot].clear_lines();
+        assert!(hot_lines(&bm).is_empty(), "строки не стёрлись");
+        bm.refresh_hotlist();
+        let lines = hot_lines(&bm);
+        assert_eq!(lines.len(), 1, "список не восстановился: {lines:?}");
+        assert!(lines[0].contains("alice@t.org"), "{lines:?}");
+    }
+
+    /// Иконка типа — одна таблица на таб-бар и на список. Две копии означали бы,
+    /// что символ на вкладке и символ в строке списка разъедутся при первой же
+    /// правке одного из них. У `Chat` личного знака нет намеренно: обычный чат в
+    /// таб-баре подписан одним заголовком, и в списке он не должен выглядеть
+    /// особенным. Тогда остальные не делят знак между собой.
+    #[test]
+    fn test_buffer_kind_icons_do_not_collide() {
+        let kinds = [
+            BufferKind::Chat,
+            BufferKind::Muc,
+            BufferKind::Hotlist,
+            BufferKind::Status,
+            BufferKind::Debug,
+            BufferKind::Search,
+            BufferKind::Bookmarks,
+        ];
+        assert_eq!(BufferKind::Chat.icon(), "", "обычному чату знак не положен");
+        let marked: Vec<(BufferKind, &str)> = kinds
+            .iter()
+            .map(|k| (*k, k.icon()))
+            .filter(|(_, icon)| !icon.is_empty())
+            .collect();
+        assert_eq!(
+            marked.len(),
+            kinds.len() - 1,
+            "знак есть у всех типов, кроме чата"
+        );
+        for (i, (a, icon_a)) in marked.iter().enumerate() {
+            for (b, icon_b) in &marked[i + 1..] {
+                assert_ne!(*icon_a, *icon_b, "{a:?} и {b:?} делят иконку");
+            }
+        }
+    }
+
     #[test]
     fn test_push_message_to_active_no_unread() {
         let mut bm = BufferManager::new();
@@ -827,16 +1197,22 @@ mod tests {
     fn test_total_unread_excludes_the_active_buffer() {
         let mut bm = BufferManager::new();
         let chat = bm.get_or_create_chat("a@t.org");
+        let other = bm.get_or_create_chat("b@t.org");
         bm.activate(chat);
         bm.push_message(chat, "l0".into());
         bm.buffers[chat].scroll = 1;
         bm.push_message(chat, "l1".into());
         assert_eq!(bm.buffers[chat].unread, 1, "на вкладке видно");
-        bm.push_message(1, "в ростер".into());
+        assert_eq!(
+            bm.total_unread(),
+            0,
+            "единственное непрочитанное открыто перед глазами"
+        );
+        bm.push_message(other, "в фоне".into());
         assert_eq!(
             bm.total_unread(),
             1,
-            "открытый буфер в общий счётчик не идёт"
+            "в общий счётчик идёт только фоновый буфер"
         );
     }
 

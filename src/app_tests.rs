@@ -159,7 +159,7 @@ use crate::test_harness::*;
         assert_eq!(
             app.buffers.len(),
             4,
-            "should have Status, Roster, alice, bob"
+            "should have Status, Hotlist, alice, bob"
         );
     }
 
@@ -5026,5 +5026,88 @@ use crate::test_harness::*;
             "session must be cleaned up after MamFinished"
         );
     }
+
+// ===================================================================
+// Hotlist — на что ведёт строка списка
+// ===================================================================
+
+/// Индекс вкладки списка. Хелпер прямо в тестах: номер вкладки постоянный
+/// только до первой созданной беседы.
+fn hotlist_index(app: &crate::app::App) -> usize {
+    app.buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Hotlist)
+        .expect("вкладка списка непрочитанного есть всегда")
+}
+
+#[test]
+fn test_a_hotlist_row_leads_to_the_buffer_it_names() {
+    let mut app = make_app();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.buffers.push_message(alice, "привет".into());
+    let hot = hotlist_index(&app);
+    app.activate_buffer(hot);
+
+    assert_eq!(
+        app.hotlist_target_at(0),
+        Some(alice),
+        "первая строка списка никуда не ведёт"
+    );
+    assert_eq!(
+        app.hotlist_target_at(1),
+        None,
+        "за последней строкой списка перехода нет"
+    );
+}
+
+/// Строка-заглушка «непрочитанного нет» — не пункт списка: переход по ней
+/// уронил бы человека в тот же пустой экран, только молча.
+#[test]
+fn test_the_placeholder_row_of_an_empty_hotlist_leads_nowhere() {
+    let mut app = make_app();
+    let hot = hotlist_index(&app);
+    app.activate_buffer(hot);
+    assert_eq!(app.hotlist_target_at(0), None, "заглушка ведёт в буфер");
+}
+
+/// Чужая вкладка не имеет hotlist-переходов: указатели относятся к списку, а
+/// строки другого буфера с ними ничего общего не имеют.
+#[test]
+fn test_rows_of_another_tab_have_no_hotlist_target() {
+    let app = make_app();
+    assert_eq!(
+        app.hotlist_target_at(0),
+        None,
+        "не список не должен иметь переходов"
+    );
+}
+
+/// Указатели строк привязаны к `Buffer::id`: удаление вкладки левее сдвигает
+/// индексы, и переход по индексу повёл бы в соседний разговор.
+#[test]
+fn test_a_hotlist_row_still_leads_to_its_buffer_after_a_removal() {
+    let mut app = make_app();
+    let doomed = app.buffers.get_or_create_chat("doomed@t.org");
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.buffers.push_message(alice, "привет".into());
+    assert!(app.buffers.remove(doomed), "буфер должен был удалиться");
+    let alice_now = app
+        .buffers
+        .find_by_jid("alice@t.org")
+        .expect("буфер Алисы жив");
+    assert_ne!(
+        alice_now, alice,
+        "тест рассчитан на сдвиг индекса: {alice} → {alice_now}"
+    );
+    let hot = hotlist_index(&app);
+    app.activate_buffer(hot);
+
+    assert_eq!(
+        app.hotlist_target_at(0),
+        Some(alice_now),
+        "после удаления вкладки слева строка списка указала не туда"
+    );
+}
 
 

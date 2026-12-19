@@ -1018,6 +1018,23 @@ impl App {
         None
     }
 
+    /// Буфер, на который указывает `line`-я строка hotlist-вкладки, или `None`,
+    /// если строка никуда не ведёт (заглушка «непрочитанного нет») либо активен
+    /// другой буфер.
+    ///
+    /// Адресаты лежат в `BufferManager::hotlist_targets` параллельно строкам, а
+    /// не выковыриваются из текста: строку пишет `hotlist_entry`, и разбор
+    /// собственной форматированной строки означал бы, что правка формата
+    /// разорвала бы переход молча. Индекс возвращается по `Buffer::id`:
+    /// `remove` сдвигает вкладки правее удалённой, идентификатор — нет.
+    pub fn hotlist_target_at(&self, line: usize) -> Option<usize> {
+        if self.buffers.active().kind != crate::buffer::BufferKind::Hotlist {
+            return None;
+        }
+        let id = *self.buffers.hotlist_targets.get(line)?;
+        self.buffers.buffers.iter().position(|b| b.id == id)
+    }
+
     /// Прыгнуть в чат по результату поиска: активировать буфер контакта,
     /// прокрутить к найденному сообщению, переключить фокус на ввод.
     fn jump_to_search_result(&mut self, jid_remote: &str, timestamp: i64) {
@@ -2200,6 +2217,11 @@ async fn run_loop(
         };
         let force_render = last_render.elapsed() >= tokio::time::Duration::from_millis(idle_ms);
         if dirty || force_render {
+            // Страховка списка непрочитанного: `set_scroll` и `clear_lines`
+            // меняют `unread` мимо менеджера, и без этого шага вкладка жила бы
+            // состоянием прошлого события. Пересборка внутри защищена от
+            // холостого вызова, так что на кадр — только сверка строк.
+            app.buffers.refresh_hotlist();
             app.update_spell_highlights();
             render_with_sync(caps, terminal, |f| ui(f, app))?;
             // check_composing_timer живёт здесь, а не на отдельном тике:
@@ -2616,6 +2638,36 @@ async fn run_loop(
                             // Enter без модификаторов → отправить сообщение
                             // (в search-буфере — прыгнуть в чат)
                             KeyCode::Enter if key.modifiers.bits() == 0 => {
+                                // Hotlist — список, а не разговор: Enter открывает
+                                // тот его пункт, что стоит напротив середины
+                                // панели, а если список короче панели и до середины
+                                // не доходит — верхний, то есть самый «громкий» по
+                                // счётчику. `submit_input` не зовём намеренно и при
+                                // неполном вводе: адресат у списка чужой (последняя
+                                // цель), так что Enter отправил бы реплику не туда,
+                                // а в открытый разговор она уйдёт вторым Enter —
+                                // поле ввода переход не стирает.
+                                if app.buffers.active().kind
+                                    == crate::buffer::BufferKind::Hotlist
+                                {
+                                    let target = app_screen(terminal, app).and_then(|screen| {
+                                        let middle =
+                                            screen.chat_inner.y + screen.chat_inner.height / 2;
+                                        let line = crate::ui::message_at_point(
+                                            app,
+                                            &screen,
+                                            screen.chat_inner.x,
+                                            middle,
+                                        )
+                                        .unwrap_or_default();
+                                        app.hotlist_target_at(line)
+                                    });
+                                    if let Some(idx) = target {
+                                        app.activate_buffer(idx);
+                                        app.focus = FocusTarget::Input;
+                                        continue;
+                                    }
+                                }
                                 if app.buffers.active().kind == crate::buffer::BufferKind::Search {
                                     let hit = app_screen(terminal, app).and_then(|screen| {
                                         let middle =

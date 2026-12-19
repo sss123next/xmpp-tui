@@ -413,7 +413,7 @@ use crate::test_harness::*;
     #[test]
     fn test_tab_buffer_at() {
         let app = make_app();
-        // With default buffers (Status, Roster), no tab bar for <2 visible
+        // With default buffers (Status, Hotlist), no tab bar for <2 visible
         assert!(tab_buffer_at(&app, 0, 80).is_none() || tab_buffer_at(&app, 0, 80) == Some(0));
     }
 
@@ -3850,4 +3850,130 @@ fn test_mouse_click_on_occupants_selects() {
 
     // occupants_offset = 0, click at row = inner.top()+1 → index = 0 + 1 = 1
     assert_eq!(app.occupants_selected, 1, "второй occupant выбран");
+}
+
+// ===================================================================
+// Hotlist — вкладка списка непрочитанного
+// ===================================================================
+
+/// Вкладка, у которой всегда был пустой живот, обязана отвечать на вопрос
+/// «где читать»: заголовок буфера, счётчик и хвост последней реплики.
+#[test]
+fn test_the_hotlist_tab_lists_where_to_read() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = true;
+    let alice = app.buffers.get_or_create_chat("alice@example.org");
+    let room = app.buffers.get_or_create_muc("room@conf.test");
+    app.buffers.push_message(alice, "привет".into());
+    for i in 0..3 {
+        app.buffers.push_message(room, format!("реплика {i}"));
+    }
+    let hot = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Hotlist)
+        .unwrap();
+    app.activate_buffer(hot);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    assert!(
+        all.contains("alice@example.org (1)"),
+        "чата со счётчиком в списке не видно:\n{all}"
+    );
+    assert!(
+        all.contains("room@conf.test (3)"),
+        "комнаты со счётчиком в списке не видно:\n{all}"
+    );
+    assert!(
+        all.contains("реплика 2"),
+        "хвоста последней реплики в списке нет:\n{all}"
+    );
+    assert!(
+        rows[0].contains("Hotlist"),
+        "вкладки списка на таб-баре нет: {:?}",
+        rows[0]
+    );
+    assert!(
+        !rows[0].contains("Roster"),
+        "ростер — левая панель, на вкладке ему не место: {:?}",
+        rows[0]
+    );
+}
+
+/// Пустой список не должен выглядеть сломанным: он говорит, что читать нечего.
+#[test]
+fn test_the_hotlist_tab_says_there_is_nothing_to_read() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    let hot = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Hotlist)
+        .unwrap();
+    app.activate_buffer(hot);
+
+    let all = rendered_text(&app, 80, 24);
+    assert!(
+        all.contains("непрочитанного нет"),
+        "пустой список молчит:\n{all}"
+    );
+}
+
+/// Строка списка — это сам разговор. Проверка до ссылки и JID: предпросмотр
+/// содержит и то, и другое, и клик по ним открыл бы не тот буфер.
+#[test]
+fn test_a_click_on_a_hotlist_row_opens_that_conversation() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.ui.mouse.enabled = true;
+    let alice = app.buffers.get_or_create_chat("alice@example.org");
+    let bob = app.buffers.get_or_create_chat("bob@example.org");
+    app.buffers.push_message(bob, "одна".into());
+    app.buffers.push_message(alice, "первая".into());
+    app.buffers.push_message(alice, "вторая".into());
+    let hot = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Hotlist)
+        .unwrap();
+
+    let area = Rect::new(0, 0, 80, 24);
+    let screen = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    );
+    let click_at = |row: u16| crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: screen.chat_inner.x + 1,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    // Верхняя строка — самый громкий буфер.
+    app.activate_buffer(hot);
+    handle_mouse(click_at(screen.chat_inner.top()), &mut app, area);
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("alice@example.org"),
+        "клик по верхней строке открыл не тот разговор"
+    );
+
+    // Прочитанное из списка уходит, и на освободившуюся верхнюю строку
+    // поднимается следующий по счётчику — проверять это честнее, чем тыкаться
+    // в строку, которой после первого перехода уже нет.
+    app.activate_buffer(hot);
+    handle_mouse(click_at(screen.chat_inner.top()), &mut app, area);
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("bob@example.org"),
+        "после прочитанного сверху должен был встать Боб"
+    );
 }

@@ -1070,7 +1070,7 @@ struct Buffer {
 ```rust
 pub struct Buffer {
     pub id: usize,                 // не BufferId
-    pub kind: BufferKind,          // Chat | Muc | Roster | Status | Debug | Search
+    pub kind: BufferKind,          // Chat | Muc | Hotlist | Status | Debug | Search | Bookmarks
     pub jid: Option<String>,       // не Jid; account'а нет
     pub title: String,
     pub messages: Vec<String>,     // не RingBuffer<Message>: предотформатированные строки, но с потолком `MAX_BUFFER_LINES`
@@ -1081,6 +1081,9 @@ pub struct Buffer {
 
 - Полей `account` и `hotlist_level` нет; вместо hotlist — `unread: usize`
   (растёт, только когда пользователь отскролл от низа, сбрасывается при фокусе).
+  С 2026-12-20 на этом счётчике держится и сам hotlist — вкладка
+  `BufferKind::Hotlist`; отдельного уровня важности у неё нет: она показывает всё
+  непрочитанное подряд, отсортировав по количеству.
   `input` в буфере нет — поле ввода одно на всё приложение (`App::input`).
 - `messages` конечен с 2026-12-09: `Buffer::push` держит не больше
   `MAX_BUFFER_LINES` (2000) строк, режет голову и подтягивает `scroll` назад в
@@ -1141,9 +1144,25 @@ pub struct Buffer {
   (`src/buffer.rs`), который заодно повышает уже существующий чат-буфер до
   `Muc` и намеренно не понижает обратно (`get_or_create`).
   Иконка `#` в tab bar наконец достижима (`tab_label`).
-- `BufferKind::Roster` — единственная вкладка, в которую никто не пишет: список
-  контактов рисует боковая панель из `App::roster`, а не этот буфер. Переключиться
-  на неё можно (и `Alt+N` по ней проходит), содержимого в ней нет.
+- `BufferKind::Hotlist` (до 2026-12-20 — `Roster`) — вкладка **списка
+  непрочитанного**. Её строки не принадлежат буферу: их целиком пересобирает
+  `BufferManager::refresh_hotlist` из `unread` остальных буферов — `unread > 0`,
+  по убыванию счётчика, при равных в порядке таб-бара, чтобы список не
+  переставлялся без причины. Собственного непрочитанного у неё нет никогда:
+  список, который считает себя самого, позвал бы читать самого себя. Строки
+  лежат в том же буфере, а не рисуются поверх, — иначе `wrap`, `scroll` и
+  хит-тест мыши работали бы для неё отдельно от остальных (`tab_label`,
+  `message_at_point`). Параллельно держится `hotlist_targets` — те же строки,
+  но как `Buffer::id`: индекс вкладки живёт ровно до ближайшего `/close`,
+  который сдвигает все правые (`test_hotlist_targets_survive_removing_a_tab_to_the_left`).
+  Enter и левый клик по строке открывают названный разговор
+  (`App::hotlist_target_at`); по строке-заглушке «непрочитанного нет» — никуда.
+  Список пересобирается и перед каждым рендером (страховка: `set_scroll` и
+  `clear_lines` меняют `unread` мимо менеджера), поэтому `refresh_hotlist`
+  обязан быть идемпотентным — при совпадении головы он не трогает ни `scroll`
+  списка, ни дописанные поверх строки вывода команд
+  (`test_hotlist_refresh_keeps_the_scroll_of_an_unchanged_list`). Боковая
+  панель контактов к этой вкладке отношения не имеет: её рисует `App::roster`.
 - Тип `Search` используется: `/search` заводит/переиспользует search-буфер через
   `App::search_buffer_for`. Адрес буфера — псевдо-JID
   `search:<query>`, и он же ключ доставки: `XmppEvent::SearchResult` несёт
@@ -2064,7 +2083,7 @@ SASL-механизмы расширены.
 > |---|---|---|
 > | **M0** | ✅ | — (соединение, TLS на `ring`, SASL через tokio-xmpp, 1-на-1, ростер, TUI) |
 > | **M1** | 🟡 ~90 % | дедупликация истории ✅ с 2026-12-09 (`message_ids` + `insert_with_ids`, §5, включая миграцию уже накопленных дублей), resume SM через рестарт ❌ и недостижим штатными средствами (`stream_state` пуста, `previd` наружу не отдаётся, §3.4) — окно офлайна закрыто MAM-докачкой от последнего сохранённого (§3.3), «мигрированные 11 лет» ❌ (§6). `mam.log_muc` доехал 2026-12-09 — комнатные сообщения пишутся в историю только по нему (`stores_in_history`) |
-> | **M2** | 🟡 ~75 % | hotlist ❌ (упомянут только в doc-комментарии `src/buffer.rs`), XEP-0249 invite/OGTags в MUC ❌ (0 вхождений); `affiliation`/`role` с 2026-12-09 доезжают до `Occupant` (`src/tui.rs`) и печатаются в `/occupants`, но это атрибуты входящего `<item>`, а не дисковая карта комнаты и не админ-команды, OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), причём подпись входящих начала **проверяться** только с 2026-12-09: `ox_key_cache` не заполнял никто, `OxManager::verify` не вызывался ни разу, а строки «🔑 … signed» / «⚠ … INVALID» в статус-буфере были недостижимы (ключ теперь берётся из PEP-уведомления — `extract_pep_public_key`, `cache_pep_key`), сокет односторонний (§8) |
+> | **M2** | 🟡 ~75 % | hotlist ✅ с 2026-12-20 (`BufferKind::Hotlist` — вкладка списка непрочитанного, строка на буфер, `Enter`/клик открывают разговор; уровня важности нет — только счётчик), XEP-0249 invite/OGTags в MUC ❌ (0 вхождений); `affiliation`/`role` с 2026-12-09 доезжают до `Occupant` (`src/tui.rs`) и печатаются в `/occupants`, но это атрибуты входящего `<item>`, а не дисковая карта комнаты и не админ-команды, OpenPGP сделано как XEP-0373, а не XEP-0027 (§4а), причём подпись входящих начала **проверяться** только с 2026-12-09: `ox_key_cache` не заполнял никто, `OxManager::verify` не вызывался ни разу, а строки «🔑 … signed» / «⚠ … INVALID» в статус-буфере были недостижимы (ключ теперь берётся из PEP-уведомления — `extract_pep_public_key`, `cache_pep_key`), сокет односторонний (§8) |
 > | **M3** | 🔴 ~5 % | OMEMO — 395 строк `src/omemo.rs` без единого вызова, адаптеры миграции ❌, межкомнатные ссылки ❌ (OSC 8 нет) |
 >
 > То есть «точка архитектурного превосходства над mcabber» достигнута
@@ -2174,7 +2193,7 @@ SASL-механизмы расширены.
 |---|---|
 | `grep` по `src/` (счётчик вхождений символа/поля) | «парсится, но игнорируется» для ключей из переписи; `SPELLLANG`, OSC 8 (`Hyperlink`/`osc8`) = **0** вхождений; `set_permissions` = **6** (три рабочих вызова: сокет в `control.rs`, `write_private` и
 `tighten_private` в `src/secret.rs`; по одному в тестах `secret.rs` и
-`openpgp.rs`, ещё один — в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `affiliation` = **21** строка в `src/xmpp.rs` + `src/tui.rs` (до 2026-12-09 — 0: роли участников теперь доезжают до `/occupants`); `hotlist` = 1 и это doc-комментарий `src/buffer.rs`, реализации нет; `add_word` существует только как метод `SpellChecker` — из TUI его не вызывает никто; `store_incoming`/`store_outgoing` = **2** и это имена двух тестов, самих функций с 2026-12-09 нет — вся запись идёт через единственную `store_message` (**19** вхождений в `src/xmpp.rs`); `set_stanza_id`/`set_mam_id` из `xmpp.rs` по-прежнему не зовутся (их роль с 2026-12-09 исполняет `insert_with_ids` → `register_id`), в `src/` от них 3 вхождения: два определения и один тест истории; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
+`openpgp.rs`, ещё один — в doc-комментарии) — раньше было 0; сигналы: `SignalKind` = **4** (`src/tui.rs`, SIGHUP/SIGINT/SIGTERM) — раньше тоже 0; `affiliation` = **21** строка в `src/xmpp.rs` + `src/tui.rs` (до 2026-12-09 — 0: роли участников теперь доезжают до `/occupants`); `hotlist` = **98** вхождений в `src/` (57 — `buffer.rs`, 10 — `app/mod.rs`, по 3 — `app/commands.rs` и `ui/mod.rs`, ещё 25 — тесты): с 2026-12-20 это реализация вкладки `BufferKind::Hotlist`, а не только doc-комментарий; `add_word` существует только как метод `SpellChecker` — из TUI его не вызывает никто; `store_incoming`/`store_outgoing` = **2** и это имена двух тестов, самих функций с 2026-12-09 нет — вся запись идёт через единственную `store_message` (**19** вхождений в `src/xmpp.rs`); `set_stanza_id`/`set_mam_id` из `xmpp.rs` по-прежнему не зовутся (их роль с 2026-12-09 исполняет `insert_with_ids` → `register_id`), в `src/` от них 3 вхождения: два определения и один тест истории; ни `proptest`, ни `insta` в `Cargo.toml` (три совпадения `insta` в `src/` — подстроки слова `install`) |
 | Чтение кода (`src/*.rs`) | порядок D-Bus-вызовов, побайтовый layout `secrets.enc`, схема SQLite, набор slash-команд, обработчики мыши (`handle_mouse`, `src/tui.rs`), `TerminalCapabilities` |
 | Источники крейтов (registry-sources crates.io) | дефолты `argon2` 0.5.3 (`Params::DEFAULT_M_COST = 19456` KiB, `T_COST = 2`, `P_COST = 1`, `Algorithm::Argon2id` по `#[default]`), пути поиска словарей `zspell` + env `HUNSPELL_DICTIONARIES`, публичность `Signal::poll_recv` в `tokio` 1.54.1 (`signal/unix.rs:482`) — на ней держится `Signals::recv` без лезания в приватные `unix_future` |
 | Прогон бинаря | валидность примера конфига из §4 и `OPTIONS.md` §8 (`--config`, `HOME`/`XDG_STATE_HOME` в песочнице), текст serde-ошибки на неизвестном ключе, отсутствие файла `secrets.enc` до первой записи; append-журнал (три запуска → 21 строка и три разделителя сессий), таблица «строк в журнале» для `RUST_LOG=error/debug/пусто`, `WARN invalid RUST_LOG=…` на мусорном фильтре, и **`SIGTERM` под настоящим pty** (`socat pty` → `kill -TERM`): `INFO SIGTERM received, exiting`, код выхода 0, последовательности `ESC[?1049h`/`ESC[?1049l` сбалансированы. Замерялось `target/debug/xmpp-tui` после `cargo build` — `cargo test` бинарь не обновляет, первый замер дал устаревший файл |

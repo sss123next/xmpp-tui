@@ -319,15 +319,7 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
 /// (`Span::width`), а не байты: « │ » занимает 3 байта и одну колонку.
 pub fn tab_label(buf: &crate::buffer::Buffer, active: bool, max_title: usize) -> (String, usize) {
     let prefix = if active { "▸ " } else { "  " };
-    let kind = match buf.kind {
-        crate::buffer::BufferKind::Chat => "",
-        crate::buffer::BufferKind::Muc => "#",
-        crate::buffer::BufferKind::Roster => "☰",
-        crate::buffer::BufferKind::Status => "ℹ",
-        crate::buffer::BufferKind::Debug => "⚙",
-        crate::buffer::BufferKind::Search => "🔍",
-        crate::buffer::BufferKind::Bookmarks => "📑",
-    };
+    let kind = buf.kind.icon();
     let unread = if buf.unread > 0 {
         format!(" ({})", buf.unread)
     } else {
@@ -449,6 +441,16 @@ pub fn tab_buffer_at(app: &App, col: u16, term_cols: u16) -> Option<usize> {
 /// `msg_idx` — сообщение из [`message_at_point`], `col` — колонка **внутри**
 /// области чата (0 = первая колонка текста, рамка не считается).
 pub fn handle_chat_click(msg_idx: usize, col: usize, app: &mut App) {
+    // Hotlist: строка списка — это сам разговор, а не текст о нём. Ветку ставим
+    // до URL и JID: в предпросмотре встречается и ссылка, и адрес собеседника,
+    // и клик по ним открыл бы не тот буфер, который человек видел на строке.
+    if app.buffers.active().kind == BufferKind::Hotlist {
+        if let Some(idx) = app.hotlist_target_at(msg_idx) {
+            app.activate_buffer(idx);
+            app.focus = FocusTarget::Input;
+        }
+        return;
+    }
     let Some(line) = active_chat_log(app).get(msg_idx).cloned() else {
         return;
     };

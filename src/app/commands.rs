@@ -768,7 +768,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 let kind = app.buffers.buffers[idx].kind;
                 if matches!(
                     kind,
-                    BufferKind::Status | BufferKind::Roster | BufferKind::Debug
+                    BufferKind::Status | BufferKind::Hotlist | BufferKind::Debug
                 ) {
                     active_chat_log_mut(app).push("ℹ Cannot remove system buffer.".into());
                     return;
@@ -1357,6 +1357,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 ("Up / Down (Input)", "input history"),
                 ("Up / Down (Roster)", "select contact"),
                 ("Enter (Roster)", "open chat with contact"),
+                ("Enter / click (Hotlist)", "open that unread chat"),
                 ("Home / End (Roster)", "first / last contact"),
                 ("PageUp / PageDown", "scroll chat"),
                 ("Home / End", "jump to top / bottom of buffer"),
@@ -1450,7 +1451,7 @@ pub fn report_memory(app: &mut App) {
         BufferKind::Chat,
         BufferKind::Muc,
         BufferKind::Status,
-        BufferKind::Roster,
+        BufferKind::Hotlist,
         BufferKind::Search,
         BufferKind::Bookmarks,
     ] {
