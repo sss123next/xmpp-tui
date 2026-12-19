@@ -92,6 +92,32 @@ const MAM_SUBCOMMANDS: &[&str] = &["history", "more", "fillgaps"];
 /// Субкоманды `/ox`.
 const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "help"];
 
+/// Допустимые show-значения для `/status`.
+const STATUS_SHOWS: &[&str] = &["chat", "away", "dnd", "xa"];
+
+/// Имена встроенных тем для `/theme`.
+const THEME_NAMES: &[&str] = &["edge", "dark", "light"];
+
+/// Имена настроений XEP-0107 для `/mood`.
+const MOOD_NAMES: &[&str] = &[
+    "afraid", "amazed", "angry", "annoyed", "anxious", "aroused",
+    "ashamed", "bored", "brave", "calm", "cautious", "cold",
+    "confident", "confused", "contemplative", "contented", "cranky",
+    "crazy", "creative", "curious", "dejected", "depressed",
+    "disappointed", "disgusted", "dismayed", "distracted", "embarrassed",
+    "engaged", "envious", "excited", "fascinated", "fearful",
+    "feeling", "flirtatious", "friendly", "frightened", "frustrated",
+    "gentle", "gloomy", "guilty", "happy", "hopeful", "hot",
+    "humiliated", "hungry", "hurt", "impressed", "in_awe", "in_love",
+    "indignant", "interested", "intimidated", "invigorated", "jealous",
+    "lonely", "lucky", "mean", "melancholy", "miserable", "nervous",
+    "neutral", "nostalgic", "offended", "outraged", "playful",
+    "proud", "puzzled", "relaxed", "relieved", "remorseful", "restless",
+    "sad", "sarcastic", "satisfied", "serious", "shocked", "shy",
+    "sleepy", "spontaneous", "stressed", "strong", "surprised",
+    "thankful", "thirsty", "tired", "troubled", "worried",
+];
+
 /// Найти кандидаты для дополнения слова.
 ///
 /// - Если слово начинается с `/` — ищем команды.
@@ -104,7 +130,38 @@ pub fn find_candidates(
     jid_candidates: &[String],
     prefix: Option<&str>,
 ) -> Option<Vec<String>> {
+    // Пустое слово — показываем все кандидаты известного контекста,
+    // иначе ничего.
     if word.is_empty() {
+        if let Some(prefix) = prefix {
+            if prefix.ends_with("/status ") || prefix.ends_with("/status\t") {
+                return Some(STATUS_SHOWS.iter().map(|c| c.to_string()).collect());
+            }
+            if prefix.ends_with("/theme ") || prefix.ends_with("/theme\t") {
+                return Some(THEME_NAMES.iter().map(|c| c.to_string()).collect());
+            }
+            if prefix.ends_with("/mood ") || prefix.ends_with("/mood\t") {
+                return Some(MOOD_NAMES.iter().map(|c| c.to_string()).collect());
+            }
+            if prefix.ends_with("/mam ") || prefix.ends_with("/mam\t") {
+                return Some(MAM_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
+            }
+            if prefix.ends_with("/ox ") || prefix.ends_with("/ox\t") {
+                return Some(OX_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
+            }
+            // Команды, где первый аргумент — JID (ростер/буферы/букмарки)
+            if prefix.ends_with("/msg ")
+                || prefix.ends_with("/msg\t")
+                || prefix.ends_with("/join ")
+                || prefix.ends_with("/join\t")
+                || prefix.ends_with("/target ")
+                || prefix.ends_with("/target\t")
+                || prefix.ends_with("/remove ")
+                || prefix.ends_with("/remove\t")
+            {
+                return Some(jid_candidates.to_vec());
+            }
+        }
         return None;
     }
 
@@ -132,6 +189,48 @@ pub fn find_candidates(
                 .collect();
             if !sub_matches.is_empty() {
                 return Some(sub_matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/status ` дополняем show-значения
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/status ") || prefix.ends_with("/status\t") {
+            let matches: Vec<String> = STATUS_SHOWS
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/theme ` дополняем имена тем
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/theme ") || prefix.ends_with("/theme\t") {
+            let matches: Vec<String> = THEME_NAMES
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/mood ` дополняем имена настроений
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/mood ") || prefix.ends_with("/mood\t") {
+            let matches: Vec<String> = MOOD_NAMES
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
             }
         }
     }

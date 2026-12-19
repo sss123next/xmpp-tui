@@ -2520,12 +2520,15 @@ mod tests {
         );
         // После навигации по истории попап должен быть закрыт
         assert!(app.completion_popup.is_none(), "попап закрыт");
-        // Tab на строке из истории не должен её портить
+        // Tab на строке из истории не должен её портить: если попап и
+        // открывается, то с валидными кандидатами (напр. /theme dark → dark).
         app.handle_tab(false);
-        assert!(app.completion_popup.is_none()
-            || app.completion_popup.as_ref().is_some_and(|p| p.filtered().is_empty()),
-            "для строки из истории нет кандидатов"
-        );
+        if let Some(popup) = &app.completion_popup {
+            let filtered = popup.filtered();
+            assert!(!filtered.is_empty(), "если попап открыт — есть кандидаты");
+            assert!(filtered.contains(&"dark".to_string()),
+                "dark должен быть среди кандидатов: {filtered:?}");
+        }
     }
 
 

@@ -1630,6 +1630,13 @@ impl App {
                 }
             }
         }
+        // Из PEP-букмарков (XEP-0402) — чтобы `/join` дополнял комнаты
+        for bm in &self.bookmarks {
+            let jid = bm.room.to_string();
+            if !candidates.contains(&jid) {
+                candidates.push(jid);
+            }
+        }
         self.jid_candidates = candidates;
     }
 

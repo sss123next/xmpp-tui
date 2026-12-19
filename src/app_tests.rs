@@ -3968,6 +3968,176 @@ use crate::test_harness::*;
         );
     }
 
+    // ── Parameter completion (status/mood/theme/join) ─────────────
+
+    #[test]
+    fn test_param_completion_status_shows() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/status ".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "/status открывает попап");
+        let candidates = app.filtered_candidates();
+        assert_eq!(candidates, ["chat", "away", "dnd", "xa"]);
+    }
+
+    #[test]
+    fn test_param_completion_status_filter_chat() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/status c".to_string()], (0, 9));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        let candidates = app.filtered_candidates();
+        // 'c' префикс: chat (подходит), но не away/dnd/xa
+        assert_eq!(candidates, ["chat"], "/status c → [chat]");
+    }
+
+    #[test]
+    fn test_param_completion_status_apply() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/status c".to_string()], (0, 9));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+        app.handle_tab(false); // apply
+        assert_eq!(
+            app.input.lines(),
+            ["/status chat"],
+            "дополнение '/status c → chat'"
+        );
+    }
+
+    #[test]
+    fn test_param_completion_theme() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/theme ".to_string()], (0, 7));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "/theme открывает попап");
+        let candidates = app.filtered_candidates();
+        assert!(candidates.contains(&"edge".to_string()));
+        assert!(candidates.contains(&"dark".to_string()));
+        assert!(candidates.contains(&"light".to_string()));
+    }
+
+    #[test]
+    fn test_param_completion_theme_apply() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/theme d".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+        app.handle_tab(false); // apply
+        assert_eq!(app.input.lines(), ["/theme dark"]);
+    }
+
+    #[test]
+    fn test_param_completion_mood_list_has_common() {
+        let mut app = make_app();
+        // Ставим курсор на конце "/mood "
+        app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "/mood открывает попап");
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"happy".to_string()),
+            "happy должен быть в mood-списке: {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&"sad".to_string()),
+            "sad должен быть в mood-списке: {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&"excited".to_string()),
+            "excited должен быть в mood-списке: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_param_completion_mood_filter_h() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/mood h".to_string()], (0, 7));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        let candidates = app.filtered_candidates();
+        // Все mood, начинающиеся с 'h': happy, hopeful, hot, humiliated,
+        // hungry, hurt
+        for c in &candidates {
+            assert!(
+                c.starts_with('h'),
+                "кандидат '{c}' начинается с 'h'"
+            );
+        }
+        assert!(
+            candidates.contains(&"happy".to_string()),
+            "happy должен быть в фильтрованном списке: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_param_completion_mood_apply() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/mood ha".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+        app.handle_tab(false); // apply
+        assert_eq!(
+            app.input.lines(),
+            ["/mood happy"],
+            "/mood ha → happy"
+        );
+    }
+
+    #[test]
+    fn test_param_completion_join_with_bookmarks() {
+        use crate::xep_0402::Bookmark;
+        use xmpp_parsers::jid::BareJid;
+
+        let mut app = make_app();
+        // Добавляем букмарк комнаты
+        let room_jid: BareJid = "room@conference.test".parse().unwrap();
+        app.bookmarks.push(Bookmark {
+            room: room_jid.clone(),
+            name: Some("Test Room".into()),
+            nick: None,
+            password: None,
+            autojoin: false,
+        });
+
+        app.input.set_lines(vec!["/join ".to_string()], (0, 6));
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_some(),
+            "/join с букмарками открывает попап"
+        );
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"room@conference.test".to_string()),
+            "букмарк комнаты в кандидатах: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_param_completion_jid_after_msg() {
+        // Проверяем, что JID-дополнение после /msg всё ещё работает
+        // (не сломалось новыми prefix-ветками)
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input.set_lines(vec!["/msg fr".to_string()], (0, 7));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "JID-дополнение работает");
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"friend@example.org".to_string()),
+            "friend@example.org найден: {candidates:?}"
+        );
+    }
+
     fn test_close_buffer_then_mam_finished_no_panic() {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();
