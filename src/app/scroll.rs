@@ -59,12 +59,11 @@ pub fn chat_scroll_delta(kind: MouseEventKind, lines: usize) -> Option<isize> {
 /// строка экрана длиннее строки буфера не бывает, а одно сообщение выше всего
 /// экрана остановит цикл на первой же итерации.
 fn pane_has_rows_above(
-    buf: &crate::buffer::Buffer,
+    app: &App,
     end: usize,
     cut: usize,
     height: usize,
     text_width: usize,
-    theme: &crate::theme::Theme,
 ) -> bool {
     let mut acc = 0usize;
     let mut i = end;
@@ -73,7 +72,7 @@ fn pane_has_rows_above(
             return false;
         }
         i -= 1;
-        acc += crate::ui::message_height(buf, i, text_width, theme);
+        acc += crate::ui::chat_row_height(app, i, text_width);
     }
     true
 }
@@ -108,9 +107,7 @@ pub fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
         }
         buf.messages.len()
     };
-    let rows_of = |idx: usize| {
-        crate::ui::message_height(app.buffers.active(), idx, text_width, &app.theme)
-    };
+    let rows_of = |idx: usize| crate::ui::chat_row_height(app, idx, text_width);
     let mut scroll = active_scroll(app);
     let mut cut = app.buffers.active().cut;
     // Мутации буфера (пришло сообщение, отрезали по `max_lines`) могли оставить
@@ -122,10 +119,10 @@ pub fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
         let end = len - scroll;
         if lines > 0 {
             let bottom = rows_of(end - 1);
-            if cut + 1 < bottom && pane_has_rows_above(app.buffers.active(), end, cut + 1, height, text_width, &app.theme) {
+            if cut + 1 < bottom && pane_has_rows_above(app, end, cut + 1, height, text_width) {
                 cut += 1;
             } else if scroll + 1 < len
-                && pane_has_rows_above(app.buffers.active(), end - 1, 0, height, text_width, &app.theme)
+                && pane_has_rows_above(app, end - 1, 0, height, text_width)
             {
                 scroll += 1;
                 cut = 0;
@@ -166,7 +163,7 @@ pub fn scroll_chat_top(app: &mut App, screen: &Screen) {
     let mut acc = 0usize;
     let mut last = 0usize;
     while last < len {
-        acc += crate::ui::message_height(app.buffers.active(), last, text_width, &app.theme);
+        acc += crate::ui::chat_row_height(app, last, text_width);
         if acc >= height {
             break;
         }
@@ -179,6 +176,6 @@ pub fn scroll_chat_top(app: &mut App, screen: &Screen) {
     }
     let cut = acc
         .saturating_sub(height)
-        .min(crate::ui::message_height(app.buffers.active(), last, text_width, &app.theme).saturating_sub(1));
+        .min(crate::ui::chat_row_height(app, last, text_width).saturating_sub(1));
     app.buffers.active_mut().set_scroll_pos(len - last - 1, cut);
 }

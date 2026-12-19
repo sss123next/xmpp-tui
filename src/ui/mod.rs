@@ -92,14 +92,14 @@ pub fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<us
     // после переноса, поэтому одно сообщение вполне занимает несколько
     // строк экрана.
     let (start, end) = buf.visible_window(inner.height as usize);
+    let text_width = chat_text_width(inner.width) as usize;
     let vp = chat_viewport(
         buf,
         start,
         end,
-        chat_text_width(inner.width) as usize,
         inner.height as usize,
         buf.cut,
-        &app.theme,
+        &|idx| chat_row_height(app, idx, text_width),
     );
     let visible = &vp.rows[vp.rows.partition_point(|(i, _)| *i < vp.first)..];
     // Строки, отсечённые снизу (`cut`), на экране отсутствуют: под панелью их
@@ -1369,7 +1369,57 @@ mod tests_strip_markdown {
     }
 }
 
-/// Сколько строк экрана займёт сообщение `idx` при переносе в `text_width`.
+/// Как выглядит строка `msg` поискового буфера: заголовок группы (`──`),
+/// контекст (`┊`), совпадение (`→`/`←`, с подсветкой) либо обычная строка —
+/// заголовок выдачи, пустая строка, разделитель.
+///
+/// Вынесено из ветки рендера, потому что высоту строки обязан мерить тот же
+/// код, что её рисует. Совпадение рисуют `make_search_result_line` со временем
+/// `format_ts_unix` (`ЧЧ:ММ`), а в буфере то же время лежит в настраиваемом
+/// `format_stamp` (по умолчанию — RFC 3339), то есть нарисованная строка
+/// заметно уже отложенной. Мерить её мерой `make_message_line` — значит
+/// считать окно по одной ширине, а рисовать по другой.
+fn search_display_lines(
+    msg: &str,
+    items: &[crate::history::SearchResultItem],
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let trimmed = msg.trim_start();
+    if trimmed.starts_with("──") {
+        vec![Line::from(Span::styled(
+            msg.to_string(),
+            Style::default()
+                .fg(theme.chat_title)
+                .add_modifier(Modifier::BOLD),
+        ))]
+    } else if trimmed.starts_with('┊') {
+        vec![Line::from(Span::styled(
+            msg.to_string(),
+            Style::default()
+                .fg(theme.chat_other)
+                .add_modifier(Modifier::DIM),
+        ))]
+    } else if trimmed.starts_with('→') || trimmed.starts_with('←') {
+        let body_part = msg.split("] ").nth(1).unwrap_or(msg);
+        match items.iter().find(|item| body_part.contains(&item.body)) {
+            Some(item) => vec![make_search_result_line(item, theme)],
+            None => {
+                let sender = parse_sender(msg);
+                let bc = if sender == "me" || sender.is_empty() {
+                    theme.chat_self
+                } else {
+                    theme.sender_color(sender)
+                };
+                make_message_line(msg, bc, theme)
+            }
+        }
+    } else {
+        make_message_line(msg, theme.chat_other, theme)
+    }
+}
+
+/// Сколько строк экрана займёт строка буфера `idx` при переносе в `text_width`
+/// — ровно те строки, которые нарисует параграф.
 ///
 /// Своя арифметика «длина / ширина» для этого не годится в обе стороны:
 /// перенос ищет границу слов, поэтому последнее слово лезет за край и уезжает
@@ -1382,34 +1432,35 @@ mod tests_strip_markdown {
 /// чат потом рисуется: два независимых подсчёта одного переноса обязательно
 /// разошлись бы, а расхождение — это отрезанные строки истории. `text_width` —
 /// ширина из [`chat_text_width`], та же, которой рисует параграф.
-pub fn message_height(
-    buf: &Buffer,
-    idx: usize,
-    text_width: usize,
-    theme: &Theme,
-) -> usize {
-    match buf.messages.get(idx) {
-        Some(msg) => {
-            crate::wrap::wrapped_height(&make_message_line(msg, theme.chat_other, theme), text_width)
-                .max(1)
-        }
-        None => 1,
-    }
+///
+/// Это единственная мера высоты чата: её же спрашивают окно показа
+/// ([`chat_viewport`]), хит-тест мыши и прокрутка
+/// ([`crate::app::scroll::scroll_chat`]). Ветка поиска мерится
+/// [`search_display_lines`], а не `make_message_line` — см. её документацию.
+pub fn chat_row_height(app: &App, idx: usize, text_width: usize) -> usize {
+    let theme = &app.theme;
+    let lines = match (
+        app.buffers.active().messages.get(idx),
+        app.search_result_items.get(&app.buffers.active),
+    ) {
+        (Some(msg), Some(items)) => search_display_lines(msg, items, theme),
+        (Some(msg), None) => make_message_line(msg, theme.chat_other, theme),
+        (None, _) => return 1,
+    };
+    crate::wrap::wrapped_height(&lines, text_width).max(1)
 }
 
 /// Для каждого сообщения из `start..end` — номер буферной строки и сколько
-/// строк экрана оно займёт после переноса.
+/// строк экрана оно займёт после переноса. Высоты спрашивает `height_of`
+/// ([`chat_row_height`]), чтобы окно мерилось теми же строками, что рисуются.
 fn message_rows(
     buf: &Buffer,
     start: usize,
     end: usize,
-    text_width: usize,
-    theme: &Theme,
+    height_of: &dyn Fn(usize) -> usize,
 ) -> Vec<(usize, usize)> {
     let end = end.min(buf.messages.len());
-    (start.min(end)..end)
-        .map(|i| (i, message_height(buf, i, text_width, theme)))
-        .collect()
+    (start.min(end)..end).map(|i| (i, height_of(i))).collect()
 }
 
 /// Как окно чата `start..end` умещается на экран высотой `height`.
@@ -1439,12 +1490,11 @@ fn chat_viewport(
     buf: &Buffer,
     start: usize,
     end: usize,
-    text_width: usize,
     height: usize,
     cut: usize,
-    theme: &Theme,
+    height_of: &dyn Fn(usize) -> usize,
 ) -> ChatViewport {
-    let mut rows = message_rows(buf, start, end, text_width, theme);
+    let mut rows = message_rows(buf, start, end, height_of);
     let mut total: usize = rows.iter().map(|(_, r)| r).sum();
     let mut first = start;
     // Окно `visible_window` отмерено строками буфера, а панели нужны строки
@@ -1453,7 +1503,7 @@ fn chat_viewport(
     // отсечки снизу.
     while total < height + cut && first > 0 {
         first -= 1;
-        let r = message_height(buf, first, text_width, theme);
+        let r = height_of(first);
         rows.insert(0, (first, r));
         total += r;
     }
@@ -1960,10 +2010,6 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // chat_start может быть скорректирован ниже по перенесённым строкам
     // (см. `chat_viewport`).
     let mut chat_start = chat_start;
-    // Строки, отрезанные у первого показанного сообщения: `Paragraph`
-    // сдвигается на них, иначе хвост сообщения выше экрана недостижим.
-    let mut chat_scroll = 0usize;
-
     let mut chat_above = chat_start; // older lines above the visible window
                                  // Индикатор относится к открытому разговору, поэтому спрашивается адресом
                                  // его буфера. У комнаты он горит, когда печатает любой участник: станция
@@ -1994,48 +2040,44 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     let text_width = chat_text_width(screen.chat_inner.width) as usize;
     let mut chat_lines: Vec<Line<'static>> = Vec::with_capacity(chat_end - chat_start);
 
+    // Окно пересчитывается на строки экрана один раз на обе ветки. Search-буфер
+    // брал `visible_window` как есть, то есть `height` строк буфера, а
+    // перенесённых строк в них было вдвое больше: параграф резал низ, и нижняя
+    // половина выдачи — самые свежие совпадения — не рисовалась вовсе.
+    let win_start = chat_start;
+    let height_of = |idx: usize| chat_row_height(app, idx, text_width);
+    let vp = chat_viewport(
+        app.buffers.active(),
+        chat_start,
+        chat_end,
+        chat_height,
+        app.buffers.active().cut,
+        &height_of,
+    );
+    chat_start = vp.first;
+    // Строки, отрезанные у первого показанного сообщения: `Paragraph`
+    // сдвигается на них, иначе хвост сообщения выше экрана недостижим.
+    let chat_scroll = vp.offset;
+    if vp.offset > 0 {
+        tracing::trace!(
+            "chat: верх окна срезан на {} строк ({} -> {})",
+            vp.offset,
+            win_start,
+            vp.first
+        );
+    }
+    let shown_rows = &vp.rows[vp.rows.partition_point(|(i, _)| *i < vp.first)..];
+
     let active_idx = app.buffers.active;
     if let Some(items) = app.search_result_items.get(&active_idx) {
-        // Search-буфер: проверяем префикс каждой строки для выбора стиля.
-        // ── заголовок группы, ┊ контекст, →/← совпадение.
-        let ctx_style = Style::default()
-            .fg(app.theme.chat_other)
-            .add_modifier(Modifier::DIM);
-        let group_style = Style::default()
-            .fg(app.theme.chat_title)
-            .add_modifier(Modifier::BOLD);
-
-        for rel in 0..(chat_end - chat_start) {
-            let abs = chat_start + rel;
-            let msg = &messages[abs];
-            let trimmed = msg.trim_start();
-
-            if trimmed.starts_with("──") {
-                // Заголовок группы
-                chat_lines.push(Line::from(Span::styled(msg.clone(), group_style)));
-            } else if trimmed.starts_with('┊') {
-                // Контекстная строка
-                chat_lines.push(Line::from(Span::styled(msg.clone(), ctx_style)));
-            } else if trimmed.starts_with('→') || trimmed.starts_with('←') {
-                // Строка совпадения — ищем item по body
-                let body_part = msg.split("] ").nth(1).unwrap_or(msg);
-                let found = items.iter().find(|item| body_part.contains(&item.body));
-                match found {
-                    Some(item) => chat_lines.push(make_search_result_line(item, &app.theme)),
-                    None => {
-                        let sender = parse_sender(msg);
-                        let bc = if sender == "me" || sender.is_empty() {
-                            app.theme.chat_self
-                        } else {
-                            app.theme.sender_color(sender)
-                        };
-                        chat_lines.extend(make_message_line(msg, bc, &app.theme));
-                    }
-                }
-            } else {
-                // Заголовок буфера, пустая строка, разделитель
-                chat_lines.extend(make_message_line(msg, app.theme.chat_other, &app.theme));
-            }
+        // Search-буфер: стиль строки выбирается по её префиксу — ── заголовок
+        // группы, ┊ контекст, →/← совпадение.
+        for &(abs, _) in shown_rows {
+            chat_lines.extend(search_display_lines(
+                &messages[abs],
+                items,
+                &app.theme,
+            ));
         }
     } else {
         // Обычный буфер (и search-буфер без структурированных данных).
@@ -2044,28 +2086,7 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         // строк отрезано сверху (`chat_scroll`) и сколько снизу (`cut`) — иначе
         // сообщение длиннее экрана недостижимо, а шаг прокрутки листает целое
         // сообщение вместо строки терминала.
-        let win_start = chat_start;
-        let vp = chat_viewport(
-            app.buffers.active(),
-            chat_start,
-            chat_end,
-            text_width,
-            chat_height,
-            app.buffers.active().cut,
-            &app.theme,
-        );
-        chat_start = vp.first;
-        chat_scroll = vp.offset;
-        if vp.offset > 0 {
-            tracing::trace!(
-                "chat: верх окна срезан на {} строк ({} -> {})",
-                vp.offset,
-                win_start,
-                vp.first
-            );
-        }
-        let first = vp.rows.partition_point(|(i, _)| *i < vp.first);
-        for &(abs, _) in &vp.rows[first..] {
+        for &(abs, _) in shown_rows {
             let msg = &messages[abs];
             // Цвет тела сообщения — по отправителю.
             let sender = parse_sender(msg);

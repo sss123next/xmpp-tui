@@ -546,3 +546,93 @@ fn t_the_top_of_history_fills_the_pane() {
         view.join("\n")
     );
 }
+
+// ── Поисковый буфер ───────────────────────────────────────────────────────
+
+/// Совпадение выдачи с переносом: `M{i:02}` — начало его первой строки,
+/// `T{i:02}` — последнее слово последней. Тело заведомо шире панели, поэтому
+/// одно совпадение — две строки экрана при одной строке буфера.
+fn search_body(i: usize) -> String {
+    format!("M{i:02} {} T{i:02}", words(3, 14))
+}
+
+/// Буфер `/search` в том виде, в каком его собирает `XmppEvent::SearchResult`:
+/// заголовок, группа по JID и совпадения с пустой строкой после каждого.
+fn search_app(bodies: &[String]) -> App {
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    let items: Vec<crate::history::SearchResultItem> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| make_test_search_item("bob@test", b, 1000 + i as i64))
+        .collect();
+    app.handle_xmpp_event(XmppEvent::SearchResult {
+        query: Some("qzjkv".into()),
+        items,
+        lines: vec![],
+    });
+    // `/search` активирует буфер сам (`search_buffer_for` только создаёт его) —
+    // здесь тот же порядок, что видит пользователь.
+    let idx = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == BufferKind::Search)
+        .expect("буфер поиска создан");
+    app.activate_buffer(idx);
+    app
+}
+
+/// Ветка рендера поиска брала окно `visible_window` — `height` строк буфера —
+/// и не пересчитывала его по переносу: при двух строках экрана на совпадение
+/// параграф получал вдвое больше строк, чем панель, и нижняя половина выдачи
+/// не рисовалась вовсе. Самые свежие совпадения — те, ради которых поиск и
+/// запускают — пропадали молча.
+#[test]
+fn t_search_results_are_windowed_by_wrapped_rows() {
+    let bodies: Vec<String> = (0..14).map(search_body).collect();
+    let app = search_app(&bodies);
+    let s = layout(&app, 80, 24);
+    let height = s.chat_inner.height as usize;
+    let view = pane_cells(&app, 80, 24, &s);
+    assert!(
+        view.iter().any(|r| r.contains("M13")),
+        "самого свежего совпадения нет в панели ({} строк):\n{}",
+        height,
+        view.join("\n")
+    );
+    assert!(
+        view.iter().any(|r| r.contains("T13")),
+        "хвост самого свежего совпадения отрезан:\n{}",
+        view.join("\n")
+    );
+}
+
+/// Мышь считает окно по строкам экрана (`chat_viewport`), а панель поиска
+/// рисовала строки буфера: клик по строке одного совпадения возвращал другое,
+/// и Enter открывал не тот разговор.
+#[test]
+fn t_click_in_search_results_hits_the_visible_result() {
+    let bodies: Vec<String> = (0..14).map(search_body).collect();
+    let app = search_app(&bodies);
+    let s = layout(&app, 80, 24);
+    let view = pane_cells(&app, 80, 24, &s);
+    let row = view
+        .iter()
+        .position(|r| r.contains("M13"))
+        .unwrap_or_else(|| panic!("свежее совпадение не показано:\n{}", view.join("\n")));
+    let want = app
+        .buffers
+        .active()
+        .messages
+        .iter()
+        .position(|m| m.contains("M13"))
+        .expect("совпадение есть в буфере");
+    let hit = message_at_point(&app, &s, s.chat_inner.x + 6, s.chat_inner.y + row as u16);
+    assert_eq!(
+        hit,
+        Some(want),
+        "клик по {}-й строке панели, где показано M13 (строка буфера {want})",
+        row
+    );
+}
