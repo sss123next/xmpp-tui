@@ -83,6 +83,12 @@ pub struct UiConfig {
     /// Полезно под tmux, где Shift+Enter неотличим от обычного Enter.
     #[serde(default)]
     pub newline_modifier: NewlineModifier,
+    /// Настройки статуса (presence show + status text).
+    #[serde(default)]
+    pub status: StatusConfig,
+    /// Настройки настроения (XEP-0107).
+    #[serde(default)]
+    pub mood: MoodConfig,
 }
 
 /// Модификатор для вставки новой строки в поле ввода.
@@ -98,6 +104,71 @@ impl Default for NewlineModifier {
     fn default() -> Self {
         Self::Shift
     }
+}
+
+/// Настройки статуса присутствия (presence show + status text).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusConfig {
+    /// Сохранять статус при выходе и восстанавливать при запуске.
+    #[serde(default = "default_status_save_on_exit")]
+    pub save_on_exit: bool,
+    /// Фиксированный show при старте: "chat", "away", "dnd", "xa".
+    /// Если save_on_exit включён и есть сохранённое значение —
+    /// используется оно, иначе этот default.
+    #[serde(default = "default_status_show")]
+    pub default_show: String,
+    /// Фиксированный статус-текст при старте.
+    #[serde(default)]
+    pub default_status: String,
+}
+
+impl Default for StatusConfig {
+    fn default() -> Self {
+        Self {
+            save_on_exit: default_status_save_on_exit(),
+            default_show: default_status_show(),
+            default_status: String::new(),
+        }
+    }
+}
+
+fn default_status_save_on_exit() -> bool {
+    true
+}
+fn default_status_show() -> String {
+    "chat".into()
+}
+
+/// Настройки настроения (XEP-0107).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoodConfig {
+    /// Сохранять настроение при выходе и восстанавливать при запуске.
+    #[serde(default = "default_mood_save_on_exit")]
+    pub save_on_exit: bool,
+    /// Фиксированное настроение при старте (имя mood, напр. "happy").
+    /// Если save_on_exit включён и есть сохранённое значение —
+    /// используется оно, иначе этот default.
+    #[serde(default)]
+    pub default_mood: String,
+    /// Текст настроения при старте.
+    #[serde(default)]
+    pub default_mood_text: String,
+}
+
+impl Default for MoodConfig {
+    fn default() -> Self {
+        Self {
+            save_on_exit: default_mood_save_on_exit(),
+            default_mood: String::new(),
+            default_mood_text: String::new(),
+        }
+    }
+}
+
+fn default_mood_save_on_exit() -> bool {
+    true
 }
 
 impl Default for UiConfig {
@@ -119,6 +190,8 @@ impl Default for UiConfig {
             max_message_size: default_max_message_size(),
             input_expand_pct: default_input_expand_pct(),
             newline_modifier: NewlineModifier::default(),
+            status: StatusConfig::default(),
+            mood: MoodConfig::default(),
         }
     }
 }

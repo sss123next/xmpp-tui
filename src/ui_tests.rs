@@ -1630,15 +1630,11 @@ use crate::test_harness::*;
         let mut app = make_app();
         app.input.set_lines(vec!["/the".to_string()], (0, 4));
         app.handle_tab(false);
-        assert_eq!(app.input.lines(), ["/theme"]);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        // Второй Tab — применение (закрытие попапа)
         app.handle_tab(false);
-        assert_eq!(
-            app.input.lines(),
-            ["/theme"],
-            "цикл из одного кандидата — он же"
-        );
-        app.handle_tab(true);
-        assert_eq!(app.input.lines(), ["/theme"], "обратный цикл — тоже");
+        assert_eq!(app.input.lines(), ["/theme"], "первый Tab открыл попап, второй — применил");
+        assert!(app.completion_popup.is_none(), "попап закрыт после применения");
     }
 
 

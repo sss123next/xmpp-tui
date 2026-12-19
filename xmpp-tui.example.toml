@@ -138,6 +138,23 @@ newline_modifier = "shift"
   # Check command lines (starting with /) for spelling too.
   check_commands = false
 
+  [ui.status]
+  # Save status (presence show + status text) on exit and restore on startup.
+  save_on_exit = true
+  # Default presence show when no saved state: "chat", "away", "dnd", "xa".
+  default_show = "chat"
+  # Default status text (empty = no status message).
+  default_status = ""
+
+  [ui.mood]
+  # Save mood (XEP-0107) on exit and restore on startup.
+  save_on_exit = true
+  # Default mood name when no saved state (e.g. "happy", "sad").
+  # Empty = no default mood.
+  default_mood = ""
+  # Default mood text (optional).
+  default_mood_text = ""
+
   [ui.dates]
   # Show dates in message timestamps.
   show = true

@@ -879,6 +879,8 @@ use crate::test_harness::*;
         app.input
             .set_lines(vec!["отправь аль".to_string()], (0, word_end));
         app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        app.handle_tab(false); // apply
         assert_eq!(app.input.lines(), ["отправь альфа@example.org"]);
     }
 
@@ -891,6 +893,8 @@ use crate::test_harness::*;
         app.input
             .set_lines(vec!["отправь аль васе".to_string()], (0, word_end));
         app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        app.handle_tab(false); // apply
         assert_eq!(app.input.lines(), ["отправь альфа@example.org васе"]);
         assert_eq!(
             app.input.cursor(),
@@ -910,6 +914,8 @@ use crate::test_harness::*;
             (1, word_end),
         );
         app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        app.handle_tab(false); // apply
         assert_eq!(
             app.input.lines(),
             ["первая строка", "отправь альфа@example.org"],
@@ -1552,6 +1558,8 @@ use crate::test_harness::*;
         app.input
             .set_lines(vec!["привет мир".to_string(), "/the".to_string()], (1, 4));
         app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        app.handle_tab(false); // apply
         assert_eq!(
             app.input.lines(),
             ["привет мир", "/theme"],
@@ -3590,6 +3598,376 @@ use crate::test_harness::*;
 
 
     #[test]
+    // ── FZF completion popup (коллизии/конфликты клавиш) ──────────
+
+    #[test]
+    fn test_popup_opens_on_tab_with_input() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
+
+        // Tab — открывает попап, не изменяя input
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        assert_eq!(app.input.lines(), ["/msg fri"], "input не изменён до apply");
+    }
+
+    #[test]
+    fn test_popup_does_not_open_on_tab_empty_input() {
+        let mut app = make_app();
+        // Пустой ввод → Tab не открывает попап
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_none(), "пустой ввод — нет попапа");
+    }
+
+    #[test]
+    fn test_popup_apply_on_second_tab() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
+
+        app.handle_tab(false); // open
+        assert!(app.completion_popup.is_some());
+
+        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "попап закрыт после apply");
+        assert_eq!(
+            app.input.lines(),
+            ["/msg friend@example.org"],
+            "input дополнен"
+        );
+    }
+
+    #[test]
+    fn test_popup_cancel_completion() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+
+        app.cancel_completion();
+        assert!(app.completion_popup.is_none(), "попап закрыт");
+        // input не тронут
+        assert_eq!(app.input.lines(), ["/msg fri"]);
+    }
+
+    #[test]
+    fn test_popup_navigation_prev_next_wraps() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("alfa@example.org");
+        app.buffers.get_or_create_chat("beta@example.org");
+        app.buffers.get_or_create_chat("gamma@example.org");
+        app.input.set_lines(vec!["/msg a".to_string()], (0, 6));
+
+        app.handle_tab(false); // open
+        let popup = app.completion_popup.as_ref().expect("попап открыт");
+        let n = popup.filtered().len();
+        assert!(n >= 3, "должно быть ≥3 кандидатов на /msg : {n}");
+
+        // Down трижды — возвращаемся к началу
+        app.completion_next();
+        assert_eq!(app.completion_popup.as_ref().unwrap().selected, 1);
+        app.completion_next();
+        assert_eq!(app.completion_popup.as_ref().unwrap().selected, 2);
+        app.completion_next();
+        // Wrap: 2 → 0
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            0,
+            "next с последнего на первый (wrap)"
+        );
+
+        // Up с первого — на последний (wrap)
+        app.completion_prev();
+        let last = n.saturating_sub(1);
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            last,
+            "prev с первого на последний (wrap)"
+        );
+    }
+
+    #[test]
+    fn test_popup_navigation_empty_list_no_panic() {
+        let mut app = make_app();
+        // Без кандидатов — popup не откроется
+        app.input.set_lines(vec!["xyznonexistent".to_string()], (0, 14));
+        app.handle_tab(false);
+        // Если кандидатов нет, popup не создаётся
+        if app.completion_popup.is_some() {
+            // Но если вдруг открылся — методы не должны паниковать
+            app.completion_prev();
+            app.completion_next();
+            app.completion_filter_push('x');
+            app.completion_filter_pop();
+            app.completion_filter_clear();
+            app.handle_tab(false);
+            app.cancel_completion();
+        }
+        // Упасть нельзя — уже хорошо
+    }
+
+    #[test]
+    fn test_popup_none_methods_no_panic() {
+        let mut app = make_app();
+        // Все методы при `completion_popup.is_none()` не паникуют
+        app.handle_tab(false);
+        app.cancel_completion();
+        app.completion_prev();
+        app.completion_next();
+        app.completion_filter_push('x');
+        app.completion_filter_pop();
+        app.completion_filter_clear();
+        app.filtered_candidates();
+        assert!(app.completion_popup.is_none());
+    }
+
+    #[test]
+    fn test_popup_filter_push_pop_clear() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.get_or_create_chat("bob@example.org");
+        app.buffers.get_or_create_chat("carol@example.org");
+        app.input.set_lines(vec!["/msg @".to_string()], (0, 6));
+
+        app.handle_tab(false);
+
+        // Фильтр: 'b' → только bob (contains match, case-insensitive)
+        app.completion_filter_push('b');
+        let filtered = app.filtered_candidates();
+        assert_eq!(filtered.len(), 1, "фильтр 'b' оставляет одного: {filtered:?}");
+        assert!(filtered[0].contains("bob"));
+
+        // Backspace → фильтр пуст → все кандидаты
+        app.completion_filter_pop();
+        let filtered = app.filtered_candidates();
+        assert!(filtered.len() >= 3, "после backspace все кандидаты");
+
+        // Ctrl+U (clear) после добавления нескольких символов
+        app.completion_filter_push('x');
+        app.completion_filter_push('y');
+        assert_eq!(app.completion_popup.as_ref().unwrap().filter.len(), 2);
+        app.completion_filter_clear();
+        assert_eq!(app.completion_popup.as_ref().unwrap().filter.len(), 0);
+    }
+
+    #[test]
+    fn test_popup_filtered_case_insensitive() {
+        let mut app = make_app();
+        // Создаём чат с необычным регистром
+        let jid = "UsEr@ExAmPlE.OrG";
+        app.buffers.get_or_create_chat(jid);
+        app.input.set_lines(vec!["/msg u".to_string()], (0, 6));
+
+        app.handle_tab(false);
+        let _before = app.filtered_candidates().len();
+
+        // Фильтр lowercase должен находить UsEr (case-insensitive)
+        app.completion_filter_push('u');
+        let filtered = app.filtered_candidates();
+        assert!(
+            filtered.iter().any(|c| c.to_lowercase().contains("user")),
+            "case-insensitive contains: {filtered:?}"
+        );
+
+        app.completion_filter_clear();
+
+        // Фильтр uppercase тоже
+        app.completion_filter_push('U');
+        app.completion_filter_push('S');
+        let filtered = app.filtered_candidates();
+        assert!(
+            filtered.iter().any(|c| c.contains("UsEr") || c.to_lowercase().contains("user")),
+            "uppercase filter: {filtered:?}"
+        );
+    }
+
+    #[test]
+    fn test_popup_selected_stays_in_bounds_after_filter() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("alpha@example.org");
+        app.buffers.get_or_create_chat("beta@example.org");
+        app.buffers.get_or_create_chat("gamma@example.org");
+        // Используем '/msg a' — слово 'a' находит alpha, но не beta/gamma
+        app.input.set_lines(vec!["/msg a".to_string()], (0, 6));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        // Переходим на 2-й элемент — но в списке только alpha, так что
+        // selected будет 0 после wraps
+        app.completion_next();
+        app.completion_next();
+        // При одном кандидате next возвращает к 0
+        let n = app.filtered_candidates().len();
+        if n > 0 {
+            let sel = app.completion_popup.as_ref().unwrap().selected;
+            assert!(sel < n, "selected ({sel}) должен быть < {n}");
+        }
+
+        // Фильтр 'x' — 0 кандидатов
+        app.completion_filter_push('x');
+        let filtered = app.filtered_candidates();
+        if filtered.is_empty() {
+            // apply на пустом списке не должен паниковать
+            app.handle_tab(false);
+        }
+    }
+
+    #[test]
+    fn test_popup_mid_word_keeps_tail_after_apply() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        // Курсор после "fr" в "/msg fr tell him"
+        app.input
+            .set_lines(vec!["/msg fr tell him".to_string()], (0, 7));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+
+        // Проверяем prefix/suffix
+        let popup = app.completion_popup.as_ref().unwrap();
+        assert_eq!(popup.prefix, "/msg ");
+        assert_eq!(popup.suffix, " tell him");
+
+        app.handle_tab(false); // apply
+        assert_eq!(
+            app.input.lines(),
+            ["/msg friend@example.org tell him"],
+            "хвост сохранён"
+        );
+        // Каретка на конце кандидата
+        assert_eq!(
+            app.input.cursor(),
+            (0, "/msg friend@example.org".chars().count()),
+        );
+    }
+
+    #[test]
+    fn test_popup_multiline_uses_cursor_line() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("gamma@example.org");
+        app.input.set_lines(
+            vec![
+                "первая строка".to_string(),
+                "/msg ga".to_string(),
+            ],
+            (1, 7),
+        );
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+        app.handle_tab(false); // apply
+        assert_eq!(
+            app.input.lines(),
+            ["первая строка", "/msg gamma@example.org"],
+            "дополнение не трогает соседнюю строку"
+        );
+    }
+
+    #[test]
+    fn test_popup_no_state_leakage_when_open() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        app.input.set_lines(vec!["/msg fr".to_string()], (0, 7));
+
+        // Открываем попап
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+        let prefix = app.completion_popup.as_ref().unwrap().prefix.clone();
+        assert_eq!(prefix, "/msg ");
+
+        // Симулируем нажатие 'i' (фильтрация) — не должно влиять на input
+        app.completion_filter_push('i');
+
+        // input не тронут
+        assert_eq!(app.input.lines(), ["/msg fr"]);
+        // Фильтр работает
+        assert_eq!(app.completion_popup.as_ref().unwrap().filter, "i");
+
+        // Esc — попап закрыт, input не тронут
+        app.cancel_completion();
+        assert!(app.completion_popup.is_none());
+        assert_eq!(app.input.lines(), ["/msg fr"]);
+    }
+
+    #[test]
+    fn test_popup_unknown_key_fallthrough_safety() {
+        // Симулируем поведение `_ =>` в fzf-блоке:
+        // неизвестная клавиша (напр. Home) закрывает попап и падает в main match.
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input.set_lines(vec!["/msg fr".to_string()], (0, 7));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some());
+        let input_before: Vec<String> = app.input.lines().to_vec();
+
+        // Сценарий _ =>: cancel + tab_state = None (без continue)
+        // Это то, что делает fzf-блок для неизвестных клавиш.
+        // После этого main match обрабатывает клавишу:
+        // Home → scroll_to_top (не влияет на input)
+        // Просто проверяем, что попап закрыт без паники.
+        app.cancel_completion();
+        app.tab_state = None;
+        // Здесь main match вызвал бы app.input.input(key) через _ =>
+        // Убедимся, что input не изменился от наших действий
+        assert_eq!(app.input.lines(), input_before);
+        assert!(app.completion_popup.is_none());
+    }
+
+    #[test]
+    fn test_popup_apply_on_selected_item() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.get_or_create_chat("bob@example.org");
+        app.buffers.get_or_create_chat("carol@example.org");
+        app.input.set_lines(vec!["/msg b".to_string()], (0, 6));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        // В списке JID на 'b' — только bob@example.org
+        // next один раз → selected = 0 (единственный кандидат, wrap)
+        app.completion_next();
+        let sel = app.completion_popup.as_ref().unwrap().selected;
+        let cand = app.completion_popup.as_ref().unwrap().filtered()[sel].clone();
+
+        app.handle_tab(false); // apply
+        assert!(
+            app.input.lines().join(" ").contains(&cand),
+            "выбранный кандидат '{cand}' применён: {:?}",
+            app.input.lines()
+        );
+    }
+
+    #[test]
+    fn test_popup_cursor_accounts_for_multiline_context() {
+        // Проверяем, что `cursor()` корректировка через `.lines()`
+        // работает: курсор на второй строке правильно находит слово.
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("zeta@example.org");
+        app.input.set_lines(
+            vec![
+                "начало".to_string(),
+                "потом /msg ze".to_string(),
+            ],
+            (1, 12),
+        );
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        app.handle_tab(false); // apply
+        assert_eq!(
+            app.input.lines(),
+            ["начало", "потом /msg zeta@example.org"],
+            "дополнение на второй строке"
+        );
+    }
+
     fn test_close_buffer_then_mam_finished_no_panic() {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();

@@ -740,6 +740,72 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     frame.render_widget(list, area);
 }
 
+/// Прямоугольник для popup-завершения: центрированный, до 60 колонок и 12 строк.
+fn completion_popup_rect(frame_area: Rect) -> Rect {
+    let max_w = 60.min(frame_area.width.saturating_sub(4));
+    let max_h = 12.min(frame_area.height.saturating_sub(4));
+    let x = (frame_area.width.saturating_sub(max_w)) / 2;
+    let y = (frame_area.height.saturating_sub(max_h)) / 2;
+    Rect::new(x, y, max_w, max_h)
+}
+
+/// Отрисовать popup завершения (fzf-стиль).
+pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
+    let popup = match &app.completion_popup {
+        Some(p) => p,
+        None => return,
+    };
+
+    let area = completion_popup_rect(frame.area());
+    frame.render_widget(Clear, area);
+
+    let filtered = popup.filtered();
+    let n_total = popup.candidates.len();
+    let n_filtered = filtered.len();
+    let title = format!(" Complete ({n_filtered}/{n_total}) ");
+
+    let popup_items: Vec<ListItem> = filtered
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let prefix = if i == popup.selected { "▸ " } else { "  " };
+            let style = if i == popup.selected {
+                Style::default().fg(app.theme.menu_highlight)
+            } else {
+                Style::default().fg(app.theme.menu_item)
+            };
+            ListItem::new(format!("{prefix}{c}")).style(style)
+        })
+        .collect();
+
+    let list = List::new(popup_items).block(
+        Block::default()
+            .title(title)
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(app.theme.menu_border)),
+    );
+
+    frame.render_widget(list, area);
+
+    // Рисуем строку фильтра внизу попапа
+    let filter_area = Rect::new(
+        area.x + 1,
+        area.y + area.height.saturating_sub(2),
+        area.width.saturating_sub(2),
+        1,
+    );
+    let filter_display = if popup.filter.is_empty() {
+        " Start typing to filter… ".to_string()
+    } else {
+        format!(" Filter: {} ", popup.filter)
+    };
+    frame.render_widget(
+        Paragraph::new(filter_display)
+            .style(Style::default().fg(app.theme.input_text)),
+        filter_area,
+    );
+}
+
 pub fn split_timestamp(msg: &str) -> (&str, &str) {
     let b = msg.as_bytes();
     if b.first() != Some(&b'[') {
@@ -1880,5 +1946,10 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // --- Контекстное меню (правый клик) ---
     if app.context_menu.visible {
         render_context_menu(frame, app);
+    }
+
+    // --- Popup завершения (fzf) ---
+    if app.completion_popup.is_some() {
+        render_completion_popup(frame, app);
     }
 }

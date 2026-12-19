@@ -222,6 +222,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: false,
     },
     CommandHelp {
+        name: "status",
+        usage: "/status [chat|away|dnd|xa] [message]",
+        about: "show/set presence status (show + message)",
+        requires_args: false,
+    },
+    CommandHelp {
         name: "bookmarks",
         usage: "/bookmarks",
         about: "list PEP bookmarks (XEP-0402)",
@@ -1060,6 +1066,49 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         app.own_mood.as_deref().unwrap_or("none")
                     );
                     active_chat_log_mut(app).push(msg);
+                }
+            }
+        }
+        "/status" => {
+            if args.is_empty() {
+                // Показать текущий статус
+                let show_str = app.own_status_show.clone().unwrap_or_else(|| "chat".into());
+                let status_part = app.own_status_text.clone().filter(|s| !s.is_empty());
+                match status_part {
+                    Some(t) => active_chat_log_mut(app).push(format!(
+                        "● Status: {show_str} — {t}"
+                    )),
+                    None => active_chat_log_mut(app).push(format!(
+                        "● Status: {show_str}"
+                    )),
+                }
+            } else {
+                let parts: Vec<&str> = args.splitn(2, ' ').collect();
+                let show_arg = parts[0];
+                let status_arg = parts.get(1).map(|s| s.to_string());
+
+                match show_arg {
+                    "chat" | "away" | "dnd" | "xa" => {
+                        let _ = cmd_tx.send(XmppCommand::SetStatus {
+                            show: Some(show_arg.to_string()),
+                            status: status_arg.clone(),
+                        });
+                        // Обновляем локальное состояние
+                        app.own_status_show = Some(show_arg.to_string());
+                        if let Some(ref t) = status_arg {
+                            app.own_status_text = Some(t.clone());
+                        }
+                        let msg = match &status_arg {
+                            Some(t) if !t.is_empty() => format!("● Status set to: {show_arg} — {t}"),
+                            _ => format!("● Status set to: {show_arg}"),
+                        };
+                        active_chat_log_mut(app).push(msg);
+                    }
+                    _ => {
+                        active_chat_log_mut(app).push(format!(
+                            "⚠ Invalid status '{show_arg}'. Use: chat, away, dnd, xa"
+                        ));
+                    }
                 }
             }
         }

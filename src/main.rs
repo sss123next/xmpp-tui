@@ -315,10 +315,85 @@ async fn main_async() -> color_eyre::Result<()> {
         }
     };
 
+    // Загружаем сохранённое состояние (статус, настроение) для initial presence
+    let initial_show: Option<String> = {
+        let h = history.lock().unwrap();
+        if cfg.ui.status.save_on_exit {
+            h.load_app_state("status_show").ok().flatten()
+                .or_else(|| {
+                    if !cfg.ui.status.default_show.is_empty() {
+                        Some(cfg.ui.status.default_show.clone())
+                    } else {
+                        None
+                    }
+                })
+        } else if !cfg.ui.status.default_show.is_empty() {
+            Some(cfg.ui.status.default_show.clone())
+        } else {
+            None
+        }
+    };
+    let initial_status: Option<String> = {
+        let h = history.lock().unwrap();
+        if cfg.ui.status.save_on_exit {
+            h.load_app_state("status_text").ok().flatten()
+                .or_else(|| {
+                    if !cfg.ui.status.default_status.is_empty() {
+                        Some(cfg.ui.status.default_status.clone())
+                    } else {
+                        None
+                    }
+                })
+        } else if !cfg.ui.status.default_status.is_empty() {
+            Some(cfg.ui.status.default_status.clone())
+        } else {
+            None
+        }
+    };
+    let initial_mood_name: Option<String> = {
+        let h = history.lock().unwrap();
+        if cfg.ui.mood.save_on_exit {
+            h.load_app_state("mood").ok().flatten().map(|m| {
+                m.split_once(" (").map(|(n, _)| n.to_string()).unwrap_or(m)
+            }).or_else(|| {
+                if !cfg.ui.mood.default_mood.is_empty() {
+                    Some(cfg.ui.mood.default_mood.clone())
+                } else {
+                    None
+                }
+            })
+        } else if !cfg.ui.mood.default_mood.is_empty() {
+            Some(cfg.ui.mood.default_mood.clone())
+        } else {
+            None
+        }
+    };
+    let initial_mood_text: Option<String> = {
+        let h = history.lock().unwrap();
+        if cfg.ui.mood.save_on_exit {
+            h.load_app_state("mood").ok().flatten().and_then(|m| {
+                m.split_once(" (").and_then(|(_, t)| t.strip_suffix(')').map(String::from))
+            }).or_else(|| {
+                if !cfg.ui.mood.default_mood_text.is_empty() {
+                    Some(cfg.ui.mood.default_mood_text.clone())
+                } else {
+                    None
+                }
+            })
+        } else if !cfg.ui.mood.default_mood_text.is_empty() {
+            Some(cfg.ui.mood.default_mood_text.clone())
+        } else {
+            None
+        }
+    };
+
     let mam_min_messages = account.mam.min_messages;
 
     // Запуск XMPP-клиента (в отдельной задаче)
-    let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(account, password, history);
+    let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(
+        account, password, history, initial_show, initial_status,
+        initial_mood_name, initial_mood_text,
+    );
 
     // Управляющий сокет (если включён в конфиге)
     if cfg.control.enabled {

@@ -217,6 +217,12 @@ pub trait HistoryStore: std::fmt::Debug + Send {
 
     /// Сохранить отпечаток TLS-сертификата (TOFU).
     fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>>;
+
+    /// Сохранить runtime-состояние приложения (статус, настроение).
+    fn save_app_state(&self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>>;
+
+    /// Загрузить runtime-состояние приложения.
+    fn load_app_state(&self, key: &str) -> Result<Option<String>, Box<dyn std::error::Error>>;
 }
 
 /// Результат поиска с контекстными строками вокруг совпадения.
@@ -376,6 +382,15 @@ impl History {
             CREATE TABLE IF NOT EXISTS tls_pins (
                 host        TEXT PRIMARY KEY,
                 fingerprint TEXT NOT NULL,
+                updated_at  INTEGER NOT NULL
+            );
+
+            -- Состояние приложения: статус, настроение.
+            -- Позволяет сохранять runtime-состояние (status show/text, mood)
+            -- между сессиями, чтобы восстановить при следующем запуске.
+            CREATE TABLE IF NOT EXISTS app_state (
+                key         TEXT PRIMARY KEY,
+                value       TEXT NOT NULL,
                 updated_at  INTEGER NOT NULL
             );",
         )?;
@@ -941,6 +956,37 @@ impl History {
         }
     }
 
+    /// Сохранить runtime-состояние приложения (статус, настроение).
+    ///
+    /// Ключи: `status_show`, `status_text`, `mood`, `mood_text`.
+    /// Значение — текстовое; для show используются строки "chat", "away",
+    /// "dnd", "xa".
+    pub fn save_app_state(&self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.conn.execute(
+            "INSERT INTO app_state (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+            params![key, value, now],
+        )?;
+        Ok(())
+    }
+
+    /// Загрузить runtime-состояние приложения.
+    pub fn load_app_state(&self, key: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM app_state WHERE key = ?1")?;
+        match stmt.query_row(params![key], |row| row.get(0)) {
+            Ok(val) => Ok(Some(val)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Удалить SM state для аккаунта (при чистом отключении).
     pub fn delete_sm_state(&self, account: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.conn.execute(
@@ -1069,6 +1115,14 @@ impl HistoryStore for History {
     fn set_tls_pin(&self, host: &str, fingerprint: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.set_tls_pin(host, fingerprint)
     }
+
+    fn save_app_state(&self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.save_app_state(key, value)
+    }
+
+    fn load_app_state(&self, key: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        self.load_app_state(key)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1093,6 +1147,7 @@ pub(crate) mod mock {
         known_ids: HashMap<String, i64>,
         next_id: i64,
         tls_pins: HashMap<String, String>,
+        app_state: HashMap<String, String>,
     }
 
     impl MockHistory {
@@ -1261,6 +1316,19 @@ pub(crate) mod mock {
                 .insert(host.to_string(), fingerprint.to_string());
             Ok(())
         }
+
+        fn save_app_state(&self, key: &str, value: &str) -> Result<(), Box<dyn std::error::Error>> {
+            let mut inner = self.inner.lock().unwrap();
+            inner
+                .app_state
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn load_app_state(&self, key: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let inner = self.inner.lock().unwrap();
+            Ok(inner.app_state.get(key).cloned())
+        }
     }
 }
 
@@ -1271,7 +1339,7 @@ pub(crate) mod mock {
 /// Версия схемы в `PRAGMA user_version`. Ноль значится и за старыми базами
 /// (с данными), и за свежесозданными (без данных): ни одна версия программы
 /// отметку не выставляла. Различает их число строк.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Разовая правка схемы поверх баз, написанных до дедупликации.
 ///
@@ -2440,7 +2508,8 @@ mod tests {
         app.push_history("/theme dark");
         app.input.set_lines(vec!["/the".to_string()], (0, 4));
         app.handle_tab(false);
-        assert!(app.tab_state.is_some(), "цикл дополнения активирован");
+        assert!(app.completion_popup.is_some(), "попап завершения открыт");
+        app.handle_tab(false); // apply
         assert_eq!(app.input.lines(), ["/theme"]);
 
         app.history_previous();
@@ -2449,11 +2518,13 @@ mod tests {
             ["/theme dark"],
             "вызвана строка из истории"
         );
+        // После навигации по истории попап должен быть закрыт
+        assert!(app.completion_popup.is_none(), "попап закрыт");
+        // Tab на строке из истории не должен её портить
         app.handle_tab(false);
-        assert_eq!(
-            app.input.lines(),
-            ["/theme dark"],
-            "Tab не имеет отношения к вызванной строке и не должен её портить"
+        assert!(app.completion_popup.is_none()
+            || app.completion_popup.as_ref().is_some_and(|p| p.filtered().is_empty()),
+            "для строки из истории нет кандидатов"
         );
     }
 

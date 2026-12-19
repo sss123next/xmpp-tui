@@ -268,6 +268,16 @@ lang = "en_US"
 custom_dict = true                     # false → словарь только в памяти
 check_commands = false
 
+[ui.status]
+save_on_exit = true                    # сохранять статус при выходе, восстанавливать при запуске
+default_show = "chat"                  # chat, away, dnd, xa
+default_status = ""                    # текстовое сообщение статуса
+
+[ui.mood]
+save_on_exit = true                    # сохранять настроение при выходе, восстанавливать при запуске
+default_mood = ""                      # имя настроения (happy, sad, …)
+default_mood_text = ""                 # текст настроения (необязательно)
+
 [control]
 enabled = false
 socket_path = "/home/user/.local/share/xmpp-tui/socket"   # нет ключа → $XDG_DATA_HOME/xmpp-tui/socket

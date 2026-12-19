@@ -247,6 +247,10 @@ pub enum XmppCommand {
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
+    /// Установить статус присутствия (presence show + status text).
+    /// `show: None` — оставить как есть, `Some("chat")` — установить show.
+    /// `status: None` — оставить как есть, `Some("text")` — установить текст.
+    SetStatus { show: Option<String>, status: Option<String> },
     /// Удалить контакт из ростера и архив с сервера.
     RosterRemove { jid: Jid },
     /// Опубликовать/обновить PEP-букмарк (XEP-0402).
@@ -341,17 +345,26 @@ pub struct XmppClient {
 
 impl XmppClient {
     /// Создать и запустить XMPP-клиент для заданного аккаунта.
+    ///
+    /// `initial_show` и `initial_status` — show/status для первоначального
+    /// presence (восстанавливается из сохранённого состояния или конфига).
+    /// `initial_mood_name`/`initial_mood_text` — настроение (XEP-0107) для
+    /// вкладывания в исходящие сообщения.
     pub fn spawn(
         account: AccountConfig,
         password: String,
         history: Arc<Mutex<History>>,
+        initial_show: Option<String>,
+        initial_status: Option<String>,
+        initial_mood_name: Option<String>,
+        initial_mood_text: Option<String>,
     ) -> (Self, mpsc::UnboundedReceiver<XmppEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
         let history_clone = history.clone();
         tokio::spawn(async move {
-            if let Err(e) = run(account, password, &event_tx, cmd_rx, history).await {
+            if let Err(e) = run(account, password, &event_tx, cmd_rx, history, initial_show, initial_status, initial_mood_name, initial_mood_text).await {
                 let msg = format!("XMPP task failed: {e}");
                 tracing::error!("{msg}");
                 let _ = event_tx.send(XmppEvent::Error(msg));
@@ -493,6 +506,10 @@ async fn run(
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<XmppCommand>,
     history: Arc<Mutex<History>>,
+    initial_show: Option<String>,
+    initial_status: Option<String>,
+    initial_mood_name: Option<String>,
+    initial_mood_text: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare_jid: BareJid = account.jid.parse()?;
     let connect_jid = connection_jid(&bare_jid, account.resource.as_deref())?;
@@ -615,7 +632,23 @@ async fn run(
 
         // Цикл событий: XMPP-события + команды из TUI
         // Текущее настроение (XEP-0107), сохраняем между командами внутри соединения
-        let mut current_mood: Option<(MoodVariant, Option<String>)> = None;
+        let mut current_mood: Option<(MoodVariant, Option<String>)> = {
+            // Пробуем восстановить из сохранённого состояния
+            initial_mood_name.as_ref().and_then(|name| {
+                let xml = format!("<{name} xmlns='{}'/>", ns::MOOD);
+                let elem = xml.parse::<minidom::Element>().ok()?;
+                let variant = MoodVariant::try_from(elem).ok()?;
+                Some((variant, initial_mood_text.clone()))
+            })
+        };
+        // Текущий статус (presence show + status text)
+        let mut current_show: PresenceShow = match initial_show.as_deref() {
+            Some("away") => PresenceShow::Away,
+            Some("dnd") => PresenceShow::Dnd,
+            Some("xa") => PresenceShow::Xa,
+            _ => PresenceShow::Chat,
+        };
+        let mut current_status: String = initial_status.clone().unwrap_or_default();
         // Флаг: хоть раз успешно подключились в этой итерации reconnect-цикла
         let mut ever_been_online = false;
         // Комнаты, в которые входили в этой сессии. Запасной опознователь
@@ -651,6 +684,22 @@ async fn run(
                             // После успешного Event::Online — сброс backoff и авто-публикация OX
                             if is_online {
                                 ever_been_online = true;
+
+                                // Пересылаем presence с актуальным show/status
+                                // (handle_event отправил базовый, тут — полный).
+                                let mut pres = Presence::new(PresenceType::None);
+                                pres.show = Some(current_show.clone());
+                                if !current_status.is_empty() {
+                                    use std::collections::BTreeMap;
+                                    pres.statuses = BTreeMap::from([(
+                                        xmpp_parsers::message::Lang::default(),
+                                        current_status.clone().into(),
+                                    )]);
+                                }
+                                if let Err(e) = client.send_stanza(pres.into()).await {
+                                    tracing::error!("Failed to send initial presence: {e}");
+                                }
+
                                 if account.openpgp.auto_publish {
                                     if let Some(ref mgr) = ox_state.manager {
                                         publish_ox_key(&mut client, mgr).await;
@@ -776,6 +825,37 @@ async fn run(
                                 current_mood = None;
                                 tracing::info!("Mood cleared");
                             }
+                        }
+                        Some(XmppCommand::SetStatus { show, status }) => {
+                            if let Some(s) = &show {
+                                match s.as_str() {
+                                    "away" => current_show = PresenceShow::Away,
+                                    "dnd" => current_show = PresenceShow::Dnd,
+                                    "xa" => current_show = PresenceShow::Xa,
+                                    "chat" => current_show = PresenceShow::Chat,
+                                    invalid => {
+                                        let msg = format!("Unknown show '{invalid}'; valid: chat, away, dnd, xa");
+                                        let _ = event_tx.send(XmppEvent::Error(msg));
+                                    }
+                                }
+                            }
+                            if let Some(s) = &status {
+                                current_status = s.clone();
+                            }
+                            // Отправляем обновлённый presence
+                            let mut pres = Presence::new(PresenceType::None);
+                            pres.show = Some(current_show.clone());
+                            if !current_status.is_empty() {
+                                use std::collections::BTreeMap;
+                                pres.statuses = BTreeMap::from([(
+                                    xmpp_parsers::message::Lang::default(),
+                                    current_status.clone().into(),
+                                )]);
+                            }
+                            if let Err(e) = client.send_stanza(pres.into()).await {
+                                tracing::error!("Failed to send presence update: {e}");
+                            }
+                            tracing::info!("Status set to show={:?}, status={:?}", current_show, current_status);
                         }
                         Some(XmppCommand::JoinRoom { room, nick }) => {
                             // MUC join: presence + muc#user
@@ -4226,9 +4306,10 @@ mod tests {
         };
 
         let (_hist, _dir) = mock_history();
-        let (client, mut _rx) = XmppClient::spawn(account, "test-password".into(), _hist);
+        let (client, mut _rx) = XmppClient::spawn(account, "test-password".into(), _hist, None, None, None, None);
 
         // Проверяем, что канал команд жив
+        assert!(client.cmd_tx.send(XmppCommand::Disconnect).is_ok());
         assert!(client.cmd_tx.send(XmppCommand::Disconnect).is_ok());
 
         // Отключаемся и ждём, что канал событий закроется (run завершится)
@@ -4258,7 +4339,7 @@ mod tests {
         };
 
         let (_hist, _dir) = mock_history();
-        let (_client, mut rx) = XmppClient::spawn(account, "test-password".into(), _hist);
+        let (_client, mut rx) = XmppClient::spawn(account, "test-password".into(), _hist, None, None, None, None);
 
         // Должен прийти Error, т.к. JID не парсится
         let event = tokio::time::timeout(

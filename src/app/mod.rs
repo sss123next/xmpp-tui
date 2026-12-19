@@ -275,7 +275,42 @@ pub(crate) enum FocusTarget {
     Input,
 }
 
-/// Параметры MAM-запроса для RSM-продолжения (хранятся на время пагинации).
+/// fzf-подобный popup для tab-completion.
+///
+/// Открывается по Tab вместо циклического перебора кандидатов.
+/// Позволяет фильтровать список по мере ввода и выбирать стрелками.
+#[derive(Debug, Clone)]
+pub struct CompletionPopup {
+    /// Все кандидаты (оригинальный список, нефильтрованный).
+    pub candidates: Vec<String>,
+    /// Индекс выбранного элемента (с учётом фильтра).
+    pub selected: usize,
+    /// Текущий фильтр (что пользователь набрал после открытия).
+    pub filter: String,
+    /// Смещение скролла внутри отфильтрованного списка.
+    pub scroll_offset: usize,
+    /// Части строки ввода до заменяемого слова.
+    pub prefix: String,
+    /// Часть после слова.
+    pub suffix: String,
+    /// Границы исходного слова (байты внутри `prefix..suffix`).
+    pub bounds: (usize, usize),
+}
+
+impl CompletionPopup {
+    /// Отфильтрованный список кандидатов по текущему фильтру.
+    pub fn filtered(&self) -> Vec<String> {
+        if self.filter.is_empty() {
+            return self.candidates.clone();
+        }
+        let lower = self.filter.to_lowercase();
+        self.candidates
+            .iter()
+            .filter(|c| c.to_lowercase().contains(&lower))
+            .cloned()
+            .collect()
+    }
+}
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 struct MamLastParams {
@@ -339,6 +374,8 @@ pub struct App {
     pub history_pos: Option<usize>,
     /// Состояние Tab-completion.
     pub tab_state: Option<TabState>,
+    /// fzf-подобный popup завершения (альтернатива tab_state).
+    pub completion_popup: Option<CompletionPopup>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
     /// Настроения контактов (XEP-0107). Ключ — голый JID, как у
@@ -352,6 +389,10 @@ pub struct App {
     pub contact_moods: std::collections::HashMap<String, String>,
     /// Текущее собственное настроение (XEP-0107).
     pub own_mood: Option<String>,
+    /// Текущий собственный статус (presence show).
+    pub own_status_show: Option<String>,
+    /// Текущий собственный статус (текст).
+    pub own_status_text: Option<String>,
     /// Stream Management (XEP-0198) активен.
     pub sm_active: bool,
     /// Последнее подключение через SM resume.
@@ -463,10 +504,13 @@ impl App {
             input_history: Vec::new(),
             history_pos: None,
             tab_state: None,
+            completion_popup: None,
             jid_candidates: Vec::new(),
             contact_resources: std::collections::HashMap::new(),
             contact_moods: std::collections::HashMap::new(),
             own_mood: None,
+            own_status_show: Some("chat".to_string()),
+            own_status_text: None,
             sm_active: false,
             sm_resumed: false,
             ox_active: ox_enabled,
@@ -526,6 +570,113 @@ impl App {
                 let _ = cmd_tx.send(cmd);
             }
         }
+    }
+
+    // ── App state persistence (status, mood) ────────────────────────
+
+    /// Загрузить runtime-состояние из history (статус, настроение).
+    /// Вызывается при старте, до запуска XMPP-клиента.
+    pub fn load_state(&mut self) {
+        let h = match self.history.as_ref() {
+            Some(h) => h,
+            None => return,
+        };
+        let h = h.lock().unwrap();
+
+        // Статус
+        if self.ui.status.save_on_exit {
+            if let Ok(Some(show)) = h.load_app_state("status_show") {
+                self.own_status_show = Some(show);
+            } else if !self.ui.status.default_show.is_empty() {
+                self.own_status_show = Some(self.ui.status.default_show.clone());
+            }
+            if let Ok(Some(text)) = h.load_app_state("status_text") {
+                self.own_status_text = Some(text);
+            } else if !self.ui.status.default_status.is_empty() {
+                self.own_status_text = Some(self.ui.status.default_status.clone());
+            }
+        } else {
+            if !self.ui.status.default_show.is_empty() {
+                self.own_status_show = Some(self.ui.status.default_show.clone());
+            }
+            if !self.ui.status.default_status.is_empty() {
+                self.own_status_text = Some(self.ui.status.default_status.clone());
+            }
+        }
+
+        // Настроение
+        if self.ui.mood.save_on_exit {
+            if let Ok(Some(mood)) = h.load_app_state("mood") {
+                self.own_mood = Some(mood);
+            } else if !self.ui.mood.default_mood.is_empty() {
+                let mood_display = if !self.ui.mood.default_mood_text.is_empty() {
+                    format!("{} ({})", self.ui.mood.default_mood, self.ui.mood.default_mood_text)
+                } else {
+                    self.ui.mood.default_mood.clone()
+                };
+                self.own_mood = Some(mood_display);
+            }
+        } else if !self.ui.mood.default_mood.is_empty() {
+            let mood_display = if !self.ui.mood.default_mood_text.is_empty() {
+                format!("{} ({})", self.ui.mood.default_mood, self.ui.mood.default_mood_text)
+            } else {
+                self.ui.mood.default_mood.clone()
+            };
+            self.own_mood = Some(mood_display);
+        }
+    }
+
+    /// Сохранить runtime-состояние в history (статус, настроение).
+    /// Вызывается при выходе.
+    pub fn save_state(&self) {
+        let h = match self.history.as_ref() {
+            Some(h) => h,
+            None => return,
+        };
+        let h = h.lock().unwrap();
+
+        if self.ui.status.save_on_exit {
+            if let Some(ref show) = self.own_status_show {
+                let _ = h.save_app_state("status_show", show);
+            }
+            if let Some(ref text) = self.own_status_text {
+                let _ = h.save_app_state("status_text", text);
+            }
+        }
+
+        if self.ui.mood.save_on_exit {
+            if let Some(ref mood) = self.own_mood {
+                let _ = h.save_app_state("mood", mood);
+            }
+        }
+    }
+
+    /// Получить initial show для XMPP-клиента (из сохранённого состояния).
+    pub fn initial_status_show(&self) -> Option<String> {
+        self.own_status_show.clone()
+    }
+
+    /// Получить initial status text для XMPP-клиента.
+    pub fn initial_status_text(&self) -> Option<String> {
+        self.own_status_text.clone()
+    }
+
+    /// Получить initial mood для XMPP-клиента (имя mood).
+    pub fn initial_mood_name(&self) -> Option<String> {
+        self.own_mood.as_ref().map(|m| {
+            // Отрезаем текст в скобках, если есть: "happy (feeling great)" → "happy"
+            m.split_once(" (")
+                .map(|(name, _)| name.to_string())
+                .unwrap_or_else(|| m.clone())
+        })
+    }
+
+    /// Получить initial mood text.
+    pub fn initial_mood_text(&self) -> Option<String> {
+        self.own_mood.as_ref().and_then(|m| {
+            m.split_once(" (")
+                .and_then(|(_, text)| text.strip_suffix(')').map(String::from))
+        })
     }
 
     // ── File Transfer (HTTP Upload / IBB) ─────────────────────────────
@@ -1482,18 +1633,23 @@ impl App {
         self.jid_candidates = candidates;
     }
 
-    /// Обработать Tab (циклическое дополнение).
-    pub fn handle_tab(&mut self, shift: bool) {
+    /// Обработать Tab — открыть fzf-попап завершения.
+    ///
+    /// Если попап уже открыт — закрыть его и применить выделенное.
+    /// Стрелки, фильтрация и Esc обрабатываются в `run_loop`.
+    pub fn handle_tab(&mut self, _shift: bool) {
         let line = self.input.lines().join("\n");
-        if line.is_empty() && self.tab_state.is_none() {
+        if line.is_empty() && self.completion_popup.is_none() {
+            return;
+        }
+
+        // Если попап уже открыт — применяем текущий выбор и закрываем
+        if self.completion_popup.is_some() {
+            self.apply_completion_selection();
             return;
         }
 
         let (row, col) = self.input.cursor();
-        // `cursor()` считает символы внутри своей строки, а `line` — весь буфер,
-        // склеенный переводом строк: каждая предыдущая строка стоит своих
-        // символов плюс сам перевод. Без этого смещения Tab на второй строке
-        // дополнял слово из первой.
         let col = self
             .input
             .lines()
@@ -1503,26 +1659,6 @@ impl App {
             .sum::<usize>()
             + col;
 
-        // Если уже циклируем — берём prefix/suffix до мутации
-        if let Some(state) = &mut self.tab_state {
-            let prefix = state.prefix.clone();
-            let suffix = state.suffix.clone();
-            let next = if shift {
-                completion::cycle_shift_tab(state)
-            } else {
-                completion::cycle_tab(state)
-            };
-            if let Some(candidate) = next {
-                let final_line = format!("{prefix}{candidate}{suffix}");
-                let head = format!("{prefix}{candidate}");
-                self.input.clear();
-                self.input.insert_str(&final_line);
-                self.place_cursor_after(&head);
-            }
-            return;
-        }
-
-        // Первый Tab — ищем слово и кандидатов
         let bounds = completion::word_bounds(&line, col);
         let word = &line[bounds.0..bounds.1];
         let prefix = line[..bounds.0].to_string();
@@ -1534,22 +1670,108 @@ impl App {
             if cands.is_empty() {
                 return;
             }
-            let candidate = cands[0].clone();
-            let n = cands.len();
-            self.tab_state = Some(TabState {
+            self.completion_popup = Some(CompletionPopup {
                 candidates: cands,
-                // «Первый уже применили»: индекс должен ссылаться на
-                // существующий элемент, поэтому при единственном кандидате это
-                // 0, а не 1 (иначе второй Tab читал candidates[1] при len == 1).
-                current: 1 % n,
+                selected: 0,
+                filter: String::new(),
+                scroll_offset: 0,
                 prefix: prefix.clone(),
                 suffix: line[bounds.1..].to_string(),
+                bounds,
             });
-            let final_line = completion::apply_completion(&line, bounds, &candidate);
-            let head = format!("{prefix}{candidate}");
-            self.input.clear();
-            self.input.insert_str(&final_line);
-            self.place_cursor_after(&head);
+        }
+    }
+
+    /// Применить выбранный в попапе кандидат и закрыть попап.
+    fn apply_completion_selection(&mut self) {
+        let popup = match self.completion_popup.take() {
+            Some(p) => p,
+            None => return,
+        };
+        let filtered = popup.filtered();
+        if filtered.is_empty() {
+            return;
+        }
+        let sel = popup.selected.min(filtered.len().saturating_sub(1));
+        let candidate = &filtered[sel];
+        let final_line = format!("{}{}{}", popup.prefix, candidate, popup.suffix);
+        let head = format!("{}{}", popup.prefix, candidate);
+        self.input.clear();
+        self.input.insert_str(&final_line);
+        self.place_cursor_after(&head);
+        self.tab_state = None;
+    }
+
+    /// Закрыть попап без применения (Esc).
+    pub fn cancel_completion(&mut self) {
+        self.completion_popup = None;
+    }
+
+    /// Отфильтрованный список кандидатов.
+    pub fn filtered_candidates(&self) -> Vec<String> {
+        match &self.completion_popup {
+            Some(popup) => popup.filtered(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Навигация вверх по списку попапа.
+    pub fn completion_prev(&mut self) {
+        let popup = match self.completion_popup.as_mut() {
+            Some(p) => p,
+            None => return,
+        };
+        let n = popup.filtered().len();
+        if n == 0 { return; }
+        if popup.selected == 0 {
+            popup.selected = n.saturating_sub(1);
+        } else {
+            popup.selected -= 1;
+        }
+        // Корректируем scroll_offset
+        popup.scroll_offset = popup.scroll_offset.min(popup.selected);
+    }
+
+    /// Навигация вниз по списку попапа.
+    pub fn completion_next(&mut self) {
+        let popup = match self.completion_popup.as_mut() {
+            Some(p) => p,
+            None => return,
+        };
+        let n = popup.filtered().len();
+        if n == 0 { return; }
+        if popup.selected >= n.saturating_sub(1) {
+            popup.selected = 0;
+            popup.scroll_offset = 0;
+        } else {
+            popup.selected += 1;
+        }
+    }
+
+    /// Добавить символ к фильтру попапа.
+    pub fn completion_filter_push(&mut self, c: char) {
+        if let Some(popup) = self.completion_popup.as_mut() {
+            popup.filter.push(c);
+            popup.selected = 0;
+            popup.scroll_offset = 0;
+        }
+    }
+
+    /// Удалить последний символ из фильтра попапа.
+    pub fn completion_filter_pop(&mut self) {
+        if let Some(popup) = self.completion_popup.as_mut() {
+            popup.filter.pop();
+            popup.selected = 0;
+            popup.scroll_offset = 0;
+        }
+    }
+
+    /// Очистить фильтр попапа.
+    pub fn completion_filter_clear(&mut self) {
+        if let Some(popup) = self.completion_popup.as_mut() {
+            popup.filter.clear();
+            popup.selected = 0;
+            popup.scroll_offset = 0;
         }
     }
 
@@ -1715,6 +1937,8 @@ pub async fn run_tui(
 
     let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled, history);
     app.mam_engine.set_min_messages(mam_min_messages);
+    // Загружаем сохранённое состояние (show/status/mood) из history
+    app.load_state();
     run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx).await?;
 
     // Восстановление (идемпотентно: Drop после него — пустой)
@@ -1908,6 +2132,8 @@ async fn run_loop(
             }
         }
         if should_quit || app.quit_requested {
+            // Сохраняем состояние перед выходом
+            app.save_state();
             break;
         }
 
@@ -2241,6 +2467,36 @@ async fn run_loop(
                             continue;
                         }
 
+                        // ── FZF completion popup (перед match, чтобы
+                        // Enter/Esc/Tab не уходили в основную обработку) ──
+                        if app.completion_popup.is_some() {
+                            match key.code {
+                                KeyCode::Enter | KeyCode::Tab => {
+                                    app.handle_tab(false);
+                                    continue;
+                                }
+                                KeyCode::Esc => {
+                                    app.cancel_completion();
+                                    app.tab_state = None;
+                                    continue;
+                                }
+                                KeyCode::Up => { app.completion_prev(); continue; }
+                                KeyCode::Down => { app.completion_next(); continue; }
+                                KeyCode::Backspace => { app.completion_filter_pop(); continue; }
+                                KeyCode::Char('u')
+                                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    app.completion_filter_clear();
+                                    continue;
+                                }
+                                KeyCode::Char(c) => { app.completion_filter_push(c); continue; }
+                                _ => {
+                                    app.cancel_completion();
+                                    app.tab_state = None;
+                                }
+                            }
+                        }
+
                         match key.code {
                             // Quit (только когда поле ввода пусто)
                             _ if is_quit_key(&key, &app.input) => {
@@ -2409,15 +2665,19 @@ async fn run_loop(
                             KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::ALT) => {
                                 app.quote_last_message();
                             }
-                            // Tab-completion
+                            // Tab-completion (fzf-попап)
+                            // Когда попап уже открыт — Tab обрабатывается в
+                            // fzf-блоке выше. Здесь только открытие нового.
                             KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-                                app.handle_tab(false);
+                                app.handle_tab(false); // open popup
                             }
                             KeyCode::Tab => {
-                                app.handle_tab(true); // Shift+Tab
+                                // Shift+Tab — тоже открытие
+                                app.handle_tab(true);
                             }
                             // Всё остальное → textarea
                             _ => {
+                                app.completion_popup = None;
                                 app.tab_state = None;
                                 app.input.input(key);
                                 app.on_typed(&xmpp_cmd_tx);
@@ -2480,6 +2740,7 @@ async fn run_loop(
         }
 
         if should_quit || app.quit_requested {
+            app.save_state();
             break;
         }
     }
