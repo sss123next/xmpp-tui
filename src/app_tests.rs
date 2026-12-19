@@ -4992,6 +4992,7 @@ use crate::test_harness::*;
         );
     }
 
+    #[test]
     fn test_close_buffer_then_mam_finished_no_panic() {
         let mut app = make_app();
         let (cmd_tx, _) = mpsc::unbounded_channel();

@@ -114,3 +114,7 @@ mod app_tests;
 #[cfg(test)]
 mod tests;
 
+// Проверки самого тестового дерева.
+#[cfg(test)]
+mod hygiene_tests;
+
