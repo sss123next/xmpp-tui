@@ -565,13 +565,18 @@ use crate::test_harness::*;
     fn test_tab_bar_scrolls_to_active_tab() {
         let mut app = make_app();
         app.ui.tab_bar.enabled = true;
-        for i in 0..6 {
+        // Проверяем раскладку восьми вкладок на 44 колонки, поэтому доводим до
+        // восьми, а не плодим шесть чатов: системных вкладок может быть разное
+        // число, и счёт по кругу от него уехал бы бюджет заголовка — тест падал
+        // бы не по своей причине.
+        for i in app.buffers.len()..8 {
             let idx = app
                 .buffers
                 .get_or_create_chat(&format!("user{i}@example.org"));
             app.buffers.buffers[idx].title = format!("user{i}");
         }
         let last = app.buffers.len() - 1;
+        let last_title = app.buffers.buffers[last].title.clone();
         app.activate_buffer(last);
 
         // 44 колонки: заголовки из пяти символов ещё не обрезаются, так что проверка
@@ -587,7 +592,7 @@ use crate::test_harness::*;
             "активная вкладка помечена и видна: {row:?}"
         );
         assert!(
-            row.contains("user5"),
+            row.contains(&last_title),
             "активная вкладка дошла до экрана: {row:?}"
         );
         assert!(row.contains('…'), "обрезанный левый край помечен: {row:?}");
@@ -3976,4 +3981,30 @@ fn test_a_click_on_a_hotlist_row_opens_that_conversation() {
         Some("bob@example.org"),
         "после прочитанного сверху должен был встать Боб"
     );
+}
+
+// --- Журнал сырых станций (`/rawxml`) ---
+
+/// Вкладка `⚙` до сих пор была недостижимой иконкой. Проверка держит обе
+/// обещанные вещи: иконку в таб-баре и саму станцию в области чата.
+#[test]
+fn test_the_debug_tab_shows_the_logged_stanza() {
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = true;
+    app.handle_xmpp_event(XmppEvent::StanzaLogged {
+        stanza: "<iq type='get' id='p1'/>".into(),
+    });
+    let debug = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Debug)
+        .expect("вкладка отладки обязана быть создана вместе с менеджером");
+    app.activate_buffer(debug);
+
+    let text = rendered_text(&app, 80, 16);
+    assert!(text.contains('⚙'), "иконка вкладки потерялась: {text:?}");
+    assert!(text.contains('←'), "направление входа не видно: {text:?}");
+    assert!(text.contains("<iq"), "станция не доехала до экрана: {text:?}");
+    assert!(text.contains("id='p1'"), "атрибут станции потерялся: {text:?}");
 }

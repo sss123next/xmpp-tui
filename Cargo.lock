@@ -5267,6 +5267,7 @@ dependencies = [
  "tracing-subscriber",
  "tui-textarea-2",
  "xmpp-parsers",
+ "xso",
  "zbus",
  "zeroize",
  "zspell",

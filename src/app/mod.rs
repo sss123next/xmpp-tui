@@ -332,6 +332,11 @@ pub struct App {
     pub roster: HashMap<String, RosterEntry>,
     pub input: TextArea<'static>,
     pub connected: bool,
+    /// `/rawxml`: журнал входящих станций включён. Флаг нужен приложению,
+    /// чтобы второй `/rawxml` переключал состояние обратно; решение печатать
+    /// станции принимает воркер соединения (`set_stanza_logging`), ему флаг
+    /// уезжает отдельной командой.
+    pub rawxml: bool,
     /// SQLite история сообщений. `None` — хранилище не открылось (старт без
     /// истории возможен, но `/search`, подгрузка `recent` и команды истории
     /// тогда просто молчат). Хранилище thread-safe через Mutex, снаружи
@@ -502,6 +507,7 @@ impl App {
             roster: HashMap::new(),
             input,
             connected: false,
+            rawxml: false,
             jid,
             current_target: None,
             roster_offset: 0,

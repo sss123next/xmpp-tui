@@ -12,8 +12,9 @@
 >
 > Честно о том, чего нет: OMEMO (XEP-0384) — ключевая инфраструктура в
 > `src/omemo.rs` есть, вызовов из клиента нет; TUI-prompt мастер-пароля,
-> `/secrets change-master-pass`, `/config`, `/rawxml`, vi-режим, `Ctrl+F`,
-> `[history]`/`[keys]`/`[events]` — не реализованы. Мёртвых ключей конфига не
+> `/secrets change-master-pass`, `/config`, vi-режим, `Ctrl+F`,
+> `[history]`/`[keys]`/`[events]` — не реализованы. `/rawxml` из этого списка
+> ушёл 2026-12-20: журнал входящих станций есть, вкладка `⚙`. Мёртвых ключей конфига не
 > осталось: последние два (`ui.mouse.url_open_cmd`, `ui.spelling.custom_dict`)
 > научились читать 2026-12-09;
 > мёртвые секции `auth`/`sm` из схемы вычеркнуты — просить их теперь ошибка
@@ -1137,9 +1138,20 @@ pub struct Buffer {
 - Окно видимых строк считается одной функцией `Buffer::visible_window` — ею
   пользуются и рендер `ui()`, и хит-тест мыши `message_at_point`. Две копии арифметики `len - scroll` означали бы клик не в
   то сообщение (`test_visible_window_agrees_with_lines_and_clamps`).
-- `BufferKind::Debug` **никто не создаёт**: он фигурирует только в таблице
-  иконок (`⚙`) и в одном skip-фильтре — `/rawxml` буфер не заводит, иконка
-  `⚙` недостижима. `BufferKind::Muc` с 2026-12-09 создаётся: `/join`,
+- `BufferKind::Debug` с 2026-12-20 — вкладка **журнала станций** (`⚙`).
+  Заводится вместе с `BufferManager::new` и, как Status с Hotlist, не
+  отдаётся на `/close`: «создать по команде» дало бы вкладку, которую нельзя
+  закрыть, а `/close` её всё равно не отдаёт. `/rawxml [on|off]` включает
+  перехват: воркер соединения сериализует каждую **входящую** станцию обратно
+  в XML (`xso::PrintRawXml` — `tokio-xmpp` отдаёт уже разобранный `Stanza`,
+  байт-в-байт с сокета здесь не бывает: транспорт снимает `xmlns` до парсера)
+  и шлёт `XmppEvent::StanzaLogged`; TUI кладёт её одной строкой с `←` в
+  `push_notice`, а не `push_message` — иначе поток станций забил бы счётчик
+  непрочитанного и hotlist (`test_a_stanza_line_neither_counts_as_unread_nor_reaches_the_hotlist`).
+  Исходящие станции не перехватываются: они уходят из двенадцати мест
+  отправки, и обвязка досталась бы каждому. До этого дня тип был мёртвым:
+  иконка `⚙` висела в таблице иконок и в skip-фильтре, а буфер не заводил
+  никто. `BufferKind::Muc` с 2026-12-09 создаётся: `/join`,
   `RoomMessage` и `RoomPresence` идут через `BufferManager::get_or_create_muc`
   (`src/buffer.rs`), который заодно повышает уже существующий чат-буфер до
   `Muc` и намеренно не понижает обратно (`get_or_create`).
@@ -1230,7 +1242,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | Операции ростер/закладки | `/add`, `/del`, `/move`, `/rename`, `/group` | Пишут в БД, не в rc |
 | MUC | `/room`, `/join`, `/part`, `/topic`, `/invite` | Полная мера |
 | Конфиг | `/config set`, `/config get`, `/config explain`, `/config check` | Round-trip через `toml_edit` |
-| Отладка | `/rawxml`, `/version`, `/info` | |
+| Отладка | `/rawxml`, `/version`, `/info` | `/rawxml` — с 2026-12-20 и только входящие; `/version`, `/info` — нет |
 | Остальное | `/quit`, `/disconnect`, `/connect`, `/clear`, `/help`, `/source` | `/source` → include-файл |
 
 **Что удалено:** `/module`, `/bind` (→ файл keys.toml), `/source` в старом смысле,
@@ -2014,7 +2026,8 @@ echo '/say buddy Привет из скрипта!' | socat - ~/.local/share/xmp
 >   пустые строки пропускаются. JSON-lines не реализован.
 > - Команды: `/say` и `/msg` (синонимы), `/join <room> [nick]`,
 >   `/leave <room>`, `/search <query>`, `/quit` (`/q`, `/exit`) →
->   `XmppCommand::Disconnect`. `/rawxml` — ❌ команды такой нет. Тело отсюда
+>   `XmppCommand::Disconnect`. `/rawxml` в TUI есть с 2026-12-20, сокетом не
+>   принимается: журнал пишет в буферы, а у сокета буферов нет. Тело отсюда
 >   всегда личное (`type='chat'`): у сокета нет буферов — только строка, — и
 >   потому нет ответа на «комната ли адресат»; в комнате говорят из TUI
 >   (`groupchat: false` в `parse_command`).

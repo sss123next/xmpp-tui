@@ -177,6 +177,11 @@ pub enum XmppEvent {
     BookmarksUpdated { items: Vec<crate::xep_0402::Bookmark> },
     /// Событие файлообмена (HTTP Upload / IBB).
     FileTransfer(FtEvent),
+    /// `/rawxml`: станция, пришедшая с сервера, обратно в XML — одной строкой
+    /// (переносы внутри текста показаны как `\n`, иначе станция разъехалась бы
+    /// по строкам буфера и сбила построчное окно). Присылается, только пока
+    /// тумблер включён; стрелку направления рисует TUI — здесь голый протокол.
+    StanzaLogged { stanza: String },
     Error(String),
 }
 
@@ -270,6 +275,10 @@ pub enum XmppCommand {
     FileTransfer(FtCommand),
     /// Ответ пользователя на TOFU-вызов (TofuChallenge).
     TofuResponse { host: String, accept: bool },
+    /// `/rawxml`: включить или выключить перехват входящих станций. Флаг живёт
+    /// здесь, в модуле соединения, а не в `App`: читает его воркер, а ему
+    /// состояние TUI недоступно.
+    SetStanzaLog { on: bool },
     Disconnect,
 }
 
@@ -950,6 +959,9 @@ async fn run(
                                 Err(e) => tracing::error!("Roster remove XML parse error: {e}"),
                             }
                         }
+                        Some(XmppCommand::SetStanzaLog { on }) => {
+                            set_stanza_logging(on);
+                        }
                         Some(XmppCommand::TofuResponse { .. }) => {
                             // TOFU confirmation is handled at the reconnect
                             // level, not inside a live connection.
@@ -1188,6 +1200,33 @@ async fn handle_bookmark_pep_event(
     false
 }
 
+/// `/rawxml`: пишет ли воркер входящие станции в отладочный буфер. Флаг
+/// глобальный: `handle_event` живёт в воркере соединения и состояние `App` не
+/// видит (и сам упирается в `too_many_arguments`, §2.4 DEVELOPMENT.md), а
+/// глобальный переключатель в этом модуле уже есть — `PING_COUNTER`.
+static STANZA_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Включить/выключить перехват входящих станций (`/rawxml`).
+pub fn set_stanza_logging(on: bool) {
+    STANZA_LOG.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Станция обратно в XML — то, что `/rawxml` показывает в журнале.
+///
+/// `tokio-xmpp` отдаёт уже разобранный `Stanza`, так что на экран уезжает не
+/// байт-в-байт с сокета: транспорт снимает `xmlns='jabber:client'` до парсера,
+/// и обратно он не возвращается. Для отладки протокола это не мешает — важно
+/// содержимое станции, — но называть вывод «дампом сокета» было бы неправдой.
+///
+/// Ответ всегда одна строка: перевод строки внутри текста станции показан как
+/// `\n`, иначе одна станция заняла бы несколько строк буфера и сдвинула окно.
+fn stanza_to_text(stanza: &Stanza) -> String {
+    xso::PrintRawXml(stanza)
+        .to_string()
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+}
+
 /// Обработать событие от tokio-xmpp. Возвращает true, если поток жив.
 async fn handle_event(
     event: Event,
@@ -1301,6 +1340,16 @@ async fn handle_event(
             //   Stanza::Message(Message)
             //   Stanza::Presence(Presence)
             //   Stanza::Iq(Iq)
+            //
+            // `/rawxml`: журнал смотрит на станцию до разбора — ниже `match`
+            // забирает её из переменной по частям, а сериализатору нужна станция
+            // целиком. Выключенный журнал стоит одну атомарную проверку и ни
+            // одной аллокации.
+            if STANZA_LOG.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = event_tx.send(XmppEvent::StanzaLogged {
+                    stanza: stanza_to_text(&stanza),
+                });
+            }
             match stanza {
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
@@ -5532,5 +5581,46 @@ line 3</body>
         let second = search_items(&history, "cacheable");
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].body, first[0].body);
+    }
+
+    /// `/rawxml` показывает станцию человеку, а на проводе у неё нет XML:
+    /// `tokio-xmpp` отдаёт уже разобранный `Stanza`. Значит, журнал обязан
+    /// уметь собрать его обратно — иначе вкладка `⚙` показала бы
+    /// `Message { bodies: {"": "привет"} … }` вместо протокола.
+    #[test]
+    fn test_a_stanza_is_rendered_back_to_xml_for_the_log() {
+        let from = xmpp_parsers::jid::Jid::from(
+            "buddy@example.org"
+                .parse::<xmpp_parsers::jid::BareJid>()
+                .unwrap(),
+        );
+        let mut msg = xmpp_parsers::message::Message::new(Some(from));
+        msg.bodies.insert(
+            xmpp_parsers::message::Lang::default(),
+            "привет\nмирок".to_string(),
+        );
+
+        let xml = stanza_to_text(&xmpp_parsers::stanza::Stanza::Message(msg));
+
+        assert!(xml.starts_with("<message"), "ожидался тег станции: {xml}");
+        assert!(xml.contains("привет"), "тело станции потерялось: {xml}");
+        assert!(
+            !xml.contains('\n'),
+            "переносы внутри текста обязаны быть показаны, а не размечены строками буфера: {xml:?}"
+        );
+    }
+
+    /// Пустая станция — не повод для паники: журнал обязан показать хотя бы
+    /// открывающий тег, а не обронить станцию молча.
+    #[test]
+    fn test_an_empty_stanza_still_prints_its_tag() {
+        let xml = stanza_to_text(&xmpp_parsers::stanza::Stanza::Message(
+            xmpp_parsers::message::Message::new(None),
+        ));
+        assert!(xml.starts_with("<message"), "{xml}");
+        assert!(
+            xml.ends_with("/>") || xml.ends_with("</message>"),
+            "станция обязана быть напечатана целиком: {xml}"
+        );
     }
 }

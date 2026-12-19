@@ -333,12 +333,17 @@ paste, focus events). Проверено под настоящим pty: в жу�
 ### Slash-команды
 
 `/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/search`,
-`/clear`, `/occupants` (`/who`), `/theme`, `/mood`, `/topic`, `/help` (`/h`).
+`/clear`, `/occupants` (`/who`), `/theme`, `/mood`, `/topic`, `/rawxml`, `/help` (`/h`).
 Команда, которой нужен аргумент, без него печатает свою строку usage (`/say <text>`), а не «Unknown»: список подсказки и список `/help` — один и тот же (`COMMAND_HELP`).
 Из запланированного не реализовано ничего лишнего: `/connect`, `/disconnect`,
 `/room`, `/nick`, `/status`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
-`/rawxml`, `/binds`, `/secrets`, `/config`, `/alias`, `/history`, `/save`,
+`/binds`, `/secrets`, `/config`, `/alias`, `/history`, `/save`,
 `/last` — нет.
+
+> **`/rawxml` — с 2026-12-20** (`⚙`): `on`/`off`/без аргумента (переключить).
+> Включённый журнал кладёт каждую **входящую** станцию одной строкой во
+> вкладку `⚙` — станция сериализуется обратно в XML уже после разбора, так что
+> это содержимое станции, а не дамп сокета. Исходящие не пишутся.
 
 > **Реальность (2026-12-09, `src/tui.rs`).** `/topic <текст>` наконец делает то,
 > что написано: станция XEP-0045 §8.2 — `<message to='room@conf'

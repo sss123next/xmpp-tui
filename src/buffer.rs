@@ -32,9 +32,11 @@ pub enum BufferKind {
     Hotlist,
     /// Специальный буфер: системные сообщения (статус, ошибки).
     Status,
-    /// Специальный буфер под отладочный вывод станций. Ни один код его не
-    /// заводит — `/rawxml` не реализован, поэтому иконка `⚙` и skip-фильтр
-    /// таб-бара недостижимы: это место под команду, а не сама команда.
+    /// Специальный буфер под журнал сырых станций (`/rawxml`). Заводится
+    /// вместе с менеджером и, как Status с Hotlist, не отдаётся на `/close`.
+    /// Строки в него кладёт [`crate::xmpp::XmppEvent::StanzaLogged`], и
+    /// непрочитанным они не считаются: поток станций забил бы и счётчик
+    /// вкладки, и hotlist за пару секунд.
     Debug,
     /// Результаты поиска (/search).
     Search,
@@ -380,6 +382,11 @@ impl Buffer {
 /// вопрос отвечает хуже всего: непонятно, пустая она или сломанная.
 const HOTLIST_EMPTY: &str = "ℹ непрочитанного нет";
 
+/// Первая строка отладочной вкладки. Пустая вкладка `⚙` никomu не подсказала
+/// бы, что журнал нужно ещё включить, — а молча пустой экран выглядит как
+/// сломанный экран.
+const DEBUG_HINT: &str = "ℹ журнал станций выключен — включите /rawxml on";
+
 /// Одна строка hotlist: `{иконка}{заголовок} ({unread}) · {последняя строка}`.
 ///
 /// Последняя строка — за предсказуемостью: счётчик на самой вкладке говорит
@@ -436,6 +443,12 @@ impl BufferManager {
         bm.add(BufferKind::Status, None, "Status".into());
         // Список непрочитанного
         bm.add(BufferKind::Hotlist, None, "Hotlist".into());
+        // Журнал сырых станций заводится сразу, а не по `/rawxml`: `remove`
+        // всё равно её не отдаёт, значит «создать по команде» дало бы вкладку,
+        // которую нельзя закрыть; а пустая вкладка с подсказкой заметнее
+        // команды, о которой никто не знает.
+        let debug = bm.add(BufferKind::Debug, None, "Debug".into());
+        bm.buffers[debug].push_notice(DEBUG_HINT);
         bm
     }
 
@@ -725,7 +738,7 @@ mod tests {
     #[test]
     fn test_buffer_creation() {
         let bm = BufferManager::new();
-        assert_eq!(bm.len(), 2); // Status + Hotlist
+        assert_eq!(bm.len(), 3); // Status + Hotlist + Debug
         assert_eq!(bm.active, 0);
     }
 
@@ -739,7 +752,7 @@ mod tests {
         );
         assert!(
             !def.is_empty(),
-            "менеджер пуст не бывает: `new` сеет Status и Hotlist"
+            "менеджер пуст не бывает: `new` сеет Status, Hotlist и Debug"
         );
     }
 
@@ -751,8 +764,8 @@ mod tests {
             Some("user@example.org".into()),
             "user@example.org".into(),
         );
-        assert_eq!(idx, 2);
-        assert_eq!(bm.len(), 3);
+        assert_eq!(idx, 3);
+        assert_eq!(bm.len(), 4);
         assert_eq!(bm.buffers[idx].jid.as_deref(), Some("user@example.org"));
     }
 
@@ -780,7 +793,7 @@ mod tests {
         let idx1 = bm.get_or_create_chat("new@example.org");
         let idx2 = bm.get_or_create_chat("new@example.org");
         assert_eq!(idx1, idx2, "should return same index for same jid");
-        assert_eq!(bm.len(), 3);
+        assert_eq!(bm.len(), 4);
     }
 
     #[test]
@@ -791,7 +804,7 @@ mod tests {
         let muc = bm.get_or_create_muc("room@conf.test");
         assert_eq!(chat, muc, "буфер комнаты не должен дублироваться");
         assert_eq!(bm.buffers[muc].kind, BufferKind::Muc);
-        assert_eq!(bm.len(), 3);
+        assert_eq!(bm.len(), 4);
     }
 
     #[test]
@@ -855,7 +868,7 @@ mod tests {
     #[test]
     fn test_next_prev_with_two_buffers() {
         let mut bm = BufferManager::new();
-        // Status + Hotlist по умолчанию = 2 буфера
+        // Status + Hotlist + Debug по умолчанию = 3 буфера
         let active = bm.active;
         bm.next(false);
         assert_ne!(bm.active, active, "next should switch buffer when >1 exist");
@@ -1787,5 +1800,51 @@ mod tests {
         assert_eq!(buf.messages.len(), 10);
         assert!(buf.messages.iter().any(|m| m.contains("pre 9")), "pre 9 must survive: {:?}", buf.messages);
         assert!(buf.messages.iter().any(|m| m.contains("pre 0")), "pre 0 must survive: {:?}", buf.messages);
+    }
+
+    /// Вкладка `⚙` обязана существовать с самого запуска: `remove` её всё
+    /// равно не отдаёт, а вкладка, которую нельзя ни открыть, ни закрыть, —
+    /// это мёртвая иконка в таб-баре, а не отладочный инструмент.
+    #[test]
+    fn test_the_debug_tab_is_seeded_and_tells_how_to_fill_it() {
+        let bm = BufferManager::new();
+        let debug = bm
+            .buffers
+            .iter()
+            .find(|b| b.kind == BufferKind::Debug)
+            .expect("вкладка отладки обязана быть создана вместе с менеджером");
+        assert_eq!(debug.title, "Debug");
+        assert!(
+            debug.messages.iter().any(|l| l.contains("/rawxml")),
+            "пустая вкладка обязана подсказать команду: {:?}",
+            debug.messages
+        );
+    }
+
+    /// Строки журнала — технический шум: они не должны ни плодить
+    /// непрочитанное, ни попадать в список непрочитанного, иначе включённый
+    /// `/rawxml` забьёт hotlist станциями за пару секунд.
+    #[test]
+    fn test_a_stanza_line_neither_counts_as_unread_nor_reaches_the_hotlist() {
+        let mut bm = BufferManager::new();
+        let debug = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Debug)
+            .expect("вкладка отладки обязана быть создана вместе с менеджером");
+        // Активен другой буфер — иначе unread не считается по определению.
+        bm.activate(0);
+        bm.buffers[debug].push_notice("← <iq type='get' id='p1'/>");
+        assert_eq!(bm.buffers[debug].unread, 0, "техническая строка не сообщение");
+        let hot = bm
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Hotlist)
+            .expect("горячий список обязан быть создан вместе с менеджером");
+        assert!(
+            !bm.buffers[hot].messages.iter().any(|l| l.contains("Debug")),
+            "журнал станций не должен просить прочитать себя: {:?}",
+            bm.buffers[hot].messages
+        );
     }
 }

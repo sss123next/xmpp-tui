@@ -374,6 +374,23 @@ impl App {
                 self.buffers
                     .push_message(status_idx, format!("[{ts}] {from} is {show_str}"));
             }
+            XmppEvent::StanzaLogged { stanza } => {
+                // Индекс считаем по виду, а не помним литералом: `/close`
+                // сдвигает индексы всех вкладок правее себя, и один раз
+                // сдвинутый номер начал бы писать станции в чужой буфер.
+                let Some(idx) = self
+                    .buffers
+                    .buffers
+                    .iter()
+                    .position(|b| b.kind == crate::buffer::BufferKind::Debug)
+                else {
+                    return;
+                };
+                // `push_notice`, а не `push_message`: журнал технический. Как
+                // сообщение он получил бы непрочитанное, а поток станций забил
+                // бы счётчик вкладки и hotlist за пару секунд.
+                self.buffers.buffers[idx].push_notice(format!("← {stanza}"));
+            }
             XmppEvent::Error(err) => {
                 self.buffers.push_message(status_idx, format!("⚠ {err}"));
             }

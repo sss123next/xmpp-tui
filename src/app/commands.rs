@@ -307,6 +307,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: false,
     },
     CommandHelp {
+        name: "rawxml",
+        usage: "/rawxml [on|off]",
+        about: "log incoming stanzas as XML to the Debug tab",
+        requires_args: false,
+    },
+    CommandHelp {
         name: "memory",
         usage: "/memory",
         about: "show memory usage of key collections",
@@ -1377,6 +1383,46 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             log.push("".into());
             log.push("Just type to send to current target".into());
         }
+        "/rawxml" => {
+            // Флаг двусторонний: копия в приложении нужна, чтобы второй
+            // `/rawxml` без аргумента переключил состояние обратно, а печатать
+            // станции решает воркер соединения — ему уезжает команда.
+            let on = match args.trim() {
+                "" => !app.rawxml,
+                "on" => true,
+                "off" => false,
+                other => {
+                    active_chat_log_mut(app)
+                        .push(format!("ℹ /rawxml accepts on|off (got '{other}')"));
+                    return;
+                }
+            };
+            app.rawxml = on;
+            let _ = cmd_tx.send(XmppCommand::SetStanzaLog { on });
+            // Отметка в самом журнале обязательна: без неё включённая вкладка
+            // выглядит пустым экраном, а не пустым пока потоком. При
+            // включении срезается и подсказка первого запуска, и лог прежнего
+            // включения — станции старого сеанса в новом окне искать никто не
+            // будет, а смешать их легче лёгкого.
+            if let Some(idx) = app
+                .buffers
+                .buffers
+                .iter()
+                .position(|b| b.kind == BufferKind::Debug)
+            {
+                let buf = &mut app.buffers.buffers[idx];
+                if on {
+                    buf.clear_lines();
+                    buf.push_notice("ℹ stanza log on");
+                } else {
+                    buf.push_notice("ℹ stanza log off");
+                }
+            }
+            active_chat_log_mut(app).push(format!(
+                "🔌 stanza log {} — incoming stanzas go to the ⚙ tab",
+                if on { "on" } else { "off" }
+            ));
+        }
         "/memory" => {
             report_memory(app);
         }
@@ -1452,6 +1498,7 @@ pub fn report_memory(app: &mut App) {
         BufferKind::Muc,
         BufferKind::Status,
         BufferKind::Hotlist,
+        BufferKind::Debug,
         BufferKind::Search,
         BufferKind::Bookmarks,
     ] {

@@ -16,6 +16,11 @@ tokio-xmpp = { version = "6", default-features = false, features = ["direct-tls"
 tokio-rustls = "0.26"
 rustls-native-certs = "0.8"
 xmpp-parsers = "0.23"
+# Обратная сериализация станции в XML для `/rawxml`: `tokio-xmpp` отдаёт уже
+# разобранную `Stanza`, а показать человеку нужно то, что было на проводе.
+# `xso::PrintRawXml` — единственная причина; в графе зависимостей xso уже есть
+# через xmpp-parsers, новой сборки он не добавляет.
+xso = "0.4"
 sasl = "0.5"
 
 # TUI

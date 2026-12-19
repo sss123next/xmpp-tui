@@ -158,8 +158,8 @@ use crate::test_harness::*;
         // Оба буфера существуют
         assert_eq!(
             app.buffers.len(),
-            4,
-            "should have Status, Hotlist, alice, bob"
+            5,
+            "should have Status, Hotlist, Debug, alice, bob"
         );
     }
 
@@ -5108,6 +5108,81 @@ fn test_a_hotlist_row_still_leads_to_its_buffer_after_a_removal() {
         app.hotlist_target_at(0),
         Some(alice_now),
         "после удаления вкладки слева строка списка указала не туда"
+    );
+}
+
+// --- /rawxml: журнал сырых станций -----------------------------------------
+
+#[test]
+fn test_rawxml_on_arms_both_the_app_and_the_worker() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    handle_command("/rawxml on", &mut app, &cmd_tx);
+
+    assert!(app.rawxml, "тумблер в приложении обязан включиться");
+    match cmd_rx.try_recv().expect("воркер обязан получить команду тумблера") {
+        XmppCommand::SetStanzaLog { on: true } => {}
+        other => panic!("ожидал SetStanzaLog {{ on: true }}, получил {other:?}"),
+    }
+}
+
+#[test]
+fn test_rawxml_without_an_argument_flips_the_state() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let start = app.rawxml;
+
+    handle_command("/rawxml", &mut app, &cmd_tx);
+    assert_ne!(app.rawxml, start, "без аргумента команда переключает состояние");
+    handle_command("/rawxml", &mut app, &cmd_tx);
+    assert_eq!(app.rawxml, start, "второй вызов обязан вернуть прежнее состояние");
+
+    let cmds = drain_commands(&mut cmd_rx);
+    assert_eq!(cmds.len(), 2, "воркер обязан получить оба переключения: {cmds:?}");
+}
+
+#[test]
+fn test_rawxml_refuses_an_unreadable_argument() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let start = app.rawxml;
+
+    handle_command("/rawxml иногда", &mut app, &cmd_tx);
+    assert_eq!(app.rawxml, start, "нечитаемый аргумент не должен менять состояние");
+    assert!(cmd_rx.try_recv().is_err(), "на мусор воркер команды не ждёт");
+    let last = app.buffers.active().messages.last().unwrap().clone();
+    assert!(
+        last.contains("on") && last.contains("off"),
+        "отказ обязан назвать допустимые значения, получил: {last}"
+    );
+}
+
+#[test]
+fn test_a_tapped_stanza_lands_in_the_debug_tab_as_one_line() {
+    let mut app = make_app();
+    let active_before = app.buffers.active;
+    let debug = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Debug)
+        .expect("вкладка отладки обязана быть создана вместе с менеджером");
+    let before = app.buffers.buffers[debug].messages.len();
+
+    app.handle_xmpp_event(XmppEvent::StanzaLogged {
+        stanza: "<message from='buddy@example.org' id='q1'><body>привет</body></message>".into(),
+    });
+
+    let buf = &app.buffers.buffers[debug];
+    assert_eq!(buf.messages.len(), before + 1, "станция ложится ровно одной строкой: {:?}", buf.messages);
+    let line = buf.messages.last().unwrap();
+    assert!(line.starts_with('←'), "направление входа должно быть видно: {line}");
+    assert!(line.contains("<body>привет</body>"), "тело станции потерялось: {line}");
+    assert!(!line.contains('\n'), "станция обязана остаться одной строкой: {line:?}");
+    assert_eq!(buf.unread, 0, "технический журнал не плодит непрочитанное");
+    assert_eq!(
+        app.buffers.active, active_before,
+        "журнал не должен уводить фокус с читаемого буфера"
     );
 }
 
