@@ -903,6 +903,22 @@ impl App {
                         .map(|idx| self.buffers.buffers[idx].messages.len())
                         .unwrap_or(0);
 
+                    // Начальную выгрузку комнат (MAM при `Event::Online`)
+                    // движок не ведёт: сессии нет, `on_finished` отдаёт пустой
+                    // результат — и слово сервера «страниц больше»
+                    // выбрасывалось молча, а обрезок окна был неотличим от
+                    // «архива столько и есть». Проверка обязательна до
+                    // `on_finished`: он снимает сессию, и живая сессия после
+                    // него выглядела бы отсутствующей, а у движка свой
+                    // прогресс — вторая строка сверху удвоила бы его.
+                    if !complete && !self.mam_engine.has_session(&key) {
+                        let ts = self.now_formatted();
+                        self.buffers.push_message(
+                            status_idx,
+                            format!("[{ts}] ⚠ архив {key} оборван на первой странице — докачка: /mam history --all"),
+                        );
+                    }
+
                     let result = self.mam_engine.on_finished(
                         target,
                         complete,

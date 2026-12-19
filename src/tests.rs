@@ -2152,6 +2152,86 @@ use tempfile::TempDir;
         }
     }
 
+    /// Комнатный MAM при `Event::Online` уходит мимо `MamEngine`: сессии нет,
+    /// `on_finished` на таком `<fin/>` отдаёт пустой результат, и слово сервера
+    /// «страниц больше» выбрасывалось молча — человек видел короткий архив и
+    /// не знал, что его обрезали на первой странице. Теперь факт назван в
+    /// Status: этот буфер есть всегда, в отличие от буфера комнаты.
+    #[test]
+    fn test_a_truncated_archive_without_a_session_says_so() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let room: Jid = "room@conf.example".parse().unwrap();
+        drain_commands(&mut cmd_rx);
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(room.clone()),
+            rsm_after: Some("cursor-p1".into()),
+            rsm_first: None,
+        });
+
+        let status = app.buffers.buffers[0].messages.join("\n");
+        assert!(
+            status.contains("room@conf.example") && status.contains("оборван"),
+            "неполная выгрузка без сессии обязана быть названа: {status:?}"
+        );
+        assert!(
+            status.contains("/mam history --all"),
+            "у обрезания надо указывать выход к докачке: {status:?}"
+        );
+
+        // complete='true' — настоящий конец страницы, сообщать не о чем.
+        let before = app.buffers.buffers[0].messages.len();
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(room.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert_eq!(
+            app.buffers.buffers[0].messages.len(),
+            before,
+            "завершённая выгрузка не должна плодить предупреждения"
+        );
+    }
+
+    /// Если выгрузку ведёт `MamEngine`, прогресс и конец сообщает он сам.
+    /// Второе сообщение сверху удвоило бы служебный шум, так что предупреждение
+    /// про обрезание живёт ровно там, где его больше сказать некому.
+    #[test]
+    fn test_a_paginating_session_reports_the_truncation_itself() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid: Jid = "bob@test".parse().unwrap();
+        setup_mam_buffer(&mut app, "bob@test");
+        drain_commands(&mut cmd_rx);
+        app.mam_engine
+            .handle_command(MamUserCmd::SyncAll {
+                jid: jid.clone(),
+                groupchat: false,
+            });
+        drain_commands(&mut cmd_rx);
+        let before = app.buffers.buffers[0].messages.len();
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: false,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: Some("cursor-p1".into()),
+        });
+
+        assert!(
+            drain_commands(&mut cmd_rx)
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "живая сессия обязана запросить следующую страницу"
+        );
+        assert_eq!(
+            app.buffers.buffers[0].messages.len(),
+            before,
+            "у движка свой прогресс — дублировать его в Status незачем"
+        );
+    }
+
     // ===================================================================
     // Rendering-oriented MAM ordering tests
     // Все проверки идут через visible_window() — интерфейс рендера чата.
