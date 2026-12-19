@@ -5187,3 +5187,68 @@ fn test_a_tapped_stanza_lands_in_the_debug_tab_as_one_line() {
 }
 
 
+
+
+#[test]
+fn test_a_roster_push_reports_subscription_remove_as_a_removal() {
+    let xml: minidom::Element = "<query xmlns='jabber:iq:roster'>
+            <item jid='alice@example.org' name='Alice'/>
+            <item jid='bob@example.org' subscription='remove'/>
+        </query>"
+        .parse()
+        .unwrap();
+
+    let (keeps, removals) = crate::xmpp::parse_roster_push(&xml);
+    assert_eq!(keeps.len(), 1, "обновляется одна запись: {keeps:?}");
+    assert_eq!(keeps[0].jid, "alice@example.org");
+    assert_eq!(
+        removals,
+        vec!["bob@example.org".to_string()],
+        "subscription='remove' — удаление записи (RFC 6121 §2.5.3), а не её обновление"
+    );
+}
+
+#[test]
+fn test_a_roster_push_normalizes_the_jid_of_a_removal_too() {
+    let xml: minidom::Element = "<query xmlns='jabber:iq:roster'>
+            <item jid='Bob@Example.ORG' subscription='remove'/>
+        </query>"
+        .parse()
+        .unwrap();
+
+    let (_, removals) = crate::xmpp::parse_roster_push(&xml);
+    assert_eq!(
+        removals,
+        vec!["bob@example.org".to_string()],
+        "ростер ключуется голым JID в нижнем регистре — иначе удаление не найдёт запись"
+    );
+}
+
+#[test]
+fn test_a_remote_roster_removal_forgets_the_contact_but_keeps_the_chat() {
+    let mut app = make_app();
+    app.roster.insert(
+        "bob@example.org".to_string(),
+        RosterEntry {
+            jid: "bob@example.org".into(),
+            display: "● bob".into(),
+            presence: RosterPresence::Online,
+            groups: vec![],
+            roster_name: None,
+        },
+    );
+    let chat = app.buffers.get_or_create_chat("bob@example.org");
+
+    app.handle_xmpp_event(XmppEvent::RosterItemRemoved {
+        jid: "bob@example.org".into(),
+    });
+
+    assert!(
+        !app.roster.contains_key("bob@example.org"),
+        "сервер сообщил об удалении записи — контакт обязан исчезнуть из ростера"
+    );
+    assert!(
+        app.buffers.buffers.get(chat).is_some(),
+        "открытый чат — вещь пользователя: удаление записи на сервере не закрывает его"
+    );
+}

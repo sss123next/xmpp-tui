@@ -779,6 +779,23 @@ impl App {
                 }
                 tracing::info!("RosterRemove: {jid} — removed from roster, buffer, and history");
             }
+            XmppEvent::RosterItemRemoved { jid } => {
+                // Ростер-пуш с `subscription='remove'` (RFC 6121 §2.5.3):
+                // запись удалили на сервере, чаще всего с другого клиента.
+                // Зачищаем ровно ростер: буфер чата и SQLite-историю рвёт
+                // локальный `/remove`, а удаление записи на сервере историю
+                // переписки не отменяет и закрытый по чужой инициативе чат
+                // был бы потерей данных.
+                let key = roster_key(&jid);
+                if self.roster.remove(&key).is_some() {
+                    let ts = self.now_formatted();
+                    self.buffers.push_message(
+                        status_idx,
+                        format!("[{ts}] ☰ {jid} removed from the roster by the server"),
+                    );
+                }
+                tracing::info!("RosterItemRemoved: {jid}");
+            }
             XmppEvent::FileTransfer(event) => {
                 self.handle_ft_event(event);
             }

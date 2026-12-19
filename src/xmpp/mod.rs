@@ -167,12 +167,17 @@ pub enum XmppEvent {
     /// TUI должен показать диалог и ответить TofuResponse.
     TofuChallenge { host: String, fingerprint: String },
     /// Пришёл ответ на IQ-roster (RFC 6121): полный список контактов с
-    /// группами. TUI заменяет или дополняет им presence-построенный списов.
+    /// группами. TUI заменяет или дополняет им presence-построенный список.
     /// При push-обновлении приходит один элемент (добавление/изменение).
     Roster { items: Vec<RosterItem> },
     /// Контакт удалён из ростера (подтверждение отправки remove-IQ).
     /// TUI выполняет локальную зачистку: буфер, SQLite-история.
     RosterRemove { jid: String },
+    /// Ростер-пуш принёс `subscription='remove'` (RFC 6121 §2.5.3): запись
+    /// удалили на сервере — чаще всего с другого клиента. В отличие от
+    /// [`XmppEvent::RosterRemove`] это не ответ на нашу команду, поэтому
+    /// зачищается только ростер: чат и история переписки остаются.
+    RosterItemRemoved { jid: String },
     /// Список PEP-букмарков (XEP-0402) обновлён.
     BookmarksUpdated { items: Vec<crate::xep_0402::Bookmark> },
     /// Событие файлообмена (HTTP Upload / IBB).
@@ -2003,21 +2008,28 @@ async fn handle_event(
                                 Iq::Result { payload: Some(el), .. }
                                     if el.is("query", ns::ROSTER) =>
                                 {
-                                    Some(parse_roster_query(el))
+                                    Some((parse_roster_query(el), Vec::new()))
                                 }
                                 Iq::Set { payload: el, .. }
                                     if el.is("query", ns::ROSTER) =>
                                 {
-                                    Some(parse_roster_query(el))
+                                    Some(parse_roster_push(el))
                                 }
                                 _ => None,
                             };
 
                             match roster_items {
-                                Some(items) => {
-                                    let _ = event_tx.send(
-                                        XmppEvent::Roster { items },
-                                    );
+                                Some((items, removed)) => {
+                                    if !items.is_empty() {
+                                        let _ = event_tx.send(
+                                            XmppEvent::Roster { items },
+                                        );
+                                    }
+                                    for jid in removed {
+                                        let _ = event_tx.send(
+                                            XmppEvent::RosterItemRemoved { jid },
+                                        );
+                                    }
                                 }
                                 None => {
                                     let _ = event_tx.send(XmppEvent::Iq(other));
@@ -2741,29 +2753,57 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
 
 /// Обратная [`parse_xep0082_stamp`]: Unix-метка → RFC 3339.
 
-/// Разобрать `<query xmlns='jabber:iq:roster'>` из IQ-ответа или push.
-pub(crate) fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
+/// Нормализовать JID ростер-записи через BareJid: сервер может прислать любую
+/// раскладку регистра, а `from.to_bare()` в presence-хендлере даёт нижний
+/// регистр — несовпадение раздвоит контакт в ростере (RFC 7622 §3.1).
+fn normalize_roster_jid(raw: &str) -> String {
     use xmpp_parsers::jid::BareJid;
+    BareJid::from_str(raw)
+        .map(|b| b.to_string())
+        .unwrap_or_else(|_| raw.to_string())
+}
+
+/// Разобрать `<query xmlns='jabber:iq:roster'>` на обычные записи и удаления.
+/// Один обход на оба входа — roster result и roster push отличаются только
+/// тем, что с удалением делает вызывающая сторона.
+fn roster_delta(el: &minidom::Element) -> (Vec<RosterItem>, Vec<String>) {
     let mut items = Vec::new();
+    let mut removed = Vec::new();
     for item_el in el.children() {
-        if item_el.is("item", ns::ROSTER) {
-            // Нормализуем JID через BareJid: сервер может прислать любую
-            // раскладку регистра, а `from.to_bare()` в presence-хендлере
-            // даёт нижний регистр — несовпадение раздвоит контакт в ростере.
-            let raw_jid = item_el.attr("jid").unwrap_or("");
-            let jid = BareJid::from_str(raw_jid)
-                .map(|b| b.to_string())
-                .unwrap_or_else(|_| raw_jid.to_string());
-            let name = item_el.attr("name").map(|s| s.to_string());
-            let groups: Vec<String> = item_el
-                .children()
-                .filter(|g| g.is("group", ns::ROSTER))
-                .map(|g| g.text())
-                .collect();
-            items.push(RosterItem { jid, name, groups });
+        if !item_el.is("item", ns::ROSTER) {
+            continue;
         }
+        let jid = normalize_roster_jid(item_el.attr("jid").unwrap_or(""));
+        if item_el.attr("subscription") == Some("remove") {
+            removed.push(jid);
+            continue;
+        }
+        let name = item_el.attr("name").map(|s| s.to_string());
+        let groups: Vec<String> = item_el
+            .children()
+            .filter(|g| g.is("group", ns::ROSTER))
+            .map(|g| g.text())
+            .collect();
+        items.push(RosterItem { jid, name, groups });
     }
-    items
+    (items, removed)
+}
+
+/// Разобрать `<query xmlns='jabber:iq:roster'>` из IQ-ответа сервера.
+/// Удалений в ответе не бывает: `subscription='remove'` приходит только
+/// roster-пушем (RFC 6121 §2.5.3), так что такая строка в результате —
+/// ошибка сервера, и трактуем её как обычную запись.
+pub(crate) fn parse_roster_query(el: &minidom::Element) -> Vec<RosterItem> {
+    roster_delta(el).0
+}
+
+/// Разобрать roster push (RFC 6121 §2.1.6, §2.5.3): сервер сообщает и о
+/// новых/изменённых записях, и об удалённых — вторые помечены
+/// `subscription='remove'`. До появления этой функции удаление разбиралось
+/// как запись, поэтому контакт, удалённый с другого клиента, молча
+/// возвращался в ростер.
+pub(crate) fn parse_roster_push(el: &minidom::Element) -> (Vec<RosterItem>, Vec<String>) {
+    roster_delta(el)
 }
 
 /// Включить Carbons (XEP-0280) — IQ-set на `urn:xmpp:carbons:2`.
