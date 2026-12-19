@@ -383,18 +383,50 @@ impl App {
             XmppEvent::Iq(_) => {
                 tracing::debug!("IQ event received (handled by xmpp core)");
             }
-            XmppEvent::RoomMessage { room, nick, body } => {
-                let ts = self.now_formatted();
+            XmppEvent::RoomMessage {
+                room,
+                nick,
+                body,
+                stamp,
+            } => {
                 if body.is_empty() {
                     tracing::debug!("Комнатное сообщение с пустым телом — показываем нечего");
                     return;
                 }
-                let line = format!("[{ts}] [{room}] <{nick}> {body}");
+                let ts = match stamp {
+                    Some(s) => self.format_stamp(s),
+                    None => self.now_formatted(),
+                };
+                let prefix = if stamp.is_some() { BACKFILL_MARK } else { "" };
+                let line = format!("[{ts}] {prefix}[{room}] <{nick}> {body}");
                 // groupchat-сообщение бывает только из комнаты: буфер обязан
                 // быть Muc, иначе `/occupants` не узнает её от 1-на-1 чата.
                 let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.load_history_if_empty(buf_idx);
-                self.buffers.push_message(buf_idx, line);
+
+                if let Some(ts_i) = stamp {
+                    // MAM/carbon: вставляем по метке, сохраняя хронологию.
+                    {
+                        let buf = &mut self.buffers.buffers[buf_idx];
+                        if buf.oldest_stamp.is_none_or(|old| ts_i < old) {
+                            buf.oldest_stamp = Some(ts_i);
+                        }
+                    }
+                    let pos = {
+                        let buf = &self.buffers.buffers[buf_idx];
+                        buf.find_insert_pos(ts_i)
+                    };
+                    let buf = &mut self.buffers.buffers[buf_idx];
+                    buf.insert_at(pos, line, Some(ts_i));
+                    // Сервер прислал архив — снимаем флаг исчерпания.
+                    self.mam_engine.clear_exhausted(&room);
+                } else {
+                    // Живое сообщение: push в конец.
+                    self.buffers.push_message(buf_idx, line);
+                    // Снимаем exhausted: появилось новое живое сообщение,
+                    // при следующей активации проверим MAM.
+                    self.mam_engine.clear_exhausted(&room);
+                }
 
                 // OSC 777 нотификация, если терминал не в фокусе
                 if !self.focused && !body.is_empty() {

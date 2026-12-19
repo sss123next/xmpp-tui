@@ -36,6 +36,8 @@ const COMMANDS: &[&str] = &[
     "ox",
     "quit",
     "q",
+    "open",
+    "o",
 ];
 
 /// Состояние циклического перебора кандидатов.
@@ -128,6 +130,7 @@ const MOOD_NAMES: &[&str] = &[
 pub fn find_candidates(
     word: &str,
     jid_candidates: &[String],
+    muc_candidates: &[String],
     prefix: Option<&str>,
 ) -> Option<Vec<String>> {
     // Пустое слово — показываем все кандидаты известного контекста,
@@ -149,11 +152,17 @@ pub fn find_candidates(
             if prefix.ends_with("/ox ") || prefix.ends_with("/ox\t") {
                 return Some(OX_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
             }
-            // Команды, где первый аргумент — JID (ростер/буферы/букмарки)
+            // `/join` — только MUC-комнаты (букмарки + открытые MUC)
+            if prefix.ends_with("/join ") || prefix.ends_with("/join\t") {
+                return Some(muc_candidates.to_vec());
+            }
+            // `/open` — все контакты (ростер + буферы)
+            if prefix.ends_with("/open ") || prefix.ends_with("/open\t") {
+                return Some(jid_candidates.to_vec());
+            }
+            // Команды, где первый аргумент — JID (ростер/буферы)
             if prefix.ends_with("/msg ")
                 || prefix.ends_with("/msg\t")
-                || prefix.ends_with("/join ")
-                || prefix.ends_with("/join\t")
                 || prefix.ends_with("/target ")
                 || prefix.ends_with("/target\t")
                 || prefix.ends_with("/remove ")
@@ -228,6 +237,36 @@ pub fn find_candidates(
                 .iter()
                 .filter(|c| c.starts_with(word))
                 .map(|c| c.to_string())
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/join ` фильтруем MUC-комнаты
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/join ") || prefix.ends_with("/join\t") {
+            let lower = word.to_lowercase();
+            let matches: Vec<String> = muc_candidates
+                .iter()
+                .filter(|jid| jid.to_lowercase().contains(&lower))
+                .cloned()
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/open ` фильтруем контакты
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/open ") || prefix.ends_with("/open\t") {
+            let lower = word.to_lowercase();
+            let matches: Vec<String> = jid_candidates
+                .iter()
+                .filter(|jid| jid.to_lowercase().contains(&lower))
+                .cloned()
                 .collect();
             if !matches.is_empty() {
                 return Some(matches);
@@ -396,12 +435,12 @@ mod tests {
         // Tab их не дополнял.
         let jids: Vec<String> = vec![];
         assert_eq!(
-            find_candidates("/occupants", &jids, None).unwrap(),
+            find_candidates("/occupants", &jids, &[], None).unwrap(),
             vec!["/occupants"]
         );
-        assert_eq!(find_candidates("/who", &jids, None).unwrap(), vec!["/who"]);
+        assert_eq!(find_candidates("/who", &jids, &[], None).unwrap(), vec!["/who"]);
         assert_eq!(
-            find_candidates("/occ", &jids, None).unwrap(),
+            find_candidates("/occ", &jids, &[], None).unwrap(),
             vec!["/occupants"]
         );
     }
@@ -418,7 +457,7 @@ mod tests {
     fn test_find_candidates_commands() {
         let jids: Vec<String> = vec![];
         // /h → help, h
-        let r = find_candidates("/h", &jids, None).unwrap();
+        let r = find_candidates("/h", &jids, &[], None).unwrap();
         assert!(r.contains(&"/help".to_string()));
         assert!(r.contains(&"/h".to_string()));
     }
@@ -426,14 +465,14 @@ mod tests {
     #[test]
     fn test_find_candidates_command_exact() {
         let jids: Vec<String> = vec![];
-        let r = find_candidates("/msg", &jids, None).unwrap();
+        let r = find_candidates("/msg", &jids, &[], None).unwrap();
         assert_eq!(r, vec!["/msg"]);
     }
 
     #[test]
     fn test_find_candidates_command_no_match() {
         let jids: Vec<String> = vec![];
-        assert!(find_candidates("/zzz", &jids, None).is_none());
+        assert!(find_candidates("/zzz", &jids, &[], None).is_none());
     }
 
     #[test]
@@ -443,14 +482,14 @@ mod tests {
             "buddy@xmpp.example".into(),
             "other@test.org".into(),
         ];
-        let r = find_candidates("friend", &jids, None).unwrap();
+        let r = find_candidates("friend", &jids, &[], None).unwrap();
         assert_eq!(r, vec!["friend@example.org"]);
     }
 
     #[test]
     fn test_find_candidates_jid_partial() {
         let jids = vec!["friend@example.org".into(), "best_friend@test.org".into()];
-        let r = find_candidates("frie", &jids, None).unwrap();
+        let r = find_candidates("frie", &jids, &[], None).unwrap();
         // Both match: "friend" and "best_friend" both contain "frie"
         assert_eq!(r.len(), 2);
         assert!(r.contains(&"friend@example.org".to_string()));
@@ -460,20 +499,20 @@ mod tests {
     #[test]
     fn test_find_candidates_jid_case_insensitive() {
         let jids = vec!["Friend@Example.Org".into()];
-        let r = find_candidates("friend", &jids, None).unwrap();
+        let r = find_candidates("friend", &jids, &[], None).unwrap();
         assert_eq!(r, vec!["Friend@Example.Org"]);
     }
 
     #[test]
     fn test_find_candidates_jid_no_match() {
         let jids = vec!["friend@example.org".into()];
-        assert!(find_candidates("unknown", &jids, None).is_none());
+        assert!(find_candidates("unknown", &jids, &[], None).is_none());
     }
 
     #[test]
     fn test_find_candidates_empty_word() {
         let jids = vec!["a@b".into()];
-        assert!(find_candidates("", &jids, None).is_none());
+        assert!(find_candidates("", &jids, &[], None).is_none());
     }
 
     #[test]

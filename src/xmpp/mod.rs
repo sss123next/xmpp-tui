@@ -116,7 +116,7 @@ pub enum XmppEvent {
     OwnMessage { peer: Jid, body: String, stamp: Option<i64> },
     Presence(Presence, Jid),
     Iq(Iq),
-    RoomMessage { room: String, nick: String, body: String },
+    RoomMessage { room: String, nick: String, body: String, stamp: Option<i64> },
     /// Присутствие участника комнаты. `jid`/`affiliation`/`role` — из
     /// `<item/>` нагрузки `muc#user`; `None`, если сервер их не прислал
     /// (`jid` в анонимной комнате не виден никому, кроме модераторов).
@@ -1346,7 +1346,7 @@ async fn handle_event(
                             // `<ник> текст`, прежняя вставка «ник: » удваивала его.
                             let (room, nick) = split_muc_from(&from);
                             let _ = event_tx.send(XmppEvent::RoomMessage {
-                                room, nick, body,
+                                room, nick, body, stamp,
                             });
                         } else if mine {
                             let peer_jid = to.clone().unwrap_or_else(|| from.clone());
@@ -1584,9 +1584,11 @@ async fn handle_event(
                             // проверять после неё значило бы принять любую
                             // комнатную реплику за уже показанную.
                             let show = room_message_is_new(history, &ids);
+                            // Извлекаем stamp ДО условий — нужен и в истории,
+                            // и в RoomMessage для oldest_stamp/clear_exhausted.
+                            let stamp = extract_delay(&msg);
                             // Комнатное сообщение: в историю — только по log_muc
                             if stores_in_history(true, mam_config.log_muc) {
-                                let stamp = extract_delay(&msg);
                                 store_message(
                                     history,
                                     local_jid,
@@ -1599,7 +1601,7 @@ async fn handle_event(
                             }
                             if show {
                                 let _ = event_tx.send(XmppEvent::RoomMessage {
-                                    room, nick, body,
+                                    room, nick, body, stamp,
                                 });
                             } else {
                                 tracing::debug!(
@@ -3717,6 +3719,7 @@ mod tests {
             room: "room@c.t".into(),
             nick: "nick".into(),
             body: "hello".into(),
+            stamp: None,
         };
         let s = format!("{ev:?}");
         assert!(s.contains("RoomMessage"));

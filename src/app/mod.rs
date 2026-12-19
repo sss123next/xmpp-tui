@@ -385,6 +385,8 @@ pub struct App {
     pub completion_popup: Option<CompletionPopup>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
+    /// MUC-кандидаты для `/join` (букмарки + MUC-буферы).
+    pub muc_candidates: Vec<String>,
     /// Настроения контактов (XEP-0107). Ключ — голый JID, как у
     /// `RosterEntry::jid`: `mood` приходит с ресурсом, а настроение у
     /// человека одно, и ростер ищет именно по голому адресу.
@@ -516,6 +518,7 @@ impl App {
             tab_state: None,
             completion_popup: None,
             jid_candidates: Vec::new(),
+            muc_candidates: Vec::new(),
             contact_resources: std::collections::HashMap::new(),
             contact_moods: std::collections::HashMap::new(),
             own_mood: None,
@@ -1611,16 +1614,18 @@ impl App {
         self.history_pos = None;
     }
 
-    /// Обновить список JID-кандидатов для автодополнения.
+    /// Обновить списки кандидатов для автодополнения.
     fn update_jid_candidates(&mut self) {
         let mut candidates: Vec<String> = Vec::new();
-        // Из ростера
+        let mut muc_cands: Vec<String> = Vec::new();
+
+        // Из ростера — только в jid_candidates (контакты)
         for entry in self.roster.values() {
             if !candidates.contains(&entry.jid) {
                 candidates.push(entry.jid.clone());
             }
         }
-        // Из буферов чата/MUC (исключая специальные)
+        // Из буферов: MUC — в muc_candidates, остальные — в jid_candidates
         for buf in self.buffers.buffers.iter() {
             if buf.kind == crate::buffer::BufferKind::Search {
                 continue;
@@ -1635,19 +1640,28 @@ impl App {
                 continue;
             }
             if let Some(jid) = &buf.jid {
-                if !candidates.contains(jid) {
+                if buf.kind == crate::buffer::BufferKind::Muc {
+                    if !muc_cands.contains(jid) {
+                        muc_cands.push(jid.clone());
+                    }
+                } else if !candidates.contains(jid) {
                     candidates.push(jid.clone());
                 }
             }
         }
-        // Из PEP-букмарков (XEP-0402) — чтобы `/join` дополнял комнаты
+        // Из PEP-букмарков (XEP-0402) — в muc_candidates
         for bm in &self.bookmarks {
             let jid = bm.room.to_string();
-            if !candidates.contains(&jid) {
-                candidates.push(jid);
+            if !muc_cands.contains(&jid) {
+                muc_cands.push(jid);
             }
         }
+        // Сортируем для единообразия
+        muc_cands.sort();
+        candidates.sort();
+
         self.jid_candidates = candidates;
+        self.muc_candidates = muc_cands;
     }
 
     /// Обработать Tab — открыть fzf-попап завершения.
@@ -1681,7 +1695,12 @@ impl App {
         let prefix = line[..bounds.0].to_string();
 
         self.update_jid_candidates();
-        let candidates = completion::find_candidates(word, &self.jid_candidates, Some(&prefix));
+        let candidates = completion::find_candidates(
+            word,
+            &self.jid_candidates,
+            &self.muc_candidates,
+            Some(&prefix),
+        );
 
         if let Some(cands) = candidates {
             if cands.is_empty() {

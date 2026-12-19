@@ -264,6 +264,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: false,
     },
     CommandHelp {
+        name: "open",
+        usage: "/open <jid>",
+        about: "open chat with contact (alias for /target)",
+        requires_args: true,
+    },
+    CommandHelp {
         name: "remove",
         usage: "/remove <jid>",
         about: "remove contact from roster and archive",
@@ -367,6 +373,19 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     let idx = app.buffers.get_or_create_chat(&peer);
                     app.activate_buffer(idx);
                     active_chat_log_mut(app).push(format!("→ Target set to {peer}"));
+                }
+            }
+        }
+        "/open" | "/o" if !args.is_empty() => {
+            // /open — то же, что /target: открывает/создаёт буфер для JID
+            match canonical_bare_jid(args) {
+                Err(reason) => active_chat_log_mut(app).push(format!(
+                    "⚠ '{args}' is not a JID ({reason}) — cannot open chat"
+                )),
+                Ok(peer) => {
+                    let idx = app.buffers.get_or_create_chat(&peer);
+                    app.activate_buffer(idx);
+                    active_chat_log_mut(app).push(format!("→ Opened chat with {peer}"));
                 }
             }
         }

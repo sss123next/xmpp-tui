@@ -4131,3 +4131,184 @@ use tempfile::TempDir;
     }
 
 
+    // ── MUC MAM scroll loading ─────────────────────────────
+
+    #[test]
+    fn test_muc_room_message_clears_exhausted() {
+        let mut app = make_app();
+        let room = "room@conference.test";
+        let jid: Jid = room.parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(),
+            until: None,
+            groupchat: true,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(app.mam_engine.is_exhausted(room));
+
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "alice".into(),
+            body: "archive msg".into(),
+            stamp: Some(1_000_000),
+        });
+        assert!(
+            !app.mam_engine.is_exhausted(room),
+            "RoomMessage со stamp снимает exhausted"
+        );
+    }
+
+    #[test]
+    fn test_muc_room_message_live_clears_exhausted() {
+        let mut app = make_app();
+        let room = "room@conference.test";
+        let jid: Jid = room.parse().unwrap();
+
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(),
+            until: None,
+            groupchat: true,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(app.mam_engine.is_exhausted(room));
+
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "bob".into(),
+            body: "live msg".into(),
+            stamp: None,
+        });
+        assert!(
+            !app.mam_engine.is_exhausted(room),
+            "живое RoomMessage снимает exhausted"
+        );
+    }
+
+    #[test]
+    fn test_muc_room_message_sets_oldest_stamp() {
+        let mut app = make_app();
+        let room = "room@conference.test";
+        let buf_idx = app.buffers.get_or_create_muc(room);
+
+        assert_eq!(app.buffers.buffers[buf_idx].oldest_stamp, None);
+
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "alice".into(),
+            body: "first".into(),
+            stamp: Some(500),
+        });
+        assert_eq!(
+            app.buffers.buffers[buf_idx].oldest_stamp,
+            Some(500),
+        );
+
+        // Более старый stamp
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "bob".into(),
+            body: "older".into(),
+            stamp: Some(100),
+        });
+        assert_eq!(
+            app.buffers.buffers[buf_idx].oldest_stamp,
+            Some(100),
+        );
+    }
+
+    #[test]
+    fn test_muc_room_message_chronological_insert() {
+        let mut app = make_app();
+        let room = "room@conference.test";
+        let buf_idx = app.buffers.get_or_create_muc(room);
+
+        // Живые — в конец
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "alice".into(),
+            body: "live later".into(),
+            stamp: None,
+        });
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "bob".into(),
+            body: "live earlier".into(),
+            stamp: None,
+        });
+
+        // MAM со старым stamp — хронологически первым
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "carol".into(),
+            body: "mam old".into(),
+            stamp: Some(100),
+        });
+
+        let msgs = &app.buffers.buffers[buf_idx].messages;
+        assert!(
+            msgs[0].contains("mam old"),
+            "MAM-сообщение первое (самое старое): {:?}",
+            msgs
+        );
+    }
+
+    #[test]
+    fn test_muc_try_auto_load_more_not_blocked_by_exhausted() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx);
+
+        let room = "room@conference.test";
+        let jid: Jid = room.parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_muc(room);
+        app.buffers.activate(buf_idx);
+
+        app.buffers.push_message(buf_idx, "[00:00] <alice> hello".into());
+        app.buffers.buffers[buf_idx].oldest_stamp = Some(1_000_000);
+
+        // Запускаем MAM Latest → exhausted
+        app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(),
+            until: None,
+            groupchat: true,
+        });
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid.clone()),
+            rsm_after: None,
+            rsm_first: None,
+        });
+        assert!(app.mam_engine.is_exhausted(room));
+
+        // RoomMessage со stamp снимает exhausted
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "alice".into(),
+            body: "archive msg".into(),
+            stamp: Some(500_000),
+        });
+
+        // Скролл наверх
+        let top = app.buffers.buffers[buf_idx].messages.len().saturating_sub(1);
+        app.buffers.buffers[buf_idx].set_scroll(top);
+        app.try_auto_load_more(Some(5));
+
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "должен отправить MAM-запрос после снятия exhausted: {cmds:?}"
+        );
+    }
+
+

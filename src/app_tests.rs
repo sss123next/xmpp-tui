@@ -466,6 +466,7 @@ use crate::test_harness::*;
             room: "room@conf.test".into(),
             nick: "alice".into(),
             body: "hi".into(),
+            stamp: None,
         });
         assert_eq!(app.buffers.buffers[idx].kind, BufferKind::Muc);
     }
@@ -1643,7 +1644,7 @@ use crate::test_harness::*;
 
     #[test]
     fn test_every_documented_command_is_completable() {
-        let completable = crate::completion::find_candidates("/", &[], None)
+        let completable = crate::completion::find_candidates("/", &[], &[], None)
             .expect("Tab по одному слэшу обязан дополнять команды");
         for c in COMMAND_HELP {
             let with_slash = format!("/{}", c.name);
@@ -1680,6 +1681,7 @@ use crate::test_harness::*;
             room: "room@conf.test".into(),
             nick: "alice".into(),
             body: "привет".into(),
+            stamp: None,
         });
         let muc = app
             .buffers
@@ -2596,6 +2598,7 @@ use crate::test_harness::*;
             room: "room@conf.example".into(),
             nick: "alfa".into(),
             body: String::new(),
+            stamp: None,
         });
         assert!(
             app.buffers.buffers[room].messages.is_empty(),
@@ -4135,6 +4138,179 @@ use crate::test_harness::*;
         assert!(
             candidates.contains(&"friend@example.org".to_string()),
             "friend@example.org найден: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_join_completion_muc_only() {
+        // `/join` должен показывать только MUC-комнаты (букмарки),
+        // а не контакты из ростера
+        let mut app = make_app();
+
+        // Добавляем контакт в ростер (не MUC)
+        app.roster.insert(
+            "buddy@example.org".to_string(),
+            RosterEntry {
+                jid: "buddy@example.org".into(),
+                display: "buddy".into(),
+                presence: RosterPresence::Online,
+                groups: vec![],
+                roster_name: None,
+            },
+        );
+
+        // Добавляем MUC-букмарк
+        use crate::xep_0402::Bookmark;
+        use xmpp_parsers::jid::BareJid;
+        let room_jid: BareJid = "room@conference.test".parse().unwrap();
+        app.bookmarks.push(Bookmark {
+            room: room_jid.clone(),
+            name: Some("Test Room".into()),
+            nick: None,
+            password: None,
+            autojoin: false,
+        });
+
+        // `/join ` — показывает только MUC
+        app.input.set_lines(vec!["/join ".to_string()], (0, 6));
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_some(),
+            "/join с букмарками открывает попап"
+        );
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"room@conference.test".to_string()),
+            "букмарк комнаты в кандидатах: {candidates:?}"
+        );
+        assert!(
+            !candidates.contains(&"buddy@example.org".to_string()),
+            "ростерный контакт НЕ должен быть в /join: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_join_completion_partial_room() {
+        // `/join room@con` — фильтрация MUC-кандидатов по частичному JID
+        let mut app = make_app();
+
+        // Контакт в ростере (не должен появляться)
+        app.roster.insert(
+            "buddy@example.org".to_string(),
+            RosterEntry {
+                jid: "buddy@example.org".into(),
+                display: "buddy".into(),
+                presence: RosterPresence::Online,
+                groups: vec![],
+                roster_name: None,
+            },
+        );
+
+        use crate::xep_0402::Bookmark;
+        use xmpp_parsers::jid::BareJid;
+        let room_jid: BareJid = "room@conference.test".parse().unwrap();
+        app.bookmarks.push(Bookmark {
+            room: room_jid,
+            name: Some("Test Room".into()),
+            nick: None,
+            password: None,
+            autojoin: false,
+        });
+
+        app.input.set_lines(vec!["/join room@con".to_string()], (0, 14));
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_some(),
+            "/join с частичным JID открывает попап"
+        );
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"room@conference.test".to_string()),
+            "room@conference.test отфильтрован: {candidates:?}"
+        );
+        assert!(
+            !candidates.contains(&"buddy@example.org".to_string()),
+            "ростерный контакт не должен появляться: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_open_completion_shows_contacts() {
+        // `/open` показывает все JID-кандидаты (ростер + буферы)
+        let mut app = make_app();
+
+        // Контакт в ростере
+        app.roster.insert(
+            "buddy@example.org".to_string(),
+            RosterEntry {
+                jid: "buddy@example.org".into(),
+                display: "buddy".into(),
+                presence: RosterPresence::Online,
+                groups: vec![],
+                roster_name: None,
+            },
+        );
+
+        // Ещё контакт из буфера
+        app.buffers.get_or_create_chat("friend@test.org");
+
+        app.input.set_lines(vec!["/open ".to_string()], (0, 6));
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_some(),
+            "/open открывает попап"
+        );
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"buddy@example.org".to_string()),
+            "ростерный контакт в /open: {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&"friend@test.org".to_string()),
+            "буферный контакт в /open: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn test_open_completion_partial_jid() {
+        // `/open bud` — фильтрация по части JID
+        let mut app = make_app();
+
+        app.roster.insert(
+            "buddy@example.org".to_string(),
+            RosterEntry {
+                jid: "buddy@example.org".into(),
+                display: "buddy".into(),
+                presence: RosterPresence::Online,
+                groups: vec![],
+                roster_name: None,
+            },
+        );
+        app.roster.insert(
+            "other@test.org".to_string(),
+            RosterEntry {
+                jid: "other@test.org".into(),
+                display: "other".into(),
+                presence: RosterPresence::Online,
+                groups: vec![],
+                roster_name: None,
+            },
+        );
+
+        app.input.set_lines(vec!["/open bud".to_string()], (0, 9));
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_some(),
+            "/open с частичным JID открывает попап"
+        );
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.contains(&"buddy@example.org".to_string()),
+            "buddy найден: {candidates:?}"
+        );
+        assert!(
+            candidates.len() == 1,
+            "только buddy, не other: {candidates:?}"
         );
     }
 
