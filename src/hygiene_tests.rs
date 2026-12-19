@@ -130,6 +130,7 @@ const MUC_SECTIONS: &[(&str, &str)] = &[
     ("7.2.8", "Nickname Conflict"),
     ("7.4", "Sending a Message to All Occupants"),
     ("7.5", "Sending a Private Message"),
+    ("7.7", "Changing Availability Status"),
     ("8.1", "Modifying the Room Subject"),
     ("17.2", "Business Rules: Message"),
 ];
@@ -232,6 +233,7 @@ const MUC_SECTION_CLUES: &[(&str, &[&str])] = &[
         ],
     ),
     ("7.5", &["личн", "private", "chat", "nick", "участник", "разговор"]),
+    ("7.7", &["show", "доступност", "away", "dnd", "presence"]),
     ("8.1", &["subject", "тем"]),
     (
         "17.2",

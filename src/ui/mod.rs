@@ -1929,11 +1929,11 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
                     "outcast" => " ⛔",
                     _ => "",
                 }).unwrap_or("");
-                let label = if affiliation_badge.is_empty() && role_badge.is_empty() {
-                    format!(" {} ", o.nick)
-                } else {
-                    format!(" {}{}{} ", o.nick, role_badge, affiliation_badge)
-                };
+                let show_badge = occupant_show_icon(o.show.as_deref());
+                let label = format!(
+                    " {}{}{}{} ",
+                    o.nick, role_badge, affiliation_badge, show_badge
+                );
                 ListItem::new(label).style(Style::default().fg(app.theme.roster_item))
             })
             .collect();

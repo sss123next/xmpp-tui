@@ -144,6 +144,20 @@ pub fn presence_icon(p: RosterPresence) -> &'static str {
     }
 }
 
+/// Значок доступности участника комнаты — та же глифа, что в ростере, но без
+/// пробела и только для «ненормальной» доступности: `chat` и её отсутствие
+/// значка не получают, иначе список выглядел бы так, будто вся комната
+/// разбежалась.
+pub fn occupant_show_icon(show: Option<&str>) -> &'static str {
+    let p = match show {
+        Some("away") => RosterPresence::Away,
+        Some("xa") => RosterPresence::Xa,
+        Some("dnd") => RosterPresence::Dnd,
+        _ => return "",
+    };
+    presence_icon(p).trim_end()
+}
+
 /// Имя `@type` presence-станции на языке протокола — для журнала. `Debug`
 /// выдал бы `Subscribed` там, где на проводе `subscribed`.
 pub fn presence_type_name(t: &xmpp_parsers::presence::Type) -> &'static str {
@@ -225,13 +239,15 @@ pub fn roster_key(jid: &str) -> String {
 /// Участник MUC-комнаты: ник и то, что сообщил `<item/>` в последнем
 /// присутствии (XEP-0045 §7.2.2). Поля `None`, если сервер их не раскрыл — в
 /// анонимной комнате `jid` не видит никто, кроме модераторов, а `role`
-/// отсутствует у ушедших.
+/// отсутствует у ушедших. `show` — доступность из `<show/>` той же станции
+/// (XEP-0045 §7.7); `None` — участник доступен, а не «данных нет».
 #[derive(Debug, Clone, PartialEq)]
 pub struct Occupant {
     pub nick: String,
     pub jid: Option<String>,
     pub affiliation: Option<String>,
     pub role: Option<String>,
+    pub show: Option<String>,
 }
 
 /// Элемент контекстного меню.

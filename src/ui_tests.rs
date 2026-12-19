@@ -3151,6 +3151,36 @@ fn test_muc_occupants_panel_renders_instead_of_roster() {
 }
 
 #[test]
+fn test_muc_occupants_panel_marks_availability() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+
+    app.handle_xmpp_event(room_presence_with_show("room@conf.test", "busy", Some("dnd")));
+    app.handle_xmpp_event(room_presence_with_show("room@conf.test", "gone", Some("away")));
+    app.handle_xmpp_event(room_join_event("room@conf.test", "plain", None));
+
+    let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(idx);
+
+    let rows = render(&app, 80, 24);
+    let all = rows.join("\n");
+    let line_of = |nick: &str| -> String {
+        rows.iter()
+            .find(|r| r.contains(nick))
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert!(line_of("busy").contains('⛔'), "dnd помечен: {all}");
+    assert!(line_of("gone").contains('○'), "away помечен: {all}");
+    assert!(
+        !line_of("plain").contains('⛔') && !line_of("plain").contains('○'),
+        "доступный участник без значка: {}",
+        line_of("plain")
+    );
+}
+
+#[test]
 fn test_muc_occupants_panel_empty_when_no_participants() {
     use crate::test_harness::*;
     let mut app = make_app();
@@ -3164,6 +3194,7 @@ fn test_muc_occupants_panel_empty_when_no_participants() {
         jid: None,
         affiliation: None,
         role: None,
+        show: None,
     });
 
     // Принудительно ставим buffer kind = Muc
@@ -3220,6 +3251,7 @@ fn test_muc_occupants_shows_role_affiliation_badges() {
         jid: Some("moder@example.org".into()),
         affiliation: Some("admin".into()),
         role: Some("moderator".into()),
+        show: None,
     });
     app.handle_xmpp_event(XmppEvent::RoomPresence {
         room: "room@conf.test".into(),
@@ -3228,6 +3260,7 @@ fn test_muc_occupants_shows_role_affiliation_badges() {
         jid: Some("owner@example.org".into()),
         affiliation: Some("owner".into()),
         role: Some("moderator".into()),
+        show: None,
     });
     app.handle_xmpp_event(XmppEvent::RoomPresence {
         room: "room@conf.test".into(),
@@ -3236,6 +3269,7 @@ fn test_muc_occupants_shows_role_affiliation_badges() {
         jid: None,
         affiliation: Some("member".into()),
         role: Some("participant".into()),
+        show: None,
     });
 
     let idx = app.buffers.find_by_jid("room@conf.test").unwrap();

@@ -120,6 +120,9 @@ pub enum XmppEvent {
     /// Присутствие участника комнаты. `jid`/`affiliation`/`role` — из
     /// `<item/>` нагрузки `muc#user`; `None`, если сервер их не прислал
     /// (`jid` в анонимной комнате не виден никому, кроме модераторов).
+    /// `show` — доступность из `<show/>` (XEP-0045 §7.7): слово протокола
+    /// (`away`/`chat`/`dnd`/`xa`). `None` означает станцию без `<show/>`,
+    /// то есть обычную доступность, а не «статус неизвестен».
     RoomPresence {
         room: String,
         nick: String,
@@ -127,6 +130,7 @@ pub enum XmppEvent {
         jid: Option<String>,
         affiliation: Option<String>,
         role: Option<String>,
+        show: Option<String>,
     },
     ChatState { from: Jid, state: String },
     /// Смена темы комнаты (XEP-0045 §8.1): groupchat-станция с `<subject/>`
@@ -1728,22 +1732,13 @@ async fn handle_event(
                     let from = pres.from.clone()
                         .unwrap_or_else(default_jid);
 
-                    // MUC-присутствие опознаётся по нагрузке `muc#user` (или по
-                    // тому, что мы состоим в комнате-отправителе), а не по одному
-                    // лишь наличию ресурса.
-                    let muc_item = extract_muc_item(&pres);
-                    if presence_is_muc(&from, muc_item.is_some(), joined_rooms)
-                        && pres.type_ != PresenceType::Error
-                    {
-                        let (room, nick) = split_muc_from(&from);
-                        let available = pres.type_ == PresenceType::None;
-                        let (jid, affiliation, role) =
-                            muc_item.unwrap_or((None, None, None));
-                        let _ = event_tx.send(XmppEvent::RoomPresence {
-                            room, nick, available, jid, affiliation, role,
-                        });
-                    } else {
-                        let _ = event_tx.send(XmppEvent::Presence(pres, from));
+                    match room_presence_event(&pres, &from, joined_rooms) {
+                        Some(ev) => {
+                            let _ = event_tx.send(ev);
+                        }
+                        None => {
+                            let _ = event_tx.send(XmppEvent::Presence(pres, from));
+                        }
                     }
                 }
                 Stanza::Iq(iq) => {
@@ -2313,6 +2308,47 @@ fn room_topic_of(msg: &Message, addr: &Jid) -> Option<(String, String, String)> 
 /// Jid по умолчанию (для сообщений без from).
 
 /// Разобрать MUC JID (room@conference/nick) на комнату и ник.
+
+/// Доступность участника из `<show/>` (XEP-0045 §7.7) — словом протокола, а
+/// не `Debug` перечисления: человек читает `dnd`, а не `Dnd`. `None` — станции
+/// без `<show/>`, то есть обычная доступность.
+fn presence_show_name(pres: &Presence) -> Option<&'static str> {
+    pres.show.as_ref().map(|s| match s {
+        PresenceShow::Away => "away",
+        PresenceShow::Chat => "chat",
+        PresenceShow::Dnd => "dnd",
+        PresenceShow::Xa => "xa",
+    })
+}
+
+/// Событие о присутствии участника из станса комнаты — всё, что клиент
+/// извлекает из `<presence/>`: `muc#user` (XEP-0045 §7.2.2) и доступность
+/// (XEP-0045 §7.7). `None` — станс не комнатной, его разбирает ростер.
+fn room_presence_event(
+    pres: &Presence,
+    from: &Jid,
+    joined: &HashSet<BareJid>,
+) -> Option<XmppEvent> {
+    let muc_item = extract_muc_item(pres);
+    // MUC-присутствие опознаётся по нагрузке `muc#user` (или по тому, что мы
+    // состоим в комнате-отправителе), а не по одному лишь наличию ресурса.
+    if !presence_is_muc(from, muc_item.is_some(), joined)
+        || pres.type_ == PresenceType::Error
+    {
+        return None;
+    }
+    let (room, nick) = split_muc_from(from);
+    let (jid, affiliation, role) = muc_item.unwrap_or((None, None, None));
+    Some(XmppEvent::RoomPresence {
+        room,
+        nick,
+        available: pres.type_ == PresenceType::None,
+        jid,
+        affiliation,
+        role,
+        show: presence_show_name(pres).map(str::to_string),
+    })
+}
 
 /// Нагрузка `muc#user` в presence'е (XEP-0045 §7.2.2): `jid`/`affiliation`/`role`
 /// из `<item/>`. `None` — нагрузки нет, значит станз к комнате не относится.
@@ -3973,6 +4009,7 @@ mod tests {
             jid: Some("real@example.org".into()),
             affiliation: Some("member".into()),
             role: Some("moderator".into()),
+            show: None,
         };
         let s = format!("{ev:?}");
         assert!(s.contains("RoomPresence"));
@@ -4045,6 +4082,80 @@ mod tests {
         // Presence от головы комнаты (смена темы) — не присутствие участника.
         let from = Jid::from_str("room@conference.test").unwrap();
         assert!(!presence_is_muc(&from, true, &joined(&["room@conference.test"])));
+    }
+
+    #[test]
+    fn test_presence_show_name_keeps_the_protocol_word() {
+        // Список участников говорит словами протокола, а не `Debug`
+        // перечисления: «Dnd» человек не прочитает.
+        let dnd = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/nick'>
+                 <show>dnd</show>
+               </presence>"#,
+        );
+        assert_eq!(presence_show_name(&dnd), Some("dnd"));
+        let chat = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/nick'>
+                 <show>chat</show>
+               </presence>"#,
+        );
+        assert_eq!(presence_show_name(&chat), Some("chat"));
+        // Станция без `<show/>` — обычная доступность, а не «статус неизвестен».
+        let plain = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/nick'/>"#,
+        );
+        assert_eq!(presence_show_name(&plain), None);
+    }
+
+    #[test]
+    fn test_room_presence_event_carries_availability_and_item() {
+        // Разбор комнатного presence'а в событие — один шов: через него гоняем
+        // и нагрузку `muc#user`, и доступность, а не проверяем их по отдельности.
+        let joined = joined(&["room@conference.test"]);
+        let from = Jid::from_str("room@conference.test/oldhag").unwrap();
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conference.test/oldhag'>
+                 <show>xa</show>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item jid='oldhag@example.org' affiliation='member' role='participant'/>
+                 </x>
+               </presence>"#,
+        );
+        match room_presence_event(&pres, &from, &joined) {
+            Some(XmppEvent::RoomPresence {
+                room,
+                nick,
+                available,
+                jid,
+                affiliation,
+                role,
+                show,
+            }) => {
+                assert_eq!(room, "room@conference.test");
+                assert_eq!(nick, "oldhag");
+                assert!(available, "станция без type='unavailable' — вход");
+                assert_eq!(jid.as_deref(), Some("oldhag@example.org"));
+                assert_eq!(affiliation.as_deref(), Some("member"));
+                assert_eq!(role.as_deref(), Some("participant"));
+                assert_eq!(show.as_deref(), Some("xa"));
+            }
+            other => panic!("ожидался RoomPresence, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_room_presence_event_leaves_foreign_device_to_roster() {
+        // Presence девайса обычного контакта — не событие комнаты: и `show`, и
+        // вся станция должны доехать до ростера, а не осесть в выдуманной
+        // комнате с участником `mobile`.
+        let joined = joined(&["room@conference.test"]);
+        let from = Jid::from_str("contact@example.org/mobile").unwrap();
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='contact@example.org/mobile'>
+                 <show>dnd</show>
+               </presence>"#,
+        );
+        assert!(room_presence_event(&pres, &from, &joined).is_none());
     }
 
     #[test]

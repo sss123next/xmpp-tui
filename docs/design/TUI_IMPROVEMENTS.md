@@ -192,8 +192,8 @@
 > | Пункт плана | Факт |
 > |---|---|
 > | `/occupants` / `/who` | ✅ обе ветки в одном матче (`src/tui.rs`) |
-> | «отдельный буфер или popup» | ❌ как и было: вывод едет в **текущий** чат-лог (`active_chat_log_mut`): `👥 N occupants:` + `  • alice (@owner, moderator, alice@example.org)`, отсортировано по нику без учёта регистра. Отдельного окна нет — список остаётся текстом в логе |
-> | JID + affiliation + role + presence | ✅ три из четырёх: `Occupant { nick, jid, affiliation, role }` (`src/tui.rs`), `room_occupants: HashMap<String, Vec<Occupant>>` (`room_occupants`). Значения приходят из `<item>` нагрузки `muc#user`: `extract_muc_item` (`src/xmpp.rs`) читает атрибуты `jid`/`affiliation`/`role` **как строки**, а не через `MucUser::try_from` — типизированный парсер отбрасывает весь `x`-элемент, если `item/@jid` не разбирается как full JID, то есть теряет и аффилиацию вместе с JID (`test_extract_muc_item_survives_unparsable_item_jid`). `none` по XEP-0045 означает «не выдано», поэтому при печати пропускается. ❌ presence-статуса (`show`) у участника нет: событие presence — это вход/выход, отдельного состояния occupant не держит |
+> | «отдельный буфер или popup» | ❌ как и было: вывод едет в **текущий** чат-лог (`active_chat_log_mut`): `👥 N occupants:` + `  • alice (@owner, moderator, dnd, alice@example.org)`, отсортировано по нику без учёта регистра. Отдельного окна нет — список остаётся текстом в логе |
+> | JID + affiliation + role + presence | ✅ все четыре: `Occupant { nick, jid, affiliation, role, show }` (`src/app/mod.rs`), `room_occupants: HashMap<String, Vec<Occupant>>` (`room_occupants`). Значения приходят из `<item>` нагрузки `muc#user`: `extract_muc_item` (`src/xmpp.rs`) читает атрибуты `jid`/`affiliation`/`role` **как строки**, а не через `MucUser::try_from` — типизированный парсер отбрасывает весь `x`-элемент, если `item/@jid` не разбирается как full JID, то есть теряет и аффилиацию вместе с JID (`test_extract_muc_item_survives_unparsable_item_jid`). `none` по XEP-0045 означает «не выдано», поэтому при печати пропускается. Доступность (`show`, XEP-0045 §7.7) доезжает с 2026-12-20: `presence_show_name` отдаёт слово протокола (`away`/`chat`/`dnd`/`xa`) вместо `Debug` перечисления, а сборку события целиком проверяет `test_room_presence_event_carries_availability_and_item` (`src/xmpp/mod.rs`) — разбор комнатного presence'а вынесен в `room_presence_event`, иначе «доехал ли show» было нечем проверить. В карточке `Occupant.show` поле присваивается **безусловно**, в отличие от полей `<item/>`: станция без `<show/>` означает «снова доступен», а не «сервер ничего не прислал» (`test_room_presence_tracks_occupant_availability`) |
 > | обновление при входе/выходе | ✅ `src/tui.rs`: `available` → upsert по нику (непустые `jid`/`affiliation`/`role` дописываются в уже известную запись — presence без нагрузки не затирает то, что пришло раньше), иначе `retain` по нику. Заголовок буфера — `title = "{title} [{n}]"` |
 > | `RosterEntry.rooms: Vec<String>` | ❌ поля нет — в структуре три (`jid`, `display`, `presence`) |
 > | «для 1-на-1 пишет ошибку» | ✅ с 2026-12-09: гейт — **тип** активного буфера (`active.kind == BufferKind::Muc`, `src/tui.rs`), а не наличие JID. Личный чат честно отвечает `ℹ Not a MUC room — no occupants.`; комната, от которой ещё не было ни одного presence, — `ℹ No occupant info available for this room.`. Раньше проверка была `active.jid.is_some()`, а JID есть у любого чата → в приватном разговоре печаталось «No occupant info available for **this room**», то есть клиент врал. Тесты `test_cmd_occupants_in_private_chat_says_not_a_room`, `test_cmd_occupants_lists_roles`, `test_cmd_occupants_of_room_without_presence_is_honest` |
@@ -251,8 +251,9 @@
 > не размножает контакт на каждый девайс. Пункт 5 закрыт (2026-12-09):
 > `affiliation`/`role`/jid доезжают до `Occupant`, «это MUC» опознаётся по
 > нагрузке `muc#user`, а не по наличию ресурса, и буфер комнаты наконец
-> получает тип `BufferKind::Muc`. Не хватает `show` участника и вывода списка
-> в отдельное окно. Пункт 6 — не начат.
+> получает тип `BufferKind::Muc`. С 2026-12-20 доезжает и `show` участника —
+> печатается словом в `/occupants` и значком доступности в панели участников.
+> Не хватает вывода списка в отдельное окно. Пункт 6 — не начат.
 >
 > Что отсюда следует по порядку работ: поиск (пункт 3) из очереди снят, MUC
 > (пункт 5) закрыт; дальше — jump для результатов поиска (нужен структурированный

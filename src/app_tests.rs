@@ -422,6 +422,51 @@ use crate::test_harness::*;
 
 
     #[test]
+    fn test_room_presence_tracks_occupant_availability() {
+        // XEP-0045 §7.7: участник меняет доступность, не покидая комнаты, а
+        // «не беспокоить» соседа по конференции — ровно та информация, ради
+        // которой список участников и смотрят.
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        assert_eq!(
+            app.room_occupants["room@conf.test"][0].show.as_deref(),
+            None,
+            "вход без <show/> — обычная доступность"
+        );
+
+        app.handle_xmpp_event(room_presence_with_show(
+            "room@conf.test",
+            "alice",
+            Some("dnd"),
+        ));
+        assert_eq!(
+            app.room_occupants["room@conf.test"][0].show.as_deref(),
+            Some("dnd"),
+            "presence с <show>dnd</show>"
+        );
+
+        app.handle_xmpp_event(room_presence_with_show(
+            "room@conf.test",
+            "alice",
+            Some("away"),
+        ));
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.len(), 1, "смена доступности — не дубль участника");
+        assert_eq!(occ[0].show.as_deref(), Some("away"), "show обновляется");
+
+        // Станция без `<show/>` — это «снова доступен», а не «ничего не
+        // изменилось»: иначе значок «не беспокоить» пережил бы возвращение
+        // человека до конца сессии.
+        app.handle_xmpp_event(room_presence_with_show("room@conf.test", "alice", None));
+        assert_eq!(
+            app.room_occupants["room@conf.test"][0].show.as_deref(),
+            None,
+            "available без <show/> гасит прежний статус"
+        );
+    }
+
+
+    #[test]
     fn test_room_presence_unavailable_removes_occupant() {
         let mut app = make_app();
         app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
@@ -433,6 +478,7 @@ use crate::test_harness::*;
             jid: None,
             affiliation: None,
             role: None,
+            show: None,
         });
         let occ = &app.room_occupants["room@conf.test"];
         assert_eq!(
@@ -976,6 +1022,7 @@ use crate::test_harness::*;
             jid: Some("alice@example.org".into()),
             affiliation: Some("member".into()),
             role: Some("moderator".into()),
+            show: None,
         });
         app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
         handle_command("/occupants", &mut app, &cmd_tx);
@@ -987,6 +1034,34 @@ use crate::test_harness::*;
         let a = log.find("• alice").expect("строка alice");
         let b = log.find("• bob").expect("строка bob");
         assert!(a < b, "список отсортирован по нику: {log}");
+    }
+
+
+    #[test]
+    fn test_cmd_occupants_shows_availability() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test", &mut app, &cmd_tx);
+        app.handle_xmpp_event(room_presence_with_show(
+            "room@conf.test",
+            "alice",
+            Some("dnd"),
+        ));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        handle_command("/occupants", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        let alice = log.find("• alice").expect("строка alice");
+        let bob = log.find("• bob").expect("строка bob");
+        assert!(
+            log[alice..bob].contains("dnd"),
+            "доступность участника в списке: {log}"
+        );
+        // У bob станции приходили без `<show/>` — не надо рисовать статус там,
+        // где человек сидит и работает.
+        assert!(
+            !log[bob..].contains("dnd"),
+            "у доступного участника статуса нет: {log}"
+        );
     }
 
 
@@ -4624,6 +4699,7 @@ use crate::test_harness::*;
             jid: None,
             affiliation: None,
             role: None,
+            show: None,
         });
 
         // Все occupant-операции не должны паниковать на пустом списке
@@ -4682,6 +4758,7 @@ use crate::test_harness::*;
             jid: Some("alice@example.org".into()),
             affiliation: Some("member".into()),
             role: Some("participant".into()),
+            show: None,
         });
         let idx = app.buffers.find_by_jid("room@conf.test").unwrap();
         app.activate_buffer(idx);
@@ -4815,6 +4892,7 @@ use crate::test_harness::*;
             jid: None,
             affiliation: None,
             role: None,
+            show: None,
         });
 
         let remaining: Vec<&str> = app.room_occupants["room@conf.test"]
@@ -4846,6 +4924,7 @@ use crate::test_harness::*;
             jid: None,
             affiliation: None,
             role: None,
+            show: None,
         });
 
         let occ = &app.room_occupants["room@conf.test"];
@@ -4872,6 +4951,7 @@ use crate::test_harness::*;
                 jid: None,
                 affiliation: None,
                 role: None,
+                show: None,
             });
         }
 
@@ -4894,6 +4974,7 @@ use crate::test_harness::*;
             jid: Some("alice@example.org".into()),
             affiliation: Some("admin".into()),
             role: Some("moderator".into()),
+            show: None,
         });
 
         assert_eq!(app.room_occupants["room@conf.test"].len(), 1, "нет дубля");
@@ -4993,6 +5074,7 @@ use crate::test_harness::*;
                 jid: None,
                 affiliation: None,
                 role: None,
+                show: None,
             });
         }
 
@@ -5025,6 +5107,7 @@ use crate::test_harness::*;
             jid: None,
             affiliation: None,
             role: None,
+            show: None,
         });
         assert_eq!(app.room_occupants["room@conf.test"].len(), 0);
 

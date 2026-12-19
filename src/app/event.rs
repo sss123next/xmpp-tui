@@ -519,6 +519,7 @@ impl App {
                 jid,
                 affiliation,
                 role,
+                show,
             } => {
                 let ts = self.now_formatted();
                 let status = if available { "joined" } else { "left" };
@@ -543,12 +544,18 @@ impl App {
                             if role.is_some() {
                                 o.role = role;
                             }
+                            // В отличие от полей `<item/>`, отсутствие `<show/>`
+                            // значимо: это «снова доступен», а не «сервер ничего
+                            // не прислал». Присваиваем всегда — иначе «не
+                            // беспокоить» висело бы до конца сессии.
+                            o.show = show;
                         }
                         None => occupants.push(Occupant {
                             nick: nick.clone(),
                             jid,
                             affiliation,
                             role,
+                            show,
                         }),
                     }
                 } else {

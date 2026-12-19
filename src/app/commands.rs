@@ -833,6 +833,11 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 tags.push(r.clone());
                             }
                         }
+                        // Доступность — словом протокола рядом с ролью: `dnd`
+                        // читается, а `Dnd` из `Debug` перечисления — нет.
+                        if let Some(ref s) = o.show {
+                            tags.push(s.clone());
+                        }
                         if let Some(ref j) = o.jid {
                             tags.push(j.clone());
                         }

@@ -47,6 +47,25 @@ pub(crate) fn room_join_event(room: &str, nick: &str, role: Option<&str>) -> Xmp
         jid: None,
         affiliation: None,
         role: role.map(str::to_string),
+        show: None,
+    }
+}
+
+/// Presence участника с указанной доступностью (`Some("dnd")` и т. п.);
+/// `None` — станция без `<show/>`, то есть обычная доступность.
+pub(crate) fn room_presence_with_show(
+    room: &str,
+    nick: &str,
+    show: Option<&str>,
+) -> XmppEvent {
+    XmppEvent::RoomPresence {
+        room: room.into(),
+        nick: nick.into(),
+        available: true,
+        jid: None,
+        affiliation: None,
+        role: None,
+        show: show.map(str::to_string),
     }
 }
 
