@@ -795,12 +795,7 @@ impl App {
                                 output_lines.push(ctx.clone());
                             }
                             // Совпадение
-                            let dir = match item.direction {
-                                crate::history::Direction::Incoming => "→",
-                                crate::history::Direction::Outgoing => "←",
-                            };
-                            let ts = self.format_stamp(item.timestamp);
-                            output_lines.push(format!("  {dir} [{ts}] {}", item.body));
+                            output_lines.push(self.search_line(item));
                             // Контекст после
                             for ctx in &item.context_after {
                                 output_lines.push(ctx.clone());

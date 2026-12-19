@@ -636,3 +636,36 @@ fn t_click_in_search_results_hits_the_visible_result() {
         row
     );
 }
+
+/// Enter в поисковом буфере обязан открывать тот результат, который показан.
+/// Прежний `search_item_at_scroll` вырезал тело из строки по разделителю
+/// `": "`, которого в отформатированной строке нет: время пишется `[ЧЧ:ММ]`
+/// либо RFC 3339, где двоеточие всегда склеено с цифрами. Совпадение не
+/// находилось никогда, Enter молча проваливался в отправку пустого ввода, и
+/// даже прыжок «в середину окна» ничего не искал — окно он считал числом
+/// строк буфера ниже позиции скролла.
+#[test]
+fn t_enter_opens_the_result_shown_on_screen() {
+    let bodies: Vec<String> = (0..14).map(search_body).collect();
+    let app = search_app(&bodies);
+    let s = layout(&app, 80, 24);
+    let middle = s.chat_inner.y + s.chat_inner.height / 2;
+    let line = message_at_point(&app, &s, s.chat_inner.x + 1, middle)
+        .expect("в середине панели есть строка выдачи");
+    let shown = &app.buffers.active().messages[line];
+    let hits: Vec<(String, i64)> = app.search_result_items[&app.buffers.active]
+        .iter()
+        .filter(|item| shown.contains(&item.body))
+        .map(|item| (item.jid_remote.clone(), item.timestamp))
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "на строке {line} ({shown}) должно быть ровно одно совпадение:\n{shown}"
+    );
+    assert_eq!(
+        app.search_item_at_line(line),
+        hits.first().cloned(),
+        "Enter должен открывать результат, показанный на строке {line}"
+    );
+}

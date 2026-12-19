@@ -979,45 +979,40 @@ impl App {
         self.scroll_to_match();
     }
 
-    /// Найти индекс элемента поискового результата на который «указывает»
-    /// текущая позиция скролла (середина видимого окна).
-    fn search_item_at_scroll(&self) -> Option<(String, i64)> {
+    /// Как выглядит строка совпадения в буфере поиска — ровно тем форматом,
+    /// каким её пишет `XmppEvent::SearchResult` (писатель зовёт эту же
+    /// функцию), иначе матчер и писатель разъедутся.
+    fn search_line(&self, item: &crate::history::SearchResultItem) -> String {
+        let dir = match item.direction {
+            crate::history::Direction::Incoming => "→",
+            crate::history::Direction::Outgoing => "←",
+        };
+        format!("  {dir} [{}] {}", self.format_stamp(item.timestamp), item.body)
+    }
+
+    /// Найти элемент поискового результата, к которому относится строка буфера
+    /// `line` — или ближайшая к ней строка совпадения (вниз, затем вверх):
+    /// якорем бывает середина панели, а там стоит заголовок группы или пустая
+    /// строка между результатами.
+    ///
+    /// Строка сверяется целиком, а не вырезанным из неё телом: время в ней
+    /// настраиваемое (`format_stamp`), и однажды найденный разделитель `": "`
+    /// между временем и телом не встречался в отформатированной строке никогда
+    /// (`[00:16]` либо RFC 3339 — двоеточие всегда склеено с цифрами). Поиск
+    /// давал `None` на любом результате, и Enter в поисковом буфере не открывал
+    /// ничего.
+    pub fn search_item_at_line(&self, line: usize) -> Option<(String, i64)> {
         let active = self.buffers.active();
         let items = self.search_result_items.get(&self.buffers.active)?;
+        let anchor = line.min(active.messages.len().saturating_sub(1));
 
-        // Вычисляем центральную строку видимого окна
-        let total_visible = active.messages.len().min(active.scroll);
-        let center = if total_visible > 0 {
-            active.scroll.saturating_sub(total_visible / 2)
-        } else {
-            active.scroll
-        };
-
-        // Сканируем от центра вниз в поисках строки с результатом
-        for abs in center..active.messages.len() {
+        for abs in (anchor..active.messages.len()).chain((0..anchor).rev()) {
             let msg = &active.messages[abs];
-            if msg.starts_with("  →") || msg.starts_with("  ←") {
-                // Извлекаем body (после ": ") и ищем item с таким body
-                if let Some(body) = msg.split(": ").nth(1) {
-                    for item in items {
-                        if item.body == body {
-                            return Some((item.jid_remote.clone(), item.timestamp));
-                        }
-                    }
-                }
+            if !(msg.starts_with("  →") || msg.starts_with("  ←")) {
+                continue;
             }
-        }
-        // Сканируем от центра вверх
-        for abs in (0..center).rev() {
-            let msg = &active.messages[abs];
-            if msg.starts_with("  →") || msg.starts_with("  ←") {
-                if let Some(body) = msg.split(": ").nth(1) {
-                    for item in items {
-                        if item.body == body {
-                            return Some((item.jid_remote.clone(), item.timestamp));
-                        }
-                    }
-                }
+            if let Some(item) = items.iter().find(|item| self.search_line(item) == *msg) {
+                return Some((item.jid_remote.clone(), item.timestamp));
             }
         }
         None
@@ -2622,7 +2617,18 @@ async fn run_loop(
                             // (в search-буфере — прыгнуть в чат)
                             KeyCode::Enter if key.modifiers.bits() == 0 => {
                                 if app.buffers.active().kind == crate::buffer::BufferKind::Search {
-                                    if let Some((jid, ts)) = app.search_item_at_scroll() {
+                                    let hit = app_screen(terminal, app).and_then(|screen| {
+                                        let middle =
+                                            screen.chat_inner.y + screen.chat_inner.height / 2;
+                                        crate::ui::message_at_point(
+                                            app,
+                                            &screen,
+                                            screen.chat_inner.x,
+                                            middle,
+                                        )
+                                        .and_then(|line| app.search_item_at_line(line))
+                                    });
+                                    if let Some((jid, ts)) = hit {
                                         app.jump_to_search_result(&jid, ts);
                                         continue;
                                     }
