@@ -2011,7 +2011,7 @@ async fn handle_event(
                                 {
                                     Some((parse_roster_query(el), Vec::new()))
                                 }
-                                Iq::Set { payload: el, from, .. }
+                                Iq::Set { id, payload: el, from, .. }
                                     if el.is("query", ns::ROSTER) =>
                                 {
                                     // §2.1.6 п. 2: пуш от чужой сущности
@@ -2019,16 +2019,34 @@ async fn handle_event(
                                     // него спецификация тоже не требует.
                                     let push_from =
                                         from.as_ref().map(|j| j.to_string());
-                                    if roster_push_authorized(
+                                    if !roster_push_authorized(
                                         push_from.as_deref(),
                                         local_jid,
                                     ) {
-                                        Some(parse_roster_push(el))
-                                    } else {
                                         tracing::warn!(
                                             "roster push from {push_from:?} ignored: not our own bare JID"
                                         );
                                         None
+                                    } else {
+                                        // Свой пуш подтверждаем до разбора:
+                                        // молчание сервер читает как
+                                        // недоставленную станцию.
+                                        let target = from
+                                            .as_ref()
+                                            .cloned()
+                                            .unwrap_or_else(default_jid);
+                                        if let Err(e) = client
+                                            .send_stanza(roster_push_ack(
+                                                target,
+                                                id.clone(),
+                                            ))
+                                            .await
+                                        {
+                                            tracing::error!(
+                                                "Failed to ack roster push {id}: {e}"
+                                            );
+                                        }
+                                        Some(parse_roster_push(el))
                                     }
                                 }
                                 _ => None,
@@ -2798,6 +2816,19 @@ pub(crate) fn roster_push_authorized(push_from: Option<&str>, account_jid: &str)
         BareJid::from_str(head).ok().map(|b| b.to_string())
     };
     matches!((bare(raw), bare(account_jid)), (Some(f), Some(m)) if f == m)
+}
+
+/// Подтверждение roster push (RFC 6121 §2.1.6): пустой `<iq type='result'/>`
+/// с `id` пуша. Требование «supposed to reply» сформулировано как обязанность
+/// каждого получившего ресурса; клиент, который молчит, сервер имеет право
+/// считать недоступным и пересылать пуш снова — то есть молчание стоило бы
+/// повторных push-ей на каждый реальный изменение ростера.
+///
+/// `to` — адрес отправителя пуша. Когда `from` у пуша отсутствовал (канонический
+/// исторический случай), адрес брать неоткуда и в дело идёт `default_jid` —
+/// тот же запасной адрес, что и в ответе на ping (XEP-0199).
+pub(crate) fn roster_push_ack(to: Jid, id: String) -> Stanza {
+    Iq::empty_result(to, id).into()
 }
 
 /// Разобрать `<query xmlns='jabber:iq:roster'>` на обычные записи и удаления.

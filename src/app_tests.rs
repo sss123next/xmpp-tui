@@ -5313,3 +5313,27 @@ fn test_a_roster_push_with_an_unparsable_from_is_ignored() {
         "без известного JID аккаунта сверять не с чем"
     );
 }
+
+#[test]
+fn test_a_roster_push_is_answered_with_an_empty_result() {
+    // RFC 6121 §2.1.6: каждый получивший push ресурс «supposed to reply» со
+    // станцией `result` (или `error`) с тем же `id`. Без ответа сервер считает
+    // доставку неуспешной и пересылает пуш заново.
+    let ack = crate::xmpp::roster_push_ack(
+        "juliet@example.com/chamber".parse().unwrap(),
+        "a78b4q6ha463".to_string(),
+    );
+    let xml = xso::PrintRawXml(&ack).to_string();
+    assert!(
+        xml.contains("type='result'") || xml.contains("type=\"result\""),
+        "ответ на push обязан быть result: {xml}"
+    );
+    assert!(
+        xml.contains("a78b4q6ha463"),
+        "`id` пуша обязан вернуться без изменений: {xml}"
+    );
+    assert!(
+        !xml.contains("jabber:iq:roster"),
+        "результат пустой — тела ростера в нём быть не должно: {xml}"
+    );
+}
