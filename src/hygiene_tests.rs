@@ -120,6 +120,226 @@ fn carries_test_attribute(lines: &[&str], fn_line: usize) -> bool {
     false
 }
 
+/// Разрешённые ссылки на XEP-0045: номер раздела и его заголовок в актуальной
+/// редакции (1.35.x). Список — белый, а не чёрный: сослаться на раздел, которого
+/// нет в таблице, можно только дописав сюда строку, — то есть, заглянув в
+/// спецификацию и назвав раздел своими словами.
+const MUC_SECTIONS: &[(&str, &str)] = &[
+    ("7.1", "Order of Events"),
+    ("7.2.2", "Presence Broadcast"),
+    ("7.2.8", "Nickname Conflict"),
+    ("7.4", "Sending a Message to All Occupants"),
+    ("7.5", "Sending a Private Message"),
+    ("8.1", "Modifying the Room Subject"),
+    ("17.2", "Business Rules: Message"),
+];
+
+/// Номера, которыми этот репозиторий ссылался годами. Их либо нет в актуальной
+/// редакции, либо они рассказывают про другую станцию; правая колонка — где
+/// живёт утверждение на самом деле.
+const STALE_MUC_SECTIONS: &[(&str, &str)] = &[
+    ("7.3", "конфликт ника — Nickname Conflict"),
+    ("8.2", "смена темы — Moderator Use Cases"),
+    ("8.3", "личное сообщение участнику — Sending a Private Message"),
+    ("8.5", "нагрузка muc#user в presence — Presence Broadcast"),
+    ("8.1.2", "эхо автору комнатной станции — в разделе про сообщение всем"),
+    ("17.2.1", "у Business Rules: Message нет подпунктов"),
+];
+
+/// Номер раздела в начале строки: цифры с точками. Возвращает номер и сколько
+/// байт он занял, чтобы вызывающий мог продолжить чтение с этого места.
+fn section_number(s: &str) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    let mut n = 0;
+    while n < bytes.len() && (bytes[n].is_ascii_digit() || bytes[n] == b'.') {
+        n += 1;
+    }
+    if n == 0 || !bytes[0].is_ascii_digit() {
+        return None;
+    }
+    let raw = &s[..n];
+    if raw.starts_with('.') || raw.ends_with('.') || raw.contains("..") {
+        return None;
+    }
+    Some((raw.to_string(), n))
+}
+
+/// Разделители перечисления ссылок: «§8.1/§8.1.2», «§8.1, §8.3», «§7.4 и
+/// §17.2». Слово «и» откусывается только вместе с пробелом за спиной, иначе
+/// оно съело бы начало следующего слова.
+fn skip_separators(s: &str) -> &str {
+    let mut tail = s.trim_start();
+    loop {
+        let next = tail
+            .strip_prefix('/')
+            .or_else(|| tail.strip_prefix(','))
+            .or_else(|| tail.strip_prefix('и').filter(|rest| rest.starts_with(' ')));
+        match next {
+            Some(rest) => tail = rest.trim_start(),
+            None => return tail,
+        }
+    }
+}
+
+/// Все ссылки на раздел XEP-0045 в тексте: байтовый сдвиг упоминания и
+/// номер раздела. `§` обязателен у первого номера — иначе версия спецификации
+/// («XEP-0045 1.35.6») сошла бы за ссылку; в перечислении он уже необязателен.
+fn muc_cited_sections(text: &str) -> Vec<(usize, String)> {
+    const MARKER: &str = "XEP-0045";
+    let mut hits = Vec::new();
+    for (offset, _) in text.match_indices(MARKER) {
+        let mut tail = &text[offset + MARKER.len()..];
+        let mut first = true;
+        loop {
+            let head = skip_separators(tail);
+            let marked = head.starts_with('§');
+            let after_mark = head
+                .strip_prefix("§§")
+                .unwrap_or_else(|| head.strip_prefix('§').unwrap_or(head));
+            if first && !marked {
+                break;
+            }
+            let Some((number, taken)) = section_number(after_mark) else {
+                break;
+            };
+            hits.push((offset, number));
+            tail = &after_mark[taken..];
+            first = false;
+        }
+    }
+    hits
+}
+
+/// Слова, по которым читается тема раздела. Проверка дымовая, а не доказательная:
+/// она не устанавливает, что ссылка верна, но не пускает дальше номер, вокруг
+/// которого нет ни одного слова его собственной темы. Именно так и случилось с
+/// «§8.1 требует type='groupchat'»: номер существует, а утверждение — в другом
+/// разделе, и глазами такая ссылка выглядит правильно.
+const MUC_SECTION_CLUES: &[(&str, &[&str])] = &[
+    ("7.2.2", &["muc#user", "presence", "присутстви"]),
+    ("7.2.8", &["conflict", "конфликт", "ник"]),
+    (
+        "7.4",
+        &[
+            "groupchat",
+            "сообщени",
+            "message",
+            "станц",
+            "реплик",
+            "эхо",
+            "автор",
+            "отправител",
+        ],
+    ),
+    ("7.5", &["личн", "private", "chat", "nick", "участник", "разговор"]),
+    ("8.1", &["subject", "тем"]),
+    (
+        "17.2",
+        &["composing", "0085", "печатает", "message", "typed", "состояни"],
+    ),
+];
+
+/// Текст строки с цитатой, строки до неё и двух после: предложение в
+/// документации переносится, и слово спокойно сидит через перенос.
+fn citation_window(text: &str, offset: usize) -> String {
+    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let mut end = start;
+    for _ in 0..3 {
+        match text[end..].find('\n') {
+            Some(n) => end += n + 1,
+            None => break,
+        }
+    }
+    let head = text[..start].trim_end_matches('\n');
+    let before = head.rfind('\n').map_or(0, |i| i + 1);
+    text[before..end].to_lowercase()
+}
+
+/// Все `.md` дерева: отдельно рекурсивный обход и отдельно файлы самого
+/// каталога — `README.md` лежит в корне репозитория, а `docs/` нужен целиком.
+fn markdown(dir: &Path, top_level_only: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !top_level_only {
+                markdown(&path, false, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// Ссылка на спецификацию обязана вести в раздел, где процитированное
+/// утверждение напечатано. Это не косметика: номер раздела — единственная
+/// проверка, доступная читателю комментария, и когда он указывает в пустоту,
+/// правится и само утверждение. Так вышло с MUC: репозиторий ссылался на
+/// «§8.1» в вопросе типа комнатной станции, на «§8.3» там, где личное
+/// сообщение, и на «§8.5» там, где presence — а по этим номерам в актуальной
+/// редакции лежали смена темы модератором, выдача голоса и бан.
+#[test]
+fn test_the_muc_citations_point_at_real_sections() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(&root.join("src"), &mut files);
+    markdown(root, true, &mut files);
+    markdown(&root.join("docs"), false, &mut files);
+    files.sort();
+    assert!(
+        files.len() > 20,
+        "рядом с {root:?} нет ни исходников, ни документации — проверка теряет смысл"
+    );
+
+    let mut wrong = Vec::new();
+    let mut cited = 0usize;
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("читаемый исходник");
+        for (offset, number) in muc_cited_sections(&text) {
+            cited += 1;
+            let line = text[..offset].matches('\n').count() + 1;
+            let Some((_, title)) = MUC_SECTIONS.iter().find(|(n, _)| *n == number) else {
+                let hint = STALE_MUC_SECTIONS
+                    .iter()
+                    .find(|(n, _)| *n == number)
+                    .map_or(String::new(), |(_, where_it_lives)| {
+                        format!(" — {where_it_lives}")
+                    });
+                wrong.push(format!(
+                    "{}:{}: XEP-0045 §{number}{hint}",
+                    path.display(),
+                    line
+                ));
+                continue;
+            };
+            let Some((_, clues)) = MUC_SECTION_CLUES.iter().find(|(n, _)| *n == number) else {
+                continue;
+            };
+            let window = citation_window(&text, offset);
+            if !clues.iter().any(|clue| window.contains(*clue)) {
+                wrong.push(format!(
+                    "{}:{}: XEP-0045 §{number} — это «{title}», а вокруг нет ни одного \
+                     слова из {clues:?}",
+                    path.display(),
+                    line
+                ));
+            }
+        }
+    }
+
+    assert!(
+        cited > 30,
+        "найдено всего {cited} ссылок на XEP-0045 — обход сломался, а не ссылки"
+    );
+    assert!(
+        wrong.is_empty(),
+        "ссылки ведут в разделы, где процитированного утверждения нет:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Файл тестов, не объявленный ни в одном `mod`, не компилируется и не
 /// исполняется никогда — при этом он так же лежит в `src/` и так же честно
 /// проходит ревью.

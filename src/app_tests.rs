@@ -568,7 +568,7 @@ use crate::test_harness::*;
 
 
     /// Тема комнаты приезжает той же `groupchat`-станцией, только с
-    /// `<subject/>` вместо `<body/>` (XEP-0045 §8.2). Роутер подсовывал её
+    /// `<subject/>` вместо `<body/>` (XEP-0045 §8.1). Роутер подсовывал её
     /// ветке личных сообщений с синтетическим телом `Subject: …`, а
     /// `conversation_key` на адресе `room@conf/ник` обязан заводить
     /// персональную вкладку — так на одном `/join` вырастали два буфера:
@@ -2174,7 +2174,7 @@ use crate::test_harness::*;
                 assert_eq!(body, "привет лично");
                 assert!(
                     !groupchat,
-                    "личное сообщение участнику — `chat` (XEP-0045 §8.3)"
+                    "личное сообщение участнику — `chat` (XEP-0045 §7.5)"
                 );
             }
             other => panic!("expected SendMessage, got {other:?}"),
@@ -2584,7 +2584,7 @@ use crate::test_harness::*;
         match cmd_rx.try_recv().expect("команда в XMPP-задачу") {
             XmppCommand::SendMessage { to, groupchat, .. } => {
                 assert_eq!(to.to_string(), "room@conf.example/alfa");
-                assert!(!groupchat, "адрес с ником — не комната (§8.3)");
+                assert!(!groupchat, "личное (XEP-0045 §7.5), не комната");
             }
             other => panic!("expected SendMessage, got {other:?}"),
         }

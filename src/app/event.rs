@@ -96,7 +96,7 @@ impl App {
                     return;
                 }
                 // `type='groupchat'` — реплика комнаты: личное в MUC идёт
-                // `type='chat'` (XEP-0045 §8.1, §8.3). Оставь её здесь — и
+                // `type='chat'` (XEP-0045 §7.4, §7.5). Оставь её здесь — и
                 // `conversation_key` на адресе `room@conf/ник` заведёт
                 // персональную вкладку, то есть второй буфер одной комнаты.
                 if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
@@ -124,8 +124,8 @@ impl App {
 
                 // Буфер — по ключу разговора: голый JID контакта (иначе каждый
                 // ресурс — `.../телефон`, `.../десктоп` — заводил бы вкладку),
-                // но полный JID участника комнаты: личное (§8.3). Историю это
-                // не разъезжает: `store_message` нормализует ключ сам.
+                // но полный JID участника комнаты: личное (XEP-0045 §7.5).
+                // История не разъезжается: `store_message` нормализует ключ сам.
                 let key = conversation_key(&self.buffers, &from);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
                 self.load_history_if_empty(buf_idx);
