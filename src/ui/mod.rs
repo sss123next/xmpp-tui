@@ -70,14 +70,34 @@ pub fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<us
         return None;
     }
     let buf = app.buffers.active();
-    // Окно берётся из `Buffer::visible_window` — из того же места, откуда
-    // рендер берёт строки: другая арифметика означала бы клик не в то
-    // сообщение.
+    // Окно и его геометрия — из того же места, откуда рендер берёт строки:
+    // другая арифметика означала бы клик не в то сообщение. Строки считаются
+    // после переноса, поэтому одно сообщение вполне занимает несколько
+    // строк экрана.
     let (start, end) = buf.visible_window(inner.height as usize);
-    // Paragraph рисует окно сверху вниз: недобор строк — это пустота внизу, а
-    // не сдвиг содержимого.
-    let idx = start + usize::from(y - inner.top());
-    (idx < end).then_some(idx)
+    let vp = chat_viewport(
+        buf,
+        start,
+        end,
+        inner.width as usize,
+        inner.height as usize,
+        &app.theme,
+    );
+    let visible = &vp.rows[vp.rows.partition_point(|(i, _)| *i < vp.first)..];
+    let shown: usize = visible.iter().map(|(_, r)| r).sum();
+    // Верх окна срезан на `offset` строк — рисование смещено на них же.
+    let natural = usize::from(y - inner.top()) + vp.offset;
+    if natural >= shown {
+        return None;
+    }
+    let mut acc = 0usize;
+    for (idx, r) in visible {
+        acc += r;
+        if natural < acc {
+            return Some(*idx);
+        }
+    }
+    visible.last().map(|(i, _)| *i)
 }
 
 /// Обработка событий мыши.
@@ -1324,6 +1344,114 @@ mod tests_strip_markdown {
     }
 }
 
+/// Строк, которые займёт `line` в параграфе шириной `width` с переносом по
+/// словам (`Wrap { trim: true }`) — ровно тем же переносом, каким рисует чат.
+///
+/// Своя арифметика «длина / ширина» для этого не годится в обе стороны:
+/// перенос у ratatui ищёт границу слов, поэтому последнее слово лезет за край
+/// и уезжает на строку позже (недооценка → `Paragraph` молча режет хвост
+/// сообщения), а пробелы на границе переноса выбрасывает, отчего строк бывает
+/// меньше, чем предсказывает целочисленное деление (переоценка → пустые строки
+/// там, где можно было показать сообщение целиком).
+///
+/// `line_count` возвращает 0 для пустой линии, хотя `Paragraph` рисует её
+/// одной пустой строкой, и считает строки только у параграфа с выставленным
+/// `wrap` (без него это просто число `Line`) — перенос обязан совпадать с
+/// тем, что стоит при рендере.
+fn wrapped_rows(line: &Line<'_>, width: usize) -> usize {
+    if width == 0 {
+        return line.spans.iter().map(|s| s.content.chars().count()).sum::<usize>().max(1);
+    }
+    Paragraph::new(vec![line.clone()])
+        .wrap(Wrap { trim: true })
+        .line_count(width.min(u16::MAX as usize) as u16)
+        .max(1)
+}
+
+/// Для каждого сообщения из `start..end` — номер буферной строки и сколько
+/// строк экрана оно займёт после переноса.
+///
+/// Цвет тела здесь произвольный: он не влияет на перенос, а `line_count`
+/// считает именно геометрию.
+fn message_rows(
+    buf: &Buffer,
+    start: usize,
+    end: usize,
+    pane_width: usize,
+    theme: &Theme,
+) -> Vec<(usize, usize)> {
+    let end = end.min(buf.messages.len());
+    (start.min(end)..end)
+        .map(|i| {
+            let rows = make_message_line(&buf.messages[i], theme.chat_other, theme)
+                .iter()
+                .map(|l| wrapped_rows(l, pane_width))
+                .sum();
+            (i, rows)
+        })
+        .collect()
+}
+
+/// Как окно чата `start..end` умещается на экран высотой `height`.
+struct ChatViewport {
+    /// Номер буферной строки, с которой начинается показ.
+    first: usize,
+    /// Строки, отрезанные у этого сообщения сверху.
+    offset: usize,
+    /// Геометрия всех сообщений окна — её же спрашивает мышь.
+    rows: Vec<(usize, usize)>,
+}
+
+/// Показываются последние `height` строк окна: самые свежие (нижние)
+/// сообщения целые, обрезано сверху оказывается только то, что не влезло, —
+/// пустых строк снизу не остаётся. Отрезанные сверху строки отдаются
+/// `Paragraph::scroll((offset, 0))`, иначе они не отрисовались бы вовсе.
+///
+/// Прежний порядок (сбрасывать целые сообщения с начала, пока сумма строк не
+/// станет меньше экрана) на таком не срабатывал: сообщение выше экрана не
+/// сбрасывается никогда, и `Paragraph` молча резал уже конец окна.
+fn chat_viewport(
+    buf: &Buffer,
+    start: usize,
+    end: usize,
+    pane_width: usize,
+    height: usize,
+    theme: &Theme,
+) -> ChatViewport {
+    let rows = message_rows(buf, start, end, pane_width, theme);
+    let total: usize = rows.iter().map(|(_, r)| r).sum();
+    // Показываем последние `height` строк окна. Самое свежное сообщение всегда
+    // хотя бы начатой строкой да видно, а недостающее отсекается у самого
+    // старого из показанных — пустых строк снизу не остаётся никогда.
+    let mut top = total.saturating_sub(height);
+    // Разложение верхней границы показа по сообщениям: что показывать первым
+    // и сколько его строк отрезано.
+    let split = |top: usize| {
+        let mut acc = 0usize;
+        for (i, (_, r)) in rows.iter().enumerate() {
+            if acc + r > top {
+                return (i, top - acc);
+            }
+            acc += r;
+        }
+        (rows.len().saturating_sub(1), 0)
+    };
+    let (mut idx, mut offset) = split(top);
+    // Единственное исключение — последнее сообщение окна выше экрана, да и то
+    // в отмотке назад: его хвост и так упёрт в нижнюю границу, и прокрутка
+    // строкой перестала бы двигать содержимое. Такое сообщение прижимается к
+    // верху окна — шаг прокруки листает сообщение, а не стоит на месте. На
+    // живом хвосте (`scroll == 0`) так нельзя: там показан должен быть самый
+    // конец самого свежего сообщения.
+    if buf.scroll > 0 && idx + 1 == rows.len() && rows[idx].1 > height {
+        top = total - rows[idx].1;
+        let (i, o) = split(top);
+        idx = i;
+        offset = o;
+    }
+    ChatViewport { first: rows.get(idx).map_or(start, |(i, _)| *i), offset, rows }
+}
+
 /// Разобрать сообщение в стилизованные строки (Line) для рендера в чате.
 /// Поддерживает Markdown (bold, italic, code, ссылки, URL) и fenced code blocks.
 pub fn make_message_line(msg: &str, body_color: Color, theme: &Theme) -> Vec<Line<'static>> {
@@ -1801,8 +1929,12 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     let messages = &app.buffers.active().messages;
     let scroll = app.buffers.active().scroll;
     let (chat_start, chat_end) = app.buffers.active().visible_window(chat_height);
-    // chat_start может быть скорректирован ниже для многострочных сообщений.
+    // chat_start может быть скорректирован ниже по перенесённым строкам
+    // (см. `chat_viewport`).
     let mut chat_start = chat_start;
+    // Строки, отрезанные у первого показанного сообщения: `Paragraph`
+    // сдвигается на них, иначе хвост сообщения выше экрана недостижим.
+    let mut chat_scroll = 0usize;
 
     let mut chat_above = chat_start; // older lines above the visible window
                                  // Индикатор относится к открытому разговору, поэтому спрашивается адресом
@@ -1874,19 +2006,33 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
             }
         }
     } else {
-        // Обычный буфер или search-буфер без структурированных данных
-        // Сначала соберём все Lines и per-message метрики, чтобы не обрезать
-        // сообщение на полпути, если многострочное.
-        // total_display_rows считается по РЕАЛЬНЫМ строкам экрана после
-        // переноса (Line -> Wrap), а не по количеству Line-объектов.
-        // Иначе каждое сообщение в 1 Line (обычный случай) занимает
-        // 2+ строк экрана из-за timestamp + body, а overflow не
-        // срабатывает — Paragraph тупо обрезает нижние сообщения.
+        // Обычный буфер (и search-буфер без структурированных данных).
+        // Строки считаются тем же переносом, каким рисует `Paragraph`, и по
+        // ним же решается, с какого сообщения начинается показ и сколько его
+        // строк отрезано сверху (`chat_scroll`) — иначе сообщение длиннее
+        // экрана недостижимо, а `Paragraph` молча режет хвост окна.
         let pane_width = screen.chat_inner.width as usize;
-        let mut per_msg_lines: Vec<(usize, Vec<Line<'static>>)> = Vec::new();
-        let mut total_display_rows = 0usize;
-        for rel in 0..(chat_end - chat_start) {
-            let abs = chat_start + rel;
+        let win_start = chat_start;
+        let vp = chat_viewport(
+            app.buffers.active(),
+            chat_start,
+            chat_end,
+            pane_width,
+            chat_height,
+            &app.theme,
+        );
+        chat_start = vp.first;
+        chat_scroll = vp.offset;
+        if vp.offset > 0 {
+            tracing::trace!(
+                "chat: верх окна срезан на {} строк ({} -> {})",
+                vp.offset,
+                win_start,
+                vp.first
+            );
+        }
+        let first = vp.rows.partition_point(|(i, _)| *i < vp.first);
+        for &(abs, _) in &vp.rows[first..] {
             let msg = &messages[abs];
             // Цвет тела сообщения — по отправителю.
             let sender = parse_sender(msg);
@@ -1896,76 +2042,26 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
                 app.theme.sender_color(sender)
             };
             let lines = make_message_line(msg, body_color, &app.theme);
-            // Сколько строк экрана займут эти Lines после переноса.
-            let display_rows: usize = lines.iter().map(|line| {
-                let w: usize = line.spans.iter().map(|s| s.width()).sum();
-                if w == 0 { 1 } else { (w + pane_width - 1) / pane_width }
-            }).sum();
             if app.search_active && app.search_matches.contains(&abs) {
                 let hl = app.theme.chat_search_highlight();
-                let hl_lines: Vec<Line<'static>> = lines
-                    .into_iter()
-                    .map(|mut l| { l.style = hl; l })
-                    .collect();
-                total_display_rows += display_rows;
-                per_msg_lines.push((display_rows, hl_lines));
+                chat_lines.extend(lines.into_iter().map(|mut l| {
+                    l.style = hl;
+                    l
+                }));
             } else if app.copy_mode && app.copy_selection.contains(&abs) {
                 let hl = Style::default()
                     .fg(app.theme.chat_other)
                     .add_modifier(Modifier::REVERSED);
-                let hl_lines: Vec<Line<'static>> = lines
-                    .into_iter()
-                    .map(|mut l| { l.style = hl; l })
-                    .collect();
-                total_display_rows += display_rows;
-                per_msg_lines.push((display_rows, hl_lines));
+                chat_lines.extend(lines.into_iter().map(|mut l| {
+                    l.style = hl;
+                    l
+                }));
             } else {
-                total_display_rows += display_rows;
-                per_msg_lines.push((display_rows, lines));
-            }
-        }
-        // Если сообщения с переносом не влезают в окно — сбрасываем самые
-        // старые целиком, чтобы новые остались на экране целиком.
-        if total_display_rows > chat_height {
-            let mut drop = total_display_rows.saturating_sub(chat_height);
-            let mut i = 0;
-            while i < per_msg_lines.len() && drop > 0 {
-                let n = per_msg_lines[i].0;
-                if n <= drop {
-                    drop = drop.saturating_sub(n);
-                    i += 1;
-                } else {
-                    // Не можем отбросить часть сообщения, не обрезав его
-                    // посередине. Оставляем целиком — Paragraph сам оборвёт
-                    // лишние строки по высоте области.
-                    drop = 0;
-                }
-            }
-            // Сдвигаем chat_start, чтобы отразить сброшенные сообщения.
-            let old_chat_start = chat_start;
-            chat_start = chat_start + i;
-            // chat_lines заполняем только оставшимися, чтобы не пересчитывать
-            // make_message_line повторно.
-            let _ = chat_lines.splice(
-                0..chat_lines.len(),
-                per_msg_lines.into_iter().skip(i).flat_map(|(_, lines)| lines),
-            );
-            tracing::trace!(
-                "multi-line overflow: display_rows {} -> {} (dropped {} msgs, start {} -> {})",
-                total_display_rows,
-                chat_lines.len(),
-                i,
-                old_chat_start,
-                chat_start,
-            );
-        } else {
-            // Нет переполнения — переносим как есть.
-            for (_, lines) in per_msg_lines {
                 chat_lines.extend(lines);
             }
         }
     }
-    // После overflow-коррекции chat_start мог измениться.
+    // После `chat_viewport` chat_start мог измениться.
     // Пересчитываем заголовок, чтобы ↑N показывал правильное число.
     chat_above = chat_start;
     chat_header = chat_title(app.connected, chat_above, scroll, typing);
@@ -1981,7 +2077,8 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title_style(Style::default().fg(app.theme.chat_title));
     let log = Paragraph::new(chat_lines)
         .block(chat_block)
-        .wrap(Wrap { trim: true });
+        .wrap(Wrap { trim: true })
+        .scroll((chat_scroll as u16, 0));
     frame.render_widget(log, screen.chat);
 
     // Принудительная эмиссия пустых ячеек: ratatui diff считает `Cell::EMPTY`

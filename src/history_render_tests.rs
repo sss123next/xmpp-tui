@@ -1,0 +1,237 @@
+//! Рендер истории: перенос длинных строк и сообщение выше экрана.
+//!
+//! Оба дефекта живут на границе «строка буфера ≠ строка экрана»: окно чата
+//! считается строками буфера (`Buffer::visible_window`), а рисует его
+//! `Paragraph` уже перенесёнными строками. Пока переполнение оценивалось
+//! делением числа символов на ширину, оценка оказывалась МЕНЬШЕ фактической
+//! (перенос ищет границу слов, а не режет по символам), overflow не
+//! срабатывал, и `Paragraph` молча резал низ окна — то есть последние буквы
+//! последнего слова самого свежего сообщения.
+
+use crate::test_harness::*;
+use ratatui::widgets::{Paragraph, Wrap};
+
+/// Буквы тела сообщения. Ни одна не встречается в подписях интерфейса
+/// («Roster», «Chat», «Input», «Disconnected», «test@example.org»,
+/// «bob@test»), так что символы сообщения в кадре считаются напрямую.
+const BODY_CHARS: &str = "qzjkv";
+
+/// Единственное в теле окончание: по нему видно, что последняя строка
+/// переноса дорисована целиком.
+const TAIL: &str = "zqkvjqzvkq";
+
+/// Начало сообщения — чтобы видеть, не срезана ли его голова.
+const HEAD_MARK: &str = "kqjvz";
+
+/// Конец сообщения — тот самый «последний символ последнего слова».
+const TAIL_MARK: &str = "zqkvj";
+
+const PREFIX: &str = "[2026-01-01 00:00:00] <bob@test> ";
+
+fn word(w: usize, len: usize) -> String {
+    (0..len)
+        .map(|i| BODY_CHARS.as_bytes()[(w * 3 + i * 2 + w / 5) % 5] as char)
+        .collect()
+}
+
+fn words(count: usize, len: usize) -> String {
+    (0..count).map(|w| word(w, len)).collect::<Vec<_>>().join(" ")
+}
+
+/// Сообщение из `count` слов длины `len`; `HEAD_MARK{n}`/`TAIL_MARK{n}`
+/// помечают его первую и последнюю строку переноса.
+fn marked(n: usize, count: usize, len: usize) -> String {
+    format!("{PREFIX}{HEAD_MARK}{n} {} {TAIL_MARK}{n}", words(count, len))
+}
+
+fn render(app: &App, w: u16, h: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| ui(f, app)).unwrap();
+    frame_rows(&terminal)
+}
+
+fn chat_app(lines: &[String]) -> App {
+    let mut app = make_app();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    for l in lines {
+        app.buffers.buffers[idx].push(l.clone());
+    }
+    app.activate_buffer(idx);
+    app
+}
+
+fn layout(app: &App, w: u16, h: u16) -> Screen {
+    screen_layout(
+        Rect::new(0, 0, w, h),
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(h),
+    )
+}
+
+/// Только внутренность чата: рамка, ростер и поле ввода в проверках не
+/// участвуют. Тестовые сообщения — ASCII, так что столбец равен индексу
+/// символа.
+fn pane(rows: &[String], s: &Screen) -> Vec<String> {
+    let y = s.chat_inner.y as usize;
+    let h = s.chat_inner.height as usize;
+    rows[y..y + h]
+        .iter()
+        .map(|r| {
+            r.chars()
+                .skip(s.chat_inner.x as usize)
+                .take(s.chat_inner.width as usize)
+                .collect()
+        })
+        .collect()
+}
+
+/// (фактические строки экрана, оценка прежнего кода) для окна из `lines`.
+///
+/// Факт считается тем же переносом, которым рисует `Paragraph` (`line_count`
+/// у параграфа с выставленным `wrap`); оценка — прежняя арифметика
+/// `ceil(символы / ширина)`, из-за которой overflow и не срабатывал.
+fn window_rows(app: &App, lines: &[String], pane_width: u16) -> (usize, usize) {
+    let mut actual = 0usize;
+    let mut estimate = 0usize;
+    let width = pane_width as usize;
+    for l in lines {
+        for line in make_message_line(l, Color::White, &app.theme) {
+            let w: usize = line.spans.iter().map(|s| s.width()).sum();
+            estimate += if w == 0 { 1 } else { w.div_ceil(width) };
+            actual += Paragraph::new(vec![line])
+                .wrap(Wrap { trim: true })
+                .line_count(pane_width)
+                .max(1);
+        }
+    }
+    (actual, estimate)
+}
+
+fn full_pane(view: &[String]) -> bool {
+    view.iter().all(|r| !r.trim().is_empty())
+}
+
+/// Прежняя оценка влезала в экран, а перенесённое содержимое — нет, и
+/// `Paragraph` обрезал низ окна: у самого свежего сообщения пропадали
+/// последние строки, вплоть до последней буквы последнего слова.
+#[test]
+fn t_overflow_clips_the_oldest_rows_not_the_newest_tail() {
+    let lines: Vec<String> = (0..4).map(|n| marked(n, 5, 30)).collect();
+    let app = chat_app(&lines);
+    let s = layout(&app, 80, 24);
+    let height = s.chat_inner.height as usize;
+    let (actual, estimate) = window_rows(&app, &lines, s.chat_inner.width);
+    assert!(
+        estimate <= height && actual > height,
+        "премисса: оценка {estimate} влезала в экран ({height}), а по факту {actual} строк — \
+         только такой случай и резался снизу\n{}\n(pane {}x{height})",
+        lines.join("\n"),
+        s.chat_inner.width,
+    );
+
+    let view = pane(&render(&app, 80, 24), &s);
+    assert!(full_pane(&view), "окно заполнено целиком:\n{}", view.join("\n"));
+    assert!(
+        view.iter().any(|r| r.contains(&format!("{HEAD_MARK}3"))),
+        "голова самого свежего сообщения видна:\n{}",
+        view.join("\n")
+    );
+    assert!(
+        view.iter().any(|r| r.contains(&format!("{TAIL_MARK}3"))),
+        "хвост самого свежего сообщения отрезан:\n{}",
+        view.join("\n")
+    );
+}
+
+/// На живом хвосте (`scroll == 0`) должно быть видно самое СВЕЖЕЕ, то есть
+/// конец сообщения: прижимать длинное сообщение к верху окна можно только в
+/// отмотке назад.
+#[test]
+fn t_tall_last_message_shows_its_tail_at_the_live_bottom() {
+    let lines = vec![
+        format!("{PREFIX}older"),
+        format!("{PREFIX}{} {TAIL}", words(100, 10)),
+    ];
+    let app = chat_app(&lines);
+    let s = layout(&app, 80, 14);
+    let view = pane(&render(&app, 80, 14), &s);
+    assert!(full_pane(&view), "окно заполнено:\n{}", view.join("\n"));
+    assert!(
+        view.iter().any(|r| r.contains(TAIL)),
+        "на live-хвосте показан конец самого свежего сообщения:\n{}",
+        view.join("\n")
+    );
+}
+
+/// Сообщение, которое выше экрана, не должно ни выталкивать соседей, ни
+/// оставлять пустых строк, ни превращать прокрутку в бессмысленное движение.
+#[test]
+fn t_message_taller_than_the_screen_walks_instead_of_stalling() {
+    let lines = vec![
+        format!("{PREFIX}older-one"),
+        format!("{PREFIX}older-two"),
+        format!("{PREFIX}{} {TAIL}", words(100, 10)),
+        format!("{PREFIX}newest"),
+    ];
+    let app = chat_app(&lines);
+    let s = layout(&app, 80, 14);
+    let rows = render(&app, 80, 14);
+    let view = pane(&rows, &s);
+    assert!(
+        full_pane(&view),
+        "окно заполнено целиком, пустых строк снизу нет:\n{}",
+        rows.join("\n")
+    );
+    assert!(
+        view.iter().any(|r| r.contains(TAIL)),
+        "хвост длинного сообщения виден:\n{}",
+        rows.join("\n")
+    );
+    assert!(
+        view.iter().any(|r| r.contains("newest")),
+        "соседнее сообщение не вытеснено:\n{}",
+        rows.join("\n")
+    );
+
+    let mut scrolled = chat_app(&lines);
+    let idx = scrolled.buffers.active;
+    scrolled.buffers.buffers[idx].set_scroll(1);
+    let rows1 = render(&scrolled, 80, 14);
+    assert_ne!(
+        rows, rows1,
+        "прокрутка на строку не сдвигает содержимое:\n{}",
+        rows.join("\n")
+    );
+    let view1 = pane(&rows1, &s);
+    assert!(
+        view1[0].contains("<bob@test>"),
+        "голова сообщения выше экрана достижима прокруткой:\n{}",
+        rows1.join("\n")
+    );
+    assert!(full_pane(&view1), "и на прокрутке окно заполнено:\n{}", rows1.join("\n"));
+}
+
+/// Клик обязан попадать в сообщение, чей перенесённый текст лежит под
+/// курсором, а не в «номер строки окна + смещение».
+#[test]
+fn t_click_follows_wrapped_rows() {
+    let lines = vec![
+        format!("{PREFIX}{} {TAIL}", words(20, 10)),
+        format!("{PREFIX}after"),
+    ];
+    let app = chat_app(&lines);
+    let s = layout(&app, 80, 24);
+    let rows = render(&app, 80, 24);
+    for (i, r) in pane(&rows, &s).iter().enumerate() {
+        let hit = message_at_point(&app, &s, s.chat_inner.x, s.chat_inner.y + i as u16);
+        let expected = if r.chars().any(|c| BODY_CHARS.contains(c)) {
+            Some(0)
+        } else if r.contains("after") {
+            Some(1)
+        } else {
+            None
+        };
+        assert_eq!(hit, expected, "строка {i} окна: {r:?}");
+    }
+}

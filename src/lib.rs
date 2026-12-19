@@ -97,6 +97,10 @@ mod mam_tests;
 #[cfg(test)]
 mod history_chain_tests;
 
+// Рендер истории: перенос строк и скролл сообщения длиннее экрана.
+#[cfg(test)]
+mod history_render_tests;
+
 // UI rendering / interaction tests.
 #[cfg(test)]
 mod ui_tests;
