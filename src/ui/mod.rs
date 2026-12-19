@@ -54,6 +54,23 @@ pub fn screen_layout(
     }
 }
 
+/// Ширина, в которую переносится текст чата — на столбец уже внутренней
+/// области панели.
+///
+/// `WordWrapper` ratatui решает, пора ли переносить, по ширине слова,
+/// набранного *до* текущего символа, а `render_line` пишет собранную строку в
+/// буфер, не проверяя правый край текстовой области. Если строку заканчивает
+/// широкий графем (эмодзи, CJK — две ячейки), она выходит на ячейку дальше
+/// панели: последний символ сообщения рисуется на столбце рамки половиной
+/// ячейки и саму рамку съедает. Столбец запаса держит любой перенос внутри
+/// панели — графема шире двух ячеек терминал не рисует.
+///
+/// Перенос обязаны измерять этой же шириной и [`chat_viewport`], и hit-test
+/// мыши, иначе геометрия окна разъедется с рисованием.
+pub fn chat_text_width(pane_width: u16) -> u16 {
+    pane_width.saturating_sub(1)
+}
+
 /// Принадлежит ли точка (колонка, строка) прямоугольнику. Обёртка потому, что у
 /// `Rect::contains` в ratatui 0.30 аргумент `Position`, а координаты мыши приходят
 /// двумя числами.
@@ -79,7 +96,7 @@ pub fn message_at_point(app: &App, screen: &Screen, x: u16, y: u16) -> Option<us
         buf,
         start,
         end,
-        inner.width as usize,
+        chat_text_width(inner.width) as usize,
         inner.height as usize,
         &app.theme,
     );
@@ -1372,12 +1389,13 @@ fn wrapped_rows(line: &Line<'_>, width: usize) -> usize {
 /// строк экрана оно займёт после переноса.
 ///
 /// Цвет тела здесь произвольный: он не влияет на перенос, а `line_count`
-/// считает именно геометрию.
+/// считает именно геометрию. `text_width` — ширина из [`chat_text_width`], та
+/// же, которой рисует параграф.
 fn message_rows(
     buf: &Buffer,
     start: usize,
     end: usize,
-    pane_width: usize,
+    text_width: usize,
     theme: &Theme,
 ) -> Vec<(usize, usize)> {
     let end = end.min(buf.messages.len());
@@ -1385,7 +1403,7 @@ fn message_rows(
         .map(|i| {
             let rows = make_message_line(&buf.messages[i], theme.chat_other, theme)
                 .iter()
-                .map(|l| wrapped_rows(l, pane_width))
+                .map(|l| wrapped_rows(l, text_width))
                 .sum();
             (i, rows)
         })
@@ -1414,11 +1432,11 @@ fn chat_viewport(
     buf: &Buffer,
     start: usize,
     end: usize,
-    pane_width: usize,
+    text_width: usize,
     height: usize,
     theme: &Theme,
 ) -> ChatViewport {
-    let rows = message_rows(buf, start, end, pane_width, theme);
+    let rows = message_rows(buf, start, end, text_width, theme);
     let total: usize = rows.iter().map(|(_, r)| r).sum();
     // Показываем последние `height` строк окна. Самое свежное сообщение всегда
     // хотя бы начатой строкой да видно, а недостающее отсекается у самого
@@ -2011,13 +2029,13 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         // ним же решается, с какого сообщения начинается показ и сколько его
         // строк отрезано сверху (`chat_scroll`) — иначе сообщение длиннее
         // экрана недостижимо, а `Paragraph` молча режет хвост окна.
-        let pane_width = screen.chat_inner.width as usize;
+        let text_width = chat_text_width(screen.chat_inner.width) as usize;
         let win_start = chat_start;
         let vp = chat_viewport(
             app.buffers.active(),
             chat_start,
             chat_end,
-            pane_width,
+            text_width,
             chat_height,
             &app.theme,
         );
@@ -2075,11 +2093,18 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         .title(chat_block_title)
         .border_style(Style::default().fg(app.theme.chat_border))
         .title_style(Style::default().fg(app.theme.chat_title));
+    // Рамка — отдельно от текста: параграф получает текстовую область уже
+    // панели на столбец (`chat_text_width`), и перенос, набравший лишнюю ячейку
+    // на широком символе, упирается в запас, а не в рамку.
+    frame.render_widget(chat_block, screen.chat);
+    let chat_text = Rect {
+        width: chat_text_width(screen.chat_inner.width),
+        ..screen.chat_inner
+    };
     let log = Paragraph::new(chat_lines)
-        .block(chat_block)
         .wrap(Wrap { trim: true })
         .scroll((chat_scroll as u16, 0));
-    frame.render_widget(log, screen.chat);
+    frame.render_widget(log, chat_text);
 
     // Принудительная эмиссия пустых ячеек: ratatui diff считает `Cell::EMPTY`
     // (symbol=None) и обычный пробел равными через `symbol()` -> `" "`.

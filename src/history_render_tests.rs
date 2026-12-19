@@ -121,7 +121,7 @@ fn t_overflow_clips_the_oldest_rows_not_the_newest_tail() {
     let app = chat_app(&lines);
     let s = layout(&app, 80, 24);
     let height = s.chat_inner.height as usize;
-    let (actual, estimate) = window_rows(&app, &lines, s.chat_inner.width);
+    let (actual, estimate) = window_rows(&app, &lines, chat_text_width(s.chat_inner.width));
     assert!(
         estimate <= height && actual > height,
         "премисса: оценка {estimate} влезала в экран ({height}), а по факту {actual} строк — \
@@ -212,8 +212,176 @@ fn t_message_taller_than_the_screen_walks_instead_of_stalling() {
     assert!(full_pane(&view1), "и на прокрутке окно заполнено:\n{}", rows1.join("\n"));
 }
 
-/// Клик обязан попадать в сообщение, чей перенесённый текст лежит под
-/// курсором, а не в «номер строки окна + смещение».
+// ---------------------------------------------------------------------------
+// Инвариант панели: перенос не выходит за правую рамку
+// ---------------------------------------------------------------------------
+//
+// `WordWrapper` ratatui решает «пора переносить» по ширине слова, набранного
+// ДО текущего символа, а `render_line` пишет собранную строку в буфер, не
+// глядя на правый край текстовой области. Если последним словом строки встал
+// широкий графем (эмодзи, CJK — две ячейки), строка оказывается на ячейку
+// шире панели, и её последний символ рисуется поверх правой рамки, то есть
+// за пределами чата: символ съеден вместе с рамкой.
+
+/// Широкие вершины: `😀`/`🔑`/`你好` по две ячейки, `⚠️` — две code point в
+/// одной ячейке.
+const WIDE: &str = "😀🔑⚠️你好";
+
+fn compact(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Текст панели, собранный по **ячейкам**. Срез строки кадра по символам тут
+/// не годится: `⚠️` — два символа в одной ячейке, `你` — один символ на две
+/// ячейки, из-за чего столбцы разъезжаются и проверка врёт.
+fn pane_cells(app: &App, w: u16, h: u16, s: &Screen) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| ui(f, app)).unwrap();
+    let buf = terminal.backend().buffer();
+    (s.chat_inner.y..s.chat_inner.bottom())
+        .map(|y| {
+            (s.chat_inner.x..s.chat_inner.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect()
+        })
+        .collect()
+}
+
+/// Правая рамка панели — столбец, на который вылезает переполненная строка.
+/// Символ рамки сравнивается с пустым чатом, чтобы тест не зависел от темы.
+fn border_cells(app: &App, w: u16, h: u16, s: &Screen) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| ui(f, app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let x = s.chat_inner.x + s.chat_inner.width;
+    (s.chat_inner.y..s.chat_inner.bottom())
+        .map(|y| buf[(x, y)].symbol().to_string())
+        .collect()
+}
+
+/// Каждое сообщение с широкими символами в каждом возможном столбце переноса
+/// обязано остаться внутри панели целиком: и рамка, и последние символы.
+#[test]
+fn t_wide_graphemes_do_not_eat_the_last_characters() {
+    let plain = make_app();
+    let s = layout(&plain, 80, 24);
+    let border_empty = border_cells(&plain, 80, 24, &s);
+    let mut broken = Vec::new();
+
+    for pad in 0..s.chat_inner.width as usize {
+        // Тело: `pad` символов, широкие вершины, окончание. Сдвиг по `pad`
+        // ставит широкую вершину на каждый возможный столбец переноса.
+        let body = format!("{PREFIX}{} {WIDE} {TAIL}", "q".repeat(pad));
+        let app = chat_app(std::slice::from_ref(&body));
+        let view = pane_cells(&app, 80, 24, &s);
+        let got = compact(&view.concat());
+        let want = compact(&body);
+        if !got.contains(&want) || border_cells(&app, 80, 24, &s) != border_empty {
+            broken.push(format!(
+                "pad={pad}\n--- панель ---\n{}\n--- рамка --- {:?}",
+                view.join("\n"),
+                border_cells(&app, 80, 24, &s)
+            ));
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "широкие символы съели последние символы сообщения на {} из {} positions:\n{}",
+        broken.len(),
+        s.chat_inner.width,
+        broken.join("\n")
+    );
+}
+
+/// Строки экрана, на которые `Paragraph` разбивает сообщение: тот же перенос
+/// и та же ширина, что у рендера, но отрисованные отдельно — независимый
+/// источник истины для проверки «из панели ничего не пропало».
+fn truth_rows(msg: &str, app: &App, width: u16) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in make_message_line(msg, Color::White, &app.theme) {
+        let mut terminal = Terminal::new(TestBackend::new(width, 200)).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    Paragraph::new(vec![line]).wrap(Wrap { trim: true }),
+                    Rect::new(0, 0, width, 200),
+                )
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut one = (0..200u16)
+            .map(|y| compact(&(0..width).map(|x| buf[(x, y)].symbol()).collect::<String>()))
+            .collect::<Vec<_>>();
+        while one.last().is_some_and(|r| r.is_empty()) {
+            one.pop();
+        }
+        rows.extend(one);
+    }
+    rows
+}
+
+/// На прокрутке окно сдвигается, состав строк переноса меняется — и из панели
+/// не обязана теряться ни одна строка: чат показывает непрерывный кусок
+/// перенесённого текста окна, а не его начало с дырами.
+#[test]
+fn t_wide_graphemes_survive_scrolling() {
+    let plain = make_app();
+    let s = layout(&plain, 80, 24);
+    let border_empty = border_cells(&plain, 80, 24, &s);
+    let text_width = chat_text_width(s.chat_inner.width);
+    let height = s.chat_inner.height as usize;
+    // Сообщений ровно столько, чтобы прокрутка была достижима (`scroll_chat`
+    // непускает окно дальше «сообщений минус высота»), и каждое достаточно
+    // длинное, чтобы перенестись на несколько строк экрана.
+    let lines: Vec<String> = (0..24)
+        .map(|n| {
+            format!(
+                "{PREFIX}{HEAD_MARK}{n} {WIDE} {} {WIDE} {TAIL}",
+                words(3, 9)
+            )
+        })
+        .collect();
+
+    for scroll in 0..=lines.len() - height {
+        let mut app = chat_app(&lines);
+        app.buffers.active_mut().set_scroll(scroll);
+        let (start, end) = app.buffers.active().visible_window(height);
+        let truth: Vec<String> = (start..end)
+            .flat_map(|i| truth_rows(&lines[i], &app, text_width))
+            .collect();
+        let view = pane_cells(&app, 80, 24, &s);
+        assert!(
+            full_pane(&view),
+            "scroll={scroll}: снизу окна пустые строки:\n{}",
+            view.join("\n")
+        );
+        let got: Vec<String> = view
+            .iter()
+            .map(|r| compact(r))
+            .filter(|r| !r.is_empty())
+            .collect();
+        assert!(
+            got.len() <= truth.len(),
+            "scroll={scroll}: панель длиннее самого окна ({} строк против {})",
+            got.len(),
+            truth.len()
+        );
+        assert!(
+            truth.windows(got.len()).any(|w| w == got),
+            "scroll={scroll}: панель ({} строк) не непрерывный кусок окна ({} строк):\n{}",
+            got.len(),
+            truth.len(),
+            view.join("\n")
+        );
+        assert_eq!(
+            border_cells(&app, 80, 24, &s),
+            border_empty,
+            "scroll={scroll}: перенос нарисован поверх правой рамки:\n{}",
+            view.join("\n")
+        );
+    }
+}
+
 #[test]
 fn t_click_follows_wrapped_rows() {
     let lines = vec![
