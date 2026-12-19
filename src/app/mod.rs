@@ -949,7 +949,10 @@ impl App {
         let Some(&msg_idx) = self.search_matches.get(pos) else {
             return;
         };
-        self.buffers.active_mut().set_scroll(msg_idx + 1);
+        // Позиционируем так, чтобы msg_idx оказался внизу видимого окна.
+        let len = self.buffers.active().messages.len();
+        let scroll = len.saturating_sub(msg_idx + 1);
+        self.buffers.active_mut().set_scroll(scroll);
     }
 
     /// Перейти к следующему совпадению.
@@ -1024,7 +1027,9 @@ impl App {
             .iter()
             .rposition(|s| *s == Some(timestamp))
         {
-            self.buffers.buffers[buf_idx].set_scroll(pos + 1);
+            // Позиционируем так, чтобы сообщение оказалось внизу окна.
+            let len = self.buffers.buffers[buf_idx].messages.len();
+            self.buffers.buffers[buf_idx].set_scroll(len.saturating_sub(pos + 1));
         }
 
         self.focus = FocusTarget::Input;
