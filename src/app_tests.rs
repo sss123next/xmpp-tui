@@ -879,9 +879,9 @@ use crate::test_harness::*;
         let word_end = "отправь аль".chars().count();
         app.input
             .set_lines(vec!["отправь аль".to_string()], (0, word_end));
+        // Кандидат один (альфа@example.org) — подставляется сразу, без окна.
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some(), "попап открыт");
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
         assert_eq!(app.input.lines(), ["отправь альфа@example.org"]);
     }
 
@@ -894,8 +894,7 @@ use crate::test_harness::*;
         app.input
             .set_lines(vec!["отправь аль васе".to_string()], (0, word_end));
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some(), "попап открыт");
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
         assert_eq!(app.input.lines(), ["отправь альфа@example.org васе"]);
         assert_eq!(
             app.input.cursor(),
@@ -915,8 +914,7 @@ use crate::test_harness::*;
             (1, word_end),
         );
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some(), "попап открыт");
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
         assert_eq!(
             app.input.lines(),
             ["первая строка", "отправь альфа@example.org"],
@@ -1559,8 +1557,7 @@ use crate::test_harness::*;
         app.input
             .set_lines(vec!["привет мир".to_string(), "/the".to_string()], (1, 4));
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some(), "попап открыт");
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
         assert_eq!(
             app.input.lines(),
             ["привет мир", "/theme"],
@@ -3606,7 +3603,10 @@ use crate::test_harness::*;
     #[test]
     fn test_popup_opens_on_tab_with_input() {
         let mut app = make_app();
+        // Два кандидата на «fri» — окну есть из чего выбирать; при одном
+        // кандидате Tab подставил бы его сразу.
         app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
         app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
 
         // Tab — открывает попап, не изменяя input
@@ -3627,6 +3627,7 @@ use crate::test_harness::*;
     fn test_popup_apply_on_second_tab() {
         let mut app = make_app();
         app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
         app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
 
         app.handle_tab(false); // open
@@ -3645,6 +3646,7 @@ use crate::test_harness::*;
     fn test_popup_cancel_completion() {
         let mut app = make_app();
         app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
         app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
 
         app.handle_tab(false);
@@ -3762,6 +3764,9 @@ use crate::test_harness::*;
         // Создаём чат с необычным регистром
         let jid = "UsEr@ExAmPlE.OrG";
         app.buffers.get_or_create_chat(jid);
+        // Второй кандидат на 'u' — иначе попап не открылся бы: уникальный
+        // кандидат подставляется сразу.
+        app.buffers.get_or_create_chat("guru@test.org");
         app.input.set_lines(vec!["/msg u".to_string()], (0, 6));
 
         app.handle_tab(false);
@@ -3822,6 +3827,9 @@ use crate::test_harness::*;
     fn test_popup_mid_word_keeps_tail_after_apply() {
         let mut app = make_app();
         app.buffers.get_or_create_chat("friend@example.org");
+        // Второй кандидат на "fr" — попап нужен; по сортировке
+        // friend@example.org идёт первым, поэтому применяется именно он.
+        app.buffers.get_or_create_chat("friends@example.org");
         // Курсор после "fr" в "/msg fr tell him"
         app.input
             .set_lines(vec!["/msg fr tell him".to_string()], (0, 7));
@@ -3851,6 +3859,8 @@ use crate::test_harness::*;
     fn test_popup_multiline_uses_cursor_line() {
         let mut app = make_app();
         app.buffers.get_or_create_chat("gamma@example.org");
+        // Второй кандидат на "ga" — попап нужен; gamma первая по сортировке.
+        app.buffers.get_or_create_chat("gaston@example.org");
         app.input.set_lines(
             vec![
                 "первая строка".to_string(),
@@ -3873,6 +3883,7 @@ use crate::test_harness::*;
     fn test_popup_no_state_leakage_when_open() {
         let mut app = make_app();
         app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
         let (cmd_tx, _) = mpsc::unbounded_channel();
         app.cmd_tx = Some(cmd_tx);
 
@@ -3904,6 +3915,7 @@ use crate::test_harness::*;
         // неизвестная клавиша (напр. Home) закрывает попап и падает в main match.
         let mut app = make_app();
         app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
         app.input.set_lines(vec!["/msg fr".to_string()], (0, 7));
 
         app.handle_tab(false);
@@ -3929,12 +3941,12 @@ use crate::test_harness::*;
         app.buffers.get_or_create_chat("alice@example.org");
         app.buffers.get_or_create_chat("bob@example.org");
         app.buffers.get_or_create_chat("carol@example.org");
+        app.buffers.get_or_create_chat("bert@example.org");
         app.input.set_lines(vec!["/msg b".to_string()], (0, 6));
 
         app.handle_tab(false);
         assert!(app.completion_popup.is_some(), "попап открыт");
-        // В списке JID на 'b' — только bob@example.org
-        // next один раз → selected = 0 (единственный кандидат, wrap)
+        // На 'b' — bert и bob: next переводит на второго
         app.completion_next();
         let sel = app.completion_popup.as_ref().unwrap().selected;
         let cand = app.completion_popup.as_ref().unwrap().filtered()[sel].clone();
@@ -3953,6 +3965,9 @@ use crate::test_harness::*;
         // работает: курсор на второй строке правильно находит слово.
         let mut app = make_app();
         app.buffers.get_or_create_chat("zeta@example.org");
+        // Второй кандидат на "ze" — попап нужен; zeus@test.org идёт позже
+        // zeta@example.org по байтовой сортировке, поэтому применяется zeta.
+        app.buffers.get_or_create_chat("zeus@test.org");
         app.input.set_lines(
             vec![
                 "начало".to_string(),
@@ -3971,6 +3986,80 @@ use crate::test_harness::*;
         );
     }
 
+    #[test]
+    fn test_tab_unique_candidate_applies_inline_without_popup() {
+        // Единственный кандидат — окно только мешает (его пришлось бы закрывать
+        // вторым Tab). Tab подставляет его сразу.
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_none(),
+            "один кандидат — попап не открывается"
+        );
+        assert_eq!(app.input.lines(), ["/msg friend@example.org"]);
+        assert_eq!(
+            app.input.cursor(),
+            (0, "/msg friend@example.org".chars().count()),
+            "каретка на конце подставленного кандидата"
+        );
+    }
+
+    #[test]
+    fn test_tab_unique_candidate_is_idempotent_and_keeps_caret() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/theme".to_string()], (0, 6));
+
+        // Слово уже полное: подставлять нечего, каретка не прыгает.
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_none(), "попапа нет");
+        assert_eq!(app.input.lines(), ["/theme"]);
+        assert_eq!(app.input.cursor(), (0, 6), "каретка не уехала");
+
+        app.handle_tab(false);
+        assert_eq!(app.input.lines(), ["/theme"], "повторный Tab ничего не меняет");
+        assert!(app.completion_popup.is_none());
+    }
+
+    #[test]
+    fn test_tab_unique_candidate_mid_word_keeps_tail() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.input
+            .set_lines(vec!["/msg fri всем привет".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
+        assert_eq!(
+            app.input.lines(),
+            ["/msg friend@example.org всем привет"],
+            "хвост строки сохранён при немедленной подстановке"
+        );
+        assert_eq!(
+            app.input.cursor(),
+            (0, "/msg friend@example.org".chars().count()),
+            "каретка осталась перед хвостом, а не уехала в конец строки"
+        );
+    }
+
+    #[test]
+    fn test_tab_two_candidates_still_opens_popup() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
+        app.input.set_lines(vec!["/msg fri".to_string()], (0, 8));
+
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_some(),
+            "выбирать есть из чего — окно нужно"
+        );
+        assert_eq!(app.filtered_candidates().len(), 2);
+        assert_eq!(app.input.lines(), ["/msg fri"], "до выбора input не тронут");
+    }
+
     // ── Parameter completion (status/mood/theme/join) ─────────────
 
     #[test]
@@ -3987,13 +4076,15 @@ use crate::test_harness::*;
     #[test]
     fn test_param_completion_status_filter_chat() {
         let mut app = make_app();
-        app.input.set_lines(vec!["/status c".to_string()], (0, 9));
+        app.input.set_lines(vec!["/status ".to_string()], (0, 8));
 
         app.handle_tab(false);
         assert!(app.completion_popup.is_some(), "попап открыт");
+        // Фильтр 'c': chat подходит, away/dnd/xa — нет. Отдельного Tab на
+        // «/status c» уже не бывает: единственный кандидат подставился бы сразу.
+        app.completion_filter_push('c');
         let candidates = app.filtered_candidates();
-        // 'c' префикс: chat (подходит), но не away/dnd/xa
-        assert_eq!(candidates, ["chat"], "/status c → [chat]");
+        assert_eq!(candidates, ["chat"], "фильтр 'c' оставляет только chat");
     }
 
     #[test]
@@ -4002,8 +4093,7 @@ use crate::test_harness::*;
         app.input.set_lines(vec!["/status c".to_string()], (0, 9));
 
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some());
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "кандидат один — без попапа");
         assert_eq!(
             app.input.lines(),
             ["/status chat"],
@@ -4030,8 +4120,7 @@ use crate::test_harness::*;
         app.input.set_lines(vec!["/theme d".to_string()], (0, 8));
 
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some());
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "кандидат один — без попапа");
         assert_eq!(app.input.lines(), ["/theme dark"]);
     }
 
@@ -4086,8 +4175,7 @@ use crate::test_harness::*;
         app.input.set_lines(vec!["/mood ha".to_string()], (0, 8));
 
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some());
-        app.handle_tab(false); // apply
+        assert!(app.completion_popup.is_none(), "кандидат один — без попапа");
         assert_eq!(
             app.input.lines(),
             ["/mood happy"],
@@ -4113,14 +4201,12 @@ use crate::test_harness::*;
 
         app.input.set_lines(vec!["/join ".to_string()], (0, 6));
         app.handle_tab(false);
-        assert!(
-            app.completion_popup.is_some(),
-            "/join с букмарками открывает попап"
-        );
-        let candidates = app.filtered_candidates();
-        assert!(
-            candidates.contains(&"room@conference.test".to_string()),
-            "букмарк комнаты в кандидатах: {candidates:?}"
+        // Букмарк единственный — подставился сразу, без окна.
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
+        assert_eq!(
+            app.input.lines(),
+            ["/join room@conference.test"],
+            "букмарк комнаты подставлен"
         );
     }
 
@@ -4133,11 +4219,12 @@ use crate::test_harness::*;
         app.input.set_lines(vec!["/msg fr".to_string()], (0, 7));
 
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some(), "JID-дополнение работает");
-        let candidates = app.filtered_candidates();
-        assert!(
-            candidates.contains(&"friend@example.org".to_string()),
-            "friend@example.org найден: {candidates:?}"
+        // Кандидат один — подставляется сразу, без попапа.
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
+        assert_eq!(
+            app.input.lines(),
+            ["/msg friend@example.org"],
+            "friend@example.org дополнен"
         );
     }
 
@@ -4174,18 +4261,16 @@ use crate::test_harness::*;
         // `/join ` — показывает только MUC
         app.input.set_lines(vec!["/join ".to_string()], (0, 6));
         app.handle_tab(false);
-        assert!(
-            app.completion_popup.is_some(),
-            "/join с букмарками открывает попап"
-        );
-        let candidates = app.filtered_candidates();
-        assert!(
-            candidates.contains(&"room@conference.test".to_string()),
-            "букмарк комнаты в кандидатах: {candidates:?}"
+        // Комната одна → подставляется сразу, без попапа.
+        assert_eq!(
+            app.input.lines(),
+            ["/join room@conference.test"],
+            "подставлен букмарк комнаты"
         );
         assert!(
-            !candidates.contains(&"buddy@example.org".to_string()),
-            "ростерный контакт НЕ должен быть в /join: {candidates:?}"
+            !app.input.lines().iter().any(|l| l.contains("buddy")),
+            "ростерный контакт НЕ должен быть в /join: {:?}",
+            app.input.lines()
         );
     }
 
@@ -4219,18 +4304,16 @@ use crate::test_harness::*;
 
         app.input.set_lines(vec!["/join room@con".to_string()], (0, 14));
         app.handle_tab(false);
-        assert!(
-            app.completion_popup.is_some(),
-            "/join с частичным JID открывает попап"
-        );
-        let candidates = app.filtered_candidates();
-        assert!(
-            candidates.contains(&"room@conference.test".to_string()),
-            "room@conference.test отфильтрован: {candidates:?}"
+        // Комната одна → подставилась сразу, без попапа.
+        assert_eq!(
+            app.input.lines(),
+            ["/join room@conference.test"],
+            "частичный JID дополнен до букмарка комнаты"
         );
         assert!(
-            !candidates.contains(&"buddy@example.org".to_string()),
-            "ростерный контакт не должен появляться: {candidates:?}"
+            !app.input.lines().iter().any(|l| l.contains("buddy")),
+            "ростерный контакт не должен появляться: {:?}",
+            app.input.lines()
         );
     }
 
@@ -4299,18 +4382,12 @@ use crate::test_harness::*;
 
         app.input.set_lines(vec!["/open bud".to_string()], (0, 9));
         app.handle_tab(false);
-        assert!(
-            app.completion_popup.is_some(),
-            "/open с частичным JID открывает попап"
-        );
-        let candidates = app.filtered_candidates();
-        assert!(
-            candidates.contains(&"buddy@example.org".to_string()),
-            "buddy найден: {candidates:?}"
-        );
-        assert!(
-            candidates.len() == 1,
-            "только buddy, не other: {candidates:?}"
+        // Кандидат ровно один (buddy) → подставлен сразу, без окна.
+        assert!(app.completion_popup.is_none(), "один кандидат — без попапа");
+        assert_eq!(
+            app.input.lines(),
+            ["/open buddy@example.org"],
+            "дополнен только buddy, other@test.org ни при чём"
         );
     }
 

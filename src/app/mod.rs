@@ -1648,10 +1648,14 @@ impl App {
         self.muc_candidates = muc_cands;
     }
 
-    /// Обработать Tab — открыть fzf-попап завершения.
+    /// Обработать Tab — дополнить ввод, а при неопределённости открыть
+    /// fzf-попап завершения.
     ///
-    /// Если попап уже открыт — закрыть его и применить выделенное.
-    /// Стрелки, фильтрация и Esc обрабатываются в `run_loop`.
+    /// Кандидат ровно один — подставляем его сразу, без попапа: окно ради
+    /// единственной строки лишь отнимает лишнее нажатие.
+    /// Кандидатов несколько — открываем попап; если он уже открыт — закрываем,
+    /// применив выделенное. Стрелки, фильтрация и Esc обрабатываются в
+    /// `run_loop`.
     pub fn handle_tab(&mut self, _shift: bool) {
         let line = self.input.lines().join("\n");
         if line.is_empty() && self.completion_popup.is_none() {
@@ -1690,6 +1694,18 @@ impl App {
             if cands.is_empty() {
                 return;
             }
+            if cands.len() == 1 {
+                // Выбирать не из чего — окно избыточно, сразу подставляем.
+                if cands[0] == word {
+                    // Слово уже дополнено до конца: подстановка ничего не
+                    // меняет, а `clear()` + `insert_str()` перекинули бы
+                    // каретку через хвост строки при Tab в середине слова.
+                    return;
+                }
+                let suffix = line[bounds.1..].to_string();
+                self.apply_candidate(&prefix, &suffix, &cands[0]);
+                return;
+            }
             self.completion_popup = Some(CompletionPopup {
                 candidates: cands,
                 selected: 0,
@@ -1713,9 +1729,16 @@ impl App {
             return;
         }
         let sel = popup.selected.min(filtered.len().saturating_sub(1));
-        let candidate = &filtered[sel];
-        let final_line = format!("{}{}{}", popup.prefix, candidate, popup.suffix);
-        let head = format!("{}{}", popup.prefix, candidate);
+        let candidate = filtered[sel].clone();
+        self.apply_candidate(&popup.prefix, &popup.suffix, &candidate);
+    }
+
+    /// Подставить кандидата вместо дополняемого слова и оставить каретку на
+    /// его конце. Общий путь для выбора из попапа и для единственного
+    /// кандидата, ради которого попап не открывается.
+    fn apply_candidate(&mut self, prefix: &str, suffix: &str, candidate: &str) {
+        let final_line = format!("{prefix}{candidate}{suffix}");
+        let head = format!("{prefix}{candidate}");
         self.input.clear();
         self.input.insert_str(&final_line);
         self.place_cursor_after(&head);

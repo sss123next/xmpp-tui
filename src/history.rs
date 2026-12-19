@@ -2562,8 +2562,10 @@ mod tests {
         app.push_history("/theme dark");
         app.input.set_lines(vec!["/the".to_string()], (0, 4));
         app.handle_tab(false);
-        assert!(app.completion_popup.is_some(), "попап завершения открыт");
-        app.handle_tab(false); // apply
+        assert!(
+            app.completion_popup.is_none(),
+            "кандидат один (/theme) — подставлен сразу, без попапа"
+        );
         assert_eq!(app.input.lines(), ["/theme"]);
 
         app.history_previous();
