@@ -736,7 +736,7 @@ impl App {
                 }
                 // Очищаем SQLite-историю.
                 if let Some(h) = &self.history {
-                    let deleted = h.lock().ok().is_some_and(|history| {
+                    let deleted = crate::history::lock_history(h).is_some_and(|history| {
                         jid.parse::<Jid>().ok().is_some_and(|j| {
                             history
                                 .delete_thread(&j.to_bare().to_string())

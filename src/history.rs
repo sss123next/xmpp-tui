@@ -247,6 +247,47 @@ pub struct HistoryMessage {
     pub mam_id: Option<String>,
 }
 
+/// Разбор строки выборки из `messages`. Колонки во всех пагинационных
+/// запросах одни и те же, поэтому и разбор один: четыре копии порядка
+/// колонок рано или поздно разъезжаются, а тихая подмена `direction` или
+/// `stanza_id` в истории — это испорченные данные, а не упавший процесс.
+fn history_message_from_row(row: &rusqlite::Row) -> rusqlite::Result<HistoryMessage> {
+    Ok(HistoryMessage {
+        id: row.get(0)?,
+        jid_local: row.get(1)?,
+        jid_remote: row.get(2)?,
+        body: row.get(3)?,
+        direction: match row.get::<_, String>(4)?.as_str() {
+            "out" => Direction::Outgoing,
+            _ => Direction::Incoming,
+        },
+        timestamp: row.get(5)?,
+        stanza_id: row.get(6)?,
+        mam_id: row.get(7)?,
+    })
+}
+
+/// Захватить общий `Mutex<History>`, не делая вид, что отравленного замка
+/// не бывает.
+///
+/// `lock().ok()` превращает панику другого потока в «истории нет»:
+/// загрузчик получает пустой список, человек видит пустой чат, а в журнале
+/// ни слова о том, что умер писатель. Отказ остаётся отказом (состояние
+/// базы после чужой паники нам неизвестно), но он хотя бы слышен.
+pub fn lock_history(
+    history: &std::sync::Arc<std::sync::Mutex<History>>,
+) -> Option<std::sync::MutexGuard<'_, History>> {
+    match history.lock() {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            tracing::error!(
+                "история: мьютекс отравлен паникой другого потока — операция пропущена"
+            );
+            None
+        }
+    }
+}
+
 /// Stream Management state (XEP-0198).
 ///
 /// **Вызывающих нет, и появиться они не могут на текущей библиотеке.**
@@ -810,21 +851,7 @@ impl History {
              LIMIT ?2 OFFSET ?3",
         )?;
 
-        let rows = stmt.query_map(params![jid_remote, limit, offset], |row| {
-            Ok(HistoryMessage {
-                id: row.get(0)?,
-                jid_local: row.get(1)?,
-                jid_remote: row.get(2)?,
-                body: row.get(3)?,
-                direction: match row.get::<_, String>(4)?.as_str() {
-                    "out" => Direction::Outgoing,
-                    _ => Direction::Incoming,
-                },
-                timestamp: row.get(5)?,
-                stanza_id: row.get(6)?,
-                mam_id: row.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![jid_remote, limit, offset], history_message_from_row)?;
 
         let mut results = Vec::new();
         for row in rows {
@@ -852,21 +879,46 @@ impl History {
              LIMIT ?3",
         )?;
 
-        let rows = stmt.query_map(params![jid_remote, since, limit], |row| {
-            Ok(HistoryMessage {
-                id: row.get(0)?,
-                jid_local: row.get(1)?,
-                jid_remote: row.get(2)?,
-                body: row.get(3)?,
-                direction: match row.get::<_, String>(4)?.as_str() {
-                    "out" => Direction::Outgoing,
-                    _ => Direction::Incoming,
-                },
-                timestamp: row.get(5)?,
-                stanza_id: row.get(6)?,
-                mam_id: row.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![jid_remote, since, limit], history_message_from_row)?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
+    /// Страница истории перед курсором `(timestamp, id)` — чтение архива
+    /// вверх, к более старым сообщениям. `None` курсор = самая свежая страница.
+    ///
+    /// Курсор составной и держит `id`, а не `OFFSET`: смещение в строках
+    /// базы никак не связано с числом строк буфера (эхо отправителя,
+    /// служебные строки и MAM-реплеи в буфере есть, а в этой выборке их
+    /// нет), поэтому `OFFSET` проглатывал ровно столько строк архива,
+    /// сколько служебных строк накопилось в окне. Порядок же по одному
+    /// `timestamp` не стабилен: строки, попавшие в ту же секунду, что
+    /// граница, при `timestamp < ?` не вернулись бы никогда.
+    pub fn before_cursor(
+        &self,
+        jid_remote: &str,
+        cursor: Option<(i64, i64)>,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        let (before_ts, before_id) = cursor.unwrap_or((i64::MAX, i64::MAX));
+        let mut stmt = self.conn.prepare(
+            "SELECT id, jid_local, jid_remote, body, direction,
+                    timestamp, stanza_id, mam_id
+             FROM messages
+             WHERE jid_remote = ?1
+               AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+             ORDER BY timestamp DESC, id DESC
+             LIMIT ?4",
+        )?;
+
+        let rows = stmt.query_map(
+            params![jid_remote, before_ts, before_id, limit as i64],
+            history_message_from_row,
+        )?;
 
         let mut results = Vec::new();
         for row in rows {
@@ -884,21 +936,7 @@ impl History {
              FROM messages WHERE id = ?1",
         )?;
 
-        let mut rows = stmt.query_map(params![id], |row| {
-            Ok(HistoryMessage {
-                id: row.get(0)?,
-                jid_local: row.get(1)?,
-                jid_remote: row.get(2)?,
-                body: row.get(3)?,
-                direction: match row.get::<_, String>(4)?.as_str() {
-                    "out" => Direction::Outgoing,
-                    _ => Direction::Incoming,
-                },
-                timestamp: row.get(5)?,
-                stanza_id: row.get(6)?,
-                mam_id: row.get(7)?,
-            })
-        })?;
+        let mut rows = stmt.query_map(params![id], history_message_from_row)?;
 
         match rows.next() {
             Some(row) => Ok(Some(row?)),

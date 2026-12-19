@@ -2418,7 +2418,7 @@ fn room_message_is_new(history: &Arc<Mutex<History>>, ids: &[(String, IdKind)]) 
     if ids.is_empty() {
         return true;
     }
-    let Some(store) = history.lock().ok() else {
+    let Some(store) = crate::history::lock_history(history) else {
         // База недоступна — как `StoreOutcome::Unknown`: решает вызывающий.
         return true;
     };

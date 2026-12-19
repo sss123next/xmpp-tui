@@ -1244,41 +1244,52 @@ impl App {
         let until = if self.buffers.buffers[buf_idx].messages.is_empty() {
             now_ts
         } else {
-            history
-                .lock()
-                .ok()
+            history::lock_history(history)
                 .and_then(|h| h.recent_with_offset(jid, 1, 0).ok())
                 .and_then(|msgs| msgs.first().map(|m| m.timestamp))
                 .unwrap_or(now_ts)
         };
         let since = until.saturating_sub((minutes * 60) as i64);
         let limit = 2000;
-        let msgs = match history.lock() {
-            Ok(h) => h.recent_since(jid, since, limit).unwrap_or_default(),
-            Err(_) => return,
+        let msgs = match history::lock_history(history) {
+            Some(h) => h.recent_since(jid, since, limit).unwrap_or_default(),
+            None => return,
         };
-        if msgs.is_empty() {
-            return;
-        }
-        // Обновляем oldest_stamp
-        if let Some(oldest) = msgs.last().map(|m| m.timestamp) {
-            let buf = &mut self.buffers.buffers[buf_idx];
-            if buf.oldest_stamp.is_none_or(|old| oldest < old) {
-                buf.oldest_stamp = Some(oldest);
-            }
-        }
-        // Ключи показанных строк — общие для обоих загрузчиков (см.
-        // `seen_message_keys`). sender нормализуется до bare JID: поле
-        // jid_remote в SQLite хранится через bare_key(), без ресурса.
-        let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
+        self.insert_archive_rows(buf_idx, msgs);
+    }
 
-        // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
-        // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
-        // хронологический порядок (старые в начале, новые в конце).
-        //
-        // Вставляем все сообщения без оверфлова (prepend_stamped не dren'ит).
-        // После цикла — один drain с головы (удаляет самые старые, сохраняя
-        // MAM/живые сообщения в хвосте).
+    /// Разложить страницу архива по буферу, пропуская уже показанное.
+    ///
+    /// Одна реализация на все загрузчики — окно по минутам, `/mam history`
+    /// и пагинацию по курсору: копии цикла вставки расходились с форматом
+    /// строк, а дедуп строится именно по этим строкам (`seen_message_keys`).
+    ///
+    /// Строки приходят `ORDER BY timestamp DESC`, поэтому идём без `.rev()`:
+    /// `prepend_stamped` в том же порядке разворачивает их в хронологию
+    /// (старые в начале, новые в конце). Оверфлов — один `trim_to_max` после
+    /// всего цикла, иначе обрезка съедала бы половину страницы на каждом
+    /// шаге. Курсор пагинации сдвигается даже когда не вставилось ничего:
+    /// страница прочитана, повторно читать её незачем.
+    /// Возвращает число реально вставленных строк.
+    fn insert_archive_rows(&mut self, buf_idx: usize, msgs: Vec<history::HistoryMessage>) -> usize {
+        if msgs.is_empty() {
+            return 0;
+        }
+        let page_oldest = msgs.last().map(|m| (m.timestamp, m.id));
+        {
+            let buf = &mut self.buffers.buffers[buf_idx];
+            if let Some((ts, _)) = page_oldest {
+                if buf.oldest_stamp.is_none_or(|old| ts < old) {
+                    buf.oldest_stamp = Some(ts);
+                }
+            }
+            buf.advance_archive_cursor(page_oldest);
+        }
+        // Ключи показанных строк — см. `seen_message_keys`: строка с меткой
+        // дедуплицируется вместе со штампом, строка без метки — только по
+        // паре (sender, body). Нормализация до bare JID нужна, чтобы
+        // MAM-строка с ресурсом совпала с SQLite-строкой без ресурса.
+        let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
         let mut inserted = 0usize;
         for msg in msgs.into_iter() {
             let direction_key = match msg.direction {
@@ -1300,12 +1311,42 @@ impl App {
             self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
             inserted += 1;
         }
-        // Post-batch overflow: удаляем excess самых старых с головы.
         if inserted > 0 {
-            let buf = &mut self.buffers.buffers[buf_idx];
-            buf.trim_to_max();
+            self.buffers.buffers[buf_idx].trim_to_max();
         }
         self.buffers.buffers[buf_idx].clamp_scroll();
+        inserted
+    }
+
+    /// Загрузить следующую страницу архива — строки, лежащие строго до
+    /// курсора буфера (`(timestamp, id)` последней прочитанной строки).
+    /// Возвращает (размер страницы, самый свежий штамп страницы); страница
+    /// меньше `limit` означает, что локальный архив кончился.
+    ///
+    /// Пагинация по курсору, а не по `OFFSET`: `OFFSET` считался по строкам
+    /// базы, а caller передавал число строк буфера, где есть эхо отправителя,
+    /// служебные уведомления и MAM-реплеи. Разница между этими двумя
+    /// числами молча вырезалась из истории при каждой подгрузке.
+    pub fn load_archive_page(
+        &mut self,
+        jid: &str,
+        buf_idx: usize,
+        limit: usize,
+        cursor: Option<(i64, i64)>,
+    ) -> (u64, Option<i64>) {
+        let history = match self.history {
+            Some(ref h) => h,
+            None => return (0, None),
+        };
+        let msgs = match history::lock_history(history) {
+            Some(h) => h.before_cursor(jid, cursor, limit).unwrap_or_default(),
+            None => return (0, None),
+        };
+        let count = msgs.len() as u64;
+        // Самое свежее из загруженного — первое в результате (новые-first).
+        let newest_loaded = msgs.first().map(|m| m.timestamp);
+        self.insert_archive_rows(buf_idx, msgs);
+        (count, newest_loaded)
     }
 
     /// Загрузить N сообщений из SQLite-истории в начало буфера, пропуская offset последних.
@@ -1321,62 +1362,16 @@ impl App {
             Some(ref h) => h,
             None => return (0, None),
         };
-        let msgs = match history.lock() {
-            Ok(h) => h.recent_with_offset(jid, limit, offset).unwrap_or_default(),
-            Err(_) => return (0, None),
+        let msgs = match history::lock_history(history) {
+            Some(h) => h.recent_with_offset(jid, limit, offset).unwrap_or_default(),
+            None => return (0, None),
         };
         let count = msgs.len() as u64;
-        if msgs.is_empty() {
-            return (count, None);
-        }
         // Самое свежее из загруженного — первый в результате (новые-first).
         let newest_loaded = msgs.first().map(|m| m.timestamp);
-        // Обновляем oldest_stamp по самому старому загруженному сообщению.
-        if let Some(oldest_loaded) = msgs.last().map(|m| m.timestamp) {
-            let buf = &mut self.buffers.buffers[buf_idx];
-            if buf.oldest_stamp.is_none_or(|old| oldest_loaded < old) {
-                buf.oldest_stamp = Some(oldest_loaded);
-            }
-        }
-        // Ключи показанных строк — см. `seen_message_keys`: строка с меткой
-        // дедуплицируется вместе со штампом, строка без метки — только по
-        // паре (sender, body). Нормализация до bare JID нужна, чтобы
-        // MAM-строка с ресурсом совпала с SQLite-строкой без ресурса.
-        let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
-        // msgs от SQLite приходят ORDER BY timestamp DESC (новые→старые).
-        // Без .rev() — идём от новых к старым, prepend_stamped в начало даёт
-        // хронологический порядок (старые в начале, новые в конце).
-        //
-        // Вставляем все сообщения без оверфлова (prepend_stamped не dren'ит).
-        // После цикла — один drain с головы (удаляет самые старые, сохраняя
-        // MAM/живые сообщения в хвосте).
-        let mut inserted = 0usize;
-        for msg in msgs.into_iter() {
-            let direction_key = match msg.direction {
-                history::Direction::Incoming => bare_key(&msg.jid_remote),
-                history::Direction::Outgoing => "me".to_string(),
-            };
-            let ts = msg.timestamp;
-            if seen_live.contains(&(direction_key.clone(), msg.body.clone()))
-                || seen_stamped.contains(&(direction_key, msg.body.clone(), ts))
-            {
-                continue;
-            }
-            let direction = match msg.direction {
-                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
-                history::Direction::Outgoing => "<me>".into(),
-            };
-            let ts = self.format_stamp(ts);
-            let line = format!("[{ts}] {direction} {}", msg.body);
-            self.buffers.buffers[buf_idx].prepend_stamped(line, Some(msg.timestamp));
-            inserted += 1;
-        }
-        // Post-batch overflow: удаляем excess самых старых с головы.
-        if inserted > 0 {
-            let buf = &mut self.buffers.buffers[buf_idx];
-            buf.trim_to_max();
-        }
-        self.buffers.buffers[buf_idx].clamp_scroll();
+        // oldest_stamp, курсор пагинации, дедуп и оверфлов — общие для всех
+        // загрузчиков (`insert_archive_rows`).
+        self.insert_archive_rows(buf_idx, msgs);
         (count, newest_loaded)
     }
 
@@ -1404,7 +1399,12 @@ impl App {
         let buf_idx = self.buffers.active;
         let pre_load_oldest = self.buffers.buffers[buf_idx].oldest_stamp;
         let limit = 50;
-        let (count, newest_loaded) = self.load_history_at_offset(jid, buf_idx, limit, msg_len);
+        // Курсор, а не `msg_len`: `OFFSET` отмерялся по строкам базы, а в
+        // буфере поверх них стоят эхо отправителя, служебные уведомления и
+        // MAM-реплеи. Разницей между этими двумя числами архив и уезжал
+        // вверх при каждой подгрузке, унося с собой и `oldest_stamp`.
+        let cursor = self.buffers.buffers[buf_idx].archive_cursor;
+        let (count, newest_loaded) = self.load_archive_page(jid, buf_idx, limit, cursor);
 
         // Gap detection: если между newest_loaded (самое свежее из загруженного)
         // и pre_load_oldest (самое старое из уже бывшего в буфере) есть пробел

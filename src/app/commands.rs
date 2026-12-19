@@ -586,10 +586,11 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             .push("ℹ No JID for this buffer — cannot load history.".into());
                         return;
                     };
-                    let loaded = app.buffers.active().messages.len();
                     let limit = 50;
+                    let active = app.buffers.active;
+                    let cursor = app.buffers.buffers[active].archive_cursor;
                     let (loaded, _newest_loaded) =
-                        app.load_history_at_offset(jid, app.buffers.active, limit, loaded);
+                        app.load_archive_page(jid, active, limit, cursor);
                     if loaded < limit as u64 {
                         if let Some(end) = oldest_stamp {
                             match jid.parse::<Jid>().ok() {

@@ -610,27 +610,61 @@ mod history_chain {
     }
 
     #[test]
-    fn t_find_insert_pos_keeps_unstamped_lines_as_the_newest() {
-        // Характеризующий тест (известное ограничение): строка без метки
-        // считается новее любого архива, поэтому архивная реплика, пришедшая
-        // с более поздней меткой, встанет ПЕРЕД ней.
+    fn t_set_scroll_clamps_to_the_last_line() {
+        // `scroll` за последней строкой рисует пустое окно и роняет
+        // hit-тестирование мыши на несуществующие ряды.
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..5 {
+            buf.push(format!("m{i}"));
+        }
+        buf.set_scroll(999);
+        assert_eq!(buf.scroll, 4, "за последнюю строку уехать нельзя");
+        let (start, end) = buf.visible_window(3);
+        assert!(start < end, "окно не схлопнулось в пустоту");
+        buf.set_scroll(0);
+        assert_eq!(buf.scroll, 0);
+        let mut empty = Buffer::new(1, BufferKind::Chat, None, "t".into());
+        empty.set_scroll(7);
+        assert_eq!(empty.scroll, 0, "пустой буфер не листается");
+    }
+
+    #[test]
+    fn t_unstamped_lines_hold_the_bottom_of_the_buffer() {
+        // Строка без метки — «неизвестно когда», а не «новее всего мира».
+        // Уведомления держатся низа экрана: архивный ряд, пришедший для
+        // времени новее всех датированных строк, вставляется ПЕРЕД ними.
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.push_stamped("[2026-01-01 00:00:00] <bob@test> old".to_string(), Some(1_000));
         buf.push_notice("уведомление");
-        assert_eq!(buf.find_insert_pos(2_000), 1);
+        assert_eq!(buf.find_insert_pos(2_000), 1, "уведомление не уезжает наверх");
         buf.insert_at(1, "[2026-01-01 00:16:40] <bob@test> newer".into(), Some(2_000));
         assert_eq!(
             buf.stamps.iter().flatten().copied().collect::<Vec<_>>(),
             vec![1_000, 2_000]
         );
         assert_eq!(buf.messages.len(), 3);
+
+        // Буфер целиком из уведомлений — архив встаёт над ними, а не под них
+        // (иначе уведомления оказываются прибитыми к верхушке истории).
+        let mut only = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        only.push_notice("a");
+        only.push_notice("b");
+        assert_eq!(only.find_insert_pos(1_000), 0);
+
+        // Безметковая строка в середине не блокирует вставку под неё.
+        let mut mixed = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        mixed.push_stamped("old".into(), Some(1_000));
+        mixed.push_notice("посередине");
+        mixed.push_stamped("new".into(), Some(3_000));
+        assert_eq!(mixed.find_insert_pos(2_000), 2);
     }
 
     #[test]
-    fn t_auto_load_more_offsets_by_buffer_lines_not_archive_rows() {
-        // Характеризующий тест (известный дефект): offset для следующей страницы
-        // берётся как число строк буфера. Уведомления в буфере есть, а строк в
-        // базе для них нет — значит часть архива перескакивается навсегда.
+    fn t_archive_pages_walk_the_cursor_not_the_buffer_lines() {
+        // Курсор (timestamp, id) последней загруженной строки, а не число
+        // строк буфера: уведомления и эхо отправителя в буфере лежат, а строк
+        // в базе для них нет — на `offset`-пагинации эта разница навсегда
+        // проглатывала столько же архивных строк на каждой подгрузке.
         let (mut app, _dir) = app_with_history();
         let idx = setup_buffer_no_mam(&mut app, "bob@test");
         app.activate_buffer(idx);
@@ -640,23 +674,80 @@ mod history_chain {
         for i in 0..30 {
             app.buffers.buffers[idx].push_notice(format!("notice {i}"));
         }
+        let jid = "bob@test";
+
+        // Первая подгрузка по авто-скроллу: курсора ещё нет → идёт самая
+        // свежая страница, и самые свежие строки пользователь обязан увидеть.
         app.buffers.buffers[idx].set_scroll(20);
         app.try_auto_load_more(Some(10));
-        let loaded = rows(&app, idx)
+        let page1 = rows(&app, idx)
             .iter()
             .filter(|l| l.contains("> m"))
             .count();
-        assert_eq!(loaded, 50, "страница пришла целиком");
+        assert_eq!(page1, 50, "страница пришла целиком");
         assert!(
-            !rows(&app, idx).iter().any(|l| l.ends_with("m100")),
-            "самые свежие {} строк перескочены: offset = строки буфера",
-            30
+            rows(&app, idx).iter().any(|l| l.ends_with("m100")),
+            "самые свежие строки перескочены"
         );
+        assert_eq!(app.buffers.buffers[idx].oldest_stamp, Some(1_051));
         assert_eq!(
-            app.buffers.buffers[idx].oldest_stamp,
-            Some(1_021),
-            "нижняя граница уехала слишком далеко"
+            app.buffers.buffers[idx].archive_cursor.map(|c| c.0),
+            Some(1_051),
+            "курсор обязан смотреть на самый древний загруженный ряд"
         );
+
+        // Вторая страница — следующие 50 ДРЕВНИХ, без дыр.
+        let cursor = app.buffers.buffers[idx].archive_cursor;
+        let (n2, _) = app.load_archive_page(jid, idx, 50, cursor);
+        assert_eq!(n2, 50);
+        let all = rows(&app, idx)
+            .iter()
+            .filter(|l| l.contains("> m"))
+            .count();
+        assert_eq!(all, 100, "ни одна строка архива не потеряна");
+        assert_eq!(app.buffers.buffers[idx].oldest_stamp, Some(1_001));
+
+        // Архив кончился — курсор не уезжает в прошлое и не зовёт пустые
+        // страницы по кругу.
+        let cursor = app.buffers.buffers[idx].archive_cursor;
+        let (n3, _) = app.load_archive_page(jid, idx, 50, cursor);
+        assert_eq!(n3, 0);
+        assert_eq!(
+            app.buffers.buffers[idx].archive_cursor.map(|c| c.0),
+            Some(1_001),
+            "пустая страница не должна двигать курсор"
+        );
+    }
+
+    #[test]
+    fn t_cursor_paging_does_not_skip_rows_sharing_a_timestamp() {
+        // Ключ курсора — (timestamp, id), не один timestamp: на чистом `<`
+        // все ряды одной секунды, что и граничный, были бы проглочены
+        // навсегда (для MAM-пакета, прилетевшего пачкой, это половина страницы).
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        for i in 1..=10 {
+            put(&app, "bob@test", &format!("s{i}"), Direction::Incoming, 5_000);
+        }
+        let jid = "bob@test";
+        let (n1, _) = app.load_archive_page(jid, idx, 4, None);
+        assert_eq!(n1, 4);
+        let cursor = app.buffers.buffers[idx].archive_cursor;
+        let (n2, _) = app.load_archive_page(jid, idx, 4, cursor);
+        assert_eq!(n2, 4, "ряды той же секунды не проглочены");
+        let cursor = app.buffers.buffers[idx].archive_cursor;
+        let (n3, _) = app.load_archive_page(jid, idx, 4, cursor);
+        assert_eq!(n3, 2, "последний остаток страницы");
+        let seen: Vec<String> = rows(&app, idx)
+            .iter()
+            .filter(|l| l.contains("> s"))
+            .cloned()
+            .collect();
+        assert_eq!(seen.len(), 10, "все 10 рядов одной секунды дошли");
+        let mut bodies: Vec<&str> = seen.iter().map(|l| l.rsplit("> ").next().unwrap()).collect();
+        bodies.sort_unstable();
+        bodies.dedup();
+        assert_eq!(bodies.len(), 10, "и ни одного дубля");
     }
 
     // -----------------------------------------------------------------------
