@@ -2714,7 +2714,11 @@ async fn run_loop(
                             // Скролл
                             KeyCode::PageUp => {
                                 let chat_height = if let Some(screen) = app_screen(terminal, app) {
-                                    scroll_chat(app, &screen, 10);
+                                    // Страница = высота панели: прокрутка
+                                    // отмеряется строками экрана, а прежние
+                                    // «10 строк» на рваной истории листали
+                                    // полэкрана или два.
+                                    scroll_chat(app, &screen, screen.chat_inner.height as isize);
                                     Some(screen.chat_inner.height as usize)
                                 } else {
                                     None
@@ -2723,13 +2727,17 @@ async fn run_loop(
                             }
                             KeyCode::PageDown => {
                                 if let Some(screen) = app_screen(terminal, app) {
-                                    scroll_chat(app, &screen, -10);
+                                    scroll_chat(app, &screen, -(screen.chat_inner.height as isize));
                                 }
                             }
                             // Home/End — прыжок в начало/конец буфера
                             KeyCode::Home => {
-                                let top = active_chat_log(app).len().saturating_sub(1);
-                                app.buffers.active_mut().set_scroll(top);
+                                // Не «первое сообщение», а начало истории так,
+                                // чтобы панель осталась полна: первое сообщение
+                                // вполне переносится на несколько строк экрана.
+                                if let Some(screen) = app_screen(terminal, app) {
+                                    scroll_chat_top(app, &screen);
+                                }
                             }
                             KeyCode::End => {
                                 app.buffers.active_mut().scroll_to_bottom();

@@ -8,6 +8,7 @@
 //! срабатывал, и `Paragraph` молча резал низ окна — то есть последние буквы
 //! последнего слова самого свежего сообщения.
 
+use crate::app::scroll::{scroll_chat, scroll_chat_top};
 use crate::test_harness::*;
 use ratatui::widgets::{Paragraph, Wrap};
 
@@ -204,12 +205,20 @@ fn t_message_taller_than_the_screen_walks_instead_of_stalling() {
         rows.join("\n")
     );
     let view1 = pane(&rows1, &s);
-    assert!(
-        view1[0].contains("<bob@test>"),
-        "голова сообщения выше экрана достижима прокруткой:\n{}",
-        rows1.join("\n")
-    );
     assert!(full_pane(&view1), "и на прокрутке окно заполнено:\n{}", rows1.join("\n"));
+
+    // Голова сообщения, которое выше экрана, достижима: шаг прокрутки — строка
+    // терминала, поэтому до неё можно дошагать (и дойти с `Home`), а не
+    // перескакивать сообщение целиком, как когда смещение мерилось строками.
+    scroll_chat_top(&mut scrolled, &s);
+    let rows_top = render(&scrolled, 80, 14);
+    let view_top = pane(&rows_top, &s);
+    assert!(
+        view_top[0].contains("<bob@test>"),
+        "голова сообщения выше экрана недостижима прокруткой:\n{}",
+        rows_top.join("\n")
+    );
+    assert!(full_pane(&view_top), "наверху истории окно пусто:\n{}", rows_top.join("\n"));
 }
 
 // ---------------------------------------------------------------------------
@@ -402,4 +411,138 @@ fn t_click_follows_wrapped_rows() {
         };
         assert_eq!(hit, expected, "строка {i} окна: {r:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Прокрутка: шаг — одна строка экрана, верх истории — полный экран
+// ---------------------------------------------------------------------------
+//
+// `Buffer::scroll` измеряется строками буфера, а панель показывает строки
+// переноса. Пока смещение считалось сообщениями, шаг колеса листал чат на
+// 2–4 строки экрана (целиком сообщение), а `scroll_to_top` оставлял под самым
+// старым сообщением пустые строки: окно бралось по числу *строк буфера*, и на
+// верху в него не успевало попасть ни одного следующего сообщения.
+
+/// Содержимое панели строками без пробелов — так, как его видит терминал.
+fn pane_rows(app: &App, w: u16, h: u16, s: &Screen) -> Vec<String> {
+    pane_cells(app, w, h, s)
+        .iter()
+        .map(|r| compact(r))
+        .collect()
+}
+
+/// История сообщениями заведомо разной высоты (от двух до четырёх строк
+/// экрана) и глубже экрана.
+fn ragged_history(n: usize) -> Vec<String> {
+    (0..n).map(|i| marked(i, 1 + i % 5, 20)).collect()
+}
+
+/// Один шаг прокрутки обязан двигать панель ровно на одну строку экрана — и
+/// так до самого верха истории, где панель заполнена целиком.
+#[test]
+fn t_scroll_step_moves_exactly_one_screen_row() {
+    let lines = ragged_history(12);
+    let mut app = chat_app(&lines);
+    let s = layout(&app, 80, 24);
+    let height = s.chat_inner.height as usize;
+    // Независимый источник истины: все строки экрана всего чата по порядку.
+    let truth: Vec<String> = lines
+        .iter()
+        .flat_map(|m| truth_rows(m, &app, chat_text_width(s.chat_inner.width)))
+        .collect();
+    assert!(
+        truth.len() > height + 4,
+        "премисса: чат глубже экрана ({} строк против {} в панели)",
+        truth.len(),
+        height
+    );
+
+    let mut broken = Vec::new();
+    let mut last = Vec::new();
+    let mut walk: Vec<Vec<String>> = Vec::new();
+    for step in 0..=truth.len() {
+        let view = pane_rows(&app, 80, 24, &s);
+        let bottom = truth.len() - step;
+        if bottom < height {
+            break;
+        }
+        let want = &truth[bottom - height..bottom];
+        if want != view {
+            broken.push(format!(
+                "шаг {step}: панель — не строки {}..{} чата\n--- панель ---\n{}\n--- должно быть ---\n{}",
+                bottom - height,
+                bottom,
+                view.join("\n"),
+                want.join("\n")
+            ));
+        }
+        walk.push(view.clone());
+        scroll_chat(&mut app, &s, 1);
+        let after = pane_rows(&app, 80, 24, &s);
+        if after == view {
+            // Ход дальше только в пустоту: это мнимый верх — панель обязана
+            // показывать первые `height` строк чата, а не упираться в середину.
+            let top = &truth[..height];
+            if top != after {
+                broken.push(format!(
+                    "шаг {step}: прокрутка уперлась, не дойдя до начала чата (показаны не первые {height} строк)\n--- панель ---\n{}\n--- должно быть ---\n{}",
+                    after.join("\n"),
+                    top.join("\n")
+                ));
+            }
+            last = after;
+            break;
+        }
+    }
+    assert!(
+        !last.is_empty(),
+        "прокрутка не дошла до верха истории за {} шагов",
+        truth.len()
+    );
+    // Обратный ход обязан раскрутить чат по тем же строкам: `cut` и окно
+    // сдвигаются симметрично, иначе история «сползает» на каждом цикле.
+    // Последний кадр прохода вверх — он же упор в начало (шаг назад ничего не
+    // изменил), поэтому раскрутка начинается с предыдущего.
+    let back = walk.len().saturating_sub(1);
+    for (step, want) in walk[..back].iter().enumerate().rev() {
+        scroll_chat(&mut app, &s, -1);
+        let view = pane_rows(&app, 80, 24, &s);
+        if &view != want {
+            broken.push(format!(
+                "обратный шаг {step}: панель не совпала с прямой прокруткой\n--- панель ---\n{}\n--- должно быть ---\n{}",
+                view.join("\n"),
+                want.join("\n")
+            ));
+            break;
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "прокрутка листает чат не по строке экрана ({}):\n{}",
+        broken.len(),
+        broken[..broken.len().min(3)].join("\n")
+    );
+}
+
+/// Наверху истории панель обязана быть полной: под самым старым сообщением
+/// есть что показать, а не пустые строки до самого поля ввода.
+#[test]
+fn t_the_top_of_history_fills_the_pane() {
+    let lines = ragged_history(12);
+    let mut app = chat_app(&lines);
+    let s = layout(&app, 80, 24);
+    // Не `Buffer::scroll_to_top` — тот отмеряет строки буфера и оставляет под
+    // старым сообщением пустоту; панели нужны строки экрана.
+    scroll_chat_top(&mut app, &s);
+    let view = pane_rows(&app, 80, 24, &s);
+    assert!(
+        full_pane(&view),
+        "под самым старым сообщением пустые строки:\n{}",
+        view.join("\n")
+    );
+    assert!(
+        view[0].contains(&format!("{HEAD_MARK}0")),
+        "самое старое сообщение не прижато к верху панели:\n{}",
+        view.join("\n")
+    );
 }

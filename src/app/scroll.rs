@@ -49,18 +49,136 @@ pub fn chat_scroll_delta(kind: MouseEventKind, lines: usize) -> Option<isize> {
     }
 }
 
-/// Сдвиг окна чата на `lines` строк: плюс — в историю, минус — к новым.
+/// Хватает ли над панелью строк экрана, чтобы она осталась полной, когда окно
+/// стоит на `(end, cut)`: ниже `end` панель показывает `cut`-й с конца строки,
+/// выше — `height` строк. Ход считается идти некуда, как только история над
+/// панелью кончается: иначе под самыми старыми сообщениями оставались пустые
+/// строки, а `Home` показывал огрызок.
 ///
-/// Ограничители с обеих сторон: ниже нового конца и выше первого сообщения
-/// хода нет. Без верхнего `PageUp` уводил `scroll` за начало, окно
-/// съезжало в пустоту и чат рисовался чистым экраном.
+/// Обход — по строкам буфера назад от `end`, не больше `height + 1` шагов:
+/// строка экрана длиннее строки буфера не бывает, а одно сообщение выше всего
+/// экрана остановит цикл на первой же итерации.
+fn pane_has_rows_above(
+    buf: &crate::buffer::Buffer,
+    end: usize,
+    cut: usize,
+    height: usize,
+    text_width: usize,
+    theme: &crate::theme::Theme,
+) -> bool {
+    let mut acc = 0usize;
+    let mut i = end;
+    while acc < height + cut {
+        if i == 0 {
+            return false;
+        }
+        i -= 1;
+        acc += crate::ui::message_height(buf, i, text_width, theme);
+    }
+    true
+}
+
+/// Сдвиг окна чата на `lines` **строк экрана**: плюс — в историю, минус — к
+/// новым сообщениям.
 ///
-/// Окно ставит [`Buffer::set_scroll`], а не пишет в поле: счётчик непрочитанного
-/// определён как «строки ниже окна», и окно, вернувшееся к новому концу, не
-/// имеет права его носить.
+/// `scroll` отмеряется строками буфера, а панель показывает строки переноса,
+/// поэтому шаг устроен так: сначала режется снизу текущей нижней строки окна
+/// (`cut`), а когда она ушла целиком — окно сдвигается на сообщение (`scroll`)
+/// и резка начинается заново. Прежний прямой ход `scroll ± 1` листал чат на
+/// высоту одного сообщения — то есть на 1–4 строки терминала за щелчок колеса,
+/// и прочитать перенесённое сообщение построчно было нельзя.
+///
+/// Ограничители с обеих сторон: ниже нового конца хода нет, выше — пока панель
+/// остаётся полной (см. [`pane_has_rows_above`]). Без верхнего `PageUp` уводил
+/// `scroll` за начало, окно съезжало в пустоту и чат рисовался чистым экраном.
+///
+/// Окно ставит [`Buffer::set_scroll_pos`], а не пишет в поля: счётчик
+/// непрочитанного определён как «строки ниже окна», и окно, вернувшееся к
+/// новому концу, не имеет права его носить.
 pub fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
+    if lines == 0 {
+        return;
+    }
+    let text_width = crate::ui::chat_text_width(screen.chat_inner.width) as usize;
     let height = screen.chat_inner.height as usize;
-    let max_offset = active_chat_log(app).len().saturating_sub(height);
-    let next = (active_scroll(app) as isize + lines).clamp(0, max_offset as isize);
-    app.buffers.active_mut().set_scroll(next as usize);
+    let len = {
+        let buf = app.buffers.active();
+        if buf.messages.is_empty() {
+            return;
+        }
+        buf.messages.len()
+    };
+    let rows_of = |idx: usize| {
+        crate::ui::message_height(app.buffers.active(), idx, text_width, &app.theme)
+    };
+    let mut scroll = active_scroll(app);
+    let mut cut = app.buffers.active().cut;
+    // Мутации буфера (пришло сообщение, отрезали по `max_lines`) могли оставить
+    // `cut` за пределами новой нижней строки окна.
+    cut = cut.min(rows_of(len - scroll - 1).saturating_sub(1));
+
+    let mut steps = lines.unsigned_abs();
+    while steps > 0 {
+        let end = len - scroll;
+        if lines > 0 {
+            let bottom = rows_of(end - 1);
+            if cut + 1 < bottom && pane_has_rows_above(app.buffers.active(), end, cut + 1, height, text_width, &app.theme) {
+                cut += 1;
+            } else if scroll + 1 < len
+                && pane_has_rows_above(app.buffers.active(), end - 1, 0, height, text_width, &app.theme)
+            {
+                scroll += 1;
+                cut = 0;
+            } else {
+                break;
+            }
+        } else if cut > 0 {
+            cut -= 1;
+        } else if scroll > 0 {
+            scroll -= 1;
+            cut = rows_of(len - scroll - 1).saturating_sub(1);
+        } else {
+            break;
+        }
+        steps -= 1;
+    }
+    app.buffers.active_mut().set_scroll_pos(scroll, cut);
+}
+
+/// Прокрутка в самое начало истории так, чтобы панель была полна, а самое
+/// старое сообщение стояло прижатым к её верхнему краю.
+///
+/// [`Buffer::scroll_to_top`] умеет отмерить только строки буфера, а панели
+/// нужны строки экрана: на рваной истории окно, отмеренное «до первого
+/// сообщения», показывало два его огрызка и пустоту до самого поля ввода.
+pub fn scroll_chat_top(app: &mut App, screen: &Screen) {
+    let text_width = crate::ui::chat_text_width(screen.chat_inner.width) as usize;
+    let height = screen.chat_inner.height as usize;
+    let len = {
+        let buf = app.buffers.active();
+        if buf.messages.is_empty() {
+            return;
+        }
+        buf.messages.len()
+    };
+    // Строка, на которой история достигает высоты панели: её нижняя половина
+    // и есть нижний край панели.
+    let mut acc = 0usize;
+    let mut last = 0usize;
+    while last < len {
+        acc += crate::ui::message_height(app.buffers.active(), last, text_width, &app.theme);
+        if acc >= height {
+            break;
+        }
+        last += 1;
+    }
+    if last >= len {
+        // Вся история короче панели: показываем её целиком, якорь — верх.
+        app.buffers.active_mut().set_scroll_pos(0, 0);
+        return;
+    }
+    let cut = acc
+        .saturating_sub(height)
+        .min(crate::ui::message_height(app.buffers.active(), last, text_width, &app.theme).saturating_sub(1));
+    app.buffers.active_mut().set_scroll_pos(len - last - 1, cut);
 }
