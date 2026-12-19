@@ -5204,7 +5204,7 @@ fn test_a_roster_push_reports_subscription_remove_as_a_removal() {
     assert_eq!(
         removals,
         vec!["bob@example.org".to_string()],
-        "subscription='remove' — удаление записи (RFC 6121 §2.5.3), а не её обновление"
+        "subscription='remove' — удаление записи (RFC 6121 §2.5.2, §2.1.6), а не её обновление"
     );
 }
 
@@ -5250,5 +5250,66 @@ fn test_a_remote_roster_removal_forgets_the_contact_but_keeps_the_chat() {
     assert!(
         app.buffers.buffers.get(chat).is_some(),
         "открытый чат — вещь пользователя: удаление записи на сервере не закрывает его"
+    );
+}
+
+#[test]
+fn test_a_roster_push_with_no_from_is_the_accounts_own() {
+    // RFC 6121 §2.1.6 п. 2: пуш без `from` приходит неявно от bare JID самой
+    // учётной записи, поэтому он допустим.
+    assert!(crate::xmpp::roster_push_authorized(
+        None,
+        "me@example.org"
+    ));
+}
+
+#[test]
+fn test_a_roster_push_from_my_own_resource_is_trusted() {
+    // Классический вид пуша: `from='juliet@example.com/chamber'` — это тот же
+    // клиент, только другой ресурс.
+    assert!(crate::xmpp::roster_push_authorized(
+        Some("me@example.org/laptop"),
+        "me@example.org/phone"
+    ));
+}
+
+#[test]
+fn test_a_roster_push_is_compared_bare_and_case_insensitively() {
+    assert!(crate::xmpp::roster_push_authorized(
+        Some("Me@Example.ORG/PDA"),
+        "me@example.org"
+    ));
+}
+
+#[test]
+fn test_a_roster_push_from_another_account_is_ignored() {
+    assert!(
+        !crate::xmpp::roster_push_authorized(
+            Some("mallory@example.org"),
+            "me@example.org"
+        ),
+        "ростер-пуш от чужого аккаунта не имеет права менять наш ростер"
+    );
+    assert!(
+        !crate::xmpp::roster_push_authorized(
+            Some("example.org"),
+            "me@example.org"
+        ),
+        "голый домен — не владелец ростера, даже если домен наш"
+    );
+}
+
+#[test]
+fn test_a_roster_push_with_an_unparsable_from_is_ignored() {
+    assert!(
+        !crate::xmpp::roster_push_authorized(
+            Some("me@example.org<"),
+            "me@example.org"
+        ),
+        "кривой `from` — не «совпал как попало», а признак неразобранной станции"
+    );
+    assert!(
+        !crate::xmpp::roster_push_authorized(Some("me@example.org"), ""),
+        "без известного JID аккаунта сверять не с чем"
     );
 }

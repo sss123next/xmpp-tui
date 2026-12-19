@@ -2011,10 +2011,25 @@ async fn handle_event(
                                 {
                                     Some((parse_roster_query(el), Vec::new()))
                                 }
-                                Iq::Set { payload: el, .. }
+                                Iq::Set { payload: el, from, .. }
                                     if el.is("query", ns::ROSTER) =>
                                 {
-                                    Some(parse_roster_push(el))
+                                    // §2.1.6 п. 2: пуш от чужой сущности
+                                    // разворачиваем не обрабатывая; отвечать на
+                                    // него спецификация тоже не требует.
+                                    let push_from =
+                                        from.as_ref().map(|j| j.to_string());
+                                    if roster_push_authorized(
+                                        push_from.as_deref(),
+                                        local_jid,
+                                    ) {
+                                        Some(parse_roster_push(el))
+                                    } else {
+                                        tracing::warn!(
+                                            "roster push from {push_from:?} ignored: not our own bare JID"
+                                        );
+                                        None
+                                    }
                                 }
                                 _ => None,
                             };
@@ -2762,6 +2777,27 @@ fn normalize_roster_jid(raw: &str) -> String {
     BareJid::from_str(raw)
         .map(|b| b.to_string())
         .unwrap_or_else(|_| raw.to_string())
+}
+
+/// Наш ли это roster push (RFC 6121 §2.1.6 п. 2). Пуш обязан идти от самого
+/// аккаунта: либо без `from` вовсе — тогда он неявно от его bare JID, — либо с
+/// `from`, который после снятия ресурса и нормализации совпадает с нашим.
+///
+/// Игнорировать чужой — прямое требование спецификации, и оно тут не для
+/// красоты: roster push — единственная станция от произвольного адресата,
+/// которая переписывает список контактов и подписи к ним, а на эти подписи
+/// потом смотрит человек, выбирая, кому отправить сообщение.
+pub(crate) fn roster_push_authorized(push_from: Option<&str>, account_jid: &str) -> bool {
+    use xmpp_parsers::jid::BareJid;
+    let Some(raw) = push_from else { return true };
+    // Ресурс снимается до парсинга: `from` законно бывает с ресурсом
+    // (`from='juliet@example.com/chamber'`), а слэш в корректном JID — только
+    // разделитель ресурса (RFC 6120 §2.4).
+    let bare = |raw: &str| {
+        let head = raw.split('/').next().unwrap_or(raw);
+        BareJid::from_str(head).ok().map(|b| b.to_string())
+    };
+    matches!((bare(raw), bare(account_jid)), (Some(f), Some(m)) if f == m)
 }
 
 /// Разобрать `<query xmlns='jabber:iq:roster'>` на обычные записи и удаления.
