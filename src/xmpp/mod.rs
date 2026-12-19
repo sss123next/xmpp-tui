@@ -1763,14 +1763,10 @@ async fn handle_event(
                         }
                         // Неизвестный GET — service-unavailable
                         Iq::Get { id, .. } => {
-                            let err = xmpp_parsers::stanza_error::StanzaError::new(
-                                xmpp_parsers::stanza_error::ErrorType::Cancel,
-                                xmpp_parsers::stanza_error::DefinedCondition::ServiceUnavailable,
-                                "en",
-                                "Service unavailable",
-                            );
-                            let error_iq = Iq::from_error(id, err);
-                            if let Err(e) = client.send_stanza(error_iq.into()).await {
+                            if let Err(e) = client
+                                .send_stanza(iq_service_unavailable(id))
+                                .await
+                            {
                                 tracing::error!("Failed to respond to IQ: {e}");
                             }
                         }
@@ -2014,9 +2010,10 @@ async fn handle_event(
                                 Iq::Set { id, payload: el, from, .. }
                                     if el.is("query", ns::ROSTER) =>
                                 {
-                                    // §2.1.6 п. 2: пуш от чужой сущности
-                                    // разворачиваем не обрабатывая; отвечать на
-                                    // него спецификация тоже не требует.
+                                    // §2.1.6 п. 2: пуш от чужой сущности данные
+                                    // о ростере не меняет. Ответ на него — уже
+                                    // забота общей ветки неотвеченных `set`:
+                                    // service-unavailable, а не молчание.
                                     let push_from =
                                         from.as_ref().map(|j| j.to_string());
                                     if !roster_push_authorized(
@@ -2066,6 +2063,25 @@ async fn handle_event(
                                     }
                                 }
                                 None => {
+                                    // До сюда доживают только `set`-ы, которые
+                                    // мы не разобрали (наши `result`/`error`
+                                    // уходят в TUI молча). RFC 6120 §8.2.3 п. 3
+                                    // требует ответ на каждый `get`/`set`:
+                                    // молчаливый клиент для отправителя
+                                    // неотличим от оборванного соединения.
+                                    // Сюда же попадает и чужой roster push —
+                                    // §2.1.6 разрешает на него и не отвечать,
+                                    // но единый отказ честнее, чем два разных
+                                    // поведения для «не приняли».
+                                    if let Some(refusal) = iq_refusal(&other) {
+                                        if let Err(e) =
+                                            client.send_stanza(refusal).await
+                                        {
+                                            tracing::error!(
+                                                "Failed to refuse an IQ set: {e}"
+                                            );
+                                        }
+                                    }
                                     let _ = event_tx.send(XmppEvent::Iq(other));
                                 }
                             }
@@ -2829,6 +2845,34 @@ pub(crate) fn roster_push_authorized(push_from: Option<&str>, account_jid: &str)
 /// тот же запасной адрес, что и в ответе на ping (XEP-0199).
 pub(crate) fn roster_push_ack(to: Jid, id: String) -> Stanza {
     Iq::empty_result(to, id).into()
+}
+
+/// Ответ на станцию, которую обработать нечем. На `get`/`set` обязан быть
+/// ответ всегда (RFC 6120 §8.2.3 п. 3), а для IQ это ещё и MUST (§8.3.1 п. 1);
+/// «не поддерживаем» — это `service-unavailable` с типом ошибки `cancel`
+/// (§8.3.3.19). Молчание тут не нейтрально: отправитель не отличает его от
+/// потерянного соединения и ждёт таймаута, а `cancel` сказал бы правду —
+/// повторять такой запрос смысла нет.
+pub(crate) fn iq_service_unavailable(id: String) -> Stanza {
+    let err = xmpp_parsers::stanza_error::StanzaError::new(
+        xmpp_parsers::stanza_error::ErrorType::Cancel,
+        xmpp_parsers::stanza_error::DefinedCondition::ServiceUnavailable,
+        "en",
+        "Service unavailable",
+    );
+    Iq::from_error(id, err).into()
+}
+
+/// Отказ на станцию из неотраспознанной ветки — и только на запрос. На
+/// `result` и `error` отвечать нельзя (RFC 6120 §8.2.3 п. 4), а до этой ветки
+/// они долетают наравне с чужими `set`: это обратная сторона наших же
+/// запросов. `get` сюда не доходит — все `get` закрыты выше (ping или тот же
+/// отказ).
+pub(crate) fn iq_refusal(iq: &Iq) -> Option<Stanza> {
+    match iq {
+        Iq::Set { id, .. } => Some(iq_service_unavailable(id.clone())),
+        _ => None,
+    }
 }
 
 /// Разобрать `<query xmlns='jabber:iq:roster'>` на обычные записи и удаления.

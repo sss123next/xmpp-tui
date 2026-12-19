@@ -5337,3 +5337,59 @@ fn test_a_roster_push_is_answered_with_an_empty_result() {
         "результат пустой — тела ростера в нём быть не должно: {xml}"
     );
 }
+
+#[test]
+fn test_an_unhandled_iq_set_is_refused_not_ignored() {
+    // RFC 6120 §8.2.3 п. 3: на `iq type='set'` обязан быть ответ, а «не можем
+    // обработать» — это `service-unavailable` с типом `cancel` (§8.3.3.19).
+    // Молчание для отправителя неотличимо от потерянного соединения и лечится
+    // только таймаутом.
+    let refuse = |xml: &str| -> Option<String> {
+        let elem: minidom::Element = xml.parse().expect("корректный XML станции");
+        let iq = match xmpp_parsers::stanza::Stanza::try_from(elem) {
+            Ok(xmpp_parsers::stanza::Stanza::Iq(iq)) => iq,
+            other => panic!("ожидался <iq/>, получилось {other:?}"),
+        };
+        crate::xmpp::iq_refusal(&iq)
+            .map(|s| xso::PrintRawXml(&s).to_string())
+    };
+
+    let answer = refuse(
+        "<iq type='set' id='urn:uuid:1d74a468' to='me@example.com/tui' \
+         xmlns='jabber:client'>\
+         <open xmlns='http://jabber.org/protocol/ibb' sid='s' block-size='512'/>\
+         </iq>",
+    )
+    .expect("на непонятный set обязан быть отказ, а не молчание");
+    assert!(
+        answer.contains("type='error'") || answer.contains("type=\"error\""),
+        "ответ обязан быть ошибкой: {answer}"
+    );
+    assert!(
+        answer.contains("urn:uuid:1d74a468"),
+        "`id` запроса обязан вернуться без изменений: {answer}"
+    );
+    assert!(
+        answer.contains("service-unavailable"),
+        "условие — service-unavailable, а не произвольный отказ: {answer}"
+    );
+    assert!(
+        answer.contains("cancel"),
+        "тип ошибки — cancel: повторять такой запрос бессмысленно: {answer}"
+    );
+
+    // Обратная половина инварианта: отказ только на запрос. `result` и `error`
+    // долетают до этой же ветки наравне с чужими `set` — это ответы на наши
+    // запросы, а на них отвечать запрещено (RFC 6120 §8.2.3 п. 4).
+    for quiet in [
+        "<iq type='result' id='r1' xmlns='jabber:client'/>",
+        "<iq type='error' id='e1' xmlns='jabber:client'>\
+         <error type='cancel'><service-unavailable \
+         xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>",
+    ] {
+        assert!(
+            refuse(quiet).is_none(),
+            "на ответную станцию отказ не шлём: {quiet}"
+        );
+    }
+}
