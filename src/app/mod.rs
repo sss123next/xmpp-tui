@@ -272,6 +272,7 @@ impl ContextMenu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
     Roster,
+    Occupants,
     Input,
 }
 
@@ -343,7 +344,13 @@ pub struct App {
     pub roster_visible_height: Cell<usize>,
     /// Какой элемент ростера выделен (индекс в сгруппированном списке).
     pub roster_selected: usize,
-    /// Фокус ввода: ростер или поле ввода.
+    /// Смещение списка участников комнаты (скролл).
+    pub occupants_offset: usize,
+    /// Высота списка участников на последнем рендере.
+    pub occupants_visible_height: Cell<usize>,
+    /// Какой участник комнаты выделен.
+    pub occupants_selected: usize,
+    /// Фокус ввода: ростер, участники или поле ввода.
     pub focus: FocusTarget,
     pub last_typed: Instant,
     pub composing_sent: bool,
@@ -490,6 +497,9 @@ impl App {
             roster_offset: 0,
             roster_visible_height: Cell::new(5),
             roster_selected: 0,
+            occupants_offset: 0,
+            occupants_visible_height: Cell::new(5),
+            occupants_selected: 0,
             focus: FocusTarget::Input,
             last_typed: Instant::now(),
             composing_sent: false,
@@ -2474,6 +2484,78 @@ async fn run_loop(
                             continue;
                         }
 
+                        // Фокус на списке участников комнаты
+                        if app.focus == FocusTarget::Occupants {
+                            match key.code {
+                                KeyCode::Up => {
+                                    let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+                                    let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+                                    if total == 0 { continue; }
+                                    if app.occupants_selected > 0 {
+                                        app.occupants_selected -= 1;
+                                        if app.occupants_selected < app.occupants_offset {
+                                            app.occupants_offset = app.occupants_selected;
+                                        }
+                                    } else {
+                                        // Wrap to last
+                                        app.occupants_selected = total.saturating_sub(1);
+                                        let vis = app.occupants_visible_height.get().max(1);
+                                        app.occupants_offset = total.saturating_sub(vis);
+                                    }
+                                }
+                                KeyCode::Down => {
+                                    let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+                                    let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+                                    if total == 0 { continue; }
+                                    if app.occupants_selected + 1 < total {
+                                        app.occupants_selected += 1;
+                                        let vis = app.occupants_visible_height.get();
+                                        if vis > 0 && app.occupants_selected >= app.occupants_offset + vis {
+                                            app.occupants_offset = app.occupants_selected.saturating_add(1).saturating_sub(vis);
+                                        }
+                                    } else {
+                                        app.occupants_selected = 0;
+                                        app.occupants_offset = 0;
+                                    }
+                                }
+                                KeyCode::Home => {
+                                    app.occupants_selected = 0;
+                                    app.occupants_offset = 0;
+                                }
+                                KeyCode::End => {
+                                    let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+                                    let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+                                    if total == 0 { continue; }
+                                    app.occupants_selected = total.saturating_sub(1);
+                                    let vis = app.occupants_visible_height.get().max(1);
+                                    app.occupants_offset = total.saturating_sub(vis);
+                                }
+                                KeyCode::Enter => {
+                                    let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+                                    if let Some(occ) = app.room_occupants
+                                        .get(room_jid)
+                                        .and_then(|v| v.get(app.occupants_selected))
+                                    {
+                                        let msg = match &occ.jid {
+                                            Some(j) => format!("→ {} ({})", occ.nick, j),
+                                            None => format!("→ {} (anonymous)", occ.nick),
+                                        };
+                                        active_chat_log_mut(app).push(msg);
+                                    }
+                                    app.focus = FocusTarget::Input;
+                                }
+                                KeyCode::Esc | KeyCode::Tab => {
+                                    app.focus = FocusTarget::Input;
+                                }
+                                _ => {
+                                    app.focus = FocusTarget::Input;
+                                    app.input.input(key);
+                                    app.on_typed(&xmpp_cmd_tx);
+                                }
+                            }
+                            continue;
+                        }
+
                         // ── FZF completion popup (перед match, чтобы
                         // Enter/Esc/Tab не уходили в основную обработку) ──
                         if app.completion_popup.is_some() {
@@ -2633,9 +2715,13 @@ async fn run_loop(
                             KeyCode::Down => {
                                 app.history_next();
                             }
-                            // Esc — фокус на ростер
+                            // Esc — фокус на ростер или участников комнаты
                             KeyCode::Esc if app.focus == FocusTarget::Input => {
-                                app.focus = FocusTarget::Roster;
+                                if app.buffers.active().kind == BufferKind::Muc {
+                                    app.focus = FocusTarget::Occupants;
+                                } else {
+                                    app.focus = FocusTarget::Roster;
+                                }
                             }
                             // Menu / Shift+F10 — контекстное меню с клавиатуры
                             // на первом видимом сообщении чата.

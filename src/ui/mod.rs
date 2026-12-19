@@ -135,22 +135,35 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
     let in_roster = contains(screen.roster, m.column, m.row);
     let in_chat = contains(screen.chat, m.column, m.row);
     if in_roster || in_chat {
+        let is_muc = app.buffers.active().kind == BufferKind::Muc;
         match m.kind {
-            // Левый клик по ростеру → открыть разговор с контактом. Пункты List
-            // начинаются за верхней рамкой, а не с первой строки области.
+            // Левый клик по ростеру/участникам
             MouseEventKind::Down(MouseButton::Left) if in_roster => {
                 let inner = screen.roster_inner;
                 if contains(inner, m.column, m.row) {
-                    let idx = app.roster_offset + usize::from(m.row - inner.top());
-                    // Ищем контакт в сгруппированном списке: пропускаем заголовки групп.
-                    let (_, roster_idx) = build_grouped_roster(app);
-                    if let Some(Some(key)) = roster_idx.get(idx) {
-                        if let Some(entry) = app.roster.get(key.as_str()) {
-                            let jid = entry.jid.clone();
-                            let buf_idx = app.buffers.get_or_create_chat(&jid);
-                            app.activate_buffer(buf_idx);
-                            active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
-                            app.roster_selected = idx;
+                    if is_muc {
+                        // Участники комнаты: выбираем участника
+                        let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+                        let occupants: Vec<&Occupant> = app.room_occupants
+                            .get(room_jid)
+                            .map(|v| v.iter().collect())
+                            .unwrap_or_default();
+                        let idx = app.occupants_offset + usize::from(m.row - inner.top());
+                        if idx < occupants.len() {
+                            app.occupants_selected = idx;
+                        }
+                    } else {
+                        // Ростер: открыть разговор с контактом
+                        let idx = app.roster_offset + usize::from(m.row - inner.top());
+                        let (_, roster_idx) = build_grouped_roster(app);
+                        if let Some(Some(key)) = roster_idx.get(idx) {
+                            if let Some(entry) = app.roster.get(key.as_str()) {
+                                let jid = entry.jid.clone();
+                                let buf_idx = app.buffers.get_or_create_chat(&jid);
+                                app.activate_buffer(buf_idx);
+                                active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                                app.roster_selected = idx;
+                            }
                         }
                     }
                 }
@@ -175,17 +188,31 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
                     }
                 }
             }
-            // Скролл в ростере
+            // Скролл в правой панели (ростер или участники)
             MouseEventKind::ScrollDown if in_roster => {
-                let total = build_grouped_roster(app).0.len();
-                let roster_height = screen.roster_inner.height.saturating_sub(3).max(1) as usize;
-                let max_offset = total.saturating_sub(roster_height);
-                if app.roster_offset < max_offset {
-                    app.roster_offset = usize::min(app.roster_offset + scroll_lines, max_offset);
+                if is_muc {
+                    let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+                    let total = app.room_occupants.get(room_jid).map_or(0, |v| v.len());
+                    let vis = screen.roster_inner.height.saturating_sub(3).max(1) as usize;
+                    let max_offset = total.saturating_sub(vis);
+                    if app.occupants_offset < max_offset {
+                        app.occupants_offset = usize::min(app.occupants_offset + scroll_lines, max_offset);
+                    }
+                } else {
+                    let total = build_grouped_roster(app).0.len();
+                    let vis = screen.roster_inner.height.saturating_sub(3).max(1) as usize;
+                    let max_offset = total.saturating_sub(vis);
+                    if app.roster_offset < max_offset {
+                        app.roster_offset = usize::min(app.roster_offset + scroll_lines, max_offset);
+                    }
                 }
             }
             MouseEventKind::ScrollUp if in_roster => {
-                app.roster_offset = app.roster_offset.saturating_sub(scroll_lines);
+                if is_muc {
+                    app.occupants_offset = app.occupants_offset.saturating_sub(scroll_lines);
+                } else {
+                    app.roster_offset = app.roster_offset.saturating_sub(scroll_lines);
+                }
             }
             _ => {}
         }
@@ -1585,58 +1612,128 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     app.roster_visible_height.set(roster_height);
     let chat_height = screen.chat_inner.height as usize;
 
-    // --- Ростер (offset = сдвиг от начала) ---
-    // Строим сгруппированный по группам список: секции (Friends:, Family:) и
-    // контакты под ними. Если групп нет вообще — плоский список как раньше.
-    // `roster_idx[i]` — нормализованный JID контакта для i-го элемента
-    // (None = заголовок группы).
-    let (grouped, _roster_idx) = build_grouped_roster(app);
-    let roster_total = grouped.len();
-    let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
-    let roster_to = (roster_from + roster_height).min(roster_total);
-    let roster_below = roster_total.saturating_sub(roster_to);
+    // --- Правая панель: ростер или участники комнаты ---
+    let is_muc = app.buffers.active().kind == BufferKind::Muc;
 
-    let roster_items: Vec<ListItem> = grouped[roster_from..roster_to].to_vec();
+    if is_muc {
+        // ── Список участников комнаты ──
+        let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
+        let occupants = app.room_occupants.get(room_jid);
+        let occ_list: Vec<&Occupant> = occupants.map(|v| v.as_slice()).unwrap_or(&[]).iter().collect();
+        let occ_total = occ_list.len();
+        app.occupants_visible_height.set(roster_height);
 
-    let roster_title = match (app.roster_offset, roster_below) {
-        (0, 0) => " Roster ".into(),
-        (u, 0) => format!(" Roster ↑{u} "),
-        (0, d) => format!(" Roster ↓{d} "),
-        (u, d) => format!(" Roster ↑{u} ↓{d} "),
-    };
-    let roster_block = Block::default()
-        .borders(Borders::ALL)
-        .title(roster_title)
-        .border_style(Style::default().fg(app.theme.roster_border))
-        .title_style(Style::default().fg(app.theme.roster_title));
-    let roster_highlight = if app.focus == FocusTarget::Roster {
-        Style::default()
-            .fg(app.theme.roster_highlight)
-            .add_modifier(Modifier::REVERSED)
+        let occ_from = app.occupants_offset.min(occ_total.saturating_sub(1));
+        let occ_to = (occ_from + roster_height).min(occ_total);
+        let occ_below = occ_total.saturating_sub(occ_to);
+
+        let occ_title = match (app.occupants_offset, occ_below) {
+            (0, 0) => format!(" Participants ({occ_total}) "),
+            (u, 0) => format!(" Participants ↑{u} ({occ_total}) "),
+            (0, d) => format!(" Participants ↓{d} ({occ_total}) "),
+            (u, d) => format!(" Participants ↑{u} ↓{d} ({occ_total}) "),
+        };
+        let occ_block = Block::default()
+            .borders(Borders::ALL)
+            .title(occ_title)
+            .border_style(Style::default().fg(app.theme.roster_border))
+            .title_style(Style::default().fg(app.theme.roster_title));
+
+        let occ_highlight = if app.focus == FocusTarget::Occupants {
+            Style::default()
+                .fg(app.theme.roster_highlight)
+                .add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().fg(app.theme.roster_highlight)
+        };
+
+        let occ_items: Vec<ListItem> = occ_list[occ_from..occ_to]
+            .iter()
+            .map(|o| {
+                let role_badge = o.role.as_deref().map(|r| match r {
+                    "moderator" => "+",
+                    "participant" => "",
+                    "visitor" => "-",
+                    _ => "?",
+                }).unwrap_or("");
+                let affiliation_badge = o.affiliation.as_deref().map(|a| match a {
+                    "owner" => " @owner",
+                    "admin" => " @admin",
+                    "member" => "",
+                    "outcast" => " ⛔",
+                    _ => "",
+                }).unwrap_or("");
+                let label = if affiliation_badge.is_empty() && role_badge.is_empty() {
+                    format!(" {} ", o.nick)
+                } else {
+                    format!(" {}{}{} ", o.nick, role_badge, affiliation_badge)
+                };
+                ListItem::new(label).style(Style::default().fg(app.theme.roster_item))
+            })
+            .collect();
+
+        let occ_list_widget = List::new(occ_items)
+            .block(occ_block)
+            .highlight_style(occ_highlight)
+            .highlight_symbol("▸ ");
+
+        frame.render_widget(Clear, screen.roster);
+        let occ_rel = if app.focus == FocusTarget::Occupants
+            && app.occupants_selected >= occ_from
+            && app.occupants_selected < occ_to
+        {
+            Some(app.occupants_selected - occ_from)
+        } else {
+            None
+        };
+        let mut occ_state = ListState::default();
+        occ_state.select(occ_rel);
+        frame.render_stateful_widget(occ_list_widget, screen.roster, &mut occ_state);
     } else {
-        Style::default().fg(app.theme.roster_highlight)
-    };
-    let roster = List::new(roster_items)
-        .block(roster_block)
-        .highlight_style(roster_highlight)
-        .highlight_symbol("▸ ");
-    // Clear перед рендером ростера — при скролле/смене списка старый
-    // контент может быть длиннее нового.
-    frame.render_widget(Clear, screen.roster);
-    // Используем stateful-рендер, чтобы подсветка (highlight_style + ▸)
-    // визуально показывала выбранный контакт. Без ListState эти стили
-    // игнорируются — клавиатурная навигация есть, но не видна.
-    let rel_sel = if app.focus == FocusTarget::Roster
-        && app.roster_selected >= roster_from
-        && app.roster_selected < roster_to
-    {
-        Some(app.roster_selected - roster_from)
-    } else {
-        None
-    };
-    let mut roster_state = ListState::default();
-    roster_state.select(rel_sel);
-    frame.render_stateful_widget(roster, screen.roster, &mut roster_state);
+        // ── Ростер ──
+        let (grouped, _roster_idx) = build_grouped_roster(app);
+        let roster_total = grouped.len();
+        let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
+        let roster_to = (roster_from + roster_height).min(roster_total);
+        let roster_below = roster_total.saturating_sub(roster_to);
+
+        let roster_items: Vec<ListItem> = grouped[roster_from..roster_to].to_vec();
+
+        let roster_title = match (app.roster_offset, roster_below) {
+            (0, 0) => " Roster ".into(),
+            (u, 0) => format!(" Roster ↑{u} "),
+            (0, d) => format!(" Roster ↓{d} "),
+            (u, d) => format!(" Roster ↑{u} ↓{d} "),
+        };
+        let roster_block = Block::default()
+            .borders(Borders::ALL)
+            .title(roster_title)
+            .border_style(Style::default().fg(app.theme.roster_border))
+            .title_style(Style::default().fg(app.theme.roster_title));
+        let roster_highlight = if app.focus == FocusTarget::Roster {
+            Style::default()
+                .fg(app.theme.roster_highlight)
+                .add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().fg(app.theme.roster_highlight)
+        };
+        let roster = List::new(roster_items)
+            .block(roster_block)
+            .highlight_style(roster_highlight)
+            .highlight_symbol("▸ ");
+        frame.render_widget(Clear, screen.roster);
+        let rel_sel = if app.focus == FocusTarget::Roster
+            && app.roster_selected >= roster_from
+            && app.roster_selected < roster_to
+        {
+            Some(app.roster_selected - roster_from)
+        } else {
+            None
+        };
+        let mut roster_state = ListState::default();
+        roster_state.select(rel_sel);
+        frame.render_stateful_widget(roster, screen.roster, &mut roster_state);
+    }
 
     // --- Чат (используем активный буфер) ---
     // Clear перед рендером: при смене буфера старый контент может быть длиннее
