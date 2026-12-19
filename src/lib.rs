@@ -93,6 +93,10 @@ pub(crate) mod test_harness;
 #[cfg(test)]
 mod mam_tests;
 
+// Тесты всей связки истории: SQLite → буфер → merge → скролл → рендер.
+#[cfg(test)]
+mod history_chain_tests;
+
 // UI rendering / interaction tests.
 #[cfg(test)]
 mod ui_tests;

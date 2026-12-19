@@ -1,0 +1,879 @@
+//! Тесты всей связки истории: SQLite → буфер → merge → скролл → рендер.
+//!
+//! Существующие наборы (`tests`, `app_tests`, `mam_tests`, `ui_tests`) покрывают
+//! happy path каждой фазы по отдельности. Здесь проверяются швы между ними:
+//! что делает парсер ключа дедупа с текстом, пришедшим с сервера; что происходит
+//! с параллельным вектором `stamps` при переполнении буфера служебными
+//! строками; как ведут себя квитанции XEP-0184, когда эхо-строка уехала из
+//! буфера; и что остаётся в базе после удаления разговора.
+
+#[cfg(test)]
+mod history_chain {
+    use crate::buffer::Buffer;
+    use crate::history::{Direction, History, IdKind, MessageId};
+    use crate::test_harness::*;
+    use crate::ui::line_to_message_key;
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+
+    // -----------------------------------------------------------------------
+    // Хелперы
+    // -----------------------------------------------------------------------
+
+    fn open_db(tag: &str) -> (History, TempDir) {
+        let dir = TempDir::with_prefix(format!("xmpp-tui-chain-{tag}-")).unwrap();
+        let history = History::open_at(dir.path()).expect("open test history");
+        (history, dir)
+    }
+
+    /// Приложение с настоящей (tempdir) базой истории — то есть с тем самым
+    /// `Arc<Mutex<History>>`, который делят TUI-поток и XMPP-задача.
+    fn app_with_history() -> (App, TempDir) {
+        let dir = TempDir::with_prefix("xmpp-tui-chain-app-").unwrap();
+        let history = History::open_at(dir.path()).expect("open test history");
+        let mut ui = UiConfig::default();
+        ui.tab_bar.enabled = false;
+        let app = App::new(
+            "me@test".into(),
+            None,
+            ui,
+            Theme::edge(),
+            false,
+            Some(Arc::new(Mutex::new(history))),
+        );
+        (app, dir)
+    }
+
+    fn put(app: &App, jid: &str, body: &str, direction: Direction, ts: i64) {
+        let h = app.history.as_ref().expect("history").lock().unwrap();
+        h.insert("me@test", jid, body, direction, ts).unwrap();
+    }
+
+    fn rows(app: &App, idx: usize) -> Vec<String> {
+        app.buffers.buffers[idx].messages.clone()
+    }
+
+    fn db_count(app: &App) -> i64 {
+        app.history.as_ref().unwrap().lock().unwrap().count().unwrap()
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. Разбор отображаемой строки — ключ дедупликации
+    //
+    // Дедуп архива сравнивает строки БД со строками буфера, а строка буфера —
+    // это отформатированный текст, часть которого контролируется сервером
+    // (ник, тема конференции, тело). Значит парсер обязан быть тотальным:
+    // паника здесь — падение клиента от присланного текста.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn t_key_roundtrips_a_rendered_line() {
+        let mut app = make_app();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.handle_xmpp_event(make_msg_event("привет", "bob@test/mobile"));
+        let line = &app.buffers.buffers[idx].messages[0];
+        assert_eq!(
+            line_to_message_key(line),
+            Some(("bob@test".to_string(), "привет".to_string())),
+            "разбор живого строки {line:?}"
+        );
+    }
+
+    #[test]
+    fn t_key_roundtrips_backfilled_and_room_lines() {
+        // MAM-строка личного чата и строка комнаты (с тегом комнаты между
+        // меткой и ником) должны разбираться одинаково.
+        assert_eq!(
+            line_to_message_key("🕰️ [2026-01-02 03:04:05] <bob@test> ok"),
+            Some(("bob@test".to_string(), "ok".to_string()))
+        );
+        assert_eq!(
+            line_to_message_key("[2026-01-02 03:04:05] [room@conf] <bob> ok"),
+            Some(("bob".to_string(), "ok".to_string()))
+        );
+        // Галочка квитанции прилетает в начало той же строки и не должна
+        // лишать её ключа — иначе собственная копия из архива встанет вторым
+        // экземпляром.
+        assert_eq!(
+            line_to_message_key("✓ [2026-01-02 03:04:05] <me> ok"),
+            Some(("me".to_string(), "ok".to_string()))
+        );
+    }
+
+    #[test]
+    fn t_key_is_total_on_hostile_input() {
+        // Короткие и рваные строки, включая те, что генерирует сам клиент и
+        // которые приходят текстом с сервера. Ни одна не должна паниковать.
+        for line in [
+            "",
+            "[",
+            "[]",
+            "[0]",
+            "[0] ",
+            "[0] <a>",
+            "[0] <a> ",
+            "[0] <> x",
+            "[0]<>x",
+            "[0] <a",
+            "[0] text",
+            "[0] a > b",
+            "🕰️",
+            "✓ ",
+            "[MAM] <x> y",
+            "[2026-01-02 03:04:05] *** <x> y",
+            "[🕰️] <a> b",
+            "[0] [] <>",
+        ] {
+            let _ = line_to_message_key(line);
+        }
+    }
+
+    #[test]
+    fn t_key_rejects_service_and_empty_sender_lines() {
+        // Служебные строки — не сообщения; ключ с пустым отправителем склеил бы
+        // несвязанные строки в одну.
+        assert_eq!(line_to_message_key("[MAM] loaded 5 messages"), None);
+        assert_eq!(line_to_message_key("[!] network error"), None);
+        assert_eq!(line_to_message_key("→ Target set to bob@test"), None);
+        assert_eq!(
+            line_to_message_key("[2026-01-02 03:04:05] *** bob set the topic"),
+            None
+        );
+        assert_eq!(line_to_message_key("[2026-01-02 03:04:05] <> hi"), None);
+    }
+
+    #[test]
+    fn t_service_line_cannot_swallow_a_real_message() {
+        // Строка уведомления не должна подавлять архивную копию с тем же
+        // текстом: парсер обязан отказать ей в ключе, а не разборщить её в
+        // `(sender, body)`.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.buffers.buffers[idx].push_notice("[MAM] <bob@test> ok");
+        put(&app, "bob@test", "ok", Direction::Incoming, 1_000);
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        assert_eq!(
+            data_count(&app, idx),
+            1,
+            "архивное сообщение не съедено служебной строкой: {:?}",
+            rows(&app, idx)
+        );
+    }
+
+    #[test]
+    fn t_room_topic_cannot_swallow_a_real_message() {
+        // Тема комнаты приходит текстом с сервера. Если в ней `<ник> текст`,
+        // наивный разбор увидит здесь реплику и suppression съест настоящую.
+        let (mut app, _dir) = app_with_history();
+        let room = "room@conf.test";
+        let idx = app.buffers.get_or_create_muc(room);
+        app.buffers.activate(idx);
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: room.into(),
+            nick: "bob".into(),
+            topic: "правила: <me> ok".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: "me".into(),
+            body: "ok".into(),
+            stamp: Some(1_000),
+        });
+        let hits = rows(&app, idx)
+            .iter()
+            .filter(|l| l.ends_with("[room@conf.test] <me> ok"))
+            .count();
+        assert_eq!(hits, 1, "реплика выжила рядом с темой: {:?}", rows(&app, idx));
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Переполнение буфера и параллельный вектор меток
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn t_trim_survives_lines_without_stamps() {
+        // Уведомления пишутся в `messages` мимо `stamps`. Слепой
+        // `stamps.drain(..excess)` на таком буфере выходит за границу.
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(3);
+        for i in 0..10 {
+            buf.push_notice(format!("notice {i}"));
+        }
+        assert_eq!(buf.messages.len(), 3);
+        assert!(buf.stamps.len() <= buf.messages.len());
+        // И после ручных вставок в обход `push_notice` trim не паникует.
+        buf.messages.push("hand-written".into());
+        buf.set_max_lines(2);
+        assert_eq!(buf.messages.len(), 2);
+        buf.trim_to_max();
+        assert!(buf.scroll < buf.messages.len().max(1));
+    }
+
+    #[test]
+    fn t_trim_keeps_the_window_inside_the_buffer() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(5);
+        for i in 0..20 {
+            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+        }
+        assert_eq!(buf.messages.len(), 5);
+        assert_eq!(buf.stamps.len(), 5, "метки не рассинхронизировались");
+        let (start, end) = buf.visible_window(3);
+        assert!(end <= buf.messages.len() && start <= end);
+        assert!(end - start > 0, "окно не пустое");
+    }
+
+    #[test]
+    fn t_notice_lines_respect_the_ring_limit_end_to_end() {
+        // Через настоящий загрузчик: уведомления + пачка архива не могут
+        // раздуть буфер выше `max_lines`.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.buffers.buffers[idx].set_max_lines(10);
+        for i in 0..8 {
+            app.buffers.buffers[idx].push_notice(format!("/whois result {i}"));
+        }
+        for i in 0..8 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        let buf = &app.buffers.buffers[idx];
+        assert!(
+            buf.messages.len() <= 10,
+            "буфер не раздут: {}",
+            buf.messages.len()
+        );
+        assert!(buf.stamps.len() <= buf.messages.len());
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Слияние архива с живым буфером
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn t_live_message_is_not_duplicated_by_the_archive() {
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.handle_xmpp_event(make_msg_event("привет", "bob@test"));
+        put(&app, "bob@test", "привет", Direction::Incoming, 1_000);
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        assert_eq!(
+            rows(&app, idx)
+                .iter()
+                .filter(|l| l.ends_with("привет"))
+                .count(),
+            1,
+            "{:?}",
+            rows(&app, idx)
+        );
+    }
+
+    #[test]
+    fn t_repeated_identical_text_survives_the_merge() {
+        // Тот же текст дважды от одного отправителя — нормальный диалог.
+        // Дедуп по (sender, body) без метки времени терял второй экземпляр.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        // `load_history_since` отсчитывает окно от текущего момента, поэтому
+        // строки должны лежать внутри часа до «сейчас».
+        let base = time::OffsetDateTime::now_utc().unix_timestamp() - 600;
+        put(&app, "bob@test", "ок", Direction::Incoming, base);
+        app.load_history_since(idx, "bob@test", 60);
+        assert_eq!(data_count(&app, idx), 1, "первая реплика загружена");
+        put(&app, "bob@test", "ок", Direction::Incoming, base + 60);
+        app.load_history_since(idx, "bob@test", 60);
+        assert_eq!(
+            data_count(&app, idx),
+            2,
+            "повтор не потерян при слиянии: {:?}",
+            rows(&app, idx)
+        );
+    }
+
+    #[test]
+    fn t_loading_the_same_page_twice_is_idempotent() {
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        for i in 0..5 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        let first = rows(&app, idx);
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        assert_eq!(first, rows(&app, idx), "вторая загрузка ничего не добавила");
+        app.load_history_since(idx, "bob@test", 60);
+        assert_eq!(first, rows(&app, idx), "since-загрузка тоже");
+    }
+
+    #[test]
+    fn t_archive_rows_keep_chronological_order_regardless_of_arrival() {
+        // Страницы читаются назад по времени: сначала свежая (offset 0), затем
+        // всё старше и старше — и в буфере обязаны встать хронологически.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        for i in 0..6 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        app.load_history_at_offset("bob@test", idx, 3, 0);
+        app.load_history_at_offset("bob@test", idx, 3, 3);
+        let all = rows(&app, idx);
+        let bodies: Vec<&str> = all
+            .iter()
+            .map(|l| l.rsplit("> ").next().unwrap())
+            .collect();
+        assert_eq!(
+            bodies,
+            vec!["m0", "m1", "m2", "m3", "m4", "m5"],
+            "страницы встали в хронологическом порядке"
+        );
+    }
+
+    #[test]
+    fn t_clear_then_reload_brings_the_archive_back() {
+        let (mut app, _dir) = app_with_history();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(tx.clone());
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        for i in 0..4 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        assert_eq!(data_count(&app, idx), 4);
+        handle_command("/clear", &mut app, &tx);
+        assert!(
+            rows(&app, idx)
+                .iter()
+                .all(|l| !l.contains("> m")),
+            "буфер очищен: {:?}",
+            rows(&app, idx)
+        );
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        assert_eq!(
+            data_count(&app, idx),
+            4,
+            "история не потерялась из-за очищенного буфера"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. XEP-0184: квитанция должна попадать в своё сообщение
+    // -----------------------------------------------------------------------
+
+    fn sent_ids(rx: &mut mpsc::UnboundedReceiver<XmppCommand>, n: usize) -> Vec<String> {
+        let mut got = Vec::new();
+        while got.len() < n {
+            match rx.try_recv() {
+                Ok(XmppCommand::SendMessage { id: Some(id), .. }) => got.push(id),
+                // Буфер с историей при активации сам заказывает подгрузку.
+                Ok(_) => continue,
+                Err(e) => panic!("команда не отправлена ({e:?}), получено {}", got.len()),
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn t_receipt_marks_only_its_own_line() {
+        let (mut app, _dir) = app_with_history();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(tx.clone());
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        handle_command("/msg bob@test first", &mut app, &tx);
+        handle_command("/msg bob@test second", &mut app, &tx);
+        let ids = sent_ids(&mut rx, 2);
+
+        // Квитанции приходят в обратном порядке и с задержкой.
+        app.handle_xmpp_event(XmppEvent::MessageReceipt {
+            id: ids[1].clone(),
+            from: "bob@test".parse().unwrap(),
+        });
+        let marked: Vec<usize> = rows(&app, idx)
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with("✓"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(marked.len(), 1, "отмечена ровно одна строка");
+        assert!(
+            rows(&app, idx)[marked[0]].contains("second"),
+            "отмечено не то сообщение: {:?}",
+            rows(&app, idx)[marked[0]]
+        );
+
+        app.handle_xmpp_event(XmppEvent::MessageReceipt {
+            id: ids[0].clone(),
+            from: "bob@test".parse().unwrap(),
+        });
+        let line = rows(&app, idx)
+            .into_iter()
+            .find(|l| l.contains("first"))
+            .expect("эхо осталось на месте");
+        assert!(line.starts_with("✓ "), "первое тоже отмечено: {line}");
+    }
+
+    #[test]
+    fn t_receipt_after_the_echo_left_the_buffer_falls_back_to_status() {
+        // Индекс `(buf_idx, msg_idx)` после trim указывает на живое место и на
+        // живое сообщение — галочка уезжала не туда. Теперь строка ищется по
+        // содержимому, а при неудаче квитанция уходит в статус.
+        let (mut app, _dir) = app_with_history();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(tx.clone());
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        handle_command("/msg bob@test first", &mut app, &tx);
+        let ids = sent_ids(&mut rx, 1);
+
+        app.buffers.buffers[idx].set_max_lines(3);
+        for i in 0..5 {
+            app.buffers.buffers[idx].push(format!("later {i}"));
+        }
+        assert!(
+            !rows(&app, idx).iter().any(|l| l.contains("first")),
+            "эхо вытеснено из кольца"
+        );
+
+        app.handle_xmpp_event(XmppEvent::MessageReceipt {
+            id: ids[0].clone(),
+            from: "bob@test".parse().unwrap(),
+        });
+        assert!(
+            !rows(&app, idx).iter().any(|l| l.starts_with("✓")),
+            "ни одна чужая строка не отмечена: {:?}",
+            rows(&app, idx)
+        );
+        assert!(
+            rows(&app, 0).iter().any(|l| l.starts_with("✓ bob received")),
+            "квитанция видна в статусе: {:?}",
+            rows(&app, 0)
+        );
+    }
+
+    #[test]
+    fn t_receipt_for_an_unknown_id_never_marks_anything() {
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        app.handle_xmpp_event(make_msg_event("привет", "bob@test"));
+        app.handle_xmpp_event(XmppEvent::MessageReceipt {
+            id: "no-such-id".into(),
+            from: "bob@test".parse().unwrap(),
+        });
+        assert!(!rows(&app, idx).iter().any(|l| l.starts_with("✓")));
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Комнаты: дедуп повторной выкладки архива
+    // -----------------------------------------------------------------------
+
+    fn room_msg(room: &str, nick: &str, body: &str, stamp: Option<i64>) -> XmppEvent {
+        XmppEvent::RoomMessage {
+            room: room.into(),
+            nick: nick.into(),
+            body: body.into(),
+            stamp,
+        }
+    }
+
+    #[test]
+    fn t_replayed_room_archive_line_is_not_duplicated() {
+        let mut app = make_app();
+        let room = "room@conf.test";
+        let idx = app.buffers.get_or_create_muc(room);
+        app.activate_buffer(idx);
+        app.handle_xmpp_event(room_msg(room, "bob", "привет", Some(1_000)));
+        app.handle_xmpp_event(room_msg(room, "bob", "привет", Some(1_000)));
+        assert_eq!(
+            rows(&app, idx)
+                .iter()
+                .filter(|l| l.contains("привет"))
+                .count(),
+            1,
+            "повтор станза-id из архива не удвоил строку: {:?}",
+            rows(&app, idx)
+        );
+    }
+
+    #[test]
+    fn t_repeated_room_text_with_newer_stamp_survives() {
+        let mut app = make_app();
+        let room = "room@conf.test";
+        let idx = app.buffers.get_or_create_muc(room);
+        app.activate_buffer(idx);
+        app.handle_xmpp_event(room_msg(room, "bob", "ок", Some(1_000)));
+        app.handle_xmpp_event(room_msg(room, "bob", "ок", Some(1_060)));
+        assert_eq!(
+            rows(&app, idx)
+                .iter()
+                .filter(|l| l.ends_with("ок"))
+                .count(),
+            2,
+            "разные секунды — разные реплики"
+        );
+    }
+
+    #[test]
+    fn t_room_messages_from_different_nicks_are_not_merged() {
+        let mut app = make_app();
+        let room = "room@conf.test";
+        let idx = app.buffers.get_or_create_muc(room);
+        app.activate_buffer(idx);
+        app.handle_xmpp_event(room_msg(room, "bob", "ok", Some(1_000)));
+        app.handle_xmpp_event(room_msg(room, "alice", "ok", Some(1_000)));
+        assert_eq!(
+            rows(&app, idx)
+                .iter()
+                .filter(|l| l.ends_with("ok"))
+                .count(),
+            2
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. Скролл и окно
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn t_visible_window_tolerates_an_out_of_range_scroll() {
+        // `set_scroll` намеренно не поджимает значение (тесты MAM выставляют
+        // 999, чтобы проверить реакцию загрузчика), так что рендер обязан
+        // пережить выход за границу без паники.
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..5 {
+            buf.push(format!("m{i}"));
+        }
+        buf.set_scroll(999);
+        let (start, end) = buf.visible_window(3);
+        assert!(start <= end && end <= buf.messages.len());
+        buf.set_scroll(0);
+        assert_eq!(buf.visible_window(3), (2, 5));
+    }
+
+    #[test]
+    fn t_prepending_older_pages_does_not_move_the_viewport() {
+        // Скролл считается от нового конца, поэтому подгрузка «ещё раньше» не
+        // имеет права сдвигать то, что человек уже читает.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        for i in 0..10 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        app.load_history_at_offset("bob@test", idx, 5, 5);
+        let buf = &app.buffers.buffers[idx];
+        assert_eq!(buf.messages.len(), 5);
+        buf.visible_window(3);
+        let before = rows(&app, idx);
+        let scroll_before = app.buffers.buffers[idx].scroll;
+        app.load_history_at_offset("bob@test", idx, 5, 0);
+        let after = rows(&app, idx);
+        assert_eq!(app.buffers.buffers[idx].scroll, scroll_before);
+        assert!(after.len() > before.len());
+        assert!(
+            after.ends_with(&before[..]),
+            "прежние строки остались хвостом: {before:?} -> {after:?}"
+        );
+    }
+
+    #[test]
+    fn t_scroll_reaches_zero_after_a_full_reload_and_focus() {
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        for i in 0..4 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        app.buffers.buffers[idx].scroll_to_top();
+        assert!(app.buffers.buffers[idx].scroll > 0);
+        app.buffers.buffers[idx].set_scroll(0);
+        assert_eq!(app.buffers.buffers[idx].unread, 0);
+    }
+
+    #[test]
+    fn t_unread_survives_a_trim_of_lines_above_the_window() {
+        // Trim с головы укорачивает буфер, но не имеет права сбрасывать
+        // счётчик непрочитанного: сообщения сверху не стали прочитанными.
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(6);
+        for i in 0..4 {
+            buf.push(format!("m{i}"));
+        }
+        buf.set_scroll(2);
+        buf.push("new-1".into());
+        assert_eq!(buf.unread, 1);
+        for i in 0..4 {
+            buf.push(format!("x{i}"));
+        }
+        assert_eq!(buf.messages.len(), 6);
+        assert_eq!(buf.unread, 5, "счётчик живёт до фокуса");
+    }
+
+    #[test]
+    fn t_find_insert_pos_keeps_unstamped_lines_as_the_newest() {
+        // Характеризующий тест (известное ограничение): строка без метки
+        // считается новее любого архива, поэтому архивная реплика, пришедшая
+        // с более поздней меткой, встанет ПЕРЕД ней.
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.push_stamped("[2026-01-01 00:00:00] <bob@test> old".to_string(), Some(1_000));
+        buf.push_notice("уведомление");
+        assert_eq!(buf.find_insert_pos(2_000), 1);
+        buf.insert_at(1, "[2026-01-01 00:16:40] <bob@test> newer".into(), Some(2_000));
+        assert_eq!(
+            buf.stamps.iter().flatten().copied().collect::<Vec<_>>(),
+            vec![1_000, 2_000]
+        );
+        assert_eq!(buf.messages.len(), 3);
+    }
+
+    #[test]
+    fn t_auto_load_more_offsets_by_buffer_lines_not_archive_rows() {
+        // Характеризующий тест (известный дефект): offset для следующей страницы
+        // берётся как число строк буфера. Уведомления в буфере есть, а строк в
+        // базе для них нет — значит часть архива перескакивается навсегда.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        for i in 1..=100 {
+            put(&app, "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i);
+        }
+        for i in 0..30 {
+            app.buffers.buffers[idx].push_notice(format!("notice {i}"));
+        }
+        app.buffers.buffers[idx].set_scroll(20);
+        app.try_auto_load_more(Some(10));
+        let loaded = rows(&app, idx)
+            .iter()
+            .filter(|l| l.contains("> m"))
+            .count();
+        assert_eq!(loaded, 50, "страница пришла целиком");
+        assert!(
+            !rows(&app, idx).iter().any(|l| l.ends_with("m100")),
+            "самые свежие {} строк перескочены: offset = строки буфера",
+            30
+        );
+        assert_eq!(
+            app.buffers.buffers[idx].oldest_stamp,
+            Some(1_021),
+            "нижняя граница уехала слишком далеко"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. База: гонки, целостность, мусор после удаления
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn t_concurrent_writers_with_one_stanza_id_store_one_row() {
+        let (history, _dir) = open_db("race_ids");
+        let history = Arc::new(Mutex::new(history));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let history = Arc::clone(&history);
+            handles.push(std::thread::spawn(move || {
+                let guard = history.lock().unwrap();
+                guard
+                    .insert_with_ids(
+                        "me@test",
+                        "bob@test",
+                        "дублирующаяся станза",
+                        Direction::Incoming,
+                        1_000,
+                        &[MessageId::new("same-stanza-id", IdKind::Stanza)],
+                    )
+                    .unwrap()
+                    .is_some()
+            }));
+        }
+        let mut written = 0usize;
+        for h in handles {
+            if h.join().unwrap() {
+                written += 1;
+            }
+        }
+        assert_eq!(written, 1, "записать должен ровно один писатель");
+        assert_eq!(history.lock().unwrap().count().unwrap(), 1);
+    }
+
+    #[test]
+    fn t_parallel_writers_do_not_lose_or_duplicate_rows() {
+        let (history, _dir) = open_db("race_rows");
+        let history = Arc::new(Mutex::new(history));
+        let mut handles = Vec::new();
+        for t in 0..4 {
+            let history = Arc::clone(&history);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25 {
+                    let guard = history.lock().unwrap();
+                    guard
+                        .insert(
+                            "me@test",
+                            "bob@test",
+                            &format!("поток{t} строка{i}"),
+                            Direction::Incoming,
+                            1_000 + i,
+                        )
+                        .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(history.lock().unwrap().count().unwrap(), 100);
+    }
+
+    #[test]
+    fn t_reopening_the_database_keeps_rows_and_consistency() {
+        let (history, dir) = open_db("reopen");
+        for i in 0..20 {
+            history
+                .insert("me@test", "bob@test", &format!("m{i}"), Direction::Incoming, 1_000 + i)
+                .unwrap();
+        }
+        drop(history);
+        let reopened = History::open_at(dir.path()).expect("reopen");
+        assert_eq!(reopened.count().unwrap(), 20);
+        let conn = rusqlite::Connection::open(dir.path().join("history.db")).unwrap();
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        // FTS external-content не обязан отставать от содержимого.
+        assert_eq!(reopened.search("m7", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn t_dangling_stanza_id_is_repaired_instead_of_silently_dropping() {
+        // Висячий `sid` (ссылка на удалённую строку) заставлял
+        // `insert_with_ids` отвечать «уже есть» и выбрасывать станзу навсегда.
+        let (history, dir) = open_db("dangling");
+        history
+            .insert_with_ids(
+                "me@test",
+                "bob@test",
+                "первая",
+                Direction::Incoming,
+                1_000,
+                &[MessageId::new("r-1", IdKind::Result)],
+            )
+            .unwrap();
+        assert!(history.knows_id("r-1").unwrap());
+        drop(history);
+        {
+            let conn = rusqlite::Connection::open(dir.path().join("history.db")).unwrap();
+            conn.execute_batch("DELETE FROM messages; PRAGMA user_version = 3;")
+                .unwrap();
+        }
+        let reopened = History::open_at(dir.path()).expect("reopen after damage");
+        assert!(
+            !reopened.knows_id("r-1").unwrap(),
+            "мусорная ссылка вычищена миграцией"
+        );
+        let stored = reopened
+            .insert_with_ids(
+                "me@test",
+                "bob@test",
+                "вторая",
+                Direction::Incoming,
+                1_010,
+                &[MessageId::new("r-1", IdKind::Result)],
+            )
+            .unwrap();
+        assert!(stored.is_some(), "станза с восстановленным id записана");
+    }
+
+    #[test]
+    fn t_delete_thread_leaves_nothing_behind() {
+        let (history, _dir) = open_db("delete_thread");
+        for jid in ["bob@test", "carol@test"] {
+            for i in 0..5 {
+                history
+                    .insert("me@test", jid, &format!("секрет {jid} {i}"), Direction::Incoming, 1_000 + i)
+                    .unwrap();
+            }
+        }
+        assert_eq!(history.search("секрет", 50).unwrap().len(), 10);
+        history.delete_thread("bob@test").unwrap();
+        assert_eq!(history.count().unwrap(), 5);
+        assert_eq!(history.search("секрет", 50).unwrap().len(), 5);
+        assert!(history
+            .search("bob", 50)
+            .unwrap()
+            .iter()
+            .all(|m| m.jid_remote != "bob@test"));
+        // Индексы идентификаторов не должны ссылаться на удалённые строки.
+        assert!(
+            !history.knows_id("anything").unwrap(),
+            "knows_id не должен находить несуществующее"
+        );
+    }
+
+    #[test]
+    fn t_roster_remove_clears_history_for_that_contact_only() {
+        let (mut app, _dir) = app_with_history();
+        {
+            let h = app.history.as_ref().unwrap().lock().unwrap();
+            for i in 0..3 {
+                h.insert("me@test", "bob@test", &format!("b{i}"), Direction::Incoming, 1_000 + i)
+                    .unwrap();
+                h.insert("me@test", "carol@test", &format!("c{i}"), Direction::Incoming, 1_000 + i)
+                    .unwrap();
+            }
+        }
+        app.handle_xmpp_event(XmppEvent::RosterRemove {
+            jid: "bob@test".into(),
+        });
+        assert_eq!(db_count(&app), 3, "удалён только указанный разговор");
+    }
+
+    #[test]
+    fn t_poisoned_history_lock_does_not_kill_event_handling() {
+        // XMPP-задача и TUI делят один `Arc<Mutex<History>>`. Паника одного
+        // потока отравляет мьютекс — второй обязан деградировать, а не упасть.
+        let (mut app, _dir) = app_with_history();
+        let poison = app.history.as_ref().unwrap().clone();
+        let whoops = std::thread::spawn(move || {
+            let _guard = poison.lock().unwrap();
+            panic!("писатель уронил поток с захваченным history");
+        })
+        .join();
+        assert!(whoops.is_err());
+
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.handle_xmpp_event(make_msg_event("привет", "bob@test"));
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        app.load_history_since(idx, "bob@test", 60);
+        assert!(!rows(&app, idx).is_empty(), "живые сообщения по-прежнему пишутся");
+        let before = app.buffers.len();
+        app.handle_xmpp_event(XmppEvent::RosterRemove {
+            jid: "bob@test".into(),
+        });
+        app.try_auto_load_more(Some(10));
+        assert!(
+            app.buffers.len() <= before,
+            "отравленный замок не должен ни ронять клиент, ни плодить буферы"
+        );
+    }
+
+    #[test]
+    fn t_written_by_the_xmpp_layer_read_by_the_tui() {
+        // Строки в историю пишет только XMPP-задача (`insert_with_ids`); TUI
+        // читает её же. Фиксируем границу ответственности: если её собьют,
+        // половина тестов на загрузку станет бессмысленной, а сообщения —
+        // писаться дважды.
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        app.handle_xmpp_event(make_msg_event("раз", "bob@test"));
+        assert_eq!(db_count(&app), 0, "TUI не дублирует запись за XMPP-слоем");
+        put(&app, "bob@test", "раз", Direction::Incoming, 1_000);
+        app.buffers.buffers[idx].clear_lines();
+        app.load_history_at_offset("bob@test", idx, 50, 0);
+        assert_eq!(
+            data_count(&app, idx),
+            1,
+            "строка, записанная XMPP-слоем, вернулась загрузкой"
+        );
+    }
+}
