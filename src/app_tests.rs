@@ -1935,6 +1935,51 @@ use crate::test_harness::*;
         );
     }
 
+    #[test]
+    fn test_a_message_error_is_named_and_starts_no_chat() {
+        // RFC 6121 §5.2.2: `type='error'` у сообщения — отказ на ранее
+        // посланную нами станцию, а не реплика. Сервер к тому же вправе вернуть
+        // исходное тело (RFC 6120 §8.3.2: «OPTIONAL to include sender XML
+        // here»), поэтому показывать его как чужое высказывание нельзя вдвойне.
+        use xmpp_parsers::message::{Message, MessageType};
+        let mut app = make_app();
+        let mut msg = Message::new(None);
+        msg.type_ = MessageType::Error;
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "привет".to_string());
+        // Форма `<error/>` та же, что у presence (RFC 6120 §8.3.2), — хелпер
+        // поэтому переиспользуется, а не дублируется.
+        msg.payloads.push(presence_error_payload(
+            "service-unavailable",
+            "User has left",
+        ));
+        let before = app.buffers.buffers.len();
+        app.handle_xmpp_event(XmppEvent::Message(
+            msg,
+            "alice@example.com".parse::<Jid>().expect("корректный JID"),
+            None,
+        ));
+        assert_eq!(
+            app.buffers.buffers.len(),
+            before,
+            "отказ не обязан заводить вкладку разговора"
+        );
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .expect("строка в Status")
+            .clone();
+        assert!(
+            line.contains("service-unavailable"),
+            "условие отказа обязано называться своим именем: {line}"
+        );
+        assert!(line.contains("User has left"), "текст сервера: {line}");
+        assert!(
+            !line.contains("привет"),
+            "наше же тело не должно вернуться чужой репликой: {line}"
+        );
+    }
+
 
     #[test]
     fn test_a_subscribe_request_does_not_claim_the_contact_is_online() {

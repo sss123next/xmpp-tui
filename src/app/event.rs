@@ -58,6 +58,23 @@ impl App {
                 self.buffers.push_message(status_idx, format!("✗ {reason}"));
             }
             XmppEvent::Message(msg, from, stamp) => {
+                // `type='error'` — отказ на станцию, которую мы послали ранее
+                // (RFC 6121 §5.2.2), а не реплика, и разбирать его надо до
+                // тела: сервер вправе вернуть исходный XML (RFC 6120 §8.3.2 —
+                // «OPTIONAL to include sender XML here»), то есть наше же
+                // `<body/>`. Молчало бы про него — и собственный текст уехал
+                // бы в чат как высказывание собеседника.
+                if msg.type_ == xmpp_parsers::message::MessageType::Error {
+                    let ts = self.now_formatted();
+                    self.buffers.push_message(
+                        status_idx,
+                        format!(
+                            "[{ts}] ⚠ {from} refused our message — {}",
+                            message_error_text(&msg)
+                        ),
+                    );
+                    return;
+                }
                 // Станция без `<body/>` — не реплика. Отказ на отправленное
                 // сообщение (RFC 6121 §5.2.2: `type='error'` — ответ на ранее
                 // посланную станцию, с обязательным `<error/>`; RFC 6120

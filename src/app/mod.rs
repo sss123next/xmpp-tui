@@ -166,8 +166,21 @@ pub fn presence_type_name(t: &xmpp_parsers::presence::Type) -> &'static str {
 /// ничего, а разбирать `StanzaError` нельзя: он падает на станции, где сервер
 /// добавил что-то не то, а ронять из-за этого приём событий нельзя.
 pub fn presence_error_text(pres: &xmpp_parsers::presence::Presence) -> String {
+    stanza_error_text(&pres.payloads)
+}
+
+/// То же для отказа на сообщение (RFC 6121 §5.2.2): `<error/>` лежит в тех же
+/// `payloads`, форма одна на все виды станций (RFC 6120 §8.3.2).
+pub fn message_error_text(msg: &xmpp_parsers::message::Message) -> String {
+    stanza_error_text(&msg.payloads)
+}
+
+/// Разбор `<error/>` по общей форме: имя условия из пространства имён
+/// `xmpp-stanzas` плюс человеческий `<text/>`, если сервер его удосужился
+/// прислать.
+fn stanza_error_text(payloads: &[minidom::Element]) -> String {
     const STANZA_NS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
-    let Some(err) = pres.payloads.iter().find(|el| el.name() == "error") else {
+    let Some(err) = payloads.iter().find(|el| el.name() == "error") else {
         return "no <error/> payload".to_string();
     };
     let condition = err
