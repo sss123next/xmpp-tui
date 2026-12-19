@@ -1549,8 +1549,17 @@ async fn handle_event(
                                 );
                                 return true;
                             }
-                            // Subject без body (1-на-1, XEP-0045 §8.2 style).
-                            // Не groupchat — тогда ушло бы в RoomTopic выше.
+                            // Subject без body. В `groupchat`-станции это смена
+                            // темы комнаты (XEP-0045 §8.2) — событие комнаты.
+                            // Проверки `type` здесь не было («ушло бы в RoomTopic
+                            // выше» — выше не было ничего), поэтому станция
+                            // превращалась в личное сообщение с телом
+                            // `Subject: …`, а `conversation_key` на адресе
+                            // `room@conf/ник` заводил второй буфер одной комнаты.
+                            if let Some((room, nick, topic)) = room_topic_of(&msg, &from) {
+                                let _ = event_tx.send(XmppEvent::RoomTopic { room, nick, topic });
+                                return true;
+                            }
                             if let Some(subject) = msg.subjects.values().next() {
                                 let mut synthetic = Message::new(None);
                                 synthetic.type_ = msg.type_.clone();
@@ -2169,6 +2178,25 @@ fn extract_room_topic(msg: &Message) -> Option<String> {
         .get(&xmpp_parsers::message::Lang::default())
         .or_else(|| msg.subjects.values().next())
         .cloned()
+}
+
+/// Тема в `groupchat`-станции — смена темы комнаты (XEP-0045 §8.2), а не
+/// личное сообщение: `(комната, ник, тема)`, либо `None`, если станция не
+/// комнатная.
+///
+/// Различает эти два случая только `type`: `<subject/>` без `<body/>` на
+/// адресе `room@conf/ник` — объявление темы комнаты, а не послание от человека.
+/// Личным сообщением тема бывает исключительно вне комнаты.
+///
+/// `addr` — адрес, из которого режут комнату и ник: на приёме это `from`, в
+/// carbon-копии — `to` пересланной станции (её `from` — мой собственный JID).
+fn room_topic_of(msg: &Message, addr: &Jid) -> Option<(String, String, String)> {
+    if msg.type_ != xmpp_parsers::message::MessageType::Groupchat {
+        return None;
+    }
+    let topic = extract_room_topic(msg)?;
+    let (room, nick) = split_muc_from(addr);
+    Some((room, nick, topic))
 }
 
 /// Jid по умолчанию (для сообщений без from).
@@ -4043,6 +4071,61 @@ mod tests {
         let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
         let msg = Message::try_from(stanza).unwrap();
         assert_eq!(extract_room_topic(&msg).as_deref(), Some("Topic"));
+    }
+
+    /// Тема в `groupchat`-станции — событие комнаты. Личным сообщением её делал
+    /// отсутствовавший здесь признак `type`, и на `/join` вырастал второй буфер:
+    /// «чат» вида `room@conf/ник`, куда сваливалась тема комнаты.
+    #[test]
+    fn test_room_topic_of_routes_a_groupchat_subject_to_the_room() {
+        let xml = "<message xmlns='jabber:client' type='groupchat' from='room@conf.test/alice'>\
+                   <subject>Вечер Rust</subject></message>";
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert_eq!(
+            room_topic_of(&msg, msg.from.as_ref().unwrap()),
+            Some((
+                "room@conf.test".to_string(),
+                "alice".to_string(),
+                "Вечер Rust".to_string()
+            ))
+        );
+    }
+
+    /// Тему объявляет и сама комната — без ресурса. Адресом всё равно остаётся
+    /// комната, а не выдуманный участник.
+    #[test]
+    fn test_room_topic_of_of_a_bare_room_announcement() {
+        let xml = "<message xmlns='jabber:client' type='groupchat' from='room@conf.test'>\
+                   <subject>Тема</subject></message>";
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert_eq!(
+            room_topic_of(&msg, msg.from.as_ref().unwrap()),
+            Some((
+                "room@conf.test".to_string(),
+                "?".to_string(),
+                "Тема".to_string()
+            ))
+        );
+    }
+
+    /// Та же тема в станции `type='chat'` остаётся личным сообщением: правило
+    /// «subject — событие комнаты» живёт ровно на `type='groupchat'`.
+    #[test]
+    fn test_room_topic_of_leaves_a_personal_subject_alone() {
+        let xml = "<message xmlns='jabber:client' type='chat' from='alice@test'>\
+                   <subject>Привет</subject></message>";
+        let elem: minidom::Element = xml.parse().unwrap();
+        let stanza = xmpp_parsers::stanza::Stanza::try_from(elem).unwrap();
+        let msg = Message::try_from(stanza).unwrap();
+        assert_eq!(
+            room_topic_of(&msg, msg.from.as_ref().unwrap()),
+            None,
+            "личная тема не имеет права становиться событием комнаты"
+        );
     }
 
     /// XEP-0184: подтверждение станции без `@id` не должно выдумывать идентификатор.

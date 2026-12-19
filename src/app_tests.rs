@@ -567,6 +567,42 @@ use crate::test_harness::*;
     }
 
 
+    /// Тема комнаты приезжает той же `groupchat`-станцией, только с
+    /// `<subject/>` вместо `<body/>` (XEP-0045 §8.2). Роутер подсовывал её
+    /// ветке личных сообщений с синтетическим телом `Subject: …`, а
+    /// `conversation_key` на адресе `room@conf/ник` обязан заводить
+    /// персональную вкладку — так на одном `/join` вырастали два буфера:
+    /// комната со списком участников и «чат», куда сваливалась тема.
+    #[test]
+    fn test_groupchat_message_never_opens_a_personal_room_tab() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("participant")));
+        let before = app.buffers.buffers.len();
+
+        // Ровно то событие, которое роутер производил для темы комнаты.
+        let from = Jid::from_str("room@conf.test/alice").unwrap();
+        let mut msg = xmpp_parsers::message::Message::new(Some(from.clone()));
+        msg.type_ = xmpp_parsers::message::MessageType::Groupchat;
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "Subject: Вечер Rust".into());
+        app.handle_xmpp_event(XmppEvent::Message(msg, from, None));
+
+        assert_eq!(
+            app.buffers.buffers.len(),
+            before,
+            "реплика комнаты не имеет права заводить вторую вкладку: {:?}",
+            app.buffers.buffers.iter().map(|b| (&b.kind, &b.jid)).collect::<Vec<_>>()
+        );
+        let room = app.buffers.find_by_jid("room@conf.test").unwrap();
+        assert_eq!(app.buffers.buffers[room].kind, BufferKind::Muc);
+        let log = app.buffers.buffers[room].messages.join("\n");
+        assert!(
+            log.contains("Subject: Вечер Rust"),
+            "текст станции должен остаться в буфере комнаты: {log}"
+        );
+    }
+
+
     #[test]
     fn test_cmd_topic_outside_a_room_refuses() {
         let mut app = make_app();

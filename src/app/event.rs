@@ -75,6 +75,16 @@ impl App {
                     tracing::debug!("Сообщение от {from} с пустым телом — показываем нечего");
                     return;
                 }
+                // `type='groupchat'` — реплика комнаты: личное в MUC идёт
+                // `type='chat'` (XEP-0045 §8.1, §8.3). Оставь её здесь — и
+                // `conversation_key` на адресе `room@conf/ник` заведёт
+                // персональную вкладку, то есть второй буфер одной комнаты.
+                if msg.type_ == xmpp_parsers::message::MessageType::Groupchat {
+                    let (room, nick) = crate::xmpp::split_muc_from(&from);
+                    let body = body.to_string();
+                    self.handle_xmpp_event(XmppEvent::RoomMessage { room, nick, body, stamp });
+                    return;
+                }
                 let ts = stamp
                     .map(|s| self.format_stamp(s))
                     .unwrap_or_else(|| self.now_formatted());
