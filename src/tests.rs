@@ -2776,7 +2776,7 @@ use tempfile::TempDir;
         let (start, end) = buf.visible_window(5);
         assert_eq!(start, 0);
         assert_eq!(end, 1);
-        assert!(start <= 0 && 0 < end, "msg 0 in window");
+        assert!(start == 0 && 0 < end, "msg 0 in window");
 
         // 20 сообщений: scroll=0, window должна заканчиваться на последнем
         for i in 1..20 {
@@ -2843,7 +2843,7 @@ use tempfile::TempDir;
 
         // Самое старое сообщение должно быть в окне (первое)
         let (start, end) = buf.visible_window(10);
-        assert!(start <= 0 && 0 < end, "first msg 0 in window at top: ({start}, {end})");
+        assert!(start == 0 && 0 < end, "first msg 0 in window at top: ({start}, {end})");
     }
 
     /// Проверка: clamp_scroll не позволяет scroll уйти за len-1.
