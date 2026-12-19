@@ -409,6 +409,22 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 }
             }
         }
+        "/leave" if args.is_empty() => {
+            // Без аргумента — выходим из текущей комнаты
+            let (is_muc, room) = {
+                let active = app.buffers.active();
+                (active.kind == BufferKind::Muc, active.jid.clone())
+            };
+            if let Some(room) = room.filter(|_| is_muc) {
+                let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: room.clone() });
+                app.room_occupants.remove(&room);
+                active_chat_log_mut(app).push(format!("→ Leaving {room}"));
+            } else {
+                let cmd = command_without_args("/leave");
+                let usage = cmd.map_or("/leave <room>", |c| c.usage);
+                active_chat_log_mut(app).push(format!("Usage: {usage}"));
+            }
+        }
         "/leave" if !args.is_empty() => {
             match canonical_bare_jid(args) {
                 Err(reason) => active_chat_log_mut(app)
