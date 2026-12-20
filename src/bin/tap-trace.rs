@@ -280,9 +280,29 @@ const PROBE_CLUSTERS: &[(&str, &str)] = &[
 /// Что говорит о ширине кластера наша модель (та же таблица, что у ratatui) —
 /// и строкой, и суммой скаляров: расхождение этих двух колонок и есть ловушка,
 /// в которую попадает всё, что считает ширину по скалярам.
-fn print_widths() {
-    println!("кластер\tstr\tскалярами\t_rendered");
-    for (name, cluster) in PROBE_CLUSTERS {
+///
+/// `--widths=ФАЙЛ` меряет то же самое по списку `имя\tкластер` — так таблица
+/// склеивается с замерами kitty и tmux без правки исходника.
+fn print_widths(from: Option<&str>) {
+    println!("кластер\tнаша\tскалярами\tstr");
+    let owned: Vec<(String, String)>;
+    let rows: Vec<(&str, &str)> = match from {
+        Some(path) => {
+            owned = std::fs::read_to_string(path)
+                .expect("файл кластеров не читается")
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| {
+                    let name = l.split('\t').next().unwrap_or_default().to_string();
+                    let body = l.split('\t').nth(1).unwrap_or_default().to_string();
+                    (name, body)
+                })
+                .collect();
+            owned.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect()
+        }
+        None => PROBE_CLUSTERS.iter().map(|(n, c)| (*n, *c)).collect(),
+    };
+    for (name, cluster) in rows {
         let as_str = cluster.width();
         let as_scalars: usize = cluster.chars().map(|c| c.width().unwrap_or(0)).sum();
         println!("{name}\t{as_str}\t{as_scalars}\t{cluster}");
@@ -335,8 +355,12 @@ fn main() {
         print_case_widths();
         return;
     }
-    if args.iter().any(|a| a == "--widths") {
-        print_widths();
+    if let Some(at) = args.iter().position(|a| *a == *"--widths" || a.starts_with("--widths=")) {
+        let path = args[at]
+            .split_once('=')
+            .map(|(_, p)| p.to_string())
+            .filter(|p| !p.is_empty());
+        print_widths(path.as_deref());
         return;
     }
     let get = |i: usize| args.get(i).and_then(|v| v.parse::<usize>().ok());
