@@ -230,18 +230,57 @@ fn candidates() -> Vec<String> {
         (0x20D0, 0x20F0), // combining marks for symbols
         (0xA8E0, 0xA8FF), // Vedic extensions
         (0xFE20, 0xFE2F), // combining half marks
+        // Точки, которые стенд уже назвал tmux=0, но свип их не касался.
+        (0x06DD, 0x06DD),
+        (0x1715, 0x1715),
+        (0x1734, 0x1734),
+        (0x1CE1, 0x1CE1),
+        (0x1CF7, 0x1CF7),
+        (0x2D7F, 0x2D7F),
+        (0xA950, 0xA95F),
+        (0xA9C0, 0xA9C0),
+        (0xABEC, 0xABEC),
+        (0x0890, 0x0891),
+        (0x08E2, 0x08E2),
+        // Нулевые скаляры из корпуса: именно на них nfd/zerowidth разошлись
+        // со стенда, а мерить их раньше было нечем — фильтр ниже отрезал всё
+        // не-`Some(1)`, то есть весь Mn и весь Cf.
+        (0x00AD, 0x00AD), // мягкий перенос (sanity: замер уже известен — 1)
+        (0x06F0, 0x06F8), // расшиженные арабские буквы (U+06F3 из latin-nfd)
+        (0x200B, 0x200F), // zwsp/zwnj/zwj/lrm/rlm
+        (0x2060, 0x2064), // word joiner и невидимые операторы
+        (0x206A, 0x206F), // obsolete Cf
+        (0xFEFF, 0xFEFF), // BOM
     ];
     let mut out = Vec::new();
     for (lo, hi) in RANGES {
         for cp in *lo..=*hi {
             let Some(c) = char::from_u32(cp) else { continue };
-            if unicode_width::UnicodeWidthChar::width(c) != Some(1) {
+            // Фильтр `width == Some(1)` отсекал весь нулевой Mn/Cf — и они не
+            // были измерены НИ РАЗУ, хотя корпусные кейсы состоят из них.
+            // Оракул мёрит их честно: гонка `A` после глифа считает ячейки,
+            // а база `.` даёт нулевому знаку, к чему приклеиться. Не меряем
+            // только то, что сломало бы сам оракул: управляющие и разделители
+            // строк (tmux трактовал бы их как перевод строки).
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
                 continue;
             }
             out.push(c.to_string());
         }
     }
     out
+}
+
+/// Сквозные пробы: тела корпусных кейсов целиком. Если кластерная модель
+/// расходится с tmux на живой строке, это видно здесь раньше, чем на разборе
+/// таблицы, — и именно так, как видит стенд.
+fn case_probes() -> Vec<String> {
+    xmpp_tui::corpus::cases()
+        .into_iter()
+        .filter(|c| matches!(c.group, "nfd" | "zerowidth" | "combining"))
+        .map(|c| c.body)
+        .filter(|b| b.cell_width() <= 60)
+        .collect()
 }
 
 fn main() {
@@ -277,7 +316,9 @@ fn main() {
     let mut diverged = 0usize;
     let mut rows = 0usize;
     let glyphs: Vec<String> = if sweep {
-        candidates()
+        let mut g = candidates();
+        g.extend(case_probes());
+        g
     } else {
         GLYPHS.iter().map(|s| (*s).to_string()).collect()
     };
