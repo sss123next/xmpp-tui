@@ -30,6 +30,11 @@ struct Emu {
     wrap_pending: bool,
     /// Все операции, затронувшие ячейку слежки: (смещение в потоке, что).
     touched: Vec<(usize, String)>,
+    /// Если задано — пишем в `walk` каждую запись строки, а не одну ячейку.
+    /// Так видно, после какого кластера угон курса расходится с буфером:
+    /// одной ячейки слежки для этого мало, нужен весь прогон печати.
+    trace_row: Option<usize>,
+    walk: Vec<(usize, usize, String)>,
     target: (usize, usize),
     /// Интервал колонок последней полной перерисовки строки слежки.
     last_row_span: Option<(usize, usize, usize)>,
@@ -48,6 +53,8 @@ impl Emu {
             col: 0,
             wrap_pending: false,
             touched: Vec::new(),
+            trace_row: None,
+            walk: Vec::new(),
             target,
             last_row_span: None,
             row_run: None,
@@ -55,9 +62,17 @@ impl Emu {
         }
     }
 
+    /// Следим за всей строкой, а не за одной ячейкой.
+    fn trace_row(&mut self, row: usize) {
+        self.trace_row = Some(row);
+    }
+
     fn note(&mut self, at: usize, row: usize, col: usize, what: String) {
         if row == self.target.0 && col == self.target.1 {
-            self.touched.push((at, what));
+            self.touched.push((at, what.clone()));
+        }
+        if self.trace_row == Some(row) {
+            self.walk.push((at, col, what));
         }
     }
 
@@ -113,10 +128,14 @@ impl Emu {
         self.wrap_pending = false;
     }
 
-    fn move_to(&mut self, row: usize, col: usize) {
+    fn move_to(&mut self, at: usize, row: usize, col: usize) {
         self.row = row.min(self.h - 1);
         self.col = col.min(self.w - 1);
         self.wrap_pending = false;
+        if self.trace_row == Some(self.row) {
+            self.walk
+                .push((at, self.col, "курсор сюда (CUP)".to_string()));
+        }
     }
 
     /// `ESC[K`: 0 — до конца строки, 1 — от начала до курсора, 2 — вся строка.
@@ -250,7 +269,7 @@ fn csi(bytes: &[u8], at: usize) -> Option<(u8, Vec<usize>, usize)> {
 fn apply_csi(emu: &mut Emu, at: usize, final_byte: u8, params: &[usize]) {
     let one = |i: usize| params.get(i).copied().unwrap_or(1).max(1);
     match final_byte {
-        b'H' | b'f' => emu.move_to(one(0) - 1, one(1) - 1),
+        b'H' | b'f' => emu.move_to(at, one(0) - 1, one(1) - 1),
         b'A' => emu.row = emu.row.saturating_sub(one(0)),
         b'B' => emu.row = (emu.row + one(0)).min(emu.h - 1),
         b'C' => emu.col = (emu.col + one(0)).min(emu.w - 1),
@@ -344,8 +363,50 @@ fn print_scalar_widths(path: &str) {
     }
 }
 
+/// Что остаётся спорным ПОСЛЕ согласования написания: TSV
+/// `скаляры\tнаша\tзапас\tв кейсах`.
+///
+/// Это список того, чем запас по-настоящему не вылечить: при полной
+/// перерисовке строки такой кластер всё равно уводит курсор, и рамка уедет за
+/// край. Склеивается с замерами терминалов — согласен ли терминал с нами уже
+/// теперь (запас можно снимать) или кластер требует переписывания.
+fn print_leftovers() {
+    use ratatui::buffer::CellWidth;
+    use ratatui::style::Style;
+    use ratatui::text::Line;
+    use std::collections::BTreeMap;
+
+    let mut seen: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for case in xmpp_tui::corpus::printable_cases() {
+        for g in Line::from(case.body).styled_graphemes(Style::default()) {
+            let safe: String = xmpp_tui::wrap::agreed_symbol(g.symbol).into_owned();
+            let over = xmpp_tui::wrap::extra(&safe);
+            if over == 0 {
+                continue;
+            }
+            let e = seen
+                .entry(safe)
+                .or_insert((g.symbol.cell_width() as usize, over, 0));
+            e.2 += 1;
+        }
+    }
+    println!("скаляры\tнаша\tзапас\tв кейсах");
+    for (cluster, (ours, over, hits)) in seen {
+        let esc = cluster
+            .chars()
+            .map(|c| format!("U+{:04X}", c as u32))
+            .collect::<Vec<_>>()
+            .join("+");
+        println!("{esc}\t{ours}\t{over}\t{hits}");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--leftovers") {
+        print_leftovers();
+        return;
+    }
     if let Some(at) = args.iter().position(|a| a == "--scalar-widths") {
         let path = args.get(at + 1).map(String::as_str).unwrap_or("cases.tsv");
         print_scalar_widths(path);
@@ -366,6 +427,7 @@ fn main() {
     let get = |i: usize| args.get(i).and_then(|v| v.parse::<usize>().ok());
     if args.len() < 6 {
         eprintln!("употребление: tap-trace ФАЙЛ НАЧАЛО КОНЕЦ СТРОКА КОЛОНКА [ШИРИНА [ВЫСОТА]]");
+        eprintln!("КОЛОНКА >= ШИРИНА — обойти всю СТРОКУ и распечатать каждую запись");
         std::process::exit(2);
     }
     let path = &args[1];
@@ -388,6 +450,11 @@ fn main() {
     }
 
     let mut emu = Emu::new(width, height, (row, col));
+    // Колонка за краем сетки = «обойти всю строку»: по одной ячейке слежки не
+    // видно, после какого именно кластера угон курса расходится с буфером.
+    if col >= width {
+        emu.trace_row(row);
+    }
     feed(&mut emu, &raw[start..end]);
 
     println!(
@@ -395,11 +462,21 @@ fn main() {
         end - start
     );
     println!("ячейка ({row},{col}) после кадра: {:?}", emu.cell());
-    if emu.touched.is_empty() {
-        println!("за кадр в эту ячейку НЕ было ни одной записи — ratatui счёл её совпавшей");
-    }
-    for (at, what) in &emu.touched {
-        println!("  смещение {at} (абсолютно {}): {what}", start + at);
+    if col < width {
+        if emu.touched.is_empty() {
+            println!("за кадр в эту ячейку НЕ было ни одной записи — ratatui счёл её совпавшей");
+        }
+        for (at, what) in &emu.touched {
+            println!("  смещение {at} (абсолютно {}): {what}", start + at);
+        }
+    } else {
+        println!("обход строки {row}: {} записей", emu.walk.len());
+        for (at, wcol, what) in &emu.walk {
+            println!(
+                "  смещение {at} (абсолютно {}): колонка {wcol} — {what}",
+                start + at
+            );
+        }
     }
     if let Some((_, from, to)) = emu.last_row_span {
         println!("последнее стирание строки {row}: колонки {from}..{to}");
@@ -478,6 +555,33 @@ mod tests {
         assert!(
             what.contains("\\u{fe0e}"),
             "нулевой скаляр обязан остаться в следе, иначе кластер не видно: {what}"
+        );
+    }
+
+    /// Обход строки: колонки и переходы курсора. По одной ячейке слежки не
+    /// видно, где прогон печати расходится с буфером, — а именно это и решает,
+    /// чей запас ширины виноват: наш или терминала.
+    #[test]
+    fn test_the_row_walk_shows_every_cell_and_cup() {
+        let mut emu = Emu::new(20, 5, (0, 20));
+        emu.trace_row(0);
+        feed(&mut emu, b"\x1b[1;1Ha\x1b[1;4Hb");
+        let cols: Vec<usize> = emu.walk.iter().map(|(_, col, _)| *col).collect();
+        assert_eq!(
+            cols,
+            vec![0, 0, 3, 3],
+            "CUP в 0, запись в 0, CUP в 3, запись в 3: {:?}",
+            emu.walk
+        );
+
+        let mut emu = Emu::new(20, 5, (0, 20));
+        emu.trace_row(0);
+        feed(&mut emu, "\x1b[1;1Hあb".as_bytes());
+        let cols: Vec<usize> = emu.walk.iter().map(|(_, col, _)| *col).collect();
+        assert_eq!(
+            cols,
+            vec![0, 0, 2],
+            "за широким символом курсор ушёл на две колонки, второй ячейки никто касался"
         );
     }
 }
