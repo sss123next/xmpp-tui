@@ -244,18 +244,68 @@ where
     T: ratatui::backend::Backend,
     F: FnOnce(&mut ratatui::Frame),
 {
+    // Обход рамок — после отрисовки, но до flush: клетки можно править, пока
+    // кадр не ушёл в терминал.
+    let mut draw = Some(draw);
+    let mut frame = |f: &mut ratatui::Frame| {
+        if let Some(draw) = draw.take() {
+            draw(f);
+        }
+        reassert_borders(f.buffer_mut());
+    };
     let result = if caps.synchronized_updates {
         let mut stdout = io::stdout();
         crossterm::execute!(stdout, crossterm::terminal::BeginSynchronizedUpdate)?;
-        let r = terminal.draw(draw);
+        let r = terminal.draw(&mut frame);
         crossterm::execute!(stdout, crossterm::terminal::EndSynchronizedUpdate)?;
         r
     } else {
-        terminal.draw(draw)
+        terminal.draw(&mut frame)
     };
     result
         .map(|_| ())
         .map_err(|e| color_eyre::eyre::eyre!("Render error: {e}"))
+}
+
+/// Клетки рамки обязаны уходить в терминал каждый кадр и только с абсолютной
+/// позиции.
+///
+/// Терминал тратит на часть глифов больше ячеек, чем посчитала наша модель
+/// ([`crate::wrap::extra`], замер 2026-12), и после такого глифа остаток строки
+/// едет вправо. Пробелам дрейф не вредит, рамке смертелен: правый уголок
+/// уезжает за край, а `previous`-буфер остаётся уверен, что рамка на месте, —
+/// дифф в неё не приедет уже никогда. Именно это и показал тап байтов
+/// потерянного кадра: в поток не ушло ни одной печати в колонку 127.
+///
+/// Клетка с `AlwaysUpdate` попадает в дифф независимо от `previous`, а между ней
+/// и предыдущей записанной клеткой стоят неизменённые пробелы, поэтому бэкенд
+/// обязан поставить перед ней `MoveTo`: рамка встанет там, где ей положено, а не
+/// там, куда её сдвинул дрейф.
+///
+/// Класс символов — рамочный (`U+2500..=U+257F`) без горизонтальных линий: дрейф
+/// горизонтален и рождается только в строках с содержимым, так что цельная
+/// горизонтальная линия не съезжает, а вертикальные разделители с углами —
+/// ровно то, что сносит.
+fn reassert_borders(buffer: &mut ratatui::buffer::Buffer) {
+    for position in buffer.area().positions() {
+        let Some(cell) = buffer.cell_mut(position) else {
+            continue;
+        };
+        let border = cell.symbol().chars().next().is_some_and(|c| {
+            ('\u{2500}'..='\u{257F}').contains(&c)
+                && !matches!(
+                    c,
+                    '\u{2500}'..='\u{2501}'
+                        | '\u{2504}'..='\u{2505}'
+                        | '\u{2508}'..='\u{2509}'
+                        | '\u{254C}'..='\u{254D}'
+                        | '\u{2550}'
+                )
+        });
+        if border {
+            cell.set_diff_option(ratatui::buffer::CellDiffOption::AlwaysUpdate);
+        }
+    }
 }
 
 /// Аргумент OSC-последовательности: без управляющих символов, не длиннее
@@ -424,12 +474,58 @@ pub fn install_panic_hook(caps: &TerminalCapabilities) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::buffer::{Buffer, CellDiffOption};
+    use ratatui::layout::Rect;
 
     /// Хук — глобальное состояние процесса, поэтому тесты на него идут строго
     /// по одному: иначе два теста перетыкают hook'ом друг друга.
     static HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     type Recorded = Arc<Mutex<Vec<(PanicAction, String)>>>;
+
+    /// Терминал доплачивает ячейку за часть глифов, и после такого глифа остаток
+    /// строки уезжает вправо. Правая рамка при этом остаётся единственной клеткой
+    /// на своём месте: `previous` уверен, что она корректна, — и дифф в неё не
+    /// приезжает никогда. Клетки рамки обязаны уходить в терминал всегда.
+    #[test]
+    fn test_border_cells_are_never_left_to_the_cache() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 3));
+        buffer.cell_mut((0, 0)).unwrap().set_symbol("\u{2502}");
+        buffer.cell_mut((9, 0)).unwrap().set_symbol("\u{2518}");
+        buffer.cell_mut((3, 1)).unwrap().set_symbol("\u{270C}");
+        buffer.cell_mut((4, 1)).unwrap().set_symbol("\u{2500}");
+        buffer.cell_mut((5, 1))
+            .unwrap()
+            .set_symbol("\u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}");
+
+        reassert_borders(&mut buffer);
+
+        assert_eq!(
+            buffer.cell_mut((0, 0)).unwrap().diff_option,
+            CellDiffOption::AlwaysUpdate,
+            "левая рамка должна пересылаться каждый кадр"
+        );
+        assert_eq!(
+            buffer.cell_mut((9, 0)).unwrap().diff_option,
+            CellDiffOption::AlwaysUpdate,
+            "правый уголок стоит там, куда после широкого глифа терминал уже не доезжает"
+        );
+        assert_eq!(
+            buffer.cell_mut((3, 1)).unwrap().diff_option,
+            CellDiffOption::None,
+            "содержимому не положено попадать в дифф против себя же"
+        );
+        assert_eq!(
+            buffer.cell_mut((4, 1)).unwrap().diff_option,
+            CellDiffOption::None,
+            "горизонтальную линию не сносит: дрейф рождается только в строках с содержимым"
+        );
+        assert_eq!(
+            buffer.cell_mut((5, 1)).unwrap().diff_option,
+            CellDiffOption::None,
+            "текст остаётся на милости диффа"
+        );
+    }
 
     fn foreign_thread_id() -> std::thread::ThreadId {
         std::thread::spawn(std::thread::current)
