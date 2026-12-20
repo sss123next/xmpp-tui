@@ -87,6 +87,11 @@ struct Args {
     /// Нужен ровно для одного: находку разбирать по фактическому потоку, а не
     /// по догадкам о том, что туда должен был положить дифф кадров.
     tap: PathBuf,
+    /// Исцелять ли находку на месте полным кадром: `clear` + перерисовка +
+    /// повторный захват. Ответ на единственный вопрос: съел символ кэш диффа
+    /// (тогда полный кадр лечит) или терминал напечатал его не туда (тогда не
+    /// лечит ничто).
+    selfheal: bool,
 }
 
 impl Default for Args {
@@ -109,6 +114,7 @@ impl Default for Args {
             log: PathBuf::from("/tmp/render-sim.log"),
             report: PathBuf::from("/tmp/render-sim.jsonl"),
             tap: PathBuf::new(),
+            selfheal: false,
         }
     }
 }
@@ -185,6 +191,7 @@ fn parse_args() -> Args {
             "--log" => out.log = PathBuf::from(value),
             "--report" => out.report = PathBuf::from(value),
             "--tap" => out.tap = PathBuf::from(value),
+            "--selfheal" => out.selfheal = value != "false" && !value.is_empty(),
             other => panic!("неизвестный аргумент {other}"),
         };
         i += 1;
@@ -246,6 +253,11 @@ struct Tally {
     diff: usize,
     marker: usize,
     unstable: usize,
+    /// Находки, где полный кадр вернул экран в соответствие буферу: клетку
+    /// съел кэш диффа, а не терминал.
+    healed: usize,
+    /// Сколько находок вообще проверили исцелением (`--selfheal`).
+    heal_tried: usize,
     /// Провалы самопроверки: оракул не увидел заведомо сделанную дыру.
     blind: usize,
     /// Находки, снятые с прокрученной назад панели: там сравнивали историю, а
@@ -582,6 +594,30 @@ fn run(args: Args) -> color_eyre::Result<usize> {
                         args.tap.display(),
                     ),
                 );
+                if args.selfheal {
+                    // Единственный способ отличить «клетку съел кэш диффа» от
+                    // «терминал напечатал её не туда» — сбросить `previous` и
+                    // отдать кадр целиком: первое лечится полным кадром, второе
+                    // не лечится ничем.
+                    term.clear()?;
+                    render_with_sync(&caps, &mut term, |f| ui::ui(f, &app))?;
+                    std::thread::sleep(args.frame_delay);
+                    let healed = capture_until_stable(&want);
+                    let left = healed.as_ref().map_or(usize::MAX, |back| mismatches(&want, back));
+                    tally.heal_tried += 1;
+                    tally.healed += usize::from(left == 0);
+                    logln(
+                        &mut log,
+                        &format!(
+                            "    исцеление полным кадром: осталось {left} расхождений{}",
+                            match &healed {
+                                Some(back) if left != 0 =>
+                                    format!("\n{}", screen_check::describe(&want, back, 1)),
+                                _ => String::new(),
+                            }
+                        ),
+                    );
+                }
             }
             if visible && !drawn {
                 tally.hidden += 1;
@@ -673,7 +709,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         &format!(
             "=== итог: кадров {}, diff {}, marker {}, unstable {}, скрыто прокруткой {}, \
              кадров с историей на экране {}, самопроверок {} (поймана: {}), \
-             провалов самопроверки {}, ресайзов {} ===",
+             провалов самопроверки {}, ресайзов {}, исцелено полным кадром {}/{} ===",
             args.frames,
             tally.diff,
             tally.marker,
@@ -683,7 +719,9 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             injections,
             selftest_caught,
             tally.blind,
-            resizes
+            resizes,
+            tally.healed,
+            tally.heal_tried
         ),
     );
     for (group, bad) in &tally.per_group {
