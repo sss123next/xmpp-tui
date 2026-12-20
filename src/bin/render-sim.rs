@@ -861,14 +861,18 @@ fn show_context_menu(app: &mut App, x: u16, y: u16, term: &mut Terminal<Crosster
 /// Именно они решают, сойдётесь ли вы с терминалом по колонкам: `unicode-width`
 /// и эмулятор расходятся на вариационных селекторах и эмодзи-презентации, а
 /// платой за расхождение становится съехавший остаток строки.
+///
+/// Ширина берётся у клетки, а не у символа: `ForcedWidth` — это и есть место,
+/// где наша терминальная ширина расходится с `unicode-width`, давить её в
+/// дампе означало бы врать про собственную модель ровно в спорных клетках.
 fn odd_cells(buf: &Buffer) -> Vec<(u16, u16, String, u16)> {
     let mut out = Vec::new();
     for y in 0..buf.area.height {
         for x in 0..buf.area.width {
-            let symbol = buf[(x, y)].symbol();
-            let width = symbol.cell_width().max(1);
-            if width != 1 || symbol.chars().count() > 1 {
-                out.push((x, y, symbol.to_string(), width));
+            let cell = &buf[(x, y)];
+            let width = cell.cell_width().max(1);
+            if width != 1 || cell.symbol().chars().count() > 1 {
+                out.push((x, y, cell.symbol().to_string(), width));
             }
         }
     }
@@ -1119,7 +1123,7 @@ fn restore(stdout: &mut io::Stdout, caps: &TerminalCapabilities) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_from, PathBuf};
+    use super::{odd_cells, parse_from, PathBuf};
 
     fn argv(args: &[&str]) -> Vec<String> {
         std::iter::once("render-sim".to_string())
@@ -1173,5 +1177,34 @@ mod tests {
         let args = parse_from(argv(&["--frames", "5", "--selfheal=0"]));
         assert_eq!(args.frames, 5, "число через пробел по-прежнему значение");
         assert!(!args.selfheal);
+    }
+
+    /// `odd_cells` мерил ширину суммой скаляров, а не шириной клетки: клетке с
+    /// широким скаляром paint выставил `ForcedWidth(1)` — а дамп продолжал
+    /// звать её «странной ширины 2», обвиняя нашу модель в том, чего она не
+    /// рисовала (тот же класс ошибки, что `screen_check::want_rows` до фикса
+    /// шагом по скалярам). Честный дамп такую клетку не трогает, но голую
+    /// широкую видеть не разучился.
+    #[test]
+    fn t_odd_cells_shows_the_cell_width_not_the_scalar_sum() {
+        use ratatui::buffer::{Buffer, CellDiffOption};
+        use ratatui::layout::Rect;
+        use std::num::NonZeroU16;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        buf[(0, 0)].set_symbol("\u{304d}").set_diff_option(
+            ratatui::buffer::CellDiffOption::ForcedWidth(NonZeroU16::new(1).unwrap()),
+        );
+        buf[(1, 0)].set_symbol("!");
+        let odd = odd_cells(&buf);
+        assert!(
+            !odd.iter().any(|(_, _, s, _)| s == "\u{304d}"),
+            "клетка с ForcedWidth(1) обычная; старая мера звала её шириной 2: {odd:?}"
+        );
+        buf[(2, 0)].set_symbol("\u{304d}");
+        let odd = odd_cells(&buf);
+        assert!(
+            odd.contains(&(2, 0, "\u{304d}".to_string(), 2u16)),
+            "голая широкая клетка остаётся в дампе с шириной 2: {odd:?}"
+        );
     }
 }
