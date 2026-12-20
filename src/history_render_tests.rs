@@ -237,7 +237,9 @@ fn t_message_taller_than_the_screen_walks_instead_of_stalling() {
 const WIDE: &str = "😀🔑⚠️你好";
 
 fn compact(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
+    // Сервисный хвост клетки — разрушитель связи из `stream_barrier`: нем,
+    // колонку не стоит, в кадре его быть не должно ни при каком терминале.
+    text.chars().filter(|c| !c.is_whitespace() && *c != '\u{200c}').collect()
 }
 
 /// Текст панели, собранный по **ячейкам**. Срез строки кадра по символам тут

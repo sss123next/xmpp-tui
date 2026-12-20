@@ -535,6 +535,39 @@ pub fn display_parts(cluster: &str) -> Vec<Cow<'_, str>> {
     parts
 }
 
+/// Клетка, записанная в поток целиком, не должна оставлять терминал в
+/// состоянии «клетка ждёт продолжения». kitty композитный: он доклеивает
+/// следующий базовый символ в последнюю клетку, если та кончается неоплаченным
+/// знаком (`split_into_graphemes("र\u094d" + "र")` даёт одну графему, когда байты
+/// идут подряд, — ровно то, что делает дифф, пишущий строку слева направо без
+/// прыжка курсора). Наша разрезка при этом тратит две клетки на то, что kitty
+/// положил в одну, и хвост строки уезжает влево: «съеденный» хвост в другую
+/// сторону. Немой U+200C (ZWNJ) разрывает связь: kitty рисует клетки раздельно,
+/// tmux приклеивает барьер в ту же клетку бесплатно (замеры: `कि X` был 2,
+/// с барьером 3 — как и наша разрезка; одиночная матра с барьером стоит
+/// лишнюю клетку, поэтому последний заряженный знак — пробел — барьера не
+/// просит: висячий знак ему без разницы).
+fn stream_barrier(symbol: Cow<'_, str>) -> Cow<'_, str> {
+    let chars: Vec<char> = symbol.chars().collect();
+    let Some(&last) = chars.last() else {
+        return symbol;
+    };
+    if term_advance(&last.to_string()) == 0 && last != '\u{200c}' {
+        let last_charged = chars
+            .iter()
+            .rev()
+            .find(|c| term_advance(&c.to_string()) > 0)
+            .copied()
+            .unwrap_or(' ');
+        if last_charged != ' ' {
+            let mut guarded = symbol.into_owned();
+            guarded.push('\u{200c}');
+            return Cow::Owned(guarded);
+        }
+    }
+    symbol
+}
+
 /// Набивает одну строку в ряд `y`, не выходя за `area`.
 fn paint_line(buf: &mut Buffer, area: Rect, y: u16, line: &Line<'_>) {
     let width = line_cells(line) as u16;
@@ -548,8 +581,10 @@ fn paint_line(buf: &mut Buffer, area: Rect, y: u16, line: &Line<'_>) {
             // Символ клетки = ровно те байты, которые терминал примет в эту
             // клетку: база части плюс приклеенные к ней нулевые знаки. Весь
             // кластер сюда писать нельзя — поток удвоит символы следующей
-            // части, а терминал наберёт их в следующие же клетки.
-            let symbol = agreed_symbol(&part);
+            // части, а терминал наберёт их в следующие же клетки. Барьер
+            // дописывается сюда, а не в разрезку: в буфере клетка остаётся
+            // своей ширины (немой хвост), а поток получает закрытую клетку.
+            let symbol = stream_barrier(agreed_symbol(&part));
             if symbol.is_empty() {
                 continue;
             }
@@ -974,9 +1009,9 @@ mod tests {
             (0u16, "a\u{200c}"),
             (1, "b\u{200c}"),
             (2, "c"),
-            (4, "\u{915}\u{93f}"),
+            (4, "\u{915}\u{93f}\u{200c}"),
             (5, "\u{930}\u{200c}"),
-            (6, "\u{930}\u{94d}"),
+            (6, "\u{930}\u{94d}\u{200c}"),
             (7, "\u{930}"),
             (9, "t"),
             (10, "a"),
@@ -1000,6 +1035,56 @@ mod tests {
             line_cells(&Line::from(body.to_string())),
             13,
             "разрезанные клетки не берут ни одной лишней колонки"
+        );
+    }
+
+    /// Напечатанная клетка не оставляет терминал в состоянии «ждём
+    /// продолжения». kitty (0.51.1, `split_into_graphemes`) доклеивает
+    /// следующий базовый символ в незавершённую клетку, если байты идут подряд
+    /// (`"र\u094d" + "र"` = одна графема w=1) — а дифф пишет именно подряд.
+    /// tmux (`DSR` в живой панели) клетки держит раздельно. Замеры: конъюнкция
+    /// `X कि YZ` в tmux = 4 клетки (наша разрезка), а `X र् र YZ` в kitty без
+    /// барьера схлопывается в 3; с U+200C kitty даёт 2 самостоятельные клетки,
+    /// а tmux приклеивает барьер бесплатно (5 = базовые 4 + 0). Исключение —
+    /// хвост после пробела: там барьер стоит колонки (`A ␣ी ZWNJ B` = 4
+    /// против 3), а склейке и так не от кого брать.
+    #[test]
+    fn t_printed_cell_with_open_tail_gets_stream_barrier() {
+        let body = "X\u{930}\u{94d}\u{930} tail";
+        let painted = row_cells(body, 40);
+        let syms: Vec<&str> = painted.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(syms[0], "X");
+        assert_eq!(
+            syms[1],
+            "\u{930}\u{94d}\u{200c}",
+            "клетка, кончающаяся висячим знаком, закрыта барьером: {syms:?}"
+        );
+        assert_eq!(syms[2], "\u{930}", "следующая база — своя клетка");
+        assert_eq!(
+            syms.get(3).copied(),
+            Some("t"),
+            "хвост строки на своей колонке, не сдвинут: {syms:?}"
+        );
+        assert_eq!(
+            line_cells(&Line::from(body.to_string())),
+            8,
+            "немой барьер не стоит ни одной колонки"
+        );
+        // Хвост после пробела: барьер не ставим — он там стоит колонки.
+        let orphan = row_cells("A \u{940}B", 40);
+        let osyms: Vec<&str> = orphan.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(osyms[0], "A");
+        assert_eq!(
+            osyms[1],
+            " \u{940}",
+            "матра при пробеле без барьера (иначе tmux съест колонку): {osyms:?}"
+        );
+        assert_eq!(osyms[2], "B");
+        // Чистая латинь вообще не обрастает барьерами.
+        let plain = row_cells("hello world", 40);
+        assert!(
+            plain.iter().all(|(_, s)| !s.contains('\u{200c}')),
+            "латинь без сервисного хвоста: {plain:?}"
         );
     }
 
@@ -1234,8 +1319,8 @@ mod tests {
         let buf = paint(&text("a\u{0915}\u{093F}bc"), 8);
         assert_eq!(
             buf[(1u16, 0u16)].symbol(),
-            "\u{0915}\u{093F}",
-            "кластер целиком в своей клетке: {}",
+            "\u{0915}\u{093F}\u{200c}",
+            "кластер целиком в своей клетке (с барьером на открытом хвосте): {}",
             cells(&buf, 0)
         );
         assert_eq!(
@@ -1609,7 +1694,9 @@ mod tests {
     #[test]
     fn t_rows_never_exceed_the_width_and_lose_only_break_spaces() {
         let wide = "😀🔑⚠️你好";
-        let squashed = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+        let squashed = |s: &str| -> String {
+            s.chars().filter(|c| !c.is_whitespace() && *c != '\u{200c}').collect()
+        };
         let mut broken = Vec::new();
         for width in 2..=60usize {
             for pad in 0..width {
