@@ -3,6 +3,7 @@ pub mod buffer;
 pub mod completion;
 pub mod config;
 pub mod control;
+pub mod corpus;
 pub mod history;
 pub mod mam;
 pub mod screen_check;
