@@ -2248,15 +2248,21 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         ..screen.chat_inner
     };
     // Строки уже перенесены в `text_width` тем же переносом, которым считалась
-    // прокрутка. `Wrap` у параграфа сделал бы перенос вторично — уже своим
-    // `WordWrapper`, который умеет вылезти за край, и `chat_scroll` отсчитывал
-    // бы строки не того переноса.
+    // прокрутка. Второй перенос (`Wrap` у `Paragraph`) отсчитывал бы строки не
+    // того переноса, а `chat_scroll` показал бы не то место истории.
     let chat_lines: Vec<Line<'static>> = chat_lines
         .iter()
         .flat_map(|l| crate::wrap::wrap_lines(std::slice::from_ref(l), text_width))
         .collect();
-    let log = Paragraph::new(chat_lines).scroll((chat_scroll as u16, 0));
-    frame.render_widget(log, chat_text);
+    // Раскладчик наш, не `Paragraph`: он шагает клеткой на цену кластера в
+    // сетке терминала (`wrap::term_advance`), а `Paragraph` идёт по
+    // `unicode-width` — после кластера, за который терминал не заплатил,
+    // правая часть строки стоит в буфере правее, чем в терминале, и хвост
+    // строки диффом не пишется вовсе.
+    frame.render_widget(
+        crate::wrap::TermLines::new(chat_lines).scroll(chat_scroll as u16),
+        chat_text,
+    );
 
     // Принудительная эмиссия пустых ячеек: ratatui diff считает `Cell::EMPTY`
     // (symbol=None) и обычный пробел равными через `symbol()` -> `" "`.
@@ -2266,10 +2272,14 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // показывает правую половинку wide-символа — «мусор в воздухе».
     // CellDiffOption::AlwaysUpdate заставляет diff всегда эмитить ячейку,
     // независимо от равенства с предыдущим фреймом.
+    // Клетки, которые сами объявили свою ширину (спорный кластер), не
+    // трогаем: у diff-опции одно значение на клетку, и на место
+    // ForcedWidth встанет шаг не той длины, что занял глиф.
     for y in screen.chat_inner.top()..screen.chat_inner.bottom() {
         for x in screen.chat_inner.left()..screen.chat_inner.right() {
             let cell = &mut frame.buffer_mut()[(x, y)];
-            if cell.fg == Color::Reset
+            if cell.diff_option == CellDiffOption::None
+                && cell.fg == Color::Reset
                 && cell.bg == Color::Reset
                 && cell.modifier == Modifier::empty()
             {

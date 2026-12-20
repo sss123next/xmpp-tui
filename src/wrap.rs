@@ -19,18 +19,25 @@
 //! инвариант `row + gap + word <= width`, который держится на каждом шаге, то
 //! есть выходящая строка шире области быть не может.
 //!
-//! И ещё одно отличие — [`extra`]: строка оставляет до правого края запас
-//! ровно в столько ячеек, насколько измеренный терминал платит за её кластеры
-//! больше, чем посчитала наша модель. Терминал, взявший лишнюю ячейку, уносит
-//! всё после спорного глифа вправо; если строка набита до края, хвост
-//! уезжает за экран, а `previous`-буфер остаётся уверен, что там и так нужное,
-//! — то есть дифф в потерянную ячейку не приедет уже никогда. Цена запаса —
-//! лишний перенос, никогда не потерянный символ.
+//! Мера одна на всё: и здесь, и в раскладчике ([`TermLines`]) — цена кластера
+//! в сетке терминала ([`term_advance`]), а не сумма модельных ширин его
+//! скаляров. Расхождение этих мер стоило дороже, чем можно подумать: буфер,
+//! который шагает `unicode-width`, после кластера, за который терминал не
+//! платит ([`extra`] — обратная сторона, переоценка), считает правую часть
+//! строки стоящей не в той клетке; дифф сравнивает буфер с самим собой,
+//! расхождения не видит и перестаёт писать хвост строки. Отсюда и «съеденный
+//! последний символ» в сообщениях, где нет ничего особенного: сдвигает строку
+//! знак в начале, страдает хвост. Запас до правого края, который здесь
+//! держали раньше, таких строк не касался — он лишь отнимал колонки у
+//! содержимого.
 
-use ratatui::buffer::CellWidth;
+use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, StyledGrapheme};
+use ratatui::widgets::Widget;
 use std::borrow::Cow;
+use std::num::NonZeroU16;
 use unicode_width::UnicodeWidthChar;
 
 /// Собираемая строка: куски текста с их стилями и ширина в ячейках.
@@ -109,7 +116,7 @@ impl Wrapper {
         if symbol.is_empty() {
             return;
         }
-        let width = symbol.cell_width() as usize;
+        let width = term_advance(symbol);
         if g.is_whitespace() {
             self.flush_word();
             if self.row.is_empty() {
@@ -314,22 +321,21 @@ pub fn agreed_symbol(cluster: &str) -> Cow<'_, str> {
 }
 
 /// Переносит строки в `width` ячеек так, что ни одна выходящая строка не шире
-/// `width`. Пустая входная строка даёт ровно одну пустую, перенос ищется по
-/// границам слов, слово длиннее строки режется по ячейкам.
+/// `width` — в КОЛОНКАХ ТЕРМИНАЛА, а не в сумме модельных ширин кластеров
+/// ([`term_advance`]). Пустая входная строка даёт ровно одну пустую, перенос
+/// ищется по границам слов, слово длиннее строки режется по ячейкам.
 ///
-/// Ширина набора — `width` минус [`extra`] всей входной строки (см. модульный
-/// комментарий), но не больше половины панели: дальше запас начал бы есть
-/// содержимое, а это хуже того сдвига, которого он не даёт.
+/// Запас до правого края («вдруг терминал возьмёт сверх нашей модели»)
+/// держали здесь ровно столько, сколько цена кластера была неизвестна: теперь
+/// она посчитана для каждого кластера — и перерасход ([`extra`], и недоплата
+/// входят в [`term_advance`]). Отнимать её ещё раз у ширины строки означало бы
+/// выбрасывать содержимое, которое в панель уместилось глазами терминала.
 pub fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::with_capacity(lines.len());
     let mut wrapper = Wrapper::default();
     for line in lines {
         wrapper.begin_line();
-        let reserve: usize = line
-            .styled_graphemes(line.style)
-            .map(|g| extra(&agreed_symbol(g.symbol)))
-            .sum();
-        let max = width.saturating_sub(reserve.min(width / 2));
+        let max = width;
         for g in line.styled_graphemes(line.style) {
             wrapper.grapheme(&g, max);
         }
@@ -354,6 +360,95 @@ pub fn wrapped_height(lines: &[Line<'_>], width: usize) -> usize {
     wrap_lines(lines, width).len()
 }
 
+/// Строки чата, разложенные по клеткам так, как их напечатает ТЕРМИНАЛ.
+///
+/// `Paragraph` расставляет кластеры, шагая на `cell_width()` — ширину по
+/// `unicode-width`. Там, где измеренный терминал платит за кластер другую цену
+/// ([`term_advance`]), правая часть строки уезжает в буфере относительно сетки
+/// терминала; сам дифф этого не видит (он сравнивает буфер с самим собой) и
+/// молча не досчитается последнего символа строки. Здесь и расстановка, и
+/// перенос ([`wrap_lines`]) сидят на одной терминальной мере, а клетка
+/// объявляет диффу ровно столько колонок, сколько заняла, — иначе шаг диффа
+/// разойдётся с шагом терминала на той же самой клетке.
+pub struct TermLines<'a> {
+    lines: Vec<Line<'a>>,
+    scroll: u16,
+}
+
+impl<'a> TermLines<'a> {
+    pub fn new(lines: Vec<Line<'a>>) -> Self {
+        Self { lines, scroll: 0 }
+    }
+
+    /// Сколько строк экрана отрезано сверху (прокрутка чата).
+    pub fn scroll(mut self, rows: u16) -> Self {
+        self.scroll = rows;
+        self
+    }
+}
+
+impl Widget for TermLines<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let mut skip = self.scroll;
+        let mut y = area.top();
+        for line in &self.lines {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if y >= area.bottom() {
+                break;
+            }
+            paint_line(buf, area, y, line);
+            y += 1;
+        }
+    }
+}
+
+/// Набивает одну строку в ряд `y`, не выходя за `area`.
+fn paint_line(buf: &mut Buffer, area: Rect, y: u16, line: &Line<'_>) {
+    let width = line_cells(line) as u16;
+    let mut x = match line.alignment {
+        Some(Alignment::Center) => area.x + area.width.saturating_sub(width) / 2,
+        Some(Alignment::Right) => area.x + area.width.saturating_sub(width),
+        _ => area.x,
+    };
+    for g in line.styled_graphemes(line.style) {
+        let symbol = agreed_symbol(g.symbol);
+        if symbol.is_empty() {
+            continue;
+        }
+        let advance = term_advance(&symbol) as u16;
+        if advance == 0 {
+            continue;
+        }
+        if x.saturating_add(advance) > area.right() {
+            // До края не влезает: строку сюда положил переносчик, который
+            // меряет теми же колонками, — значит это последний кластер.
+            break;
+        }
+        let cell = &mut buf[(x, y)];
+        cell.set_symbol(&symbol).set_style(g.style);
+        // Опция ставится только спорному кластеру: обычная клетка обязана
+        // идти штатным путём диффа (там очистка тени широкого глифа и
+        // принудительная перезапись, если предыдущий глиф был шире).
+        if advance != symbol.cell_width() as u16 {
+            if let Some(forced) = NonZeroU16::new(advance) {
+                cell.set_diff_option(CellDiffOption::ForcedWidth(forced));
+            }
+        }
+        // Тень широкого кластера обязана быть пуста: в неё терминал поставил
+        // свою половину глифа, а любая запись сюда означала бы пробел поверх
+        // следующего символа (см. `shield_vs16_shadows`).
+        for shadow in 1..advance {
+            if let Some(cell) = buf.cell_mut((x + shadow, y)) {
+                cell.reset();
+            }
+        }
+        x += advance;
+    }
+}
+
 /// Сколько ячеек кластер занимает в СЕТКЕ ТЕРМИНАЛА.
 ///
 /// Это не сумма ширин его скаляров: [`str::cell_width`] (на нём сидит ratatui)
@@ -372,6 +467,14 @@ pub fn term_advance(cluster: &str) -> usize {
     let agreed = agreed_symbol(cluster);
     let ours = agreed.cell_width() as usize;
     ours + extra(&agreed) - narrowing(&agreed)
+}
+
+/// Сколько колонок терминала стоит строка — та же мера, которой её набивает
+/// [`TermLines`], а не сумма модельных ширин кластеров.
+pub fn line_cells(line: &Line<'_>) -> usize {
+    line.styled_graphemes(line.style)
+        .map(|g| term_advance(g.symbol))
+        .sum()
 }
 
 /// Кодовые точки, за которые измеренный терминал платит меньше, чем
@@ -616,20 +719,23 @@ mod tests {
     use crate::test_harness::*;
     use ratatui::widgets::{Paragraph, Wrap};
 
-    /// Строки, нарезанные нашим переносчиком, — так, как их увидит терминал:
-    /// тот же `Paragraph` (уже без `wrap`) и та же ширина.
-    ///
-    /// Возвращает содержимое строк без пробелов: широкая вершина занимает две
-    /// ячейки, а `render_line` чистит только первую, вторая остаётся пробелом
-    /// буфера — по сырым ячейкам строки не сравнить.
+    /// Строки, нарезанные нашим переносчиком и набитые в буфер нашим
+    /// раскладчиком — то есть ровно то, что увидит сетка терминала.
     fn rows(lines: &[Line<'_>], width: u16) -> Vec<String> {
-        render_rows(&Paragraph::new(wrap_lines(lines, width as usize)), width)
+        rows_rendered(TermLines::new(wrap_lines(lines, width as usize)), width)
     }
 
     fn render_rows<'a>(paragraph: &Paragraph<'a>, width: u16) -> Vec<String> {
+        rows_rendered(paragraph, width)
+    }
+
+    /// Что нарисует виджет: содержимое строк без пробелов. Широкая вершина
+    /// занимает две ячейки, а раскладчик чистит только первую, вторая остаётся
+    /// пробелом буфера — по сырым ячейкам строки не сравнить.
+    fn rows_rendered<W: Widget>(widget: W, width: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, 200)).unwrap();
         terminal
-            .draw(|f| f.render_widget(paragraph, Rect::new(0, 0, width, 200)))
+            .draw(|f| f.render_widget(widget, Rect::new(0, 0, width, 200)))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut out = (0..200u16)
@@ -747,6 +853,100 @@ mod tests {
             "☰: переоценку никто не отменял"
         );
         assert_eq!(term_advance("\u{1F600}"), 2, "😀 — две клетки у всех");
+    }
+
+    /// Строки, набитые в буфер раскладчиком чата — так, как их увидит сетка
+    /// терминала (в отличие от `rows`, который рисует `Paragraph`).
+    fn paint(lines: &[Line<'static>], width: u16) -> Buffer {
+        let area = Rect::new(0, 0, width, 4);
+        let mut buf = Buffer::empty(area);
+        TermLines::new(lines.to_vec()).render(area, &mut buf);
+        buf
+    }
+
+    /// Клетки строки буфера одним текстом — для сообщений об ошибке.
+    fn cells(buf: &Buffer, y: u16) -> String {
+        (0..buf.area().width)
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    }
+
+    /// Кластер, за который терминал не платит ячейку, не сдвигает правую часть
+    /// строки в буфере. `Paragraph` шагает клеткой по `unicode-width` и ставит
+    /// `b` на колонку правее, чем её увидит терминал; дальше расхождение только
+    /// растёт, а последней клетке строки не достаёт уже ничего.
+    #[test]
+    fn t_an_unpaid_cluster_keeps_the_line_on_terminal_columns() {
+        // `a` + `कि` + `bc`: терминал тратит 1+1+2 = 4 колонки, модель — 5.
+        let buf = paint(&text("a\u{0915}\u{093F}bc"), 8);
+        assert_eq!(
+            buf[(1u16, 0u16)].symbol(),
+            "\u{0915}\u{093F}",
+            "кластер целиком в своей клетке: {}",
+            cells(&buf, 0)
+        );
+        assert_eq!(
+            buf[(2u16, 0u16)].symbol(),
+            "b",
+            "следом идёт `b`, а не тень кластера: {}",
+            cells(&buf, 0)
+        );
+        assert_eq!(buf[(3u16, 0u16)].symbol(), "c");
+        assert_eq!(
+            buf[(1u16, 0u16)].cell_width(),
+            1,
+            "ровно столько колонок пройдёт и дифф"
+        );
+    }
+
+    /// Буквально исходная жалоба: последний символ строки доживает до края.
+    /// Строка стоит ровно `width` колонок терминала, значит обязана влезть
+    /// целиком — моделью она на колонку шире, и `Paragraph` теряет `h`.
+    #[test]
+    fn t_the_last_character_of_a_line_survives_to_the_edge() {
+        let body = format!("\u{0915}\u{093F}{}", "abcdefg");
+        let line = Line::from(body);
+        assert_eq!(line_cells(&line), 8, "мера терминала — ровно панель");
+        let buf = paint(&[line], 8);
+        assert_eq!(
+            buf[(7u16, 0u16)].symbol(),
+            "g",
+            "хвост строки потерян: {}",
+            cells(&buf, 0)
+        );
+    }
+
+    /// Кластер, за который терминал платит ДОРОЖЕ нашей модели, обязан занять
+    /// свои колонки и оставить тень пустой: иначе строка вылезет за правую
+    /// рамку, а дифф напечатает в тени пробел поверх следующего глифа.
+    #[test]
+    fn t_a_dearer_cluster_declares_its_real_price_to_the_diff() {
+        let buf = paint(&text("\u{2630}abc"), 8); // ☰: мы 1, tmux 2
+        assert_eq!(buf[(0u16, 0u16)].symbol(), "\u{2630}");
+        assert_eq!(
+            buf[(0u16, 0u16)].cell_width(),
+            2,
+            "дифф обязан шагнуть две колонки: {}",
+            cells(&buf, 0)
+        );
+        assert_eq!(buf[(1u16, 0u16)].symbol(), " ", "тень широкого кластера чиста");
+        assert_eq!(buf[(2u16, 0u16)].symbol(), "a", "следующий глиф — за тенью");
+    }
+
+    /// Честная мера вместо запаса до правого края: строка, которая влезает в
+    /// панель глазами терминала, не переносится и не отдаёт ни одного символа.
+    /// Запас [`extra`] отнимал эти колонки у содержимого вслепую.
+    #[test]
+    fn t_a_line_the_terminal_fits_is_not_wrapped() {
+        let body = format!("{}\u{0020}", "\u{270C}".repeat(20));
+        assert_eq!(line_cells(&Line::from(body.clone())), 41, "20×2 + пробел");
+        let rows = wrap_lines(&text(&body), 41);
+        assert_eq!(
+            rows.len(),
+            1,
+            "41 колонка терминала в панель шириной 41: {}",
+            rows.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(" | ")
+        );
     }
 
     /// Строка из спорных глифов обязана не доставать до правого края ровно
