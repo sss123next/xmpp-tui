@@ -11,7 +11,11 @@
 //!   1. `diff` — буфер ratatui против сетки терминала ([`screen_check`]);
 //!   2. `marker` — хвостовой маркер кейса обязан дожить до сетки: это ровно
 //!      симптом пользователя, измеренный напрямую по терминалу, а не по
-//!      буферу (буфер при съеденном хвосте как раз целый);
+//!      буферу (буфер при съеденном хвосте как раз целый). Находкой считается
+//!      только «маркер есть в НАШЕМ кадре, а на сетке его нет»: если строка
+//!      не попала в окно (при `body-last` маркер живёт в первой строке
+//!      сообщения, а окно показывает хвост) — это прокрутка, а не кража.
+//!      Такие кадры считаются в `hidden` и находками не являются;
 //!   3. `unstable` — повторный рендер без изменений не имеет права менять
 //!      сетку: изменился — значит кадр зависит не от состояния приложения;
 //! * каждый кадр пишется в machine-readable отчёт, а код выхода ненулевой,
@@ -205,6 +209,9 @@ struct Tally {
     unstable: usize,
     /// Провалы самопроверки: оракул не увидел заведомо сделанную дыру.
     blind: usize,
+    /// Кадры, где маркера нет и в нашем кадре: строка не попала в окно. Это
+    /// прокрутка, а не потерянный символ, — находкой не считается.
+    hidden: usize,
     per_group: std::collections::BTreeMap<String, usize>,
 }
 
@@ -439,11 +446,16 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         let idx = if to_room { idx_room } else { idx_chat };
         let at_bottom = !app.buffers.buffers[idx].scrolled_back();
         let visible = at_bottom && !app.context_menu.visible && (area.width, area.height) == (pane_w, pane_h);
+        // Разделение «украли» и «не показали». Маркера может не быть на сетке
+        // по двум причинам: если его нет и в отрисованных строках — строка не
+        // попала в окно (законная прокрутка); если в отрисованных он есть, а
+        // на сетке нет — вот это и есть съеденный хвост.
+        let drawn = flatten(&want).contains(&marker);
         let marker_found = flatten(&got).contains(&marker);
 
         if let Some(e) = &erased {
             injections += 1;
-            let caught = diff != 0 || !marker_found;
+            let caught = diff != 0 || (drawn && !marker_found);
             if caught {
                 selftest_caught = true;
                 logln(
@@ -489,14 +501,17 @@ fn run(args: Args) -> color_eyre::Result<usize> {
                     ),
                 );
             }
-            if visible && !marker_found {
+            if visible && !drawn {
+                tally.hidden += 1;
+            }
+            if visible && drawn && !marker_found {
                 tally.marker += 1;
                 *tally.per_group.entry(case.group.to_string()).or_insert(0) += 1;
                 logln(
                     &mut log,
                     &format!(
                         ">>> НАХОДКА marker: кадр {} класс {}/{} порядок {} возмущение {perturbation}: \
-                         маркер {marker} не найден в сетке терминала\n{}",
+                         маркер {marker} отрисован, но не найден в сетке терминала\n{}",
                         frame,
                         case.group,
                         case.name,
@@ -540,7 +555,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         report_line(
             &mut report,
             &format!(
-                "{{\"frame\":{},\"group\":\"{}\",\"case\":\"{}\",\"order\":\"{}\",\"perturbation\":\"{}\",\"width\":{},\"diff\":{},\"marker\":{},\"visible\":{},\"selftest\":{}}}",
+                "{{\"frame\":{},\"group\":\"{}\",\"case\":\"{}\",\"order\":\"{}\",\"perturbation\":\"{}\",\"width\":{},\"diff\":{},\"marker\":{},\"visible\":{},\"drawn\":{},\"selftest\":{}}}",
                 frame,
                 case.group,
                 case.name,
@@ -550,6 +565,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
                 diff,
                 marker_found,
                 visible,
+                drawn,
                 erased.is_some()
             ),
         );
@@ -573,12 +589,13 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     logln(
         &mut log,
         &format!(
-            "=== итог: кадров {}, diff {}, marker {}, unstable {}, самопроверок {} (поймана: {}), \
-             провалов самопроверки {}, ресайзов {} ===",
+            "=== итог: кадров {}, diff {}, marker {}, unstable {}, скрыто прокруткой {}, \
+             самопроверок {} (поймана: {}), провалов самопроверки {}, ресайзов {} ===",
             args.frames,
             tally.diff,
             tally.marker,
             tally.unstable,
+            tally.hidden,
             injections,
             selftest_caught,
             tally.blind,
@@ -591,10 +608,11 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     report_line(
         &mut report,
         &format!(
-            "{{\"summary\":true,\"frames\":{},\"diff\":{},\"marker\":{},\"unstable\":{},\"blind\":{},\"selftests\":{},\"selftest_caught\":{},\"resizes\":{}}}",
+            "{{\"summary\":true,\"frames\":{},\"diff\":{},\"marker\":{},\"hidden\":{},\"unstable\":{},\"blind\":{},\"selftests\":{},\"selftest_caught\":{},\"resizes\":{}}}",
             args.frames,
             tally.diff,
             tally.marker,
+            tally.hidden,
             tally.unstable,
             tally.blind,
             injections,
