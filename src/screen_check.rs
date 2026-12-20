@@ -21,6 +21,12 @@
 //! от перезахвата не исчезает (дифф не шлёт то, что `previous` уже «знает»),
 //! поэтому о расхождении сообщаем только когда оно пережило все повторы.
 //!
+//! Пережившее повторы расхождение — не только строчка в логе: `previous` больше
+//! не описывает экран, и следующий дифф вправе молчать про потерянную ячейку
+//! (именно так дыра и жила, пока её не закрывало меню). [`ScreenChecker::after_frame`]
+//! возвращает требование выбросить кэш — вызывающий отвечает `Terminal::clear()`,
+//! и next кадр рисуется заново целиком.
+//!
 //! [`ScreenChecker`] подключается к боевому циклу и включается переменной
 //! `XMPP_TUI_SCREEN_CHECK=/path/to/log`. По умолчанию выключен: захват экрана —
 //! это отдельный процесс и единицы миллисекунд на кадр, в обычном запуске они
@@ -28,10 +34,11 @@
 //! чекер пишет это один раз и сам отключается — не должен плодить процессы 60
 //! раз в секунду.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::buffer::{Buffer, CellWidth};
 use unicode_width::UnicodeWidthChar;
@@ -39,6 +46,11 @@ use unicode_width::UnicodeWidthChar;
 /// Сколько раз перезахватить экран, прежде чем признать расхождение устойчивым.
 const CAPTURE_RETRIES: usize = 8;
 const CAPTURE_DELAY: Duration = Duration::from_millis(15);
+
+/// Пауза между требованиями полной перерисовки. Расхождение, которое не уходит
+/// за кадр, означает, что мы НЕ знаем, как этот терминал считает ширину, — и
+/// сбрасывать кэш на каждом кадре значит гонять полный экран 60 раз в секунду.
+const REPAINT_COOLDOWN: Duration = Duration::from_millis(500);
 
 /// Скаляры, не тратящие ячеек, из сравнения выброшены.
 ///
@@ -302,6 +314,10 @@ pub struct ScreenChecker {
     log: Option<PathBuf>,
     mismatches: usize,
     geometry_warned: bool,
+    /// Когда в последний раз требовали полный кадр. `Cell`, а не поле `&mut`:
+    /// решение о перерисовке принимается по расхождению, а откатка привязана к
+    /// времени, которое передаёт вызывающий.
+    last_repaint: Cell<Option<Instant>>,
 }
 
 impl ScreenChecker {
@@ -314,8 +330,7 @@ impl ScreenChecker {
             .filter(|p| !p.as_os_str().is_empty());
         Self {
             log,
-            mismatches: 0,
-            geometry_warned: false,
+            ..Default::default()
         }
     }
 
@@ -337,13 +352,33 @@ impl ScreenChecker {
         }
     }
 
+    /// Расхождение пережило перезахваты: `previous` больше не описывает экран,
+    /// а значит следующий дифф вправе молчать про пропавшую ячейку. Ответ —
+    /// «сбрось кэш и нарисуй кадр целиком»; не чаще раза на
+    /// [`REPAINT_COOLDOWN`], иначе расхождение, которого нет в нашей таблице
+    /// замеров, превратит экран в стробоскоп.
+    fn want_repaint(&self, now: Instant) -> bool {
+        if self
+            .last_repaint
+            .get()
+            .is_some_and(|at| now.saturating_duration_since(at) < REPAINT_COOLDOWN)
+        {
+            return false;
+        }
+        self.last_repaint.set(Some(now));
+        true
+    }
+
     /// Сверить экран с буфером после кадра. `area` — размер, в котором рисовали.
     ///
     /// Вызывается на каждом кадре, поэтому выключенный чекер обязан сразу
     /// возвращаться: иначе диагностика стоила бы самой неисправленной ошибки.
-    pub fn after_frame(&mut self, want: &[String], area: (u16, u16), tag: &str) {
+    ///
+    /// `true` — экран противоречит буферу: кэш диффа больше нельзя считать
+    /// истинным, нужен полный кадр (см. [`ScreenChecker::want_repaint`]).
+    pub fn after_frame(&mut self, want: &[String], area: (u16, u16), tag: &str) -> bool {
         if !self.enabled() {
-            return;
+            return false;
         }
 
         // Размер важнее содержимого: пока окно не совпало с кадром, любая
@@ -358,7 +393,7 @@ impl ScreenChecker {
                         geometry.0, geometry.1, area.0, area.1
                     ));
                 }
-                return;
+                return false;
             }
             self.geometry_warned = false;
         }
@@ -370,7 +405,7 @@ impl ScreenChecker {
                  `allow_remote_control yes`); чекер отключается",
             );
             self.log = None;
-            return;
+            return false;
         };
 
         let mut retries = 0;
@@ -381,11 +416,19 @@ impl ScreenChecker {
         }
         if got != want {
             self.mismatches += 1;
+            let repaint = self.want_repaint(Instant::now());
             self.note(&format!(
-                "screen-check {tag}: РАСХОЖДЕНИЕ пережило {retries} перезахватов\n{}",
+                "screen-check {tag}: РАСХОЖДЕНИЕ пережило {retries} перезахватов{}\n{}",
+                if repaint {
+                    " — previous больше не описывает экран, требуем полный кадр"
+                } else {
+                    " — полный кадр уже запрошен, ждём откатку"
+                },
                 describe(want, &got, 6)
             ));
+            return repaint;
         }
+        false
     }
 }
 
@@ -590,6 +633,27 @@ mod tests {
         let checker = ScreenChecker::from_env();
         assert!(checker.enabled(), "путь в переменной — включено");
         std::env::remove_var(ScreenChecker::ENV);
+    }
+
+    /// Расхождение, пережившее перезахваты, значит, что `previous` врал про
+    /// экран: дифф, который считает ячейку совпавшей, молчит о ней до полной
+    /// перерисовки — именно так дыра и жила, пока её не закрывало меню. Значит
+    /// чекер обязан ТРЕБОВАТЬ полный кадр, а не только писать в лог, и делать
+    /// это не чаще раза на откатку: незаметное нам расхождение иначе превратит
+    /// интерфейс в стробоскоп.
+    #[test]
+    fn t_a_survived_mismatch_demands_a_full_repaint() {
+        let checker = ScreenChecker::default();
+        let t0 = Instant::now();
+        assert!(checker.want_repaint(t0), "первое расхождение — полный кадр");
+        assert!(
+            !checker.want_repaint(t0 + Duration::from_millis(5)),
+            "расхождение не ушло — перерисовку уже запрошено, второй кадр подряд гонять нельзя"
+        );
+        assert!(
+            checker.want_repaint(t0 + REPAINT_COOLDOWN),
+            "откатка кончилась, расхождение всё ещё есть — требуем кадр снова"
+        );
     }
 
     /// Выключенный чекер не имеет права порождать процессы и вообще что-либо
