@@ -2118,6 +2118,10 @@ pub async fn run_tui(
     caps.mouse_capture = ui.mouse.enabled;
     caps.enable_all(&mut std::io::stdout())?;
     guard.arm(&caps);
+    // Пока экран принадлежит нам, трейс паники не имеет права печататься
+    // поверх кадра: байты мимо diff буфер ratatui не видит и хвост строки
+    // остаётся съеденным до полной перерисовки.
+    crate::terminal::install_panic_hook(&caps);
 
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -2175,6 +2179,11 @@ impl TerminalGuard {
         let raw = crossterm::terminal::disable_raw_mode();
         let screen =
             crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+        // Экран больше не наш: с этой минуты панике снова разрешён stderr.
+        // Прятать её в журнал вне TUI — значит лишать пользователя ошибки
+        // целиком, а хук мы уже не снимаем (снимать нечем: `take_hook` вернул
+        // бы не дефолтный вариант).
+        crate::terminal::set_tui_thread(None);
         protocols.and(raw).and(screen)
     }
 }

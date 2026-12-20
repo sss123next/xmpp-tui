@@ -99,6 +99,13 @@ struct Args {
     /// ratatui с шириной у терминала: разошлись — и вся остальная строка
     /// уезжает на ячейку, что и выглядит как съеденный хвост.
     weird: usize,
+    /// Кадр, на котором фоновый поток паникует (0 — не паниковать). Трейс
+    /// чужой паники — байты мимо кадра, то есть ровно тот писатель, дыру от
+    /// которого дифф не закроет никогда.
+    panic: usize,
+    /// Не ставить паник-хук — чтобы на той же сетке сравнить «до» и «после» и
+    /// не спорить о том, видит ли стенд следы трейса.
+    no_hook: bool,
 }
 
 impl Args {
@@ -113,6 +120,8 @@ impl Args {
             churn_every: 0,
             dump: 0,
             weird: 0,
+            panic: 0,
+            no_hook: false,
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
         let mut i = 0;
@@ -126,6 +135,9 @@ impl Args {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| panic!("{flag} ждёт число, получено {value:?}"))
             };
+            // Флаг без значения съедает один аргумент, иначе следующий параметр
+            // уехал бы в качестве его значения.
+            let mut takes_value = true;
             match flag {
                 "--frames" => out.frames = number("--frames"),
                 "--inject" => out.inject = number("--inject"),
@@ -135,10 +147,15 @@ impl Args {
                 "--churn-every" => out.churn_every = number("--churn-every"),
                 "--dump" => out.dump = number("--dump"),
                 "--weird" => out.weird = number("--weird"),
+                "--panic" => out.panic = number("--panic"),
+                "--no-hook" => {
+                    out.no_hook = true;
+                    takes_value = false;
+                }
                 "--log" => out.log = PathBuf::from(value.unwrap_or("/tmp/tail-eater.log")),
                 other => panic!("неизвестный аргумент {other}"),
             }
-            i += if argv[i].contains('=') { 1 } else { 2 };
+            i += if argv[i].contains('=') || !takes_value { 1 } else { 2 };
         }
         out
     }
@@ -437,6 +454,15 @@ fn main() -> color_eyre::Result<()> {
     let mut caps = TerminalCapabilities::detect()?;
     caps.mouse_capture = true;
     caps.enable_all(&mut stdout)?;
+    if args.no_hook {
+        logln(
+            &mut log,
+            "паник-хук НЕ поставлен (--no-hook): трейс поедет в stderr поверх кадра",
+        );
+    } else {
+        xmpp_tui::terminal::install_panic_hook(&caps);
+        logln(&mut log, "паник-хук поставлен: трейс фонового потока обязан уйти в журнал");
+    }
     let mut term = Terminal::new(CrosstermBackend::new(stdout))?;
 
     // Пока размеры не сошлись, сравнивать бессмысленно: стенд нарисует шире
@@ -526,6 +552,26 @@ fn main() -> color_eyre::Result<()> {
                         ),
                     }
                 }
+            }
+
+            // Паника фонового потока — писатель в терминал, которого нет ни в
+            // одном нашем модуле: дефолтный хук (или хук `color_eyre`) печатает
+            // трейс в stderr, то есть в тот же tty, куда рисуется кадр. `join`
+            // возвращает Err — это и есть доказательство, что паника случилась,
+            // а не была проглочена стендом.
+            if args.panic != 0 && frame == args.panic {
+                let joined = std::thread::Builder::new()
+                    .name("bg-upload-selftest".to_string())
+                    .spawn(|| panic!("стенд: фоновый поток украл хвост строки"))
+                    .expect("поток для паники")
+                    .join();
+                logln(
+                    &mut log,
+                    &format!(
+                        "кадр {frame}: паника фонового потока состоялась ({})",
+                        joined.is_err()
+                    ),
+                );
             }
 
             let frame_state = check(&want, "кадр", frame, scroll, &mut log);

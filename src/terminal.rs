@@ -5,6 +5,7 @@
 //! Результаты кэшируются в `TerminalCapabilities` на сессию.
 
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
 
 /// Тип мультиплексора.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +297,126 @@ pub fn notify_osc777(title: &str, body: &str) {
     let _ = std::io::stdout().flush();
 }
 
+/// Куда обязан попасть отчёт о панике.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicAction {
+    /// Только в журнал. Паника рабочего потока: TUI жив и продолжает рисовать
+    /// кадры, поэтому дефолтный хук печатает трейс в stderr прямо поверх
+    /// нарисованной строки.
+    LogOnly,
+    /// Вернуть терминал первичному экрану и напечатать отчёт: паника потока
+    /// TUI, где кадр всё равно дорисовывать некому.
+    RestoreThenPrint,
+}
+
+/// Куда отправлять отчёт о панике из текущего потока.
+///
+/// `tui_thread == None` — альтернативного экрана нет (CLI-подкоманды, время до
+/// `run_tui` и после него), поэтому печатаем как обычно: экрану вредить нечем.
+pub fn panic_action(
+    current: std::thread::ThreadId,
+    tui_thread: Option<std::thread::ThreadId>,
+) -> PanicAction {
+    match tui_thread {
+        Some(tui) if tui != current => PanicAction::LogOnly,
+        _ => PanicAction::RestoreThenPrint,
+    }
+}
+
+/// Отчёт о панике: поток, сообщение, место и трейс.
+///
+/// Поток и место — обязательны. Отчёт фоновой паники попадает в журнал, где
+/// среди строк `tracing` у него ровно один шанс быть опознанным: без имени
+/// потока и файла с номером строки его не с чем сопоставить по времени.
+pub fn panic_report(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("<без имени>");
+    let message = info.payload_as_str().unwrap_or("<payload без текста>");
+    let location = info
+        .location()
+        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+        .unwrap_or_else(|| "неизвестно".to_string());
+    format!(
+        "поток `{name}`: {message}\nместо: {location}\nтрейс:\n{}",
+        std::backtrace::Backtrace::force_capture()
+    )
+}
+
+/// Поток с активным альтернативным экраном. `None` — экрана нет.
+///
+/// Состояние читается в момент паники, а не запоминается при установке хука:
+/// после штатного выхода TUI stderr снова принадлежит оболочке, и прятать там
+/// панику было бы уже вредно.
+pub type TuiThreadState = Arc<Mutex<Option<std::thread::ThreadId>>>;
+
+static TUI_THREAD: std::sync::OnceLock<TuiThreadState> = std::sync::OnceLock::new();
+
+fn tui_thread_state() -> TuiThreadState {
+    TUI_THREAD
+        .get_or_init(|| Arc::new(Mutex::new(None)))
+        .clone()
+}
+
+/// Записать (или стереть) поток, которому принадлежит экран.
+pub fn set_tui_thread(thread: Option<std::thread::ThreadId>) {
+    let state = tui_thread_state();
+    *state.lock().unwrap_or_else(|e| e.into_inner()) = thread;
+}
+
+/// Хук, решивший судьбу отчёта и отдавший его обработчику.
+pub type BoxedPanicHook = Box<dyn Fn(&std::panic::PanicHookInfo) + Send + Sync + 'static>;
+
+pub fn make_panic_hook<H>(state: TuiThreadState, handler: H) -> BoxedPanicHook
+where
+    H: Fn(PanicAction, String) + Send + Sync + 'static,
+{
+    Box::new(move |info| {
+        let tui_thread = *state.lock().unwrap_or_else(|e| e.into_inner());
+        handler(
+            panic_action(std::thread::current().id(), tui_thread),
+            panic_report(info),
+        )
+    })
+}
+
+/// Хук обязан ставиться ровно один раз: `set_hook` не наслаивается, а второй
+/// вызов стёр бы первый вместе с уже сохранённым поведением.
+static PANIC_HOOK_INSTALLED: std::sync::Once = std::sync::Once::new();
+
+/// Забрать экран у паники: трейс не должен печататься поверх кадра.
+///
+/// Вызывается из `run_tui` после `TerminalGuard::arm`. Дальше возможно одно из
+/// двух: паника рабочего потока (загрузка файла на HTTP Upload, control-сокет,
+/// поток XMPP) — `tokio` перехватит unwind, приложение выживет, а дефолтный
+/// хук уже исписал бы строку, на которую смотрит пользователь; ratatui про те
+/// байты ничего не знает, значит, diff туда больше не приедет и хвост строки
+/// останется съеденным до полной перерисовки. Либо паника самого потока TUI —
+/// тогда терминал сначала возвращается в обычный режим и лишь потом печатается
+/// причина, чтобы пользователь не остался в alternate screen с включённым
+/// mouse capture.
+pub fn install_panic_hook(caps: &TerminalCapabilities) {
+    let tui_thread = std::thread::current().id();
+    set_tui_thread(Some(tui_thread));
+    let caps = caps.clone();
+    PANIC_HOOK_INSTALLED.call_once(|| {
+        std::panic::set_hook(make_panic_hook(tui_thread_state(), move |action, report| {
+            match action {
+                PanicAction::LogOnly => {
+                    tracing::error!("паника рабочего потока, экран не тронут:\n{report}");
+                }
+                PanicAction::RestoreThenPrint => {
+                    let mut out = io::stdout();
+                    let _ = crossterm::terminal::disable_raw_mode();
+                    let _ = caps.disable_all(&mut out);
+                    let _ = crossterm::execute!(out, crossterm::terminal::LeaveAlternateScreen);
+                    let _ = out.flush();
+                    eprintln!("{report}");
+                }
+            }
+        }));
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -303,6 +424,174 @@ pub fn notify_osc777(title: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Хук — глобальное состояние процесса, поэтому тесты на него идут строго
+    /// по одному: иначе два теста перетыкают hook'ом друг друга.
+    static HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    type Recorded = Arc<Mutex<Vec<(PanicAction, String)>>>;
+
+    fn foreign_thread_id() -> std::thread::ThreadId {
+        std::thread::spawn(std::thread::current)
+            .join()
+            .expect("эталонный поток")
+            .id()
+    }
+
+    fn record_panic_in_named_thread(
+        thread_name: &str,
+        tui_thread: Option<std::thread::ThreadId>,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Vec<(PanicAction, String)> {
+        let _serial = HOOK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sink: Recorded = Default::default();
+        let hook_sink = sink.clone();
+        let state: TuiThreadState = Arc::new(Mutex::new(tui_thread));
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(make_panic_hook(state, move |action, report| {
+            hook_sink
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((action, report));
+        }));
+        let joined = std::thread::Builder::new()
+            .name(thread_name.to_string())
+            .spawn(body)
+            .expect("поток для паники")
+            .join();
+        std::panic::set_hook(previous);
+        assert!(
+            joined.is_err(),
+            "тело обязано запаниковать, иначе хук не вызывался"
+        );
+        let recorded = sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        recorded
+    }
+
+    /// Паника фоновой задачи (загрузка файла, control-сокет, поток XMPP) не
+    /// имеет права попасть на экран: `tokio::spawn` перехватывает unwind,
+    /// приложение продолжает работать, а хук уже напечатал трейс поверх строки,
+    /// в которую смотрит пользователь. Дыры в таком месте буфер ratatui не
+    /// видит вовсе — значит, diff туда не приедет никогда, и хвост строки
+    /// остаётся съеденным до полной перерисовки.
+    #[test]
+    fn test_worker_thread_panic_is_never_printed_over_the_frame() {
+        let me = std::thread::current().id();
+        let other = foreign_thread_id();
+        assert_ne!(me, other, "потоки обязаны различаться");
+
+        let recorded = record_panic_in_named_thread(
+            "bg-upload",
+            Some(other),
+            || panic!("украдено 3 символа из хвоста"),
+        );
+        let ours = recorded
+            .iter()
+            .find(|(_, report)| report.contains("украдено 3 символа из хвоста"))
+            .unwrap_or_else(|| panic!("отчёт о панике не дошёл до обработчика: {recorded:?}"));
+        assert_eq!(
+            ours.0,
+            PanicAction::LogOnly,
+            "паника рабочего потока обязана гаситься в журнале, а не печататься на экран"
+        );
+    }
+
+    /// А паника потока TUI, наоборот, обязана вернуть терминал и быть
+    /// напечатанной: пользователь не должен остаться в alternate screen с
+    /// включённым mouse capture и без объяснения причины.
+    #[test]
+    fn test_tui_thread_panic_is_reported_to_the_terminal() {
+        let _serial = HOOK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let me = std::thread::current().id();
+        let sink: Recorded = Default::default();
+        let hook_sink = sink.clone();
+        let state: TuiThreadState = Arc::new(Mutex::new(Some(me)));
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(make_panic_hook(state, move |action, report| {
+            hook_sink
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((action, report));
+        }));
+        let caught = std::panic::catch_unwind(|| panic!("кадр дорисовывать некому"));
+        std::panic::set_hook(previous);
+        assert!(caught.is_err(), "паника обязана дойти до хука");
+
+        let recorded = sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let ours = recorded
+            .iter()
+            .find(|(_, report)| report.contains("кадр дорисовывать некому"))
+            .unwrap_or_else(|| panic!("отчёт о панике не дошёл: {recorded:?}"));
+        assert_eq!(
+            ours.0,
+            PanicAction::RestoreThenPrint,
+            "паника потока TUI обязана вернуть терминал и напечатать причину"
+        );
+    }
+
+    /// В журнал обязаны попадать поток, место и трейс, а не только текст
+    /// сообщения: иначе отчёт о панике фоновой задачи не с чем сопоставить по
+    /// времени с дырой на экране.
+    #[test]
+    fn test_panic_report_names_the_thread_and_the_location() {
+        let recorded = record_panic_in_named_thread("bg-control-socket", None, || {
+            panic!("нет геометрии")
+        });
+        let (_, report) = recorded
+            .into_iter()
+            .find(|(_, r)| r.contains("нет геометрии"))
+            .expect("отчёт обязан быть");
+        assert!(
+            report.contains("bg-control-socket"),
+            "отчёт обязан называть поток: {report}"
+        );
+        assert!(
+            report.contains("terminal.rs"),
+            "отчёт обязан называть место паники: {report}"
+        );
+    }
+
+    /// Паниковать может зависимость, и `panic!("текст")` — не единственный вид
+    /// payload: `panic!("{}", owned)` даёт `String`. Терять из-за этого отчёт
+    /// нельзя — паники внутри `tokio-xmpp`, `rusqlite` или `tui-textarea` и есть
+    /// главные подозреваемые в испорченном кадре.
+    #[test]
+    fn test_panic_report_survives_a_non_str_payload() {
+        let detail = String::from("rusqlite откусил хвост строки");
+        let recorded =
+            record_panic_in_named_thread("bg-xmpp", Some(foreign_thread_id()), move || {
+                panic!("{detail}");
+            });
+        let ours = recorded
+            .iter()
+            .find(|(_, report)| report.contains("откусил хвост строки"))
+            .unwrap_or_else(|| panic!("String payload не попал в отчёт: {recorded:?}"));
+        assert_eq!(ours.0, PanicAction::LogOnly);
+    }
+
+    /// Вне альтернативного экрана прятать панику вредно: CLI-подкоманды
+    /// (`secret set`), время до `run_tui` и после штатного выхода — это обычный
+    /// терминал, и сообщение об ошибке там единственное.
+    #[test]
+    fn test_panic_action_keeps_the_report_visible_without_the_tui() {
+        let me = std::thread::current().id();
+        let other = foreign_thread_id();
+        assert_eq!(
+            panic_action(me, None),
+            PanicAction::RestoreThenPrint,
+            "экрана нет — печатаем как обычно"
+        );
+        assert_eq!(
+            panic_action(me, Some(me)),
+            PanicAction::RestoreThenPrint,
+            "паника потока TUI: сначала вернуть терминал, потом печатать"
+        );
+        assert_eq!(
+            panic_action(me, Some(other)),
+            PanicAction::LogOnly,
+            "чужой поток при активном экране — только журнал"
+        );
+    }
 
     #[test]
     fn test_env_var_dependent() {
