@@ -2126,7 +2126,11 @@ pub async fn run_tui(
     app.mam_engine.set_min_messages(mam_min_messages);
     // Загружаем сохранённое состояние (show/status/mood) из history
     app.load_state();
-    run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx).await?;
+    // Диагностика «съедаемых» символов: сверка кадра с реальной сеткой
+    // терминала. По умолчанию выключена (`XMPP_TUI_SCREEN_CHECK` не задана) и
+    // тогда стоит ровно одну проверку флага на кадр.
+    let checker = crate::screen_check::ScreenChecker::from_env();
+    run_loop(&caps, &mut terminal, &mut app, xmpp_event_rx, xmpp_cmd_tx, checker).await?;
 
     // Восстановление (идемпотентно: Drop после него — пустой)
     guard.restore()?;
@@ -2276,6 +2280,7 @@ async fn run_loop(
     app: &mut App,
     xmpp_event_rx: &mut mpsc::UnboundedReceiver<XmppEvent>,
     xmpp_cmd_tx: mpsc::UnboundedSender<XmppCommand>,
+    mut screen_checker: crate::screen_check::ScreenChecker,
 ) -> color_eyre::Result<()> {
     let mut should_quit = false;
     let mut signals = Signals::new();
@@ -2355,7 +2360,20 @@ async fn run_loop(
             // холостого вызова, так что на кадр — только сверка строк.
             app.buffers.refresh_hotlist();
             app.update_spell_highlights();
-            render_with_sync(caps, terminal, |f| ui(f, app))?;
+            // `want` — что обязан показать терминал, снятое с ТОГО буфера,
+            // который только что ушёл в diff (то есть изнутри кадра). Снимается
+            // всегда: дёргать терминал вне кадра нельзя, а выключенному чекеру
+            // этот снимок не нужен — он проверит флаг и вернёт управление.
+            let mut want = Vec::new();
+            let mut frame_area = (0u16, 0u16);
+            render_with_sync(caps, terminal, |f| {
+                ui(f, app);
+                if screen_checker.enabled() {
+                    want = crate::screen_check::want_rows(f.buffer_mut());
+                    frame_area = (f.area().width, f.area().height);
+                }
+            })?;
+            screen_checker.after_frame(&want, frame_area, "кадр");
             // check_composing_timer живёт здесь, а не на отдельном тике:
             // после любого ввода рендер взводит dirty, так что таймер сработает;
             // в простое — force_render подхватит.

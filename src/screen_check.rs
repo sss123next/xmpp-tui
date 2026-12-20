@@ -1,0 +1,440 @@
+//! Сверка ЭКРАНА ТЕРМИНАЛА с буфером ratatui — диагностика «съедаемых» символов.
+//!
+//! Буферные тесты этот класс дефектов не видят в принципе: `TestBackend`
+//! сравнивает БУФЕРЫ целиком, а в терминал уезжает `diff` между кадрами. Если
+//! ячейку на экране стёр кто-то мимо кадра (или дифф в неё не доехал),
+//! `previous`-буфер ratatui по-прежнему уверен в старом символе — значит, diff
+//! туда больше никогда не придёт, и дыра проживёт до полной перерисовки.
+//! Симптом ровно такой, каким его описывает пользователь: последние символы
+//! строки пропали, копия из буфера полная, перерисовка меню поверх конца строки
+//! символы возвращает.
+//!
+//! Отсюда единственный честный оракул — сам терминал:
+//!
+//! * [`want_rows`] — что мы ХОТИМ видеть (из буфера кадра);
+//! * [`capture_screen`] — что терминал реально показывает (сетка панели tmux,
+//!   а без tmux — kitty по remote control); то есть наш поток байтов уже
+//!   прожит настоящим эмулятором, ничего не смоделировано.
+//!
+//! Задержку разбора tmux от устойчивой дыры отличает повторный захват: свежий
+//! кадр ещё не разобран — через десятки миллисекунд разберётся. Настоящая дыра
+//! от перезахвата не исчезает (дифф не шлёт то, что `previous` уже «знает»),
+//! поэтому о расхождении сообщаем только когда оно пережило все повторы.
+//!
+//! [`ScreenChecker`] подключается к боевому циклу и включается переменной
+//! `XMPP_TUI_SCREEN_CHECK=/path/to/log`. По умолчанию выключен: захват экрана —
+//! это отдельный процесс и единицы миллисекунд на кадр, в обычном запуске они
+//! не нужны. Если сверять нечем (нет ни tmux, ни kitty remote control),
+//! чекер пишет это один раз и сам отключается — не должен плодить процессы 60
+//! раз в секунду.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use ratatui::buffer::{Buffer, CellWidth};
+
+/// Сколько раз перезахватить экран, прежде чем признать расхождение устойчивым.
+const CAPTURE_RETRIES: usize = 8;
+const CAPTURE_DELAY: Duration = Duration::from_millis(15);
+
+/// Строки, которые обязаны быть на экране.
+///
+/// Шаг по x — по фактической ширине символа: широкий символ занимает две
+/// ячейки, вторую терминал не печатает, и без этого шага любое сравнение с
+/// `capture-pane` разъезжалось бы на каждой строке с CJK. Хвост пробелов
+/// режется: `capture-pane` тоже их не отдаёт.
+pub fn want_rows(buf: &Buffer) -> Vec<String> {
+    let (w, h) = (buf.area.width, buf.area.height);
+    (0..h)
+        .map(|y| {
+            let mut row = String::new();
+            let mut x = 0u16;
+            while x < w {
+                let symbol = buf[(x, y)].symbol();
+                row.push_str(symbol);
+                x += symbol.cell_width().max(1);
+            }
+            row.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// Сетка, полученная от терминала, — к единому виду.
+pub fn normalize(text: &str) -> Vec<String> {
+    let mut rows: Vec<String> = text
+        .replace("\r\n", "\n")
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    while rows.last().is_some_and(|r| r.is_empty()) {
+        rows.pop();
+    }
+    rows
+}
+
+/// Первая колонка, в которой строки разошлись, либо `None`.
+pub fn first_diff(want: &str, got: &str) -> Option<usize> {
+    let same = want.chars().zip(got.chars()).position(|(a, b)| a != b);
+    same.or_else(|| {
+        let (nw, ng) = (want.chars().count(), got.chars().count());
+        if nw == ng {
+            None
+        } else {
+            Some(nw.min(ng))
+        }
+    })
+}
+
+/// Отчёт о расхождении: пары want/got и caret под первой differing колонкой.
+///
+/// Caret ставится на ту же позицию строки, где лежит символ у `want`, — с
+/// поправкой на префикс `  want: `, иначе отчёт красиво подписан, но показывает
+/// не туда.
+pub fn describe(want: &[String], got: &[String], limit: usize) -> String {
+    const PREFIX: usize = "  want: ".len();
+    let mut out = String::new();
+    if want.len() != got.len() {
+        out.push_str(&format!(
+            "  строк: буфер {}, панель {} (панель меньше = кадр уехал за край)\n",
+            want.len(),
+            got.len()
+        ));
+    }
+    let differing: Vec<(usize, &str, &str)> = want
+        .iter()
+        .zip(got.iter())
+        .enumerate()
+        .filter(|(_, (w, g))| w != g)
+        .take(limit)
+        .map(|(y, (w, g))| (y, w.as_str(), g.as_str()))
+        .collect();
+    for (y, w, g) in differing {
+        let col = first_diff(w, g).unwrap_or(0);
+        out.push_str(&format!("  строка {y}:\n  want: {w}\n  got : {g}\n"));
+        out.push_str(&format!(
+            "{}^ колонка {col}\n",
+            " ".repeat(PREFIX + col.min(w.chars().count()))
+        ));
+    }
+    out
+}
+
+/// Реальная геометрия панели tmux.
+///
+/// Нужна, чтобы не путать «терминал съел правый край» с «мы рисуем в окно
+/// другого размера»: по картинке эти два случая неразличимы, а лечатся
+/// по-разному.
+pub fn pane_geometry() -> Option<(u16, u16)> {
+    let pane = std::env::var("TMUX_PANE").ok()?;
+    let output = Command::new("tmux")
+        .arg("display-message")
+        .arg("-p")
+        .arg("-t")
+        .arg(&pane)
+        .arg("#{pane_width}x#{pane_height}")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let (w, h) = text.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// Сетка панели tmux: то, как tmux разобрал наш поток байтов.
+fn capture_tmux() -> Option<Vec<String>> {
+    let pane = std::env::var("TMUX_PANE").ok()?;
+    let output = Command::new("tmux")
+        .args(["capture-pane", "-p", "-t"])
+        .arg(&pane)
+        // Ни один поток ребёнка не должен видеть наш tty: иначе чекер, который
+        // сам пишет в терминал мимо кадра, ловил бы собственные байты.
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(normalize(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Сетка окна kitty (`kitty @ get-text`) — оракул для запуска вне tmux.
+///
+/// tmux — промежуточный эмулятор: он сам пересобирает строки панели и
+/// показывает наружу СВОЮ сетку, поэтому pending-wrap и часть kitty-специфики
+/// из-под tmux не наблюдаются. Требует `allow_remote_control yes`.
+fn capture_kitty() -> Option<Vec<String>> {
+    std::env::var("KITTY_WINDOW_ID").ok()?;
+    let output = Command::new("kitty")
+        .args(["@", "get-text", "--extent", "screen"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(normalize(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Что терминал показывает сейчас. `None` — сверять нечем.
+pub fn capture_screen() -> Option<Vec<String>> {
+    if std::env::var("TMUX_PANE").is_ok() {
+        if let Some(rows) = capture_tmux() {
+            return Some(rows);
+        }
+    }
+    capture_kitty()
+}
+
+/// Чекер для боевого цикла.
+#[derive(Debug, Default)]
+pub struct ScreenChecker {
+    log: Option<PathBuf>,
+    mismatches: usize,
+    geometry_warned: bool,
+}
+
+impl ScreenChecker {
+    /// Путь к файлу отчёта. Пусто или нет переменной — сверка выключена.
+    pub const ENV: &'static str = "XMPP_TUI_SCREEN_CHECK";
+
+    pub fn from_env() -> Self {
+        let log = std::env::var_os(Self::ENV)
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty());
+        Self {
+            log,
+            mismatches: 0,
+            geometry_warned: false,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.log.is_some()
+    }
+
+    pub fn mismatches(&self) -> usize {
+        self.mismatches
+    }
+
+    fn note(&self, text: &str) {
+        let Some(path) = self.log.as_ref() else {
+            return;
+        };
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{text}");
+            let _ = file.flush();
+        }
+    }
+
+    /// Сверить экран с буфером после кадра. `area` — размер, в котором рисовали.
+    ///
+    /// Вызывается на каждом кадре, поэтому выключенный чекер обязан сразу
+    /// возвращаться: иначе диагностика стоила бы самой неисправленной ошибки.
+    pub fn after_frame(&mut self, want: &[String], area: (u16, u16), tag: &str) {
+        if !self.enabled() {
+            return;
+        }
+
+        // Размер важнее содержимого: пока окно не совпало с кадром, любая
+        // дыра в отчёте — собственная рассинхронизация размеров, а не дефект.
+        if let Some(geometry) = pane_geometry() {
+            if geometry != area {
+                if !self.geometry_warned {
+                    self.geometry_warned = true;
+                    self.note(&format!(
+                        "screen-check {tag}: панель {0}×{1}, кадр {2}×{3} — размеры разошлись, \
+                         сверка приостановлена",
+                        geometry.0, geometry.1, area.0, area.1
+                    ));
+                }
+                return;
+            }
+            self.geometry_warned = false;
+        }
+
+        let Some(mut got) = capture_screen() else {
+            self.note(
+                "screen-check: сверять нечем — нет ни сетки панели tmux (`TMUX_PANE` + \
+                 `tmux capture-pane`), ни kitty remote control (`KITTY_WINDOW_ID` + \
+                 `allow_remote_control yes`); чекер отключается",
+            );
+            self.log = None;
+            return;
+        };
+
+        let mut retries = 0;
+        while got != want && retries < CAPTURE_RETRIES {
+            std::thread::sleep(CAPTURE_DELAY);
+            retries += 1;
+            got = capture_screen().unwrap_or_default();
+        }
+        if got != want {
+            self.mismatches += 1;
+            self.note(&format!(
+                "screen-check {tag}: РАСХОЖДЕНИЕ пережило {retries} перезахватов\n{}",
+                describe(want, &got, 6)
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::buffer::Cell;
+    use ratatui::layout::Rect;
+
+    fn buf_with(w: u16, h: u16, rows: &[&str]) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        for (y, row) in rows.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                buf[(x as u16, y as u16)] = Cell::from(ch);
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn t_want_rows_reads_cells_and_trims_tail() {
+        let buf = buf_with(10, 2, &["tail", ""]);
+        let rows = want_rows(&buf);
+        assert_eq!(rows.len(), 2, "строк столько же, сколько ячеек по высоте");
+        assert_eq!(rows[0], "tail", "хвостовые пробелы обрезаются");
+        assert_eq!(rows[1], "");
+    }
+
+    /// Широкий символ занимает две ячейки, вторую терминал не печатает. Если
+    /// идти по x единичкой, вторая ячейка даст пустой символ — и каждая строка
+    /// с CJK разойдётся с `capture-pane` на ровном месте.
+    #[test]
+    fn t_want_rows_does_not_duplicate_the_right_half_of_a_wide_cell() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        buf[(0, 0)].set_symbol("中");
+        buf[(2, 0)] = Cell::from('a');
+        assert_eq!(want_rows(&buf), vec!["中a"]);
+    }
+
+    #[test]
+    fn t_normalize_crlf_and_trailing_blanks() {
+        assert_eq!(normalize("a  \r\nb\t\r\n\r\n\r\n"), vec!["a", "b"]);
+        assert_eq!(normalize(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn t_first_diff_reports_column_and_length_difference() {
+        assert_eq!(first_diff("абвгд", "абвгд"), None);
+        assert_eq!(first_diff("абвгд", "абвг"), Some(4), "съеден последний");
+        assert_eq!(first_diff("абвгд", "абвхд"), Some(3), "сопоставка по символам");
+        assert_eq!(first_diff("", "x"), Some(0));
+    }
+
+    /// Отчёт обязан указать колонку, где символ пропал, — это единственное, что
+    /// потом можно сопоставить с кодом. Caret стоит на позиции символа в
+    /// строке `want`, то есть со сдвигом на префикс `  want: `.
+    #[test]
+    fn t_describe_points_at_the_missing_column() {
+        let report = describe(&["привет мир".to_string()], &["привет ми".to_string()], 5);
+        assert!(report.contains("want: привет мир"), "{report}");
+        assert!(report.contains("got : привет ми"), "{report}");
+        let caret = report
+            .lines()
+            .find(|l| l.contains('^'))
+            .unwrap_or_else(|| panic!("нет caret: {report}"));
+        assert_eq!(
+            caret.find('^'),
+            Some("  want: ".len() + 9),
+            "caret под пропавшим символом: {report}"
+        );
+    }
+
+    #[test]
+    fn t_describe_only_lists_rows_that_differ() {
+        let want = vec!["одинаково".to_string(), "а".to_string()];
+        let got = vec!["одинаково".to_string(), "б".to_string()];
+        let report = describe(&want, &got, 5);
+        assert!(!report.contains("одинаково"), "совпавшие строки не нужны: {report}");
+        assert!(report.contains("строка 1"), "{report}");
+    }
+
+    #[test]
+    fn t_checker_is_off_without_env_and_on_with_a_path() {
+        let _env = crate::EnvGuard::lock();
+        std::env::remove_var(ScreenChecker::ENV);
+        assert!(!ScreenChecker::from_env().enabled(), "по умолчанию сверки нет");
+
+        std::env::set_var(ScreenChecker::ENV, "");
+        assert!(!ScreenChecker::from_env().enabled(), "пустое значение — тоже выключено");
+
+        std::env::set_var(ScreenChecker::ENV, "/tmp/screen-check.log");
+        let checker = ScreenChecker::from_env();
+        assert!(checker.enabled(), "путь в переменной — включено");
+        std::env::remove_var(ScreenChecker::ENV);
+    }
+
+    /// Выключенный чекер не имеет права порождать процессы и вообще что-либо
+    /// делать: он вызывается на каждом кадре боевого цикла.
+    #[test]
+    fn t_disabled_checker_does_nothing_and_costs_nothing() {
+        let _env = crate::EnvGuard::lock();
+        std::env::remove_var(ScreenChecker::ENV);
+        let mut checker = ScreenChecker::from_env();
+        checker.after_frame(&["что-то".to_string()], (80, 24), "кадр");
+        assert_eq!(checker.mismatches(), 0);
+        assert!(!checker.enabled());
+    }
+
+    /// Если оракул недоступен (нет tmux и нет kitty remote control), сверка
+    /// обязана выключиться сама: иначе боевой цикл будет плодить process по
+    /// захвату экрана на каждый кадр до конца сессии.
+    #[test]
+    fn t_checker_disables_itself_when_there_is_nothing_to_capture() {
+        let _env = crate::EnvGuard::lock();
+        let saved_pane = std::env::var("TMUX_PANE").ok();
+        let saved_win = std::env::var("KITTY_WINDOW_ID").ok();
+        std::env::remove_var("TMUX_PANE");
+        std::env::remove_var("KITTY_WINDOW_ID");
+        std::env::set_var(ScreenChecker::ENV, "/tmp/screen-check-test.log");
+
+        let mut checker = ScreenChecker::from_env();
+        assert!(checker.enabled());
+        checker.after_frame(&["строка".to_string()], (80, 24), "кадр");
+        assert!(
+            !checker.enabled(),
+            "оракула нет — чекер обязан отключиться, а не звать tmux каждый кадр"
+        );
+
+        match saved_pane {
+            Some(v) => std::env::set_var("TMUX_PANE", v),
+            None => std::env::remove_var("TMUX_PANE"),
+        }
+        match saved_win {
+            Some(v) => std::env::set_var("KITTY_WINDOW_ID", v),
+            None => std::env::remove_var("KITTY_WINDOW_ID"),
+        }
+        std::env::remove_var(ScreenChecker::ENV);
+    }
+
+    /// При разошедшихся размерах сверять нечего: стенд рисует шире панели,
+    /// правый край обрезается, и собственная рассинхронизация размеров
+    /// записывается в отчёт как украденный символ. Такой кадр надо промолчать.
+    #[test]
+    fn t_geometry_mismatch_is_not_reported_as_a_stolen_symbol() {
+        let _env = crate::EnvGuard::lock();
+        std::env::set_var(ScreenChecker::ENV, "/tmp/screen-check-test.log");
+        let mut checker = ScreenChecker::from_env();
+        // Заведомо невозможный размер кадра: панель tmux такого не вернёт ни при
+        // каком окне, а значит расхождения быть не должно — только предупреждение.
+        checker.after_frame(&vec!["x".to_string(); 300], (4000, 300), "кадр");
+        assert_eq!(
+            checker.mismatches(),
+            0,
+            "рассинхронизация размеров — не съеденный символ"
+        );
+        std::env::remove_var(ScreenChecker::ENV);
+    }
+}

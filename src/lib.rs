@@ -5,6 +5,7 @@ pub mod config;
 pub mod control;
 pub mod history;
 pub mod mam;
+pub mod screen_check;
 pub mod secret;
 pub mod spell;
 pub mod terminal;
