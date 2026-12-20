@@ -66,36 +66,69 @@ const REPAINT_COOLDOWN: Duration = Duration::from_millis(500);
 /// мы не обещали, зато их последствия — перемещение курсора, очистку строки —
 /// на сетке видно целиком, и терять этот сигнал нельзя.
 fn visible_cells(line: &str) -> String {
-    line.chars()
-        .filter(|c| c.width().unwrap_or(1) != 0)
+    line.chars().filter(|c| visible(*c)).collect()
+}
+
+/// Печатается ли скаляр на сетке (терминал не рисует нулевую ширину).
+fn visible(ch: char) -> bool {
+    ch.width().unwrap_or(1) != 0
+}
+
+/// Скаляры строки буфера с колонками их клеток: `(скаляр, x)`.
+///
+/// Единственный обход, из которого растут и [`want_rows`], и [`want_grid`] —
+/// иначе индекс символа и колонка экрана неизбежно разъедутся (именно так и
+/// было, пока колонок не было вовсе). Шаг по x — фактическая ширина клетки
+/// (`ForcedWidth` важнее суммы ширин скаляров символа): ею же шагает дифф и
+/// за ней идёт терминал. Шаг по `UnicodeWidthStr` роняет следующую клетку
+/// после каждого кластера, где терминал платит меньше модели (деванагари
+/// `कि`), — и оракул винит терминал в съеденном символе, которого тот не
+/// терял. Хвост пробелов режется здесь же: `capture-pane` их тоже не отдаёт.
+fn want_scalars(buf: &Buffer) -> Vec<Vec<(char, u16)>> {
+    let (w, h) = (buf.area.width, buf.area.height);
+    (0..h)
+        .map(|y| {
+            let mut cells: Vec<(char, u16)> = Vec::new();
+            let mut x = 0u16;
+            while x < w {
+                let cell = &buf[(x, y)];
+                cells.extend(cell.symbol().chars().filter(|c| visible(*c)).map(|ch| (ch, x)));
+                x += cell.cell_width().max(1);
+            }
+            while cells.last().is_some_and(|(ch, _)| ch.is_whitespace()) {
+                cells.pop();
+            }
+            cells
+        })
         .collect()
 }
 
 /// Строки, которые обязаны быть на экране.
 ///
-/// Шаг по x — по фактической ширине символа: широкий символ занимает две
-/// ячейки, вторую терминал не печатает, и без этого шага любое сравнение с
-/// `capture-pane` разъезжалось бы на каждой строке с CJK. Хвост пробелов
-/// режется: `capture-pane` тоже их не отдаёт.
+/// Широкий символ занимает две ячейки, вторую терминал не печатает, и без
+/// шага по клеткам любое сравнение с `capture-pane` разъезжалось бы на каждой
+/// строке с CJK. Позиция в такой строке — НЕ колонка терминала (см.
+/// [`want_grid`]): кластер сворачивается в один скаляр, а keycap стоит при
+/// этом две колонки.
 pub fn want_rows(buf: &Buffer) -> Vec<String> {
-    let (w, h) = (buf.area.width, buf.area.height);
-    (0..h)
-        .map(|y| {
-            let mut row = String::new();
-            let mut x = 0u16;
-            while x < w {
-                let cell = &buf[(x, y)];
-                row.push_str(cell.symbol());
-                // Шаг — фактическая ширина клетки (`ForcedWidth` важнее суммы
-                // ширин скаляров символа): ею же шагает дифф и за ней идёт
-                // терминал. Шаг по `UnicodeWidthStr` роняет следующую клетку
-                // после каждого кластера, где терминал платит меньше модели
-                // (деванагари `कि`), — и оракул винит терминал в съеденном
-                // символе, которого тот не терял.
-                x += cell.cell_width().max(1);
-            }
-            visible_cells(&row).trim_end().to_string()
-        })
+    want_scalars(buf)
+        .into_iter()
+        .map(|cells| cells.into_iter().map(|(ch, _)| ch).collect())
+        .collect()
+}
+
+/// Колонка сетки для каждого скаляра [`want_rows`]: `grid[y][i]` — где на
+/// экране лежит `i`-й символ `want_rows(y)`.
+///
+/// Без этой таблицы отчёт адресует экран пальцем в свёрнутую строку: после
+/// каждого keycap/VS16-кластера (один скаляр на две колонки) «колонка» в логе
+/// отстаёт от настоящей клетки ещё на одну. Стенд на этом же разрыве стирал
+/// хвост не в той клетке и возвращал его другой ширины — то есть сам рисовал
+/// дыру, которую потом искал у продукта.
+pub fn want_grid(buf: &Buffer) -> Vec<Vec<u16>> {
+    want_scalars(buf)
+        .into_iter()
+        .map(|cells| cells.into_iter().map(|(_, x)| x).collect())
         .collect()
 }
 
@@ -113,7 +146,9 @@ pub fn normalize(text: &str) -> Vec<String> {
     rows
 }
 
-/// Первая колонка, в которой строки разошлись, либо `None`.
+/// Первая позиция (в свёрнутой строке), в которой они разошлись, либо `None`.
+///
+/// Это НЕ колонка терминала: см. [`want_grid`].
 pub fn first_diff(want: &str, got: &str) -> Option<usize> {
     let same = want.chars().zip(got.chars()).position(|(a, b)| a != b);
     same.or_else(|| {
@@ -126,11 +161,13 @@ pub fn first_diff(want: &str, got: &str) -> Option<usize> {
     })
 }
 
-/// Отчёт о расхождении: пары want/got и caret под первой differing колонкой.
+/// Отчёт о расхождении: пары want/got и caret под первой разошедшейся позицией.
 ///
 /// Caret ставится на ту же позицию строки, где лежит символ у `want`, — с
-/// поправкой на префикс `  want: `, иначе отчёт красиво подписан, но показывает
-/// не туда.
+/// поправкой на префикс `  want: `. Координата подписана «позиция», а не
+/// «колонка»: строки свёрнуты (кластер = один скаляр), и за таким кластером
+/// позиция отстаёт от колонки терминала. Колонку знает только дамп клеток
+/// стенда, которому для этого отдали [`want_grid`].
 pub fn describe(want: &[String], got: &[String], limit: usize) -> String {
     const PREFIX: usize = "  want: ".len();
     let mut out = String::new();
@@ -153,7 +190,7 @@ pub fn describe(want: &[String], got: &[String], limit: usize) -> String {
         let col = first_diff(w, g).unwrap_or(0);
         out.push_str(&format!("  строка {y}:\n  want: {w}\n  got : {g}\n"));
         out.push_str(&format!(
-            "{}^ колонка {col}\n",
+            "{}^ позиция {col}\n",
             " ".repeat(PREFIX + col.min(w.chars().count()))
         ));
         let (ew, eg) = (escape_row(w), escape_row(g));
@@ -493,6 +530,55 @@ mod tests {
         assert_eq!(want_rows(&buf), vec!["\u{915}\u{93F}X"]);
     }
 
+    /// `want_rows` сворачивает кластер в один скаляр, и позиция в такой строке
+    /// перестаёт быть колонкой терминала: keycap `1`+U+FE0F+U+20E3 — один скаляр
+    /// на ДВЕ колонки сетки. Без таблицы колонок отчёт подписывает «колонка 56»
+    /// там, где клетка стоит в 58, а самопроверка стенда стирает хвост на
+    /// клетку левее и возвращает его другой ширины — то есть рисует дыру сама.
+    #[test]
+    fn t_want_grid_maps_folded_scalars_to_terminal_columns() {
+        use ratatui::buffer::CellDiffOption;
+        use std::num::NonZeroU16;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 2));
+        for x in [0, 2] {
+            buf[(x, 0)]
+                .set_symbol("1\u{FE0F}\u{20E3}")
+                .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap()));
+        }
+        buf[(4, 0)] = Cell::from('A');
+        buf[(6, 0)] = Cell::from('B');
+
+        let rows = want_rows(&buf);
+        assert_eq!(rows[0], "11A B", "кластер сворачивается в видимую базу");
+        assert_eq!(
+            want_grid(&buf)[0],
+            vec![0, 2, 4, 5, 6],
+            "колонки обязаны быть сеткой, а не индексами свёрнутой строки"
+        );
+
+        // Инвариант, на котором держится весь отчёт: у каждого скаляра
+        // свёрнутой строки есть своя колонка — иначе любой «cN» адресует
+        // экран мимо того места, где символ действительно нарисован.
+        for (row, grid) in want_rows(&buf).iter().zip(want_grid(&buf)) {
+            assert_eq!(
+                row.chars().count(),
+                grid.len(),
+                "строка {row:?} и таблица колонок {grid:?} разъехались"
+            );
+        }
+    }
+
+    /// Хвостовые пробелы режутся и в строке, и в таблице — иначе инвариант
+    /// длины breaks на каждой строке, у которой справа пустота (то есть почти
+    /// на каждой).
+    #[test]
+    fn t_want_grid_trims_blanks_with_the_row() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        buf[(0, 0)] = Cell::from('x');
+        assert_eq!(want_rows(&buf), vec!["x"]);
+        assert_eq!(want_grid(&buf), vec![vec![0u16]]);
+    }
+
     #[test]
     fn t_normalize_crlf_and_trailing_blanks() {
         assert_eq!(normalize("a  \r\nb\t\r\n\r\n\r\n"), vec!["a", "b"]);
@@ -634,6 +720,21 @@ mod tests {
             !report.contains("?want:"),
             "обычный текст не надо плодить дважды:\n{report}"
         );
+    }
+
+    /// Координата в отчёте — позиция в СВЁРНУТОЙ строке, а не колонка
+    /// терминала: за каждым keycap/VS16-кластером они расходятся ещё на
+    /// клетку. Пока caret подписывался «колонкой», разбор лога отправлял к
+    /// неверной клетке буфера (в стенде — «колонка 56» при клетке x=58).
+    #[test]
+    fn t_describe_does_not_call_a_folded_position_a_terminal_column() {
+        let report = describe(&["привет мир".to_string()], &["привет ми".to_string()], 5);
+        let caret = report
+            .lines()
+            .find(|l| l.contains('^'))
+            .unwrap_or_else(|| panic!("нет caret: {report}"));
+        assert!(caret.contains("позиция"), "координату надо звать позицией: {report}");
+        assert!(!caret.contains("колонка"), "колонкой свёрнутую позицию звать нельзя: {report}");
     }
 
     #[test]

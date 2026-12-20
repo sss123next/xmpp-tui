@@ -368,7 +368,10 @@ fn first_diff(want: &str, got: &str) -> Option<usize> {
         })
 }
 
-/// Отчёт о расхождении: строки с caret под первой differing колонкой.
+/// Отчёт о расхождении: строки с caret под первой разошедшейся позицией.
+///
+/// Позиция считается по свёрнутой строке (`want_rows` выбрасывает нулевые
+/// скаляры), колонкой терминала её звать нельзя.
 fn describe(want: &[String], got: &[String], limit: usize) -> String {
     let mut out = String::new();
     if want.len() != got.len() {

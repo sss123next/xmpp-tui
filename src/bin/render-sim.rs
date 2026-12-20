@@ -485,6 +485,9 @@ fn run(args: Args) -> color_eyre::Result<usize> {
 
         // 3. Кадр — тем же путём, что в бою (синхронизация + OSC 777).
         let mut want: Vec<String> = Vec::new();
+        // Колонки сетки для каждой позиции `want`: без них отчёт и самопроверка
+        // адресуют экран индексом свёрнутой строки (см. `screen_check::want_grid`).
+        let mut grid: Vec<Vec<u16>> = Vec::new();
         let mut odd: Vec<(u16, u16, String, u16)> = Vec::new();
         let mut area = Rect::new(0, 0, 0, 0);
         let tap_start = tap_pos.load(Ordering::Relaxed);
@@ -493,9 +496,13 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             ui::ui(f, &app);
             let buf = f.buffer_mut();
             want = screen_check::want_rows(buf);
+            grid = screen_check::want_grid(buf);
             odd = odd_cells(buf);
         })?;
         trim_empty_tail(&mut want);
+        while grid.last().is_some_and(|r| r.is_empty()) {
+            grid.pop();
+        }
         let tap_end = tap_pos.load(Ordering::Relaxed);
 
         // 4. Самопроверка: стереть хвост реальной строки МИМО кадра — ровно
@@ -504,13 +511,14 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         //    ничего не значит (см. [`Args::inject_every`]).
         let mut erased: Option<Erased> = None;
         if args.inject_every != 0 && frame % args.inject_every == 0 {
-            erased = erase_tail(&mut term, &want, area.width);
+            erased = erase_tail(&mut term, &want, &grid, area.width);
             match &erased {
                 Some(e) => logln(
                     &mut log,
                     &format!(
-                        "кадр {frame}: САМОПРОВЕРКА — стёрто {} символов в строке {} с колонки {} \
-                         (мимо рендера): {:?}",
+                        "кадр {frame}: САМОПРОВЕРКА — стёрто {} колонок ({} символов) в строке {} \
+                         с колонки {} (мимо рендера): {:?}",
+                        e.cols,
                         e.text.chars().count(),
                         e.row,
                         e.col,
@@ -599,10 +607,18 @@ fn run(args: Args) -> color_eyre::Result<usize> {
                         odd_row(&odd, row)
                     ),
                 );
-                logln(
-                    &mut log,
-                    &format!("    клетки: {}", diff_cells(&want[row], &got[row])),
-                );
+                // `mismatches` считает и разницу числа строк: если все
+                // сопоставленные строки совпали, а панель короче, расходящейся
+                // строки нет — и давить клетки не по чему.
+                if let (Some(w), Some(g)) = (want.get(row), got.get(row)) {
+                    logln(
+                        &mut log,
+                        &format!(
+                            "    клетки: {}",
+                            diff_cells(w, g, grid.get(row).map_or(&[][..], |r| r))
+                        ),
+                    );
+                }
                 // Диапазон байтов кадра в тапе позволяет докопаться до причинного
                 // уже по потоку: видно, уехала ли ячейка вообще.
                 logln(
@@ -901,29 +917,45 @@ fn first_diff_row(want: &[String], got: &[String]) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// Координата расхождения: `cN` — колонка сетки (из таблицы [`screen_check::want_grid`]),
+/// `пN` — позиция за свёрнутым хвостом want-строки, где колонки уже нет.
+fn place(grid: &[u16], i: usize) -> String {
+    match grid.get(i) {
+        Some(x) => format!("c{x}"),
+        None => format!("п{i}"),
+    }
+}
+
 /// Расходящиеся клетки строки: колонка, клетка буфера, клетка панели.
 ///
-/// Разбор посимвольный и колоночный: широкая клетка сдвигает счётчик на 2,
-/// поэтому «сдвиг на клетку» виден как расхождение именно в колодце, а не в
-/// индексе символа. До шести позиций — дальше обычно тот же сдвиг.
-fn diff_cells(want: &str, got: &str) -> String {
+/// Позиции сторон сопоставлены поскалярно (тем же пространством, что и
+/// сравнение), а подписаны КОЛОНКАМИ сетки из `grid`: у свёрнутой строки
+/// индекс символа отстаёт от колонки на каждую клетку, где терминал платил
+/// два за один скаляр (keycap, VS16). До шести позиций — дальше обычно тот
+/// же сдвиг.
+fn diff_cells(want: &str, got: &str, grid: &[u16]) -> String {
+    let wv: Vec<char> = want.chars().collect();
+    let gv: Vec<char> = got.chars().collect();
+    let tail = |v: &[char], at: usize| -> String {
+        v[at.min(v.len())..].iter().collect::<String>().escape_debug().to_string()
+    };
     let mut out: Vec<String> = Vec::new();
-    let mut wch = want.chars().peekable();
-    let mut gch = got.chars().peekable();
-    let mut col = 0u32;
-    while wch.peek().is_some() || gch.peek().is_some() {
-        let (Some(w), Some(g)) = (wch.peek().copied(), gch.peek().copied()) else {
-            let rest = if wch.peek().is_some() {
-                format!("c{col} want={:?} got=∅", wch.collect::<String>().escape_debug().to_string())
+    let mut i = 0usize;
+    while i < wv.len() || i < gv.len() {
+        if wv.get(i).is_none() || gv.get(i).is_none() {
+            let rest = if wv.get(i).is_some() {
+                format!("{} want={:?} got=∅", place(grid, i), tail(&wv, i))
             } else {
-                format!("c{col} want=∅ got={:?}", gch.collect::<String>().escape_debug().to_string())
+                format!("{} want=∅ got={:?}", place(grid, i), tail(&gv, i))
             };
             out.push(rest);
             break;
-        };
+        }
+        let (w, g) = (wv[i], gv[i]);
         if w != g {
             out.push(format!(
-                "c{col} {:?}≠{:?}",
+                "{} {:?}≠{:?}",
+                place(grid, i),
                 w.escape_debug().to_string(),
                 g.escape_debug().to_string()
             ));
@@ -931,9 +963,7 @@ fn diff_cells(want: &str, got: &str) -> String {
                 break;
             }
         }
-        col += unicode_width::UnicodeWidthChar::width(w).unwrap_or(0) as u32;
-        wch.next();
-        gch.next();
+        i += 1;
     }
     if out.is_empty() {
         "расхождение только в длине строк".to_string()
@@ -952,9 +982,13 @@ fn trim_empty_tail(rows: &mut Vec<String>) {
 }
 
 /// Что именно стёрто, чтобы вернуть на место.
+#[derive(Debug)]
 struct Erased {
     row: u16,
+    /// Колонка СЕТКИ, где начинается стирание.
     col: u16,
+    /// Сколько КОЛОНОК сетки заняло стирание (широкая клетка — две).
+    cols: u16,
     text: String,
 }
 
@@ -973,42 +1007,63 @@ fn cell_width_of(text: &str) -> u16 {
     width
 }
 
-/// Колонока ячейки, с которой начинается `n`-й символ строки.
+/// Выбор хвоста для самопроверки: (строка, колонка, ширина, скаляры).
 ///
-/// Экран адресуется ячейками, а не символами: без этого шага стирание уехало
-/// бы в середину широкого символа, а это уже другой дефект.
-fn cell_col(row: &str, n: usize) -> u16 {
-    cell_width_of(&row.chars().take(n).collect::<String>())
+/// Экран адресуется ячейками, а не символами, и `want` — строка СВЁРНУТАЯ
+/// (нулевые скаляры кластеров из неё выброшены): без таблицы колонок из
+/// [`screen_check::want_grid`] стирание уезжало на клетку левее за каждый
+/// keycap/VS16 перед хвостом, а обратно летело `ERASE_LEN` пробелами против
+/// более широкого хвоста. Стенд получал собственную дыру и собственный сдвиг
+/// и затем честно докладывал о них как о находках продукта.
+fn pick_tail(want: &[String], grid: &[Vec<u16>], screen_w: u16) -> Option<Erased> {
+    for row in (0..want.len()).rev() {
+        let chars: Vec<char> = want[row].chars().collect();
+        if chars.len() < ERASE_LEN + 8 {
+            continue;
+        }
+        let Some(cells) = grid.get(row) else { continue };
+        let start = chars.len() - ERASE_LEN;
+        let Some(&col) = cells.get(start) else { continue };
+        let text: String = chars[start..].iter().collect();
+        let cols = cell_width_of(&text);
+        // Стирание в последнюю колонку задело бы pending-wrap, и следующий
+        // кадр получил бы пересыл вместо дыры.
+        if usize::from(col) + usize::from(cols) + 2 > usize::from(screen_w) {
+            continue;
+        }
+        return Some(Erased {
+            row: row as u16,
+            col,
+            cols,
+            text,
+        });
+    }
+    None
 }
 
-/// Стирает хвост последней пригодной строки пробелами — МИМО рендера.
+/// Стирает выбранный хвост пробелами — МИМО рендера.
 ///
 /// Это модель симптома, сделанная руками стенда: дифф после такого не шлёт
 /// ничего, потому что `previous`-буфер по-прежнему уверен в стёртых символах.
-/// Строка берётся снизу (последние нарисованные сообщения — то, что видно при
-/// скролле) и не доходя правого края: стирание в последнюю колонку задело бы
-/// pending-wrap, и следующий кадр получил бы пересыл вместо дыры.
+/// Строку и клетку выбирает [`pick_tail`].
 fn erase_tail(
     term: &mut Terminal<CrosstermBackend<Tap>>,
     want: &[String],
+    grid: &[Vec<u16>],
     screen_w: u16,
 ) -> Option<Erased> {
-    let row = (0..want.len()).rev().find(|&y| {
-        want[y].chars().count() >= ERASE_LEN + 8
-            && cell_width_of(&want[y]) + ERASE_LEN as u16 + 2 < screen_w
-    })?;
-    let chars: Vec<char> = want[row].chars().collect();
-    let start = chars.len() - ERASE_LEN;
-    let text: String = chars[start..].iter().collect();
-    let col = cell_col(&want[row], start);
+    let erased = pick_tail(want, grid, screen_w)?;
     let out = term.backend_mut();
-    write!(out, "\x1b[{};{}H{}", row + 1, col + 1, " ".repeat(ERASE_LEN)).ok()?;
+    write!(
+        out,
+        "\x1b[{};{}H{}",
+        erased.row + 1,
+        erased.col + 1,
+        " ".repeat(usize::from(erased.cols))
+    )
+    .ok()?;
     out.flush().ok()?;
-    Some(Erased {
-        row: row as u16,
-        col,
-        text,
-    })
+    Some(erased)
 }
 
 /// Возвращает стёртое на место: следующий кадр обязан стартовать с чистого
@@ -1123,7 +1178,10 @@ fn restore(stdout: &mut io::Stdout, caps: &TerminalCapabilities) {
 
 #[cfg(test)]
 mod tests {
-    use super::{odd_cells, parse_from, PathBuf};
+    use super::{
+        cell_width_of, diff_cells, odd_cells, parse_from, pick_tail, screen_check, PathBuf,
+        ERASE_LEN,
+    };
 
     fn argv(args: &[&str]) -> Vec<String> {
         std::iter::once("render-sim".to_string())
@@ -1206,5 +1264,109 @@ mod tests {
             odd.contains(&(2, 0, "\u{304d}".to_string(), 2u16)),
             "голая широкая клетка остаётся в дампе с шириной 2: {odd:?}"
         );
+    }
+
+    /// `diff_cells` обязан подписывать расхождения КОЛОНКАМИ сетки, а не
+    /// шагать по свёрнутой строке шириной её оставшихся скаляров: keycap —
+    /// один скаляр на две колонки, и после него прежний разбор докладывал
+    /// «c1» там, где клетка стоит в колонке 2 (в живом прогоне стенда это и
+    /// было «c56» при клетке x=58 — координата, по которой ничего не найти).
+    #[test]
+    fn t_diff_cells_names_grid_columns() {
+        use ratatui::buffer::{Buffer, Cell, CellDiffOption};
+        use ratatui::layout::Rect;
+        use std::num::NonZeroU16;
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        buf[(0, 0)]
+            .set_symbol("1\u{FE0F}\u{20E3}")
+            .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap()));
+        buf[(2, 0)] = Cell::from('A');
+        buf[(3, 0)] = Cell::from('B');
+        let want = screen_check::want_rows(&buf);
+        let grid = screen_check::want_grid(&buf);
+        assert_eq!(want[0], "1AB", "{want:?}");
+        assert_eq!(grid[0], vec![0, 2, 3]);
+
+        // Панель «потеряла» A: позиция в свёрнутой строке — 1, клетка на
+        // экране — колонка 2.
+        let cells = diff_cells(&want[0], "1B", &grid[0]);
+        assert!(cells.contains("c2"), "нужна колонка сетки: {cells}");
+        assert!(!cells.contains("c1"), "позиция свёрнутой строки — не координата: {cells}");
+    }
+
+    /// Самопроверка стенда стирает хвост «руками», минуя кадр, — и обязана
+    /// делать это КОЛОНОКАМИ сетки. Старая мера адресовала клетку индексом
+    /// скаляра в свёрнутой строке (`cell_col`): keycap перед хвостом — один
+    /// скаляр на две колонки, поэтому стирание прилетало на клетку левее, а
+    /// обратно печаталось `ERASE_LEN` пробелами против более широкого хвоста.
+    /// То есть стенд сам рисовал дыру и сдвиг, которые потом искал у продукта.
+    #[test]
+    fn t_pick_tail_blanks_grid_columns_not_scalar_count() {
+        use ratatui::buffer::{Buffer, Cell, CellDiffOption};
+        use ratatui::layout::Rect;
+        use std::num::NonZeroU16;
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        buf[(0, 0)]
+            .set_symbol("1\u{FE0F}\u{20E3}")
+            .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap()));
+        for (i, ch) in "abcdefgh".chars().enumerate() {
+            buf[(2 + i as u16, 0)] = Cell::from(ch);
+        }
+        buf[(10, 0)] = Cell::from('中');
+        for (i, ch) in "ijk".chars().enumerate() {
+            buf[(12 + i as u16, 0)] = Cell::from(ch);
+        }
+        let want = screen_check::want_rows(&buf);
+        let grid = screen_check::want_grid(&buf);
+        assert_eq!(want[0], "1abcdefgh\u{4e2d}ijk", "{want:?}");
+
+        let e = pick_tail(&want, &grid, 40).expect("хвост находится");
+        let start = want[0].chars().count() - ERASE_LEN;
+        assert_eq!(
+            e.col, grid[0][start],
+            "клетка берётся из сетки (index {start} свёрнутой строки = колонка {}), \
+             старая мера давала {start}",
+            grid[0][start]
+        );
+        assert_eq!(e.row, 0);
+        assert_eq!(
+            e.cols,
+            cell_width_of(&e.text),
+            "стирается ровно столько колонок, сколько займёт возврат: {:?}",
+            e.text
+        );
+        assert_eq!(e.cols, ERASE_LEN as u16 + 1, "в хвосте широкая клетка");
+        assert!(
+            usize::from(e.col) + usize::from(e.cols) + 2 <= 40,
+            "стирание не задевает pending-wrap: {e:?}"
+        );
+    }
+
+    /// Строк без пригодного хвоста много (пустые, короткие, прижатые к правому
+    /// краю). `pick_tail` обязана их пропускать, а не вычислять координату
+    /// за краем сетки — иначе самопроверка пишет за пределы панели.
+    #[test]
+    fn t_pick_tail_skips_rows_without_room() {
+        use ratatui::buffer::{Buffer, Cell};
+        use ratatui::layout::Rect;
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 3));
+        buf[(0, 0)] = Cell::from('x');
+        for (i, ch) in "abcdef".chars().enumerate() {
+            buf[(1 + i as u16, 1)] = Cell::from(ch);
+        }
+        for (i, ch) in "abcdefghijkl".chars().enumerate() {
+            buf[(1 + i as u16, 2)] = Cell::from(ch);
+        }
+        let want = screen_check::want_rows(&buf);
+        let grid = screen_check::want_grid(&buf);
+        assert!(
+            pick_tail(&want, &grid, 12).is_none(),
+            "хвост упёрся в правый край (колонки 9..13 из 12): {want:?}"
+        );
+        let e = pick_tail(&want, &grid, 40).expect("в широкой панели хвост есть");
+        assert_eq!(e.row, 2, "строка берётся снизу");
     }
 }
