@@ -104,6 +104,11 @@ mod history_chain_tests;
 #[cfg(test)]
 mod history_render_tests;
 
+// Ширина глифов: chrome не имеет права печатать то, что эмулятор считает шире
+// (`src/bin/width-probe.rs` — таблица замеров, откуда взялся этот набор).
+#[cfg(test)]
+mod width_contract_tests;
+
 // UI rendering / interaction tests.
 #[cfg(test)]
 mod ui_tests;

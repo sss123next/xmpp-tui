@@ -1834,7 +1834,7 @@ pub fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) ->
 ///
 /// Каждый элемент — либо заголовок группы (стиль `roster_group_header`), либо
 /// контакт (стиль `roster_item`/`roster_highlight`). Контакты без групп
-/// попадают в секцию «☰ General» в начале. Если у контакта несколько групп —
+/// попадают в секцию «≡ General» в начале. Если у контакта несколько групп —
 /// он отображается в первой (по алфавиту).
 ///
 /// Возвращает (виджеты, ключи): второй вектор — нормализованный JID для каждого
@@ -1873,7 +1873,7 @@ pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<St
     // 1. Секция без группы
     if !no_group.is_empty() {
         items.push(
-            ListItem::new(" ☰ General").style(Style::default().fg(app.theme.roster_group_header)),
+            ListItem::new(" ≡ General").style(Style::default().fg(app.theme.roster_group_header)),
         );
         roster_idx.push(None); // заголовок — не контакт
         for &i in &no_group {
@@ -1889,7 +1889,7 @@ pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<St
     for name in group_names {
         let contacts = &groups[name];
         items.push(
-            ListItem::new(format!(" ☰ {name}"))
+            ListItem::new(format!(" ≡ {name}"))
                 .style(Style::default().fg(app.theme.roster_group_header)),
         );
         roster_idx.push(None); // заголовок — не контакт

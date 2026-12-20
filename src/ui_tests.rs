@@ -1751,7 +1751,7 @@ use crate::test_harness::*;
             event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 2,
-                // После группировки: строка 0 = a@example.org, 1 = ☰ General, 2 = b@example.org
+                // После группировки: строка 0 = a@example.org, 1 = ≡ General, 2 = b@example.org
                 row: inner.top() + 2, // клик по второму контакту (b@example.org)
                 modifiers: KeyModifiers::NONE,
             },

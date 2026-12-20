@@ -823,7 +823,7 @@ impl App {
                     let ts = self.now_formatted();
                     self.buffers.push_message(
                         status_idx,
-                        format!("[{ts}] ☰ {jid} removed from the roster by the server"),
+                        format!("[{ts}] ≡ {jid} removed from the roster by the server"),
                     );
                 }
                 tracing::info!("RosterItemRemoved: {jid}");
