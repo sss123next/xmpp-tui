@@ -282,26 +282,21 @@ where
 /// обязан поставить перед ней `MoveTo`: рамка встанет там, где ей положено, а не
 /// там, куда её сдвинул дрейф.
 ///
-/// Класс символов — рамочный (`U+2500..=U+257F`) без горизонтальных линий: дрейф
-/// горизонтален и рождается только в строках с содержимым, так что цельная
-/// горизонтальная линия не съезжает, а вертикальные разделители с углами —
-/// ровно то, что сносит.
+/// Класс символов — весь рамочный блок `U+2500..=U+257F`, включая горизонтали.
+/// С горизонталями я ошибся: тап потерянного кадра показал `│` в колонке 1
+/// строки нижнего `└──┘`, куда за кадр не приехало ни одной записи, — то есть
+/// залежавшийся вертикальный разделитель переживает кадр именно под
+/// горизонталью, которую дифф счёл совпавшей.
 fn reassert_borders(buffer: &mut ratatui::buffer::Buffer) {
     for position in buffer.area().positions() {
         let Some(cell) = buffer.cell_mut(position) else {
             continue;
         };
-        let border = cell.symbol().chars().next().is_some_and(|c| {
-            ('\u{2500}'..='\u{257F}').contains(&c)
-                && !matches!(
-                    c,
-                    '\u{2500}'..='\u{2501}'
-                        | '\u{2504}'..='\u{2505}'
-                        | '\u{2508}'..='\u{2509}'
-                        | '\u{254C}'..='\u{254D}'
-                        | '\u{2550}'
-                )
-        });
+        let border = cell
+            .symbol()
+            .chars()
+            .next()
+            .is_some_and(|c| ('\u{2500}'..='\u{257F}').contains(&c));
         if border {
             cell.set_diff_option(ratatui::buffer::CellDiffOption::AlwaysUpdate);
         }
@@ -494,6 +489,7 @@ mod tests {
         buffer.cell_mut((9, 0)).unwrap().set_symbol("\u{2518}");
         buffer.cell_mut((3, 1)).unwrap().set_symbol("\u{270C}");
         buffer.cell_mut((4, 1)).unwrap().set_symbol("\u{2500}");
+        buffer.cell_mut((6, 1)).unwrap().set_symbol("\u{2588}");
         buffer.cell_mut((5, 1))
             .unwrap()
             .set_symbol("\u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}");
@@ -517,8 +513,15 @@ mod tests {
         );
         assert_eq!(
             buffer.cell_mut((4, 1)).unwrap().diff_option,
+            CellDiffOption::AlwaysUpdate,
+            "под горизонталью тоже способен залежаться вертикальный разделитель: \
+             тап потерянного кадра показал `│` в колонке 1 строки, где буфер держит `─`, \
+             и за кадр в эту клетку не приехало ни одной записи"
+        );
+        assert_eq!(
+            buffer.cell_mut((6, 1)).unwrap().diff_option,
             CellDiffOption::None,
-            "горизонтальную линию не сносит: дрейф рождается только в строках с содержимым"
+            "блочные элементы (U+2580..=U+259F) — не рамка: их дрейф не касается"
         );
         assert_eq!(
             buffer.cell_mut((5, 1)).unwrap().diff_option,
