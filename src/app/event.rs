@@ -786,9 +786,11 @@ impl App {
                 let key = roster_key(&jid);
                 self.roster.remove(&key);
                 // Закрываем буфер, если открыт (страховка — /remove уже
-                // закрыл его, но мог не найти по JID).
+                // закрыл его, но мог не найти по JID). Через воронку
+                // `close_buffer`: если это был открытый разговор, экран уезжает
+                // к соседу, и состояние поиска за собой он унести не должен.
                 if let Some(idx) = self.buffers.find_by_jid(&jid) {
-                    self.buffers.remove(idx);
+                    self.close_buffer(idx);
                 }
                 // Очищаем SQLite-историю.
                 if let Some(h) = &self.history {

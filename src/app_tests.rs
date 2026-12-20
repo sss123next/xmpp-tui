@@ -5259,6 +5259,170 @@ fn test_a_hotlist_row_still_leads_to_its_buffer_after_a_removal() {
     );
 }
 
+// --- поиск Ctrl+F и закрытие вкладки ---------------------------------------
+
+/// Закрытая вкладка уводит экран соседу: `BufferManager::remove` правит
+/// `active` сам, а `exit_search` был привязан только к `activate_buffer`.
+/// Поиск держит индексы строк прежнего разговора, и после такого переезда он
+/// подсвечивал чужие строки, врёт счётчиком «N/M» в статусе и уводит Enter'ом
+/// к строке, которой в открытом разговоре никогда не было.
+#[test]
+fn test_closing_the_searched_buffer_ends_the_search() {
+    let mut app = make_app();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.activate_buffer(alice);
+    app.buffers.push_message(alice, "привет".into());
+    app.buffers.push_message(alice, "отчёт готов".into());
+    let hit = app
+        .buffers
+        .active()
+        .messages
+        .iter()
+        .rposition(|m| m.contains("отчёт"))
+        .expect("сообщение легло в лог");
+    app.search_active = true;
+    app.search_query = "отчёт".into();
+    app.search_matches = vec![hit];
+    app.search_match_pos = Some(0);
+
+    handle_command("/close", &mut app, &cmd_tx);
+
+    assert!(!app.search_active, "переписку закрыли — поиск обязан закрыться");
+    assert!(
+        app.search_matches.is_empty(),
+        "индексы строк удалённого разговора не имеют права достаться соседней вкладке"
+    );
+    assert!(
+        app.search_query.is_empty(),
+        "строка Find не должна обещать чужие совпадения"
+    );
+}
+
+/// Закрыть **чужую** вкладку — видимый разговор не менялся. Поиск считает
+/// совпадения по активному буферу, и его состояние здесь честно переживает
+/// удаление соседней вкладки. Без этого теста фикс свёлся бы к «гасить поиск
+/// на любое удаление», и человек терял бы режим поиска из-за уборки вкладок.
+#[test]
+fn test_closing_another_buffer_keeps_the_search_alive() {
+    let mut app = make_app();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    let bob = app.buffers.get_or_create_chat("bob@t.org");
+    app.activate_buffer(alice);
+    app.buffers.push_message(alice, "привет".into());
+    app.buffers.push_message(alice, "отчёт готов".into());
+    let hit = app
+        .buffers
+        .active()
+        .messages
+        .iter()
+        .rposition(|m| m.contains("отчёт"))
+        .expect("сообщение легло в лог");
+    app.search_active = true;
+    app.search_query = "отчёт".into();
+    app.search_matches = vec![hit];
+    app.search_match_pos = Some(0);
+
+    handle_command(&format!("/remove bob@t.org"), &mut app, &cmd_tx);
+
+    assert!(
+        app.buffers.find_by_jid("bob@t.org").is_none(),
+        "предпосылка: вкладку Боба закрыли (Боб был открыт как {bob})"
+    );
+    assert!(
+        app.search_active,
+        "видимый разговор не менялся — поиск не имеет права гаснуть"
+    );
+    assert_eq!(
+        app.search_matches,
+        vec![hit],
+        "совпадения активного разговора обязаны остаться"
+    );
+    assert_eq!(app.search_query, "отчёт", "запрос обязан остаться");
+}
+
+/// Входящий roster-пуш удаляет контакт и его вкладку мимо `/close`
+/// (`XmppEvent::RosterRemove`). Если это тот самый открытый разговор, экран
+/// уезжает к соседу — и поиск обязан уйти вместе с ним.
+#[test]
+fn test_a_roster_push_closing_the_open_contact_ends_the_search() {
+    let mut app = make_app();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.activate_buffer(alice);
+    app.buffers.push_message(alice, "отчёт готов".into());
+    let hit = app
+        .buffers
+        .active()
+        .messages
+        .iter()
+        .rposition(|m| m.contains("отчёт"))
+        .expect("сообщение легло в лог");
+    app.search_active = true;
+    app.search_query = "отчёт".into();
+    app.search_matches = vec![hit];
+    app.search_match_pos = Some(0);
+
+    app.handle_xmpp_event(XmppEvent::RosterRemove {
+        jid: "alice@t.org".into(),
+    });
+
+    assert!(
+        app.buffers.find_by_jid("alice@t.org").is_none(),
+        "предпосылка: вкладку закрыли"
+    );
+    assert!(
+        !app.search_active,
+        "роster-пуш закрыл открытый разговор — совпадения остались на чужих строках"
+    );
+    assert!(app.search_matches.is_empty(), "список совпадений обязан опустеть");
+}
+
+/// Соседняя вкладка слева — особый случай: её удаление сдвигает **индекс**
+/// видимого разговора, не трогая сам разговор. Если сверяться индексом, а не
+/// `Buffer::id`, поиск погаснет из-за уборки вкладок, хотя человек не видел
+/// ничего другого.
+#[test]
+fn test_closing_a_tab_to_the_left_of_the_open_one_keeps_the_search() {
+    let mut app = make_app();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    let bob = app.buffers.get_or_create_chat("bob@t.org");
+    assert!(alice < bob, "предпосылка: Алиса левее Боба");
+    app.activate_buffer(bob);
+    app.buffers.push_message(bob, "привет".into());
+    app.buffers.push_message(bob, "отчёт готов".into());
+    let hit = app
+        .buffers
+        .active()
+        .messages
+        .iter()
+        .rposition(|m| m.contains("отчёт"))
+        .expect("сообщение легло в лог");
+    app.search_active = true;
+    app.search_query = "отчёт".into();
+    app.search_matches = vec![hit];
+    app.search_match_pos = Some(0);
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+
+    let bob_now = app
+        .buffers
+        .find_by_jid("bob@t.org")
+        .expect("Боб жив и открыт");
+    assert_eq!(
+        bob_now,
+        bob - 1,
+        "тест рассчитан на сдвиг индекса видимого разговора: {bob} → {bob_now}"
+    );
+    assert!(
+        app.search_active,
+        "сместился индекс, а не разговор — поиск обязан выжить"
+    );
+    assert_eq!(app.search_matches, vec![hit]);
+    assert_eq!(app.search_query, "отчёт");
+}
+
 // --- /rawxml: журнал сырых станций -----------------------------------------
 
 #[test]

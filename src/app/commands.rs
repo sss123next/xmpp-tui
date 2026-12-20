@@ -741,7 +741,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 app.mam_engine.clear_jid_state(&jid);
             }
 
-            if app.buffers.remove(idx) {
+            if app.close_buffer(idx) {
                 // Для MUC — шлём LeaveRoom на сервер
                 if is_muc {
                     if let Some(room) = room_jid {
@@ -784,7 +784,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             if let Some(idx) = app.buffers.find_by_jid(&jid) {
                 let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
                 let is_muc = kind == Some(BufferKind::Muc);
-                app.buffers.remove(idx);
+                app.close_buffer(idx);
                 if is_muc {
                     let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: jid.clone() });
                 }
