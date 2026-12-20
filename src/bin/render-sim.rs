@@ -38,6 +38,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{MouseEvent, MouseEventKind};
@@ -81,6 +83,10 @@ struct Args {
     widths: Vec<u16>,
     log: PathBuf,
     report: PathBuf,
+    /// Куда дублировать КАЖДЫЙ байт, уехавший в терминал. Пусто — выключено.
+    /// Нужен ровно для одного: находку разбирать по фактическому потоку, а не
+    /// по догадкам о том, что туда должен был положить дифф кадров.
+    tap: PathBuf,
 }
 
 impl Default for Args {
@@ -102,6 +108,7 @@ impl Default for Args {
             widths: vec![200, 120, 88, 256, 66],
             log: PathBuf::from("/tmp/render-sim.log"),
             report: PathBuf::from("/tmp/render-sim.jsonl"),
+            tap: PathBuf::new(),
         }
     }
 }
@@ -177,11 +184,43 @@ fn parse_args() -> Args {
             }
             "--log" => out.log = PathBuf::from(value),
             "--report" => out.report = PathBuf::from(value),
+            "--tap" => out.tap = PathBuf::from(value),
             other => panic!("неизвестный аргумент {other}"),
         };
         i += 1;
     }
     out
+}
+
+/// Пишет в терминал и одновременно копирует каждый байт в файл.
+///
+/// Нужен, чтобы находку разбирать по фактическому потоку: «в буфере есть, а
+/// на сетке нет» не отличает случай, когда дифф ячейку не послал, от случая,
+/// когда послал, но не туда. Позиция — в `Arc`, потому что до `writer()`
+/// бэкенда ratatui снаружи не дотянуться.
+struct Tap {
+    sink: io::Stdout,
+    file: Option<std::fs::File>,
+    pos: Arc<AtomicUsize>,
+}
+
+impl Write for Tap {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.sink.write(buf)?;
+        if let Some(file) = self.file.as_mut() {
+            file.write_all(&buf[..n])?;
+        }
+        self.pos.fetch_add(n, Ordering::Relaxed);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.sink.flush()?;
+        if let Some(file) = self.file.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
+    }
 }
 
 fn main() -> color_eyre::Result<()> {
@@ -209,6 +248,9 @@ struct Tally {
     unstable: usize,
     /// Провалы самопроверки: оракул не увидел заведомо сделанную дыру.
     blind: usize,
+    /// Находки, снятые с прокрученной назад панели: там сравнивали историю, а
+    /// не кадр, — то есть доказательства в них нет.
+    blinded_grid: usize,
     /// Кадры, где маркера нет и в нашем кадре: строка не попала в окно. Это
     /// прокрутка, а не потерянный символ, — находкой не считается.
     hidden: usize,
@@ -261,7 +303,21 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     xmpp_tui::terminal::install_panic_hook(&caps);
     logln(&mut log, "паник-хук поставлен");
 
-    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let tap_pos = Arc::new(AtomicUsize::new(0));
+    let tap_file = (!args.tap.as_os_str().is_empty())
+        .then(|| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&args.tap)
+        })
+        .transpose()?;
+    let mut term = Terminal::new(CrosstermBackend::new(Tap {
+        sink: io::stdout(),
+        file: tap_file,
+        pos: Arc::clone(&tap_pos),
+    }))?;
 
     // Пока размеры терминала и панели не сошлись, сверка врёт: мы нарисуем
     // шире панели, правый край обрежется, и стенд примет собственную
@@ -404,6 +460,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         let mut want: Vec<String> = Vec::new();
         let mut odd: Vec<(u16, u16, String, u16)> = Vec::new();
         let mut area = Rect::new(0, 0, 0, 0);
+        let tap_start = tap_pos.load(Ordering::Relaxed);
         render_with_sync(&caps, &mut term, |f| {
             area = f.area();
             ui::ui(f, &app);
@@ -412,6 +469,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             odd = odd_cells(buf);
         })?;
         trim_empty_tail(&mut want);
+        let tap_end = tap_pos.load(Ordering::Relaxed);
 
         // 4. Самопроверка: стереть хвост реальной строки МИМО кадра — ровно
         //    симптом пользователя, воспроизведённый руками стенда. Оракул
@@ -443,6 +501,11 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             color_eyre::eyre::bail!("захват экрана недоступен — сверять нечем");
         };
         let diff = mismatches(&want, &got);
+        // Прокрученный назад экран и copy-mode показывают ИСТОРИЮ, а не кадр,
+        // который мы напечатали: любое расхождение на таком захвате — ложь
+        // стенда, а не продукт. Без этого разделения стенд орёт на собственный
+        // оракул (см. [`screen_check::pane_view`]).
+        let view = screen_check::pane_view();
         let idx = if to_room { idx_room } else { idx_chat };
         let at_bottom = !app.buffers.buffers[idx].scrolled_back();
         let visible = at_bottom && !app.context_menu.visible && (area.width, area.height) == (pane_w, pane_h);
@@ -477,6 +540,15 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             // Экран обязан вернуться к `want`, иначе следующий кадр получит уже
             // настоящую находку, подписанную чужим классом корпуса.
             restore_span(&mut term, e);
+        } else if view.is_some_and(|v| v.blinded()) {
+            tally.blinded_grid += 1;
+            logln(
+                &mut log,
+                &format!(
+                    "кадр {frame}: панель показывает историю ({}), сверка бессмысленна",
+                    view_text(view)
+                ),
+            );
         } else {
             if diff != 0 {
                 tally.diff += 1;
@@ -498,6 +570,16 @@ fn run(args: Args) -> color_eyre::Result<usize> {
                     &format!(
                         "    строка {row}: подозрительные ячейки буфера: {}",
                         odd_row(&odd, row)
+                    ),
+                );
+                // Диапазон байтов кадра в тапе позволяет докопаться до причинного
+                // уже по потоку: видно, уехала ли ячейка вообще.
+                logln(
+                    &mut log,
+                    &format!(
+                        "    панель: {}; поток кадра — байты {tap_start}..{tap_end} в {}",
+                        view_text(view),
+                        args.tap.display(),
                     ),
                 );
             }
@@ -590,12 +672,14 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         &mut log,
         &format!(
             "=== итог: кадров {}, diff {}, marker {}, unstable {}, скрыто прокруткой {}, \
-             самопроверок {} (поймана: {}), провалов самопроверки {}, ресайзов {} ===",
+             кадров с историей на экране {}, самопроверок {} (поймана: {}), \
+             провалов самопроверки {}, ресайзов {} ===",
             args.frames,
             tally.diff,
             tally.marker,
             tally.unstable,
             tally.hidden,
+            tally.blinded_grid,
             injections,
             selftest_caught,
             tally.blind,
@@ -608,11 +692,12 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     report_line(
         &mut report,
         &format!(
-            "{{\"summary\":true,\"frames\":{},\"diff\":{},\"marker\":{},\"hidden\":{},\"unstable\":{},\"blind\":{},\"selftests\":{},\"selftest_caught\":{},\"resizes\":{}}}",
+            "{{\"summary\":true,\"frames\":{},\"diff\":{},\"marker\":{},\"hidden\":{},\"blinded_grid\":{},\"unstable\":{},\"blind\":{},\"selftests\":{},\"selftest_caught\":{},\"resizes\":{}}}",
             args.frames,
             tally.diff,
             tally.marker,
             tally.hidden,
+            tally.blinded_grid,
             tally.unstable,
             tally.blind,
             injections,
@@ -699,7 +784,7 @@ fn wheel(app: &mut App, ticks: usize, up: bool) {
 }
 
 /// Правый клик: меню открывается тем же кодом, что в бою.
-fn show_context_menu(app: &mut App, x: u16, y: u16, term: &mut Terminal<CrosstermBackend<io::Stdout>>) {
+fn show_context_menu(app: &mut App, x: u16, y: u16, term: &mut Terminal<CrosstermBackend<Tap>>) {
     let area = term.get_frame().area();
     ui::show_context_menu(x, y, app, area);
     ui::handle_context_menu_click(
@@ -802,7 +887,7 @@ fn cell_col(row: &str, n: usize) -> u16 {
 /// скролле) и не доходя правого края: стирание в последнюю колонку задело бы
 /// pending-wrap, и следующий кадр получил бы пересыл вместо дыры.
 fn erase_tail(
-    term: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    term: &mut Terminal<CrosstermBackend<Tap>>,
     want: &[String],
     screen_w: u16,
 ) -> Option<Erased> {
@@ -826,7 +911,7 @@ fn erase_tail(
 
 /// Возвращает стёртое на место: следующий кадр обязан стартовать с чистого
 /// экрана, иначе он получит настоящую находку, подписанную чужим классом.
-fn restore_span(term: &mut Terminal<CrosstermBackend<io::Stdout>>, erased: &Erased) {
+fn restore_span(term: &mut Terminal<CrosstermBackend<Tap>>, erased: &Erased) {
     let out = term.backend_mut();
     let _ = write!(
         out,
@@ -911,6 +996,20 @@ fn report_line(report: &mut std::fs::File, line: &str) {
 fn logln(log: &mut std::fs::File, text: &str) {
     let _ = writeln!(log, "{text}");
     let _ = log.flush();
+}
+
+/// Состояние панели человеческим языком; «состояние недоступно» — вне tmux.
+fn view_text(view: Option<screen_check::PaneView>) -> String {
+    match view {
+        Some(v) => format!(
+            "{}, прокрутка {} строк, {}×{}",
+            if v.in_mode { "режим копирования" } else { "обычный режим" },
+            v.scroll_position,
+            v.geometry.0,
+            v.geometry.1
+        ),
+        None => "состояние недоступно".to_string(),
+    }
 }
 
 fn restore(stdout: &mut io::Stdout, caps: &TerminalCapabilities) {
