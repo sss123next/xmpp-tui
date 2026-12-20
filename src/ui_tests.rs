@@ -721,6 +721,56 @@ use crate::test_harness::*;
     }
 
 
+    /// Меню не имеет права открываться в чужой тени. `Buffer::diff` после
+    /// широкой клетки шагает через её продолжение (`pos += cell_width - 1`, и
+    /// то же для `CellDiffOption::ForcedWidth`), поэтому клетку, вставшую в
+    /// этот слот, он в поток не отдаёт НИКОГДА — собственный `diff_option`
+    /// тут не поможет. Если левый край оверлея попал ровно в продолжение
+    /// 2-широкого глифа из-под него, терминал продолжает показывать правую
+    /// половинку глифа, а модель уверена, что рамка нарисована: дыра, которую
+    /// не смывает ни один следующий кадр. Стенд (tmux, панель 80×24,
+    /// `render-sim`) давал на этом 96 расхождений из 99 и ровно тот симптом
+    /// «съеденных последних символов», ради которого всё и затевалось.
+    #[test]
+    fn test_the_menu_does_not_open_in_someone_elses_shadow() {
+        let mut app = make_app();
+        let area = Rect::new(0, 0, 80, 24);
+        show_context_menu(80, 12, &mut app, area);
+        let rect = menu_rect(&app.context_menu, area);
+        assert!(rect.x >= 2, "меню прижато к правому краю: {rect:?}");
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|f| {
+                // Под меню — строка чата, чей широкий глиф кончается вплотную
+                // к левому краю меню: его продолжение стоит в колонке рамки.
+                for y in rect.top()..rect.bottom() {
+                    f.buffer_mut()
+                        .set_string(rect.x - 1, y, "日本語", Style::default());
+                }
+                render_context_menu(f, &app);
+            })
+            .unwrap();
+
+        let buf = terminal.backend().buffer().clone();
+        for y in rect.top()..rect.bottom() {
+            let cell = &buf[(rect.x - 1, y)];
+            let span = ratatui::buffer::CellWidth::cell_width(cell);
+            assert!(
+                span <= 1,
+                "клетка ({},{}) расползается на {} колонки(ок) и легла тенью на \
+                 рамку меню: diff шагнёт через границу, и терминал её не увидит",
+                rect.x - 1,
+                y,
+                span
+            );
+        }
+        // Рамка при этом обязана остаться рамкой, а не превратиться в кашу.
+        assert_eq!(buf[(rect.x, rect.top())].symbol(), "┌");
+        assert_eq!(buf[(rect.x, rect.bottom() - 1)].symbol(), "└");
+    }
+
+
     /// Правый клик по слову, которого словарь не знает, обязан предлагать то,
     /// что человек и собирался сделать: добавить написание в словарь. До этого
     /// `SpellChecker::add_word` был вызван ровно ноль раз — написание правилось

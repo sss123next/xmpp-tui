@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::{
-    buffer::CellDiffOption,
+    buffer::{CellDiffOption, CellWidth},
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -886,6 +886,55 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
     }
 }
 
+/// Сколько колонок терминала занимает клетка: собственная ширина либо
+/// заявленная `ForcedWidth` — наш собственный способ сказать эмулятору, что
+/// глиф шире, чем о нём думает `unicode-width` (см. `wrap::TermLines`).
+fn cell_span(cell: &ratatui::buffer::Cell) -> u16 {
+    let declared = match cell.diff_option {
+        CellDiffOption::ForcedWidth(width) => width.get(),
+        _ => 1,
+    };
+    cell.cell_width().max(1).max(declared)
+}
+
+/// Оверлей не имеет права стоять в чужой тени.
+///
+/// `Buffer::diff` после широкой клетки шагает через её продолжение
+/// (`pos += cell_width - 1`, и ровно то же для `ForcedWidth`), поэтому клетку,
+/// вставшую в это продолжение, он в поток не отдаёт никогда — собственный
+/// `diff_option` не при чём: шаг задаёт сосед слева, а не сама клетка. Если
+/// левый край оверлея попал в продолжение 2-широкого глифа, лежавшего под ним,
+/// терминал продолжает показывать правую половинку глифа, а модель уверена,
+/// что рамка нарисована: дыра, которую не смывает ни один следующий кадр
+/// (только перерисовка экрана целиком). Стенд — tmux, панель 80×24,
+/// `render-sim` — давал на этом 96 расхождений из 99 и ровно тот симптом
+/// «съеденных последних символов», ради которого всё и затевалось.
+///
+/// Левый край чистим: клетка, чей глиф достаёт внутрь оверлея, обнуляется — её
+/// правая половина всё равно под оверлеем, а пока глиф жив, запись в его
+/// продолжение диффом недостижима. `reset` вместе с пробелом обязателен:
+/// оставшаяся `ForcedWidth` шагала бы через рамку точно так же, как шагала.
+///
+/// Справа и снизу чистить нечего: `Clear` уже выровнял клетки внутри оверлея
+/// по одной колонке, так что лезть внутрь может только сосед слева.
+fn shield_overlay(frame: &mut Frame, area: Rect) {
+    // Как далеко влево ещё может достать чужой глиф: 2 колонки у CJK, до 3 у
+    // составных кластеров, которые мы размечаем `ForcedWidth`.
+    const REACH: u16 = 3;
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for back in 1..=REACH {
+            let Some(x) = area.x.checked_sub(back) else { break };
+            if cell_span(&buf[(x, y)]) > back {
+                let cell = &mut buf[(x, y)];
+                cell.reset();
+                cell.set_symbol(" ");
+                break;
+            }
+        }
+    }
+}
+
 /// Отрисовать контекстное меню как popup-виджет.
 pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     let menu = &app.context_menu;
@@ -893,6 +942,7 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     let area = menu_rect(menu, frame.area());
 
     // Затемнение фона (Clear + полупрозрачный виджет)
+    shield_overlay(frame, area);
     frame.render_widget(Clear, area);
 
     let items: Vec<ListItem> = menu
@@ -939,6 +989,7 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
     };
 
     let area = completion_popup_rect(frame.area());
+    shield_overlay(frame, area);
     frame.render_widget(Clear, area);
 
     let filtered = popup.filtered();
