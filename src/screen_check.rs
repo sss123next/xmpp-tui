@@ -34,10 +34,30 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use ratatui::buffer::{Buffer, CellWidth};
+use unicode_width::UnicodeWidthChar;
 
 /// Сколько раз перезахватить экран, прежде чем признать расхождение устойчивым.
 const CAPTURE_RETRIES: usize = 8;
 const CAPTURE_DELAY: Duration = Duration::from_millis(15);
+
+/// Скаляры, не тратящие ячеек, из сравнения выброшены.
+///
+/// Ячейка кластера (`♥`+U+FE0E, `ر`+U+064B, слово через ZWSP) занимает ОДНУ
+/// ячейку, а скаляров в ней несколько — и `capture-pane` вправе отдать её
+/// одной базой. Поскалярное сравнение записывало бы каждый вариационный
+/// селектор в «съеденные символы», и под шумом не стало видно настоящих
+/// находок. «Ноль ячеек» берётся из той же таблицы, что у нашей модели
+/// ширины (`unicode-width`, на котором сидит `ratatui`), поэтому оракул и
+/// рендер не могут разойтись в том, что считать невидимым.
+///
+/// Управляющие символы (`width() == None`) остаются как есть: ячейку под них
+/// мы не обещали, зато их последствия — перемещение курсора, очистку строки —
+/// на сетке видно целиком, и терять этот сигнал нельзя.
+fn visible_cells(line: &str) -> String {
+    line.chars()
+        .filter(|c| c.width().unwrap_or(1) != 0)
+        .collect()
+}
 
 /// Строки, которые обязаны быть на экране.
 ///
@@ -56,17 +76,18 @@ pub fn want_rows(buf: &Buffer) -> Vec<String> {
                 row.push_str(symbol);
                 x += symbol.cell_width().max(1);
             }
-            row.trim_end().to_string()
+            visible_cells(&row).trim_end().to_string()
         })
         .collect()
 }
 
-/// Сетка, полученная от терминала, — к единому виду.
+/// Сетка, полученная от терминала, — к единому виду (с той же сверткой
+/// кластеров, что и [`want_rows`], иначе сравнивать нечего).
 pub fn normalize(text: &str) -> Vec<String> {
     let mut rows: Vec<String> = text
         .replace("\r\n", "\n")
         .lines()
-        .map(|l| l.trim_end().to_string())
+        .map(|l| visible_cells(l).trim_end().to_string())
         .collect();
     while rows.last().is_some_and(|r| r.is_empty()) {
         rows.pop();
@@ -337,6 +358,35 @@ mod tests {
     fn t_normalize_crlf_and_trailing_blanks() {
         assert_eq!(normalize("a  \r\nb\t\r\n\r\n\r\n"), vec!["a", "b"]);
         assert_eq!(normalize(""), Vec::<String>::new());
+    }
+
+    /// Ячейка кластера занимает одну ячейку, а скаляров в ней может быть
+    /// несколько: `♥`+U+FE0E, `ر`+U+064B, слово через ZWSP. `capture-pane`
+    /// вправе вернуть наружу только базу — и это НЕ съеденный символ. Пока
+    /// сравнение этого не знает, каждый вариационный селектор в корпусе
+    /// записывается в отчёт как кража, а настоящие находки тонут в шуме.
+    #[test]
+    fn t_normalize_folds_a_cluster_to_its_visible_cells() {
+        let ours = "♥\u{FE0E} привет\u{200D} мир\u{0301} \u{200B}";
+        let theirs = "♥ привет мир";
+        assert_eq!(
+            normalize(ours),
+            normalize(theirs),
+            "нулевые по ширине скаляры ячеек не занимают — терминал вправе их не вернуть"
+        );
+    }
+
+    /// Обратная сторона: нормализация не имеет права заглушить сдвиг. Если
+    /// лишняя ячейка сдвинула строку и на её месте не стало рамки — это и есть
+    /// та находка, ради которой оракул существует.
+    #[test]
+    fn t_normalize_still_sees_a_border_lost_to_a_shift() {
+        assert_ne!(normalize("└──┘tail"), normalize(" ──┘tail"));
+        assert_ne!(
+            normalize("x♥\u{FE0E}tail"),
+            normalize("x♥ ta il"),
+            "перестановка символов — не кластер"
+        );
     }
 
     #[test]
