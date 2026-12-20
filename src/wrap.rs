@@ -131,8 +131,8 @@ impl Wrapper {
             return;
         }
         let overflow = self.row.width + self.gap.width + self.word.width + width > max;
-        let word_full = !self.word.is_empty()
-            && self.row.width + self.gap.width + self.word.width >= max;
+        let word_full =
+            !self.word.is_empty() && self.row.width + self.gap.width + self.word.width >= max;
         if overflow || word_full || self.break_pending {
             if self.row.is_empty() {
                 // Строка и так пуста, а слово не влезает: режем слово по
@@ -190,21 +190,21 @@ impl Wrapper {
 /// 375 глифах. Одиночные индикаторы региона замерены выборочно (`U+1F1E9` и
 /// ещё пять), правило ниже распространяет их на все `U+1F1E6..=U+1F1FF`.
 const MEASURED_WIDER: &[(char, usize)] = &[
-    ('\u{270C}', 2), // ✌ мы 1, kitty 2, tmux 2
-    ('\u{270D}', 2), // ✍ то же
+    ('\u{270C}', 2),  // ✌ мы 1, kitty 2, tmux 2
+    ('\u{270D}', 2),  // ✍ то же
     ('\u{1F3CC}', 2), // 🏌 то же
-    ('\u{302A}', 2), // 〪 мы 0, kitty 2
-    ('\u{3164}', 2), // hangul filler: мы 0, kitty 2
-    ('\u{1161}', 1), // ᅡ джаммо: мы 0, kitty 1
-    ('\u{1162}', 1), // ᅢ
-    ('\u{11A8}', 1), // ᆨ
-    ('\u{11AB}', 1), // ᆫ
-    ('\u{FF9F}', 1), // ￟ полуширинное джаммо
-    ('\u{2630}', 2), // ☰ мы 1, tmux 2 (kitty согласен с нами)
-    ('\u{2631}', 2), // ☱
-    ('\u{2633}', 2), // ☳
-    ('\u{2637}', 2), // ☷
-    ('\u{00AD}', 1), // мягкий перенос: мы 0, tmux 1
+    ('\u{302A}', 2),  // 〪 мы 0, kitty 2
+    ('\u{3164}', 2),  // hangul filler: мы 0, kitty 2
+    ('\u{1161}', 1),  // ᅡ джаммо: мы 0, kitty 1
+    ('\u{1162}', 1),  // ᅢ
+    ('\u{11A8}', 1),  // ᆨ
+    ('\u{11AB}', 1),  // ᆫ
+    ('\u{FF9F}', 1),  // ￟ полуширинное джаммо
+    ('\u{2630}', 2),  // ☰ мы 1, tmux 2 (kitty согласен с нами)
+    ('\u{2631}', 2),  // ☱
+    ('\u{2633}', 2),  // ☳
+    ('\u{2637}', 2),  // ☷
+    ('\u{00AD}', 1),  // мягкий перенос: мы 0, tmux 1
 ];
 
 /// Сколько ячеек сверх нашей модели стоит кластер в худшем из измеренных
@@ -278,9 +278,7 @@ pub fn agreed_symbol(cluster: &str) -> Cow<'_, str> {
     // только эмодзи). Снятие меняет только написание: U+200D невидим, а клетка
     // возвращается к своей ширине.
     if cluster.ends_with('\u{200D}') {
-        return Cow::Owned(
-            agreed_symbol(cluster.trim_end_matches('\u{200D}')).into_owned(),
-        );
+        return Cow::Owned(agreed_symbol(cluster.trim_end_matches('\u{200D}')).into_owned());
     }
     if extra(cluster) == 0 {
         return Cow::Borrowed(cluster);
@@ -351,9 +349,265 @@ pub fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
 /// Сколько строк экрана займут строки при переносе в `width` ячеек.
 ///
 /// Считается тем же `wrap_lines`, что и рисует: два независимых подсчёта одного
-/// переноса обязательно разошлись бы, а расхождение — это отрезанные строки.
+/// переноса разошлись бы, а расхождение — это отрезанные строки.
 pub fn wrapped_height(lines: &[Line<'_>], width: usize) -> usize {
     wrap_lines(lines, width).len()
+}
+
+/// Сколько ячеек кластер занимает в СЕТКЕ ТЕРМИНАЛА.
+///
+/// Это не сумма ширин его скаляров: [`str::cell_width`] (на нём сидит ratatui)
+/// складывает ширины, а терминал набивает кластер в сетку по-своему — и по
+/// замерам 2026-12 местами платит МЕНЬШЕ. Разница стоит не «лишнего пробела»:
+/// буфер после такого кластера считает, что правая часть строки на ячейку
+/// правее, чем она стоит в терминале, и следующие символы дифф пишет в те
+/// клетки, куда терминал уже поставил предыдущие, — а последняя клетка строки
+/// не пишется вовсе. Отсюда «съеденный последний символ» в строках, где сами
+/// символы самые обычные: сдвигает строку знак в начале, страдает хвост.
+///
+/// [`extra`] считает перерасход («терминал берет дороже»), эта функция —
+/// итоговую цену кластера с обеих сторон, на ней должны сидеть и перенос, и
+/// расстановка клеток.
+pub fn term_advance(cluster: &str) -> usize {
+    let agreed = agreed_symbol(cluster);
+    let ours = agreed.cell_width() as usize;
+    ours + extra(&agreed) - narrowing(&agreed)
+}
+
+/// Кодовые точки, за которые измеренный терминал платит меньше, чем
+/// [`str::cell_width`] — то есть доклеивает знак к базовой клетке, не тратя
+/// своей. Пары (кодовая точка, ширина терминала). Замеры 2026-12: tmux 3.8
+/// (зонд переноса строки, `src/bin/width-probe.rs --sweep` по блокам
+/// соединяющихся знаков, 2239 скаляров) и kitty 0.51 (`wcswidth`); в таблицу
+/// вошли только те 197 точек, где оба измеренных терминала согласны.
+const MEASURED_NARROWER: &[(u32, usize)] = &[
+    // арабские префиксные знаки (Cf): перед числом или цифатой
+    (0x0600, 0),
+    (0x0601, 0),
+    (0x0602, 0),
+    (0x0603, 0),
+    (0x0604, 0),
+    // деванагари: висарга и интерлинейные гласные
+    (0x0903, 0),
+    (0x093B, 0),
+    (0x093E, 0),
+    (0x093F, 0),
+    (0x0940, 0),
+    (0x0949, 0),
+    (0x094A, 0),
+    (0x094B, 0),
+    (0x094C, 0),
+    (0x094E, 0),
+    (0x094F, 0),
+    // бенгали
+    (0x0982, 0),
+    (0x0983, 0),
+    (0x09BF, 0),
+    (0x09C0, 0),
+    (0x09C7, 0),
+    (0x09C8, 0),
+    (0x09CB, 0),
+    (0x09CC, 0),
+    // гурмукхи
+    (0x0A03, 0),
+    (0x0A3E, 0),
+    (0x0A3F, 0),
+    (0x0A40, 0),
+    // гуджарати
+    (0x0A83, 0),
+    (0x0ABE, 0),
+    (0x0ABF, 0),
+    (0x0AC0, 0),
+    (0x0AC9, 0),
+    (0x0ACB, 0),
+    (0x0ACC, 0),
+    // ория
+    (0x0B02, 0),
+    (0x0B03, 0),
+    (0x0B40, 0),
+    (0x0B47, 0),
+    (0x0B48, 0),
+    (0x0B4B, 0),
+    (0x0B4C, 0),
+    // тамильское письмо
+    (0x0BBF, 0),
+    (0x0BC1, 0),
+    (0x0BC2, 0),
+    (0x0BC6, 0),
+    (0x0BC7, 0),
+    (0x0BC8, 0),
+    (0x0BCA, 0),
+    (0x0BCB, 0),
+    (0x0BCC, 0),
+    // телугу
+    (0x0C01, 0),
+    (0x0C02, 0),
+    (0x0C03, 0),
+    (0x0C41, 0),
+    (0x0C42, 0),
+    (0x0C43, 0),
+    (0x0C44, 0),
+    // каннада
+    (0x0C82, 0),
+    (0x0C83, 0),
+    (0x0CBE, 0),
+    (0x0CC1, 0),
+    (0x0CC3, 0),
+    (0x0CC4, 0),
+    (0x0CF3, 0),
+    // малаялам
+    (0x0D02, 0),
+    (0x0D03, 0),
+    (0x0D3F, 0),
+    (0x0D40, 0),
+    (0x0D46, 0),
+    (0x0D47, 0),
+    (0x0D48, 0),
+    (0x0D4A, 0),
+    (0x0D4B, 0),
+    (0x0D4C, 0),
+    // сингальское письмо
+    (0x0D82, 0),
+    (0x0D83, 0),
+    (0x0DD0, 0),
+    (0x0DD1, 0),
+    (0x0DD8, 0),
+    (0x0DD9, 0),
+    (0x0DDA, 0),
+    (0x0DDB, 0),
+    (0x0DDC, 0),
+    (0x0DDD, 0),
+    (0x0DDE, 0),
+    (0x0DF2, 0),
+    (0x0DF3, 0),
+    // тибетское письмо
+    (0x0F3E, 0),
+    (0x0F3F, 0),
+    (0x0F7F, 0),
+    // мьянма
+    (0x102B, 0),
+    (0x102C, 0),
+    (0x1031, 0),
+    (0x1038, 0),
+    (0x103B, 0),
+    (0x103C, 0),
+    (0x1056, 0),
+    (0x1057, 0),
+    (0x1062, 0),
+    (0x1063, 0),
+    (0x1064, 0),
+    (0x1067, 0),
+    (0x1068, 0),
+    (0x1069, 0),
+    (0x106A, 0),
+    (0x106B, 0),
+    (0x106C, 0),
+    (0x106D, 0),
+    (0x1083, 0),
+    (0x1084, 0),
+    (0x1087, 0),
+    (0x1088, 0),
+    (0x1089, 0),
+    (0x108A, 0),
+    (0x108B, 0),
+    (0x108C, 0),
+    (0x108F, 0),
+    (0x109A, 0),
+    (0x109B, 0),
+    (0x109C, 0),
+    // кхмерские знаки
+    (0x17B6, 0),
+    (0x17BE, 0),
+    (0x17BF, 0),
+    (0x17C0, 0),
+    (0x17C1, 0),
+    (0x17C2, 0),
+    (0x17C3, 0),
+    (0x17C4, 0),
+    (0x17C5, 0),
+    (0x17C7, 0),
+    (0x17C8, 0),
+    // шан, тай-тхам, бали, сунда, лепча, ведические расширения
+    (0x1930, 0),
+    (0x1931, 0),
+    (0x1933, 0),
+    (0x1934, 0),
+    (0x1935, 0),
+    (0x1936, 0),
+    (0x1937, 0),
+    (0x1938, 0),
+    (0x1A19, 0),
+    (0x1A1A, 0),
+    (0x1ACF, 0),
+    (0x1AD0, 0),
+    (0x1AD1, 0),
+    (0x1AD2, 0),
+    (0x1AD3, 0),
+    (0x1AD4, 0),
+    (0x1AD5, 0),
+    (0x1AD6, 0),
+    (0x1AD7, 0),
+    (0x1AD8, 0),
+    (0x1AD9, 0),
+    (0x1ADA, 0),
+    (0x1ADB, 0),
+    (0x1ADC, 0),
+    (0x1ADD, 0),
+    (0x1AE0, 0),
+    (0x1AE1, 0),
+    (0x1AE2, 0),
+    (0x1AE3, 0),
+    (0x1AE4, 0),
+    (0x1AE5, 0),
+    (0x1AE6, 0),
+    (0x1AE7, 0),
+    (0x1AE8, 0),
+    (0x1AE9, 0),
+    (0x1AEA, 0),
+    (0x1AEB, 0),
+    (0x1B04, 0),
+    (0x1B3E, 0),
+    (0x1B3F, 0),
+    (0x1B40, 0),
+    (0x1B41, 0),
+    (0x1B44, 0),
+    (0x1B82, 0),
+    (0x1BA1, 0),
+    (0x1BA6, 0),
+    (0x1BA7, 0),
+    (0x1BAA, 0),
+    (0x1BE7, 0),
+    (0x1BEA, 0),
+    (0x1BEB, 0),
+    (0x1BEC, 0),
+    (0x1BEE, 0),
+    (0x1BF2, 0),
+    (0x1BF3, 0),
+    (0x1C24, 0),
+    (0x1C25, 0),
+    (0x1C26, 0),
+    (0x1C27, 0),
+    (0x1C28, 0),
+    (0x1C29, 0),
+    (0x1C2A, 0),
+    (0x1C2B, 0),
+    (0x1C34, 0),
+    (0x1C35, 0),
+];
+
+/// На сколько ячеек наша модель дороже терминальной сетки.
+fn narrowing(cluster: &str) -> usize {
+    cluster
+        .chars()
+        .map(|c| {
+            MEASURED_NARROWER
+                .iter()
+                .find(|(measured, _)| *measured == c as u32)
+                .map_or(0, |(_, width)| {
+                    c.width().unwrap_or(0).saturating_sub(*width)
+                })
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -369,21 +623,13 @@ mod tests {
     /// ячейки, а `render_line` чистит только первую, вторая остаётся пробелом
     /// буфера — по сырым ячейкам строки не сравнить.
     fn rows(lines: &[Line<'_>], width: u16) -> Vec<String> {
-        render_rows(
-            &Paragraph::new(wrap_lines(lines, width as usize)),
-            width,
-        )
+        render_rows(&Paragraph::new(wrap_lines(lines, width as usize)), width)
     }
 
     fn render_rows<'a>(paragraph: &Paragraph<'a>, width: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, 200)).unwrap();
         terminal
-            .draw(|f| {
-                f.render_widget(
-                    paragraph,
-                    Rect::new(0, 0, width, 200),
-                )
-            })
+            .draw(|f| f.render_widget(paragraph, Rect::new(0, 0, width, 200)))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut out = (0..200u16)
@@ -431,18 +677,76 @@ mod tests {
         assert_eq!(extra("привет"), 0, "кириллица — тоже");
         assert_eq!(extra("\u{270C}"), 1, "✌: мы 1, kitty и tmux 2");
         assert_eq!(extra("\u{270D}"), 1, "✍: то же");
-        assert_eq!(extra("\u{26A1}\u{FE0E}"), 1, "⚡︎: VS15 снимает ширину у нас, не в tmux");
+        assert_eq!(
+            extra("\u{26A1}\u{FE0E}"),
+            1,
+            "⚡︎: VS15 снимает ширину у нас, не в tmux"
+        );
         assert_eq!(extra("\u{2764}\u{FE0E}"), 0, "❤︎: здесь все трое согласны");
         assert_eq!(extra("A\u{FE0F}"), 1, "A️: VS16 на узкой базе, tmux 2");
         assert_eq!(extra("\u{1F1EC}"), 1, "одинокий индикатор региона: kitty 2");
-        assert_eq!(extra("\u{1F1EC}\u{1F1E7}"), 0, "пара индикаторов — 2 ячейки у всех");
+        assert_eq!(
+            extra("\u{1F1EC}\u{1F1E7}"),
+            0,
+            "пара индикаторов — 2 ячейки у всех"
+        );
         assert_eq!(extra("\u{270C}\u{FE0F}"), 0, "✌️ уже стоит 2 и у нас");
         assert_eq!(
             extra("\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"),
             0,
             "семья через ZWJ — 2 ячейки у всех троих"
         );
-        assert_eq!(extra("\u{FE0F}"), 1, "осиротевший VS16: tmux ставит в него 1");
+        assert_eq!(
+            extra("\u{FE0F}"),
+            1,
+            "осиротевший VS16: tmux ставит в него 1"
+        );
+    }
+
+    /// Цена кластера в СЕТКЕ ТЕРМИНАЛА, а не сумма ширин его скаляров.
+    ///
+    /// Замеры 2026-12 независимо в двух терминалах: tmux 3.8 — зонд переноса
+    /// строки (`src/bin/width-probe.rs`), kitty 0.51 — её собственный
+    /// `wcswidth`. Обе меры сходятся: интерлинейные гласные индийских скриптов
+    /// (`Mc`) и тибетские знаки терминал доклеивает к базовой клетке бесплатно,
+    /// а `unicode-width` берёт за каждый по ячейке. Пока раскладка планирует
+    /// строку модельной шириной, всё после такого кластера стоит в буфере
+    /// правее, чем в терминале, и хвост строки не дописывается.
+    #[test]
+    fn t_the_price_of_a_cluster_is_what_the_terminal_pays() {
+        assert_eq!(term_advance("a"), 1, "обычная буква");
+        assert_eq!(term_advance("привет"), 6, "кириллица — по ячейке за букву");
+        assert_eq!(
+            term_advance("\u{4F60}"),
+            2,
+            "иероглиф: и мы 2, и терминал 2"
+        );
+        assert_eq!(
+            term_advance("\u{0915}\u{093F}"),
+            1,
+            "कि: модель 2, tmux 1, kitty 1"
+        );
+        assert_eq!(
+            term_advance("\u{0930}\u{094D}\u{092E}\u{093E}"),
+            2,
+            "र्मा: модель 3, терминал 2"
+        );
+        assert_eq!(
+            term_advance("\u{0F68}\u{0F7F}"),
+            1,
+            "ཨཿ: модель 2, tmux 1, kitty 1"
+        );
+        assert_eq!(
+            term_advance("\u{17B6}\u{17C6}"),
+            0,
+            "ំ: модель 1, терминал 0 (обa знака доклеиваются в предыдущую клетку)"
+        );
+        assert_eq!(
+            term_advance("\u{2630}"),
+            2,
+            "☰: переоценку никто не отменял"
+        );
+        assert_eq!(term_advance("\u{1F600}"), 2, "😀 — две клетки у всех");
     }
 
     /// Строка из спорных глифов обязана не доставать до правого края ровно
@@ -468,20 +772,48 @@ mod tests {
     /// снят, где спорна сама база — кластер не тронут (там работает запас).
     #[test]
     fn t_a_disputed_cluster_is_agreed_not_guessed() {
-        assert_eq!(agreed_symbol("\u{26A1}\u{FE0E}"), "\u{26A1}", "⚡︎ → ⚡: 2 ячейки у всех троих");
+        assert_eq!(
+            agreed_symbol("\u{26A1}\u{FE0E}"),
+            "\u{26A1}",
+            "⚡︎ → ⚡: 2 ячейки у всех троих"
+        );
         assert_eq!(agreed_symbol("\u{231A}\u{FE0E}"), "\u{231A}", "⌚︎ → ⌚");
         assert_eq!(agreed_symbol("A\u{FE0F}"), "A", "A️ → A: 1 ячейка у всех");
-        assert_eq!(agreed_symbol("\u{FE0F}\u{FE0E}"), "", "осиротевшие селекторы не несут смысла");
-        assert_eq!(agreed_symbol("\u{2764}\u{FE0E}"), "\u{2764}\u{FE0E}", "❤︎ согласован и так");
-        assert_eq!(agreed_symbol("\u{2764}\u{FE0F}"), "\u{2764}\u{FE0F}", "❤️ = 2 ячейки у всех");
-        assert_eq!(agreed_symbol("1\u{FE0F}\u{20E3}"), "1\u{FE0F}\u{20E3}", "кейкап = 2 у всех");
+        assert_eq!(
+            agreed_symbol("\u{FE0F}\u{FE0E}"),
+            "",
+            "осиротевшие селекторы не несут смысла"
+        );
+        assert_eq!(
+            agreed_symbol("\u{2764}\u{FE0E}"),
+            "\u{2764}\u{FE0E}",
+            "❤︎ согласован и так"
+        );
+        assert_eq!(
+            agreed_symbol("\u{2764}\u{FE0F}"),
+            "\u{2764}\u{FE0F}",
+            "❤️ = 2 ячейки у всех"
+        );
+        assert_eq!(
+            agreed_symbol("1\u{FE0F}\u{20E3}"),
+            "1\u{FE0F}\u{20E3}",
+            "кейкап = 2 у всех"
+        );
         assert_eq!(
             agreed_symbol("\u{270C}\u{FE0E}"),
             "\u{270C}\u{FE0F}",
             "✌︎ → ✌️: VS15 терминал не уважает, согласует только VS16 (замер)"
         );
-        assert_eq!(agreed_symbol("\u{2630}"), "\u{2630}", "☰ без селекторов: остаётся запас");
-        assert_eq!(agreed_symbol("привет world 123"), "привет world 123", "обычный текст не трогаем");
+        assert_eq!(
+            agreed_symbol("\u{2630}"),
+            "\u{2630}",
+            "☰ без селекторов: остаётся запас"
+        );
+        assert_eq!(
+            agreed_symbol("привет world 123"),
+            "привет world 123",
+            "обычный текст не трогаем"
+        );
     }
 
     /// По всему корпусу: если расхождение кластера было только в селекторах,
@@ -492,13 +824,19 @@ mod tests {
         for case in crate::corpus::printable_cases() {
             for g in Line::from(case.body).styled_graphemes(Style::default()) {
                 let has_selector = g.symbol.contains('\u{FE0E}') || g.symbol.contains('\u{FE0F}');
-                let bare: String = g.symbol
+                let bare: String = g
+                    .symbol
                     .chars()
                     .filter(|c| !matches!(c, '\u{FE0E}' | '\u{FE0F}'))
                     .collect();
                 let before = extra(g.symbol);
                 let after = extra(&agreed_symbol(g.symbol));
-                assert!(after <= before, "согласование ухудшило {:?} (кейс {})", g.symbol, case.name);
+                assert!(
+                    after <= before,
+                    "согласование ухудшило {:?} (кейс {})",
+                    g.symbol,
+                    case.name
+                );
                 if has_selector && extra(&bare) == 0 {
                     assert_eq!(
                         after, 0,
@@ -533,10 +871,26 @@ mod tests {
         );
         // Наша ширина после селектора не изменилась — согласования нет, и
         // дописывать его значит врать уже про другую клетку.
-        assert_eq!(agreed_symbol("\u{2630}"), "\u{2630}", "☰: у нас и с VS16 одна ячейка");
-        assert_eq!(agreed_symbol("\u{1F1E9}"), "\u{1F1E9}", "одинокий 🇩: tmux 1, а с VS16 берёт 2");
-        assert_eq!(agreed_symbol("\u{3164}"), "\u{3164}", "hangul filler: у нас 0 ячеек");
-        assert_eq!(agreed_symbol("\u{00AD}"), "\u{00AD}", "мягкий перенос: то же");
+        assert_eq!(
+            agreed_symbol("\u{2630}"),
+            "\u{2630}",
+            "☰: у нас и с VS16 одна ячейка"
+        );
+        assert_eq!(
+            agreed_symbol("\u{1F1E9}"),
+            "\u{1F1E9}",
+            "одинокий 🇩: tmux 1, а с VS16 берёт 2"
+        );
+        assert_eq!(
+            agreed_symbol("\u{3164}"),
+            "\u{3164}",
+            "hangul filler: у нас 0 ячеек"
+        );
+        assert_eq!(
+            agreed_symbol("\u{00AD}"),
+            "\u{00AD}",
+            "мягкий перенос: то же"
+        );
     }
 
     /// Замер tmux (`ESC[6n`): VS15 он не уважает вовсе — `✌︎` и `✍︎` стоят 2
@@ -546,7 +900,11 @@ mod tests {
     /// больше не вернётся в съеденную клетку.
     #[test]
     fn t_vs15_does_not_persuade_the_terminal_about_a_disputed_base() {
-        assert_eq!(extra("\u{270C}\u{FE0E}"), 1, "✌︎: tmux платит 2 (замер), мы 1");
+        assert_eq!(
+            extra("\u{270C}\u{FE0E}"),
+            1,
+            "✌︎: tmux платит 2 (замер), мы 1"
+        );
         assert_eq!(extra("\u{270D}\u{FE0E}"), 1, "✍︎: то же");
         assert_eq!(extra("\u{1F3CC}\u{FE0E}"), 1, "🏌︎: то же");
         assert_eq!(extra("\u{2764}\u{FE0E}"), 0, "❤︎: tmux согласен — 1 ячейка");
@@ -568,9 +926,17 @@ mod tests {
     /// снимаем его: видимых символов ровно те же, а клетки — свои.
     #[test]
     fn t_a_dangling_joiner_is_not_written_to_the_terminal() {
-        assert_eq!(agreed_symbol(" \u{200D}"), " ", "пробел со связующим — просто пробел");
+        assert_eq!(
+            agreed_symbol(" \u{200D}"),
+            " ",
+            "пробел со связующим — просто пробел"
+        );
         assert_eq!(agreed_symbol("A\u{200D}"), "A");
-        assert_eq!(agreed_symbol("\u{200D}"), "", "осиротевший связующий не клетки");
+        assert_eq!(
+            agreed_symbol("\u{200D}"),
+            "",
+            "осиротевший связующий не клетки"
+        );
         assert_eq!(agreed_symbol("\u{1F468}\u{200D}"), "\u{1F468}");
         assert_eq!(
             agreed_symbol("\u{270C}\u{200D}"),
@@ -659,9 +1025,7 @@ mod tests {
     #[test]
     fn t_rows_never_exceed_the_width_and_lose_only_break_spaces() {
         let wide = "😀🔑⚠️你好";
-        let squashed = |s: &str| -> String {
-            s.chars().filter(|c| !c.is_whitespace()).collect()
-        };
+        let squashed = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
         let mut broken = Vec::new();
         for width in 2..=60usize {
             for pad in 0..width {
@@ -708,10 +1072,8 @@ mod tests {
         for width in [1u16, 2, 3, 5, 8, 13, 21, 52] {
             for body in bodies {
                 let ours = rows(&text(body), width);
-                let mut theirs = render_rows(
-                    &Paragraph::new(text(body)).wrap(Wrap { trim: true }),
-                    width,
-                );
+                let mut theirs =
+                    render_rows(&Paragraph::new(text(body)).wrap(Wrap { trim: true }), width);
                 // Единственное осознанное расхождение: leading-пробелы, которые
                 // не влезли в пустую строку, ratatui превращает в лишнюю пустую
                 // строку перед содержимым. Мы их просто выбрасываем.
