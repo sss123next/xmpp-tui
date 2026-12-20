@@ -18,10 +18,19 @@
 //! переноса и ведущие выбрасываются, как при `Wrap { trim: true }`. Отличие —
 //! инвариант `row + gap + word <= width`, который держится на каждом шаге, то
 //! есть выходящая строка шире области быть не может.
+//!
+//! И ещё одно отличие — [`extra`]: строка оставляет до правого края запас
+//! ровно в столько ячеек, насколько измеренный терминал платит за её кластеры
+//! больше, чем посчитала наша модель. Терминал, взявший лишнюю ячейку, уносит
+//! всё после спорного глифа вправо; если строка набита до края, хвост
+//! уезжает за экран, а `previous`-буфер остаётся уверен, что там и так нужное,
+//! — то есть дифф в потерянную ячейку не приедет уже никогда. Цена запаса —
+//! лишний перенос, никогда не потерянный символ.
 
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, StyledGrapheme};
+use unicode_width::UnicodeWidthChar;
 
 /// Собираемая строка: куски текста с их стилями и ширина в ячейках.
 #[derive(Default)]
@@ -162,16 +171,96 @@ impl Wrapper {
     }
 }
 
+/// Скаляры, за которые в одиночку хотя бы один измеренный терминал платит
+/// больше, чем `unicode-width` (на нём сидит ratatui). Значение — худшая из
+/// замеренных ширин, а не «истина»: цель не угадать терминал, а не вынести
+/// строку за край.
+///
+/// Замеры 2026-12: kitty (`wcswidth` по 887 скалярам корпуса), tmux — DSR
+/// `ESC[6n` по 28 кластерам и зонд переноса строки (`src/bin/width-probe.rs`) на
+/// 375 глифах. Одиночные индикаторы региона замерены выборочно (`U+1F1E9` и
+/// ещё пять), правило ниже распространяет их на все `U+1F1E6..=U+1F1FF`.
+const MEASURED_WIDER: &[(char, usize)] = &[
+    ('\u{270C}', 2), // ✌ мы 1, kitty 2, tmux 2
+    ('\u{270D}', 2), // ✍ то же
+    ('\u{1F3CC}', 2), // 🏌 то же
+    ('\u{302A}', 2), // 〪 мы 0, kitty 2
+    ('\u{3164}', 2), // hangul filler: мы 0, kitty 2
+    ('\u{1161}', 1), // ᅡ джаммо: мы 0, kitty 1
+    ('\u{1162}', 1), // ᅢ
+    ('\u{11A8}', 1), // ᆨ
+    ('\u{11AB}', 1), // ᆫ
+    ('\u{FF9F}', 1), // ￟ полуширинное джаммо
+    ('\u{2630}', 2), // ☰ мы 1, tmux 2 (kitty согласен с нами)
+    ('\u{2631}', 2), // ☱
+    ('\u{2633}', 2), // ☳
+    ('\u{2637}', 2), // ☷
+    ('\u{00AD}', 1), // мягкий перенос: мы 0, tmux 1
+];
+
+/// Сколько ячеек сверх нашей модели стоит кластер в худшем из измеренных
+/// терминалов. Ноль — обычному тексту запас не нужен вообще.
+///
+/// Учитывается только переоценка («терминал платит дороже нас»): недооценка
+/// тоже есть (kitty местами платит *меньше* — деванагари, кхмер), но сдвигает
+/// текст влево и за правый край не выносит, а запасом её не вылечить.
+pub fn extra(cluster: &str) -> usize {
+    let ours = cluster.cell_width() as usize;
+    let scalars: Vec<char> = cluster.chars().collect();
+    let mut worst = ours;
+
+    if !scalars.is_empty() && scalars.iter().all(|c| matches!(c, '\u{FE0E}' | '\u{FE0F}')) {
+        // Осиротевший селектор: у нас 0 ячеек, tmux ставит в каждый по одной.
+        worst = worst.max(scalars.len());
+    } else if scalars.contains(&'\u{FE0F}') {
+        // VS16 на узкой базе: `A️` — мы 1 ячейка, tmux 2.
+        worst = worst.max(2);
+    } else if scalars.contains(&'\u{FE0E}') {
+        // VS15 снимает ширину у нас, а tmux оставляет базе её эмодзи-ширину:
+        // `⚡︎` — мы 1, tmux 2; `❤︎` — 1 у всех троих, отсюда разбор по базе.
+        worst = worst.max(
+            scalars
+                .iter()
+                .filter(|c| **c != '\u{FE0E}')
+                .map(|c| c.width().unwrap_or(0))
+                .max()
+                .unwrap_or(0),
+        );
+    }
+    if scalars.len() == 1 {
+        // Одиночные индикаторы региона (половина флага): kitty платит 2.
+        if matches!(scalars[0], '\u{1F1E6}'..='\u{1F1FF}') {
+            worst = worst.max(2);
+        }
+        worst = worst.max(
+            MEASURED_WIDER
+                .iter()
+                .find(|(c, _)| *c == scalars[0])
+                .map_or(0, |(_, w)| *w),
+        );
+    }
+    worst.saturating_sub(ours)
+}
+
 /// Переносит строки в `width` ячеек так, что ни одна выходящая строка не шире
 /// `width`. Пустая входная строка даёт ровно одну пустую, перенос ищется по
 /// границам слов, слово длиннее строки режется по ячейкам.
+///
+/// Ширина набора — `width` минус [`extra`] всей входной строки (см. модульный
+/// комментарий), но не больше половины панели: дальше запас начал бы есть
+/// содержимое, а это хуже того сдвига, которого он не даёт.
 pub fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::with_capacity(lines.len());
     let mut wrapper = Wrapper::default();
     for line in lines {
         wrapper.begin_line();
+        let reserve: usize = line
+            .styled_graphemes(line.style)
+            .map(|g| extra(g.symbol))
+            .sum();
+        let max = width.saturating_sub(reserve.min(width / 2));
         for g in line.styled_graphemes(line.style) {
-            wrapper.grapheme(&g, width);
+            wrapper.grapheme(&g, max);
         }
         wrapper.finish_line();
         let alignment = line.alignment;
@@ -250,6 +339,68 @@ mod tests {
 
     fn text(body: &str) -> Vec<Line<'static>> {
         vec![Line::from(body.to_string())]
+    }
+
+    /// Сколько ячеек съест строка у ТЕРМИНАЛА, а не у нашей модели: ширина
+    /// кластера по нашей таблице плюс замеренная переоценка.
+    fn terminal_cells(line: &Line<'_>) -> usize {
+        line.styled_graphemes(Span::default().style)
+            .map(|g| g.symbol.cell_width() as usize + extra(g.symbol))
+            .sum()
+    }
+
+    /// Запас платит ровно тот кластер, который расходится с терминалом, и
+    /// только за свою переоценку. Положительные случаи — измерены, отрицательные
+    /// важнее положительных: это ширина, которую мы отдали бы зря.
+    #[test]
+    fn t_extra_is_the_measured_overcharge_of_a_cluster() {
+        assert_eq!(extra("a"), 0, "обычная буква ничего не платит");
+        assert_eq!(extra("привет"), 0, "кириллица — тоже");
+        assert_eq!(extra("\u{270C}"), 1, "✌: мы 1, kitty и tmux 2");
+        assert_eq!(extra("\u{270D}"), 1, "✍: то же");
+        assert_eq!(extra("\u{26A1}\u{FE0E}"), 1, "⚡︎: VS15 снимает ширину у нас, не в tmux");
+        assert_eq!(extra("\u{2764}\u{FE0E}"), 0, "❤︎: здесь все трое согласны");
+        assert_eq!(extra("A\u{FE0F}"), 1, "A️: VS16 на узкой базе, tmux 2");
+        assert_eq!(extra("\u{1F1EC}"), 1, "одинокий индикатор региона: kitty 2");
+        assert_eq!(extra("\u{1F1EC}\u{1F1E7}"), 0, "пара индикаторов — 2 ячейки у всех");
+        assert_eq!(extra("\u{270C}\u{FE0F}"), 0, "✌️ уже стоит 2 и у нас");
+        assert_eq!(
+            extra("\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"),
+            0,
+            "семья через ZWJ — 2 ячейки у всех троих"
+        );
+        assert_eq!(extra("\u{FE0F}"), 1, "осиротевший VS16: tmux ставит в него 1");
+    }
+
+    /// Строка из спорных глифов обязана не доставать до правого края ровно
+    /// на столько ячеек, сколько терминал возьмёт сверх нашей модели. Иначе
+    /// хвост уезжает за экран, а `previous` остаётся уверен, что там и так
+    /// нужное, — то есть пропадает навсегда.
+    #[test]
+    fn t_a_contested_line_stops_short_of_the_edge() {
+        let body = "\u{270C}".repeat(60);
+        let width = 40;
+        let rows = wrap_lines(&text(&body), width);
+        assert!(rows.len() > 1, "такая строка обязана перенестись");
+        for row in &rows {
+            let cells = terminal_cells(row);
+            assert!(
+                cells <= width,
+                "строка влезет в {cells} ячеек терминала при ширине {width}: хвост за краем"
+            );
+        }
+    }
+
+    /// Обычный текст не отдаёт ни одной ячейки: запас — плата спорных кластеров,
+    /// а не налог на всю историю чата.
+    #[test]
+    fn t_an_ordinary_line_gives_up_nothing() {
+        assert_eq!(widths(&text(&"a".repeat(100)), 40), vec![40, 40, 20]);
+        assert_eq!(
+            rows(&text("word word word"), 9),
+            vec!["wordword", "word"],
+            "перенос по границе слова не сдвинулся"
+        );
     }
 
     /// Инвариант переносчика: строка не шире области и ничего, кроме пробелов
