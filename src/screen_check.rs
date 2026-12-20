@@ -180,6 +180,77 @@ pub fn pane_geometry() -> Option<(u16, u16)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// Как панель показывала кадр в момент захвата.
+///
+/// `capture-pane` отдаёт то, что человек ВИДИТ: прокрученная назад панель или
+/// copy-mode — это просмотр истории, а не тот кадр, который мы напечатали
+/// секунду назад. Сравнивать с таким захватом нельзя, а отличается ли он от
+/// настоящего «украденного хвоста» — видно только по этим полям.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneView {
+    /// Панель в режиме копирования: экран отдан просмотру истории.
+    pub in_mode: bool,
+    /// На сколько строк экран поднят над живой границей.
+    pub scroll_position: u32,
+    /// `#{pane_width}x#{pane_height}` на момент запроса.
+    pub geometry: (u16, u16),
+}
+
+impl PaneView {
+    /// Захват нельзя верить: показан не живой кадр.
+    pub fn blinded(&self) -> bool {
+        self.in_mode || self.scroll_position != 0
+    }
+}
+
+/// Разбор ответа `display-message` для [`pane_view`]. `None` — формат не тот:
+/// «не разобрали» и «панель живая» — разные ответы, подставлять второй нельзя.
+///
+/// Ключи ищутся по имени, а не по позиции, и пустое значение — законный ответ:
+/// tmux 3.7 определяет `scroll_position` только находясь в copy-mode, поэтому
+/// вне его строка приходит как `in_mode=0 scroll= geom=128x18`.
+pub fn parse_pane_view(text: &str) -> Option<PaneView> {
+    let mut in_mode: Option<bool> = None;
+    let mut scroll_position: Option<u32> = None;
+    let mut geometry: Option<(u16, u16)> = None;
+    for token in text.split_whitespace() {
+        let (key, value) = token.split_once('=')?;
+        match key {
+            "in_mode" => in_mode = Some(value.parse::<u8>().ok()? != 0),
+            // Пустое значение = переменной нет = панель не прокручена.
+            "scroll" => scroll_position = Some(if value.is_empty() { 0 } else { value.parse().ok()? }),
+            "geom" => {
+                let (w, h) = value.split_once('x')?;
+                geometry = Some((w.parse().ok()?, h.parse().ok()?));
+            }
+            _ => {}
+        }
+    }
+    Some(PaneView {
+        in_mode: in_mode?,
+        scroll_position: scroll_position?,
+        geometry: geometry?,
+    })
+}
+
+/// Состояние панели tmux прямо сейчас. `None` — вне tmux либо ответ не разобрался.
+pub fn pane_view() -> Option<PaneView> {
+    let pane = std::env::var("TMUX_PANE").ok()?;
+    let output = Command::new("tmux")
+        .arg("display-message")
+        .arg("-p")
+        .arg("-t")
+        .arg(&pane)
+        .arg("in_mode=#{pane_in_mode} scroll=#{scroll_position} geom=#{pane_width}x#{pane_height}")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_pane_view(&String::from_utf8_lossy(&output.stdout))
+}
+
 /// Сетка панели tmux: то, как tmux разобрал наш поток байтов.
 fn capture_tmux() -> Option<Vec<String>> {
     let pane = std::env::var("TMUX_PANE").ok()?;
@@ -387,6 +458,60 @@ mod tests {
             normalize("x♥ ta il"),
             "перестановка символов — не кластер"
         );
+    }
+
+    /// Оракул сравнивает СЕТКУ, а сетка прокрученного назад экрана — это
+    /// просмотр истории, а не тот кадр, что мы только что напечатали. Пока
+    /// стенд этого не различает, прокрутка панели (коесо мыши ушло не нам, а
+    /// эмулятору) даёт ровно те же «украденные хвосты», что и настоящий
+    /// дефект, — и стенд начинает орать на собственный оракул.
+    #[test]
+    fn t_parse_pane_view_reads_a_live_grid() {
+        // tmux 3.7 вне copy-mode вообще не определяет `scroll_position`:
+        // ключ остаётся, значение пустое. Это живой кадр, а не «разбор не удался».
+        let view = parse_pane_view("in_mode=0 scroll= geom=128x18").expect("ответ tmux разбирается");
+        assert!(!view.in_mode);
+        assert_eq!(view.scroll_position, 0);
+        assert_eq!(view.geometry, (128, 18));
+        assert!(!view.blinded(), "живая панель — сравнивать можно");
+    }
+
+    #[test]
+    fn t_parse_pane_view_flags_a_grid_scrolled_back() {
+        let view = parse_pane_view("in_mode=1 scroll=16 geom=128x18").expect("ответ tmux разбирается");
+        assert_eq!(view.scroll_position, 16);
+        assert!(
+            view.blinded(),
+            "16 строк над нижней границей — это просмотр истории, а не кадр"
+        );
+    }
+
+    #[test]
+    fn t_parse_pane_view_flags_copy_mode() {
+        let view = parse_pane_view("in_mode=1 scroll= geom=88x24").expect("ответ tmux разбирается");
+        assert!(view.in_mode);
+        assert!(view.blinded());
+        assert_eq!(view.geometry, (88, 24));
+    }
+
+    #[test]
+    fn t_parse_pane_view_ignores_key_order_and_strays() {
+        let view = parse_pane_view("geom=100x30 note=?? in_mode=0 scroll=3")
+            .expect("ключи ищутся по имени, а не по позиции");
+        assert_eq!(view.geometry, (100, 30));
+        assert_eq!(view.scroll_position, 3);
+        assert!(view.blinded());
+    }
+
+    /// На мусоре — `None`, а не дефолт: «не разобрали» и «панель живая» — разные
+    /// ответы, и выдать второе за первое значит оглушить стенд.
+    #[test]
+    fn t_parse_pane_view_refuses_to_guess_on_junk() {
+        assert!(parse_pane_view("").is_none());
+        assert!(parse_pane_view("не tmux").is_none());
+        assert!(parse_pane_view("in_mode=x scroll= geom=128x18").is_none());
+        assert!(parse_pane_view("in_mode=0 geom=128").is_none(), "нет прокрутки");
+        assert!(parse_pane_view("in_mode=0 scroll=").is_none(), "нет геометрии");
     }
 
     #[test]
