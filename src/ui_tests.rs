@@ -1,5 +1,8 @@
 use crate::test_harness::*;
 
+    /// THEMES.md упрекал тесты правдой: они смотрели в `Cell::symbol()` и ни разу
+    /// в цвет ячейки. Здесь ровно цвет. `chat_other` в палитре `edge` не занимает
+    /// никто больше, так что совпадение означает «это покрасил чат», а не рамка.
     #[test]
     fn test_chat_body_reaches_the_screen_colored() {
         let mut app = make_app();
@@ -481,6 +484,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Главное свойство окна: активная вкладка видна, а нарисованная строка влезает
+    /// в терминал вместе с маркерами обрезанных краёв.
     #[test]
     fn test_tab_window_always_contains_active() {
         let widths = vec![10usize; 12];
@@ -517,6 +522,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Рендер и клик обязаны строить одно окно: иначе клик приехал бы в соседнюю
+    /// вкладку (или в никуда) ровно там, где таб-бар прокручен к активной.
     #[test]
     fn test_tab_buffer_at_follows_the_window() {
         let mut app = make_app();
@@ -561,6 +568,9 @@ use crate::test_harness::*;
     }
 
 
+    /// Регресс: таб-бар рисовал все вкладки начиная с нулевой колонки, и на узком
+    /// терминале активный буфер уезжал за правый край — его не было видно и в него
+    /// нельзя было попасть мышью.
     #[test]
     fn test_tab_bar_scrolls_to_active_tab() {
         let mut app = make_app();
@@ -645,6 +655,10 @@ use crate::test_harness::*;
     }
 
 
+    /// Регресс: таб-бар обрезал заголовок побайтовым срезом `&title[..n]` и
+    /// паниковал на кириллице (`/search привет` → «byte index is not a char
+    /// boundary»). Проверяется именно рендер: протестированные по отдельности
+    /// хелперы сами себе не помогают, если `ui()` их не зовёт.
     #[test]
     fn test_tab_bar_renders_utf8_title() {
         let mut app = make_app();
@@ -1409,6 +1423,7 @@ use crate::test_harness::*;
     }
 
 
+    /// Многострочное сообщение разбивается на несколько `Line`.
     #[test]
     fn test_make_message_line_handles_newlines() {
         let theme = Theme::edge();
@@ -1512,6 +1527,7 @@ use crate::test_harness::*;
     }
 
 
+    /// Голый URL по-прежнему подсвечивается как ссылка (было и осталось).
     #[test]
     fn test_parse_inline_md_bare_url() {
         let body = Style::default();
@@ -1527,6 +1543,7 @@ use crate::test_harness::*;
     }
 
 
+    /// Fenced code block (`` ``` ``) в многострочном сообщении.
     #[test]
     fn test_make_message_line_code_block() {
         let theme = Theme::edge();
@@ -1564,6 +1581,7 @@ use crate::test_harness::*;
     }
 
 
+    /// Fenced code block с указанием языка.
     #[test]
     fn test_make_message_line_code_block_with_lang() {
         let theme = Theme::edge();
@@ -1765,6 +1783,9 @@ use crate::test_harness::*;
     }
 
 
+    /// Мышь приходит колонками терминала, а хит-тест сравнивал их с **байтовыми**
+    /// смещениями слова: любая кириллица перед ссылкой сдвигала цель на число
+    /// лишних байтов, и клик промахивался.
     #[test]
     fn test_find_url_in_line_multibyte_prefix() {
         let line = "привет https://example.org/x";
@@ -1790,6 +1811,7 @@ use crate::test_harness::*;
     }
 
 
+    /// Ширина символа ≠ 1 тоже должна учитываться: CJK занимает две колонки.
     #[test]
     fn test_find_url_in_line_wide_chars() {
         let line = "你好 https://example.org";

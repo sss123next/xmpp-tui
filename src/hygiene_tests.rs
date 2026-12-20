@@ -468,6 +468,112 @@ fn test_no_doc_block_dangles_over_the_next_one() {
     );
 }
 
+/// Разобранный долг: осиротевшие блоки `src/tests.rs`, чьи тексты описывают
+/// тесты, уехавшие в `app_tests.rs` и `ui_tests.rs`. Переносить их надо по
+/// одному, сверяя абзац с телом владельца, — пачкой это делает ровно то, что и
+/// сам долг: приклеивает рационал не к тому тесту. Ключ — первые 48 символов
+/// первой строки блока: номер строки в списке не живёт (район правят), а текст
+/// обязан быть узнаваем, чтобы запись нельзя было протащить «на глаз».
+const DOC_ORPHAN_DEBT: &[(&str, &str)] = &[
+    ("src/tests.rs", "/// `/quit` из управляющего сокета обязан заверш"),
+    ("src/tests.rs", "/// Цикл рисования зовёт подсветку на каждом вит"),
+    ("src/tests.rs", "/// Индикатор относится к разговору, а не к чужо"),
+    ("src/tests.rs", "/// Настроение принадлежит контакту, а ростер кл"),
+    ("src/tests.rs", "/// `Jid` нормализует адрес: `Room@Conf.Test` об"),
+    ("src/tests.rs", "/// Колесо над ростером листает список на `scrol"),
+    ("src/tests.rs", "/// Отметка «печатает» принадлежит человеку. В 1"),
+    ("src/tests.rs", "/// Реплика от `room@conf/nick` с `type='chat'` "),
+    ("src/tests.rs", "/// parse_roster_query нормализует JID (RFC 7622"),
+    ("src/tests.rs", "/// Симулирует реальный сеанс: сервер прислал Ro"),
+    ("src/tests.rs", "/// Проверяет, что `/mam fillgaps` отправляет Re"),
+    ("src/tests.rs", "/// Базовый сценарий: Latest (Dec 13) → Expand ("),
+    ("src/tests.rs", "/// Проверяет, что после scroll-догрузки хроноло"),
+    ("src/tests.rs", "/// Симулирует одновременную работу Latest (свеж"),
+    ("src/tests.rs", "/// Проверяет что при каждом скролле load_histor"),
+    ("src/tests.rs", "/// Симулируем сценарий:"),
+    ("src/tests.rs", "/// Scroll near top + oldest_stamp set + count<l"),
+    ("src/tests.rs", "/// Expand single segment: messages + MamFinishe"),
+];
+
+/// Под документирующим блоком обязан лежать элемент. Пустая строка, обычный
+/// комментарий или закрывающая скобка означают, что элемент ушёл (или уехал в
+/// другой файл), а текст остался. Компилятору смысл текста неинтересен: он
+/// приклеит `///` к первому элементу ниже — до баннера района дело не касается,
+/// там нет элемента, поэтому висячий док доезжает до первого `#[test]`
+/// следующего района и «документирует» чужую проверку. Так в `src/tests.rs`
+/// висело 27 блоков — рационалы тестов, тела которых переехали в `app_tests.rs`
+/// и `ui_tests.rs`: знание пережило переезд, но перестало относиться к чему-либо.
+#[test]
+fn test_every_doc_block_has_an_item_below_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(&root.join("src"), &mut files);
+    files.sort();
+    assert!(
+        files.len() > 20,
+        "нет исходников рядом с {root:?} — проверка теряет смысл"
+    );
+
+    let mut orphaned = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("читаемый исходник");
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(path.as_path())
+            .display()
+            .to_string();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with("///") {
+                continue;
+            }
+            let next = lines.get(i + 1).copied().unwrap_or("");
+            if next.starts_with("///") {
+                continue; // середина блока, не его конец
+            }
+            // Вариант enum, поле структуры, атрибут, `let` — элементы, документ
+            // над ними на месте. Не элементом считаются пустая строка,
+            // комментарий любого вида и закрывающая скобка.
+            let glued = !next.is_empty()
+                && !next.starts_with("//")
+                && !next.starts_with("/*")
+                && !next.starts_with('*')
+                && !next.starts_with('}')
+                && !next.starts_with(')');
+            if glued {
+                continue;
+            }
+            let mut start = i;
+            while start > 0 && lines[start - 1].starts_with("///") {
+                start -= 1;
+            }
+            orphaned.push((relative.clone(), lines[start].to_string()));
+        }
+    }
+
+    let mut debt = DOC_ORPHAN_DEBT.to_vec();
+    let mut unexpected = Vec::new();
+    for (file, block) in &orphaned {
+        match debt.iter().position(|(f, p)| f == file && block.starts_with(*p)) {
+            Some(hit) => {
+                debt.remove(hit);
+            }
+            None => unexpected.push(format!("{file}: {block}")),
+        }
+    }
+    let forgotten: Vec<String> = debt.iter().map(|(f, p)| format!("{f}: {p}")).collect();
+
+    assert!(
+        unexpected.is_empty() && forgotten.is_empty(),
+        "документирующие блоки висят над пустотой или комментарием: компилятор отдаст их \
+         первому элементу ниже, а не тому, о котором в них написано.\nновые осиротевшие \
+         блоки (перенесите текст к владельцу):\n{}\nзабытые в списке долга (текста в дереве \
+         больше нет — уберите строку):\n{}",
+        unexpected.join("\n"),
+        forgotten.join("\n")
+    );
+}
+
 /// Единственный бесплатный сторож мёртвого кода — предупреждение `rustc`;
 /// `#[allow(dead_code)]` выключает его навсегда, и дерево начинает копить
 /// функции, которые никто не вызывает. Каждое исключение перечислено в

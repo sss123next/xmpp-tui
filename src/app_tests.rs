@@ -1,5 +1,11 @@
 use crate::test_harness::*;
 
+    /// Обе дороги к голой части обязаны сходиться: `Jid::to_bare().to_string()` и
+    /// `BareJid::from_str(raw).to_string()` дают одинаковый результат — иначе HashMap
+    /// ключи разойдутся. Ожидание держится и на XEP-0106 escaping (`\40` для `@`).
+    ///
+    /// И `roster_key` на обеих дорогах делает `to_lowercase`, который на уже
+    /// нормализованном JID — no-op.
     #[test]
     fn test_jid_normalization_consistency() {
         let cases: [&str; 6] = [
@@ -266,6 +272,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Presence с Away-show и ресурсом (как в багрепорте): проверяем, что
+    /// ростер обновляется до выхода из хендлера.
     #[test]
     fn test_presence_away_with_resource_updates_roster() {
         let mut app = make_app();
@@ -316,6 +324,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Полный сценарий: Roster IQ с не-нормализованными JID → presence с
+    /// ресурсами. Проверяем, что в итоге все контакты Online, а не Offline.
     #[test]
     fn test_roster_iq_then_presence_gives_online() {
         use crate::xmpp::RosterItem;
@@ -1368,6 +1378,9 @@ use crate::test_harness::*;
     }
 
 
+    /// Enter в search-буфере: его адрес (`search:<query>`) — не JID, и раньше
+    /// сообщение исчезало молча: оставалась только запись в tracing-лог, которого
+    /// в TUI не видно.
     #[test]
     fn test_send_chat_to_search_pseudo_jid_reports_failure() {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
@@ -1460,6 +1473,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Результат обязан прийти в буфер того запроса, который его задал: раньше
+    /// `rposition` выбирал последний search-буфер.
     #[test]
     fn test_search_result_goes_to_matching_query() {
         let mut app = make_app();
@@ -1485,6 +1500,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Запрос мог прийти не из TUI (управляющий сокет) — буфер должен создаться
+    /// под дорогой `query`, а не выбираться «последний попавшийся search».
     #[test]
     fn test_search_result_creates_buffer_for_unknown_query() {
         let mut app = make_app();
@@ -1505,6 +1522,8 @@ use crate::test_harness::*;
     }
 
 
+    /// Строки, к поиску не относящиеся (`query: None`, например fin MAM), не имеют
+    /// права оккупировать search-буфер.
     #[test]
     fn test_search_result_without_query_goes_to_status() {
         let mut app = make_app();
@@ -1532,6 +1551,7 @@ use crate::test_harness::*;
     }
 
 
+    /// Повторный `/search` по тому же запросу не обязан копить старые результаты.
     #[test]
     fn test_cmd_search_reuses_buffer_and_clears_results() {
         let (cmd_tx, _) = mpsc::unbounded_channel();
