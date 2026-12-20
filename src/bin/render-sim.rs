@@ -599,6 +599,10 @@ fn run(args: Args) -> color_eyre::Result<usize> {
                         odd_row(&odd, row)
                     ),
                 );
+                logln(
+                    &mut log,
+                    &format!("    клетки: {}", diff_cells(&want[row], &got[row])),
+                );
                 // Диапазон байтов кадра в тапе позволяет докопаться до причинного
                 // уже по потоку: видно, уехала ли ячейка вообще.
                 logln(
@@ -891,6 +895,47 @@ fn first_diff_row(want: &[String], got: &[String]) -> usize {
         .zip(got.iter())
         .position(|(w, g)| w != g)
         .unwrap_or(usize::MAX)
+}
+
+/// Расходящиеся клетки строки: колонка, клетка буфера, клетка панели.
+///
+/// Разбор посимвольный и колоночный: широкая клетка сдвигает счётчик на 2,
+/// поэтому «сдвиг на клетку» виден как расхождение именно в колодце, а не в
+/// индексе символа. До шести позиций — дальше обычно тот же сдвиг.
+fn diff_cells(want: &str, got: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut wch = want.chars().peekable();
+    let mut gch = got.chars().peekable();
+    let mut col = 0u32;
+    while wch.peek().is_some() || gch.peek().is_some() {
+        let (Some(w), Some(g)) = (wch.peek().copied(), gch.peek().copied()) else {
+            let rest = if wch.peek().is_some() {
+                format!("c{col} want={:?} got=∅", wch.collect::<String>().escape_debug().to_string())
+            } else {
+                format!("c{col} want=∅ got={:?}", gch.collect::<String>().escape_debug().to_string())
+            };
+            out.push(rest);
+            break;
+        };
+        if w != g {
+            out.push(format!(
+                "c{col} {:?}≠{:?}",
+                w.escape_debug().to_string(),
+                g.escape_debug().to_string()
+            ));
+            if out.len() >= 6 {
+                break;
+            }
+        }
+        col += unicode_width::UnicodeWidthChar::width(w).unwrap_or(0) as u32;
+        wch.next();
+        gch.next();
+    }
+    if out.is_empty() {
+        "расхождение только в длине строк".to_string()
+    } else {
+        out.join(", ")
+    }
 }
 
 /// Хвост пустых строк в буфере: `capture-pane` их не отдаёт (см.
