@@ -475,6 +475,66 @@ impl Widget for TermLines {
     }
 }
 
+/// Сколько ячеек сетки терминал тратит на один скаляр: измеренную цену, если
+/// скаляр в таблице сужений ([`MEASURED_NARROWER`]), иначе модельную ширину.
+fn grid_width(c: char) -> usize {
+    match MEASURED_NARROWER
+        .iter()
+        .find(|(cp, _)| *cp == c as u32)
+    {
+        Some((_, w)) => *w,
+        None => c.width().unwrap_or(0),
+    }
+}
+
+/// На какие части терминал раскладывает кластер по клеткам сетки.
+///
+/// Замер (tmux 3.8, чистая реплика через файл байтов, 2026-12): кластер без
+/// join-контекста терминал ХРАНИТ РАЗРЕЗАННЫМ по границам ширины-1 — `X र ् Y`
+/// ложится в сетку как `X | र ् | Y`, и перезапись клетки `र ्` стирает `Y`.
+/// Наша модель до этого замера паковала такую конъюнкцию в одну клетку с тенью
+/// и при перерисовке писала теневой пробел поверх живого символа терминала —
+/// отсюда «съеденный символ» в строках без единого спецсимвола и самопочинка
+/// при закрытии перекрывающего меню (прямоугольная перерисовка совмещала
+/// сетки заново). Теперь раскладка ставит ровно те же границы клеток, что и
+/// терминал: новая клетка начинается там, где терминал потратил на скаляр
+/// ячейку; нулевые знаки доклеиваются к текущей клетке, как в его сетке.
+///
+/// Join-контексты не режем: связующий (U+200D) и селекторы письменности
+/// склеивают клетку для терминала, а бег индикаторов региона он собирает в
+/// флаг. Разрез легален только если не меняет цену строки: части должны в
+/// сумме стоить ровно `term_advance` кластера (на котором считает перенос),
+/// иначе кластер остаётся целиком — перенос и раскладка не разъедутся.
+pub fn display_parts(cluster: &str) -> Vec<Cow<'_, str>> {
+    const WHOLE: [char; 3] = ['\u{200D}', '\u{FE0F}', '\u{FE0E}'];
+    if cluster.contains(WHOLE)
+        || cluster
+            .chars()
+            .all(|c| matches!(c, '\u{1F1E6}'..='\u{1F1FF}'))
+    {
+        return vec![Cow::Borrowed(cluster)];
+    }
+    let mut cuts: Vec<usize> = Vec::new();
+    for (i, c) in cluster.char_indices() {
+        if i > 0 && grid_width(c) >= 1 {
+            cuts.push(i);
+        }
+    }
+    if cuts.is_empty() {
+        return vec![Cow::Borrowed(cluster)];
+    }
+    let mut bounds = Vec::with_capacity(cuts.len() + 1);
+    bounds.push(0);
+    bounds.extend(cuts);
+    bounds.push(cluster.len());
+    let parts: Vec<Cow<'_, str>> =
+        bounds.windows(2).map(|w| Cow::Borrowed(&cluster[w[0]..w[1]])).collect();
+    if parts.iter().map(|p| term_advance(p)).sum::<usize>() != term_advance(cluster) {
+        return vec![Cow::Borrowed(cluster)];
+    }
+    parts
+}
+
 /// Набивает одну строку в ряд `y`, не выходя за `area`.
 fn paint_line(buf: &mut Buffer, area: Rect, y: u16, line: &Line<'_>) {
     let width = line_cells(line) as u16;
@@ -483,39 +543,45 @@ fn paint_line(buf: &mut Buffer, area: Rect, y: u16, line: &Line<'_>) {
         Some(Alignment::Right) => area.x + area.width.saturating_sub(width),
         _ => area.x,
     };
-    for g in line.styled_graphemes(line.style) {
-        let symbol = agreed_symbol(g.symbol);
-        if symbol.is_empty() {
-            continue;
-        }
-        let advance = term_advance(&symbol) as u16;
-        if advance == 0 {
-            continue;
-        }
-        if x.saturating_add(advance) > area.right() {
-            // До края не влезает: строку сюда положил переносчик, который
-            // меряет теми же колонками, — значит это последний кластер.
-            break;
-        }
-        let cell = &mut buf[(x, y)];
-        cell.set_symbol(&symbol).set_style(g.style);
-        // Опция ставится только спорному кластеру: обычная клетка обязана
-        // идти штатным путём диффа (там очистка тени широкого глифа и
-        // принудительная перезапись, если предыдущий глиф был шире).
-        if advance != symbol.cell_width() as u16 {
-            if let Some(forced) = NonZeroU16::new(advance) {
-                cell.set_diff_option(CellDiffOption::ForcedWidth(forced));
+    'clusters: for g in line.styled_graphemes(line.style) {
+        for part in display_parts(g.symbol) {
+            // Символ клетки = ровно те байты, которые терминал примет в эту
+            // клетку: база части плюс приклеенные к ней нулевые знаки. Весь
+            // кластер сюда писать нельзя — поток удвоит символы следующей
+            // части, а терминал наберёт их в следующие же клетки.
+            let symbol = agreed_symbol(&part);
+            if symbol.is_empty() {
+                continue;
             }
-        }
-        // Тень широкого кластера обязана быть пуста: в неё терминал поставил
-        // свою половину глифа, а любая запись сюда означала бы пробел поверх
-        // следующего символа (см. `shield_vs16_shadows`).
-        for shadow in 1..advance {
-            if let Some(cell) = buf.cell_mut((x + shadow, y)) {
-                cell.reset();
+            let advance = term_advance(&symbol) as u16;
+            if advance == 0 {
+                continue;
             }
+            if x.saturating_add(advance) > area.right() {
+                // До края не влезает: строку сюда положил переносчик, который
+                // меряет теми же колонками, — значит это последний кластер.
+                break 'clusters;
+            }
+            let cell = &mut buf[(x, y)];
+            cell.set_symbol(&symbol).set_style(g.style);
+            // Опция ставится только спорному кластеру: обычная клетка обязана
+            // идти штатным путём диффа (там очистка тени широкого глифа и
+            // принудительная перезапись, если предыдущий глиф был шире).
+            if advance != symbol.cell_width() as u16 {
+                if let Some(forced) = NonZeroU16::new(advance) {
+                    cell.set_diff_option(CellDiffOption::ForcedWidth(forced));
+                }
+            }
+            // Тень широкого кластера обязана быть пуста: в неё терминал поставил
+            // свою половину глифа, а любая запись сюда означала бы пробел поверх
+            // следующего символа (см. `shield_vs16_shadows`).
+            for shadow in 1..advance {
+                if let Some(cell) = buf.cell_mut((x + shadow, y)) {
+                    cell.reset();
+                }
+            }
+            x += advance;
         }
-        x += advance;
     }
 }
 
@@ -872,6 +938,93 @@ mod tests {
         line.styled_graphemes(Span::default().style)
             .map(|g| g.symbol.cell_width() as usize + extra(g.symbol))
             .sum()
+    }
+
+    /// Не пустые клетки нулевой строки: (колонка, символ). Нужен там, где
+    /// важно НЕ «что видно глазами», а какие байты лежат в какой КЛЕТКЕ —
+    /// именно клетка, а не строка, диктует, куда дифф напишет следующий кадр.
+    fn row_cells(body: &str, width: u16) -> Vec<(u16, String)> {
+        let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
+        let widget = TermLines::new(wrap_lines(&text(body), width as usize));
+        terminal
+            .draw(|f| f.render_widget(widget, Rect::new(0, 0, width, 3)))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = Vec::new();
+        for x in 0..width {
+            let sym = buf[(x, 0)].symbol();
+            if !sym.is_empty() && sym != " " {
+                out.push((x, sym.to_string()));
+            }
+        }
+        out
+    }
+
+    /// Терминал режет входящий поток по границам width-1: `र` + ` virama` + `र`
+    /// — это ДВЕ клетки (`र्` и `र`), а не одна с тенью. Замер 2026-12
+    /// (`split-test.sh` в панели tmux): перезапись клетки после `र ् Y` стирает
+    /// `Y`, то есть `Y` лежит в своей клетке. Пока модель пакует такую цепочку
+    /// в одну клетку, её теневой пробел диффом пишется ПОВЕРХ живого символа
+    /// терминала — это и есть «съеденный последний символ».
+    #[test]
+    fn t_unjoined_cluster_is_split_where_the_terminal_splits_it() {
+        let body = "a\u{200c}b\u{200c}c \u{915}\u{93f}\u{930}\u{200c}\u{930}\u{94d}\u{930} tail";
+        let got: Vec<(u16, String)> = row_cells(body, 40);
+        let want: Vec<(u16, String)> = [
+            (0u16, "a\u{200c}"),
+            (1, "b\u{200c}"),
+            (2, "c"),
+            (4, "\u{915}\u{93f}"),
+            (5, "\u{930}\u{200c}"),
+            (6, "\u{930}\u{94d}"),
+            (7, "\u{930}"),
+            (9, "t"),
+            (10, "a"),
+            (11, "i"),
+            (12, "l"),
+        ]
+        .into_iter()
+        .map(|(x, s)| (x, s.to_string()))
+        .collect();
+        assert_eq!(
+            got.iter()
+                .map(|(x, s)| (*x, s.as_str()))
+                .collect::<Vec<_>>(),
+            want.iter()
+                .map(|(x, s)| (*x, s.as_str()))
+                .collect::<Vec<_>>(),
+            "конъюнкция без join-символа обязана лежать в клетках так же, как её нарезал терминал"
+        );
+        // Суммарная ширина строки от разрезки не меняется — перенос не едет.
+        assert_eq!(
+            line_cells(&Line::from(body.to_string())),
+            13,
+            "разрезанные клетки не берут ни одной лишней колонки"
+        );
+    }
+
+    /// Join-контексты трогать нельзя: `strip_joiners` снимает ZWJ сам (иначе
+    /// tmux набирает составную клетку поверх следующей эмодзи), а расклейка не
+    /// должна сожрать ни одной колонки — каждая половинка остаётся при своих
+    /// двух ячейках.
+    #[test]
+    fn t_joiner_stripping_keeps_each_pictograph_whole() {
+        let body = "a \u{1F469}\u{200D}\u{1F4BB} b";
+        let painted = row_cells(body, 40);
+        let syms: Vec<&str> = painted.iter().map(|(_, s)| s.as_str()).collect();
+        assert!(
+            syms.contains(&"\u{1F469}"),
+            "женщина осталась целым глифом: {syms:?}"
+        );
+        assert!(
+            syms.contains(&"\u{1F4BB}"),
+            "ноутбук остался целым глифом: {syms:?}"
+        );
+        assert_eq!(
+            painted.iter().map(|(x, _)| *x).collect::<Vec<_>>(),
+            vec![0, 2, 4, 7],
+            "каждая эмодзи заняла ровно свои две ячейки, хвост на месте"
+        );
     }
 
     /// Запас платит ровно тот кластер, который расходится с терминалом, и
