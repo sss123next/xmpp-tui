@@ -30,6 +30,7 @@
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, StyledGrapheme};
+use std::borrow::Cow;
 use unicode_width::UnicodeWidthChar;
 
 /// Собираемая строка: куски текста с их стилями и ширина в ячейках.
@@ -100,7 +101,15 @@ impl Wrapper {
 
     /// Инвариант после каждого графема: `row.width + gap.width + word.width <= max`.
     fn grapheme(&mut self, g: &StyledGrapheme<'_>, max: usize) {
-        let width = g.symbol.cell_width() as usize;
+        // Ширина берётся уже по согласованному написанию: иначе перенос
+        // планирует одними клетками, а терминал рисует другими, и к правому
+        // краю строки курсор приходит сугоном.
+        let safe = agreed_symbol(g.symbol);
+        let symbol: &str = &safe;
+        if symbol.is_empty() {
+            return;
+        }
+        let width = symbol.cell_width() as usize;
         if g.is_whitespace() {
             self.flush_word();
             if self.row.is_empty() {
@@ -114,7 +123,7 @@ impl Wrapper {
                 self.break_pending = true;
                 return;
             }
-            self.gap.push_grapheme(g.symbol, g.style, width);
+            self.gap.push_grapheme(symbol, g.style, width);
             return;
         }
         if width > max {
@@ -140,7 +149,7 @@ impl Wrapper {
             }
             self.break_pending = false;
         }
-        self.word.push_grapheme(g.symbol, g.style, width);
+        self.word.push_grapheme(symbol, g.style, width);
     }
 
     fn flush_word(&mut self) {
@@ -227,19 +236,71 @@ pub fn extra(cluster: &str) -> usize {
                 .unwrap_or(0),
         );
     }
-    if scalars.len() == 1 {
+    let base: Vec<char> = scalars
+        .iter()
+        .copied()
+        .filter(|c| !matches!(c, '\u{FE0E}' | '\u{FE0F}'))
+        .collect();
+    if base.len() == 1 {
+        // Замеренная ширина относится к базе: VS15 терминал не уважает (`✌︎` —
+        // те же 2 ячейки, что и без селектора), так что таблица смотрится и для
+        // кластеров с селектором. Осиротевший селектор (base пуст) — не скаляр.
+        let scalar = base[0];
         // Одиночные индикаторы региона (половина флага): kitty платит 2.
-        if matches!(scalars[0], '\u{1F1E6}'..='\u{1F1FF}') {
+        if matches!(scalar, '\u{1F1E6}'..='\u{1F1FF}') {
             worst = worst.max(2);
         }
         worst = worst.max(
             MEASURED_WIDER
                 .iter()
-                .find(|(c, _)| *c == scalars[0])
+                .find(|(c, _)| *c == scalar)
                 .map_or(0, |(_, w)| *w),
         );
     }
     worst.saturating_sub(ours)
+}
+
+/// Написание кластера, ширину которого все измеренные терминалы видят как мы.
+///
+/// [`extra`] компенсирует перерасход запасом до правого края, но запас бессилен
+/// при полной перерисовке строки: новый текст дифф пишет одним прогоном, и
+/// каждая спорная клетка уводит курсор на ячейку правее. К концу строки её
+/// последний символ — правая рамка — доезжает уже за экран, а `previous`
+/// остаётся уверен, что там и так нужное: символ потерян навсегда. Согласование
+/// по написанию убирает сам угон; теряется стиль написания (эмодзи/текст), а не
+/// символ — в отличие от съеденного хвоста.
+pub fn agreed_symbol(cluster: &str) -> Cow<'_, str> {
+    if extra(cluster) == 0 {
+        return Cow::Borrowed(cluster);
+    }
+    let bare: String = cluster
+        .chars()
+        .filter(|c| !matches!(c, '\u{FE0E}' | '\u{FE0F}'))
+        .collect();
+    if bare.is_empty() {
+        // Осиротевшие селекторы: у нас 0 ячеек, tmux ставит по одной в каждый.
+        return Cow::Borrowed("");
+    }
+    // Переписываем только там, где это действительно мирит модели: если спорна
+    // сама база (`✌` — 1 у нас, 2 у обоих терминалов), селектор не при чём и
+    // его снятие ничего не стоит, кроме испорченного написания.
+    if bare != cluster && extra(&bare) == 0 {
+        return Cow::Owned(bare);
+    }
+    // Спорна сама база. Одиночному скаляру можно дописать VS16 — письменную
+    // форму «это эмодзи, две клетки», которую наша модель считает широкой:
+    // `✌` → `✌️`. Замер (tmux и kitty DSR) подтверждает: обе формы стоят 2
+    // ячейки, а селектор примиряет уже нашу ширину с их. Там, где VS16 ширину
+    // меняет (`☰`) или, наоборот, портит согласованное (`🇩` — один индикатор
+    // региона tmux рисует в 1 ячейку, а с VS16 берёт 2), условие ниже не
+    // выполняется и кластер остаётся как есть.
+    if bare.chars().count() == 1 {
+        let widened = format!("{bare}\u{FE0F}");
+        if extra(&widened) == 0 {
+            return Cow::Owned(widened);
+        }
+    }
+    Cow::Borrowed(cluster)
 }
 
 /// Переносит строки в `width` ячеек так, что ни одна выходящая строка не шире
@@ -256,7 +317,7 @@ pub fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
         wrapper.begin_line();
         let reserve: usize = line
             .styled_graphemes(line.style)
-            .map(|g| extra(g.symbol))
+            .map(|g| extra(&agreed_symbol(g.symbol)))
             .sum();
         let max = width.saturating_sub(reserve.min(width / 2));
         for g in line.styled_graphemes(line.style) {
@@ -389,6 +450,147 @@ mod tests {
                 "строка влезет в {cells} ячеек терминала при ширине {width}: хвост за краем"
             );
         }
+    }
+
+    /// Согласованное написание: где расхождение лечится снятием селектора — он
+    /// снят, где спорна сама база — кластер не тронут (там работает запас).
+    #[test]
+    fn t_a_disputed_cluster_is_agreed_not_guessed() {
+        assert_eq!(agreed_symbol("\u{26A1}\u{FE0E}"), "\u{26A1}", "⚡︎ → ⚡: 2 ячейки у всех троих");
+        assert_eq!(agreed_symbol("\u{231A}\u{FE0E}"), "\u{231A}", "⌚︎ → ⌚");
+        assert_eq!(agreed_symbol("A\u{FE0F}"), "A", "A️ → A: 1 ячейка у всех");
+        assert_eq!(agreed_symbol("\u{FE0F}\u{FE0E}"), "", "осиротевшие селекторы не несут смысла");
+        assert_eq!(agreed_symbol("\u{2764}\u{FE0E}"), "\u{2764}\u{FE0E}", "❤︎ согласован и так");
+        assert_eq!(agreed_symbol("\u{2764}\u{FE0F}"), "\u{2764}\u{FE0F}", "❤️ = 2 ячейки у всех");
+        assert_eq!(agreed_symbol("1\u{FE0F}\u{20E3}"), "1\u{FE0F}\u{20E3}", "кейкап = 2 у всех");
+        assert_eq!(
+            agreed_symbol("\u{270C}\u{FE0E}"),
+            "\u{270C}\u{FE0F}",
+            "✌︎ → ✌️: VS15 терминал не уважает, согласует только VS16 (замер)"
+        );
+        assert_eq!(agreed_symbol("\u{2630}"), "\u{2630}", "☰ без селекторов: остаётся запас");
+        assert_eq!(agreed_symbol("привет world 123"), "привет world 123", "обычный текст не трогаем");
+    }
+
+    /// По всему корпусу: если расхождение кластера было только в селекторах,
+    /// после согласования компенсировать нечего. И согласование никогда не
+    /// делает хуже — запас остаётся ровно там, где переписать нечем.
+    #[test]
+    fn t_no_corpus_cluster_keeps_a_selector_only_excess() {
+        for case in crate::corpus::printable_cases() {
+            for g in Line::from(case.body).styled_graphemes(Style::default()) {
+                let has_selector = g.symbol.contains('\u{FE0E}') || g.symbol.contains('\u{FE0F}');
+                let bare: String = g.symbol
+                    .chars()
+                    .filter(|c| !matches!(c, '\u{FE0E}' | '\u{FE0F}'))
+                    .collect();
+                let before = extra(g.symbol);
+                let after = extra(&agreed_symbol(g.symbol));
+                assert!(after <= before, "согласование ухудшило {:?} (кейс {})", g.symbol, case.name);
+                if has_selector && extra(&bare) == 0 {
+                    assert_eq!(
+                        after, 0,
+                        "расхождение было лишь в селекторах, а запас остался: {:?} (кейс {})",
+                        g.symbol, case.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// Одиночный скаляр, который оба измеренных терминала рисуют в две ячейки,
+    /// а `unicode-width` — в одну. Если дописанный VS16 примиряет модели (наша
+    /// ширина тоже становится 2), пишем с ним: тот же глиф, те же клетки, что
+    /// на деле платят оба терминала. Чего VS16 не лечит — не трогаем.
+    #[test]
+    fn t_a_scalar_both_terminals_widen_is_written_with_vs16() {
+        assert_eq!(
+            agreed_symbol("\u{270C}"),
+            "\u{270C}\u{FE0F}",
+            "✌ → ✌️: 2 ячейки у всех (замер tmux и kitty)"
+        );
+        assert_eq!(
+            agreed_symbol("\u{270D}"),
+            "\u{270D}\u{FE0F}",
+            "✍ → ✍️: 2 ячейки (замер tmux)"
+        );
+        assert_eq!(
+            agreed_symbol("\u{1F3CC}"),
+            "\u{1F3CC}\u{FE0F}",
+            "🏌 → 🏌️: 2 ячейки (замер tmux)"
+        );
+        // Наша ширина после селектора не изменилась — согласования нет, и
+        // дописывать его значит врать уже про другую клетку.
+        assert_eq!(agreed_symbol("\u{2630}"), "\u{2630}", "☰: у нас и с VS16 одна ячейка");
+        assert_eq!(agreed_symbol("\u{1F1E9}"), "\u{1F1E9}", "одинокий 🇩: tmux 1, а с VS16 берёт 2");
+        assert_eq!(agreed_symbol("\u{3164}"), "\u{3164}", "hangul filler: у нас 0 ячеек");
+        assert_eq!(agreed_symbol("\u{00AD}"), "\u{00AD}", "мягкий перенос: то же");
+    }
+
+    /// Замер tmux (`ESC[6n`): VS15 он не уважает вовсе — `✌︎` и `✍︎` стоят 2
+    /// ячейки, как без селектора, тогда как `❤︎` остаётся 1, а `⚡︎` и так 2.
+    /// Значит снятие VS15 согласует написание, но пока база спорная, кластер
+    /// обязан нести запас: иначе строка с `✌︎` уйдёт за правый край, и дифф
+    /// больше не вернётся в съеденную клетку.
+    #[test]
+    fn t_vs15_does_not_persuade_the_terminal_about_a_disputed_base() {
+        assert_eq!(extra("\u{270C}\u{FE0E}"), 1, "✌︎: tmux платит 2 (замер), мы 1");
+        assert_eq!(extra("\u{270D}\u{FE0E}"), 1, "✍︎: то же");
+        assert_eq!(extra("\u{1F3CC}\u{FE0E}"), 1, "🏌︎: то же");
+        assert_eq!(extra("\u{2764}\u{FE0E}"), 0, "❤︎: tmux согласен — 1 ячейка");
+        assert_eq!(extra("\u{26A1}\u{FE0E}"), 1, "⚡︎: мы 1, терминал 2");
+        // Согласование обязано убрать и спор, и бесполезный селектор.
+        assert_eq!(
+            agreed_symbol("\u{270C}\u{FE0E}"),
+            "\u{270C}\u{FE0F}",
+            "✌︎ → ✌️: та же клетка у всех, VS15 терминалу не указ"
+        );
+    }
+
+    /// Строка dingbats из контрольного прогона: `✌` и `✍` уводили курсор на
+    /// две ячейки, и правая рамка строки доезжала уже за экран (а на месте
+    /// рамки оставалась клетка, которую дифф с тех пор не трогает никогда).
+    /// В выходной строке не должно остаться кластеров, за которые терминал
+    /// платит сверх нашей модели.
+    #[test]
+    fn t_a_dingbat_row_asks_the_terminal_for_exactly_our_cells() {
+        let body = "\u{2702}\u{2705}\u{2708}\u{2709}\u{270C}\u{270D}\u{270F} 34tail34end";
+        let rows = wrap_lines(&text(body), 126);
+        assert_eq!(rows.len(), 1, "такая строка влезает в панель целиком");
+        for row in &rows {
+            let over: usize = row
+                .styled_graphemes(Style::default())
+                .map(|g| extra(g.symbol))
+                .sum();
+            assert_eq!(over, 0, "хвост строки уедет за правый край на {over} ячеек");
+        }
+    }
+
+    /// Запас из [`extra`] не помогает при ПОЛНОЙ перерисовке строки: дифф
+    /// пишет всю строку подряд, и каждая спорная клетка уводит курсор на
+    /// ячейку правее — к концу строки правая рамка уезжает за экран. Профиль
+    /// такой ситуации — строка истории, пришедшая новым сообщением. Значит
+    /// спорное написание надо убрать ДО раскладки, а не компенсировать после.
+    #[test]
+    fn t_a_line_the_terminals_disagree_about_is_rewritten_before_layout() {
+        let body: String = wrap_lines(&text("a\u{26A1}\u{FE0E}b"), 40)
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert_eq!(
+            body, "a\u{26A1}b",
+            "VS15 на широкой базе: мы 1 ячейка, tmux 2 — селектор надо снять, \
+             кластер останется ⚡ и будет стоить 2 у всех троих"
+        );
+
+        let body: String = wrap_lines(&text("A\u{FE0F}b"), 40)
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert_eq!(
+            body, "Ab",
+            "VS16 на узкой базе: мы 1, tmux 2 — без селектора согласованы все"
+        );
     }
 
     /// Обычный текст не отдаёт ни одной ячейки: запас — плата спорных кластеров,
