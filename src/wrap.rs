@@ -353,6 +353,34 @@ pub fn agreed_symbol(cluster: &str) -> Cow<'_, str> {
     Cow::Borrowed(cluster)
 }
 
+/// Снимает все U+200D из строки ДО раскладки; `None` — если связующих нет.
+///
+/// Чистая реплика на tmux 3.8 (байты из файла; прежние «замеры» bash-printf
+/// ломали сам ZWJ и врали): `ESC[H` + текст + семейка `👩‍👩‍👧‍👦‍🐕` —
+/// курсор НЕ сдвигается, в сетке не появляется ни одной клетки, хвост
+/// последующих прогонов дописывается поверх ожиданий diff. kitty рисует ту же
+/// байтовую последовательность настоящим склеенным глифом в 2 ячейки. Общую
+/// цену этим байтовым рядом не имеет: спор убирается снятием связующего —
+/// тогда пять самостоятельных эмодзи стоят по две ячейки в обоих терминалах,
+/// а видимые глифы остаются теми же. Снятие согласуется с [`agreed_symbol`],
+/// который так же снимает висячий связующий, но здесь режется и содержимое
+/// кластеров: после нормализации кластеры пересобираются заново.
+fn strip_joiners(line: &Line<'_>) -> Option<Line<'static>> {
+    if !line.spans.iter().any(|s| s.content.contains('\u{200D}')) {
+        return None;
+    }
+    let spans: Vec<Span<'static>> = line
+        .spans
+        .iter()
+        .map(|s| Span::styled(s.content.replace('\u{200D}', ""), s.style))
+        .collect();
+    let mut out = Line::from(spans);
+    if let Some(a) = line.alignment {
+        out = out.alignment(a);
+    }
+    Some(out)
+}
+
 /// Переносит строки в `width` ячеек так, что ни одна выходящая строка не шире
 /// `width` — в КОЛОНКАХ ТЕРМИНАЛА, а не в сумме модельных ширин кластеров
 /// ([`term_advance`]). Пустая входная строка даёт ровно одну пустую, перенос
@@ -367,6 +395,8 @@ pub fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::with_capacity(lines.len());
     let mut wrapper = Wrapper::default();
     for line in lines {
+        let normalized = strip_joiners(line);
+        let line = normalized.as_ref().unwrap_or(line);
         wrapper.begin_line();
         let max = width;
         for g in line.styled_graphemes(line.style) {
@@ -403,13 +433,20 @@ pub fn wrapped_height(lines: &[Line<'_>], width: usize) -> usize {
 /// перенос ([`wrap_lines`]) сидят на одной терминальной мере, а клетка
 /// объявляет диффу ровно столько колонок, сколько заняла, — иначе шаг диффа
 /// разойдётся с шагом терминала на той же самой клетке.
-pub struct TermLines<'a> {
-    lines: Vec<Line<'a>>,
+pub struct TermLines {
+    lines: Vec<Line<'static>>,
     scroll: u16,
 }
 
-impl<'a> TermLines<'a> {
-    pub fn new(lines: Vec<Line<'a>>) -> Self {
+impl TermLines {
+    pub fn new(lines: Vec<Line<'static>>) -> Self {
+        // Тот же нормализатор, что и в [`wrap_lines`]: раскладка и прокрутка
+        // считают одним переносом, иначе цена строки разъедется с тем, что
+        // печатает клеточный проход.
+        let lines = lines
+            .into_iter()
+            .map(|l| strip_joiners(&l).unwrap_or(l))
+            .collect();
         Self { lines, scroll: 0 }
     }
 
@@ -420,7 +457,7 @@ impl<'a> TermLines<'a> {
     }
 }
 
-impl Widget for TermLines<'_> {
+impl Widget for TermLines {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let mut skip = self.scroll;
         let mut y = area.top();
@@ -1328,6 +1365,37 @@ mod tests {
     /// рамки оставалась клетка, которую дифф с тех пор не трогает никогда).
     /// В выходной строке не должно остаться кластеров, за которые терминал
     /// платит сверх нашей модели.
+    /// Семейка-эмодзи через U+200D. Чистая реплика на tmux 3.8 (байты в файл,
+    /// без bash-printf, который сам порол ZWJ и давал ложные «замеры»): вся
+    /// последовательность `👩‍👩‍👧‍👦‍🐕` съедается НЕ В ТРАТАЯ клетку —
+    /// курсор не сдвигается вообще. kitty, наоборот, рисует склейку настоящим
+    /// глифом в 2 ячейки. Договорить два терминала об одной байтовой цене
+    /// нельзя; можно только убрать сам спор — снять связующие ДО раскладки,
+    /// тогда обе стороны тратят по две ячейки на каждую эмодзи.
+    #[test]
+    fn t_a_zwj_family_is_rewritten_into_cells_the_terminal_pays_for() {
+        let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}\u{200D}\u{1F415}END";
+        let rows = wrap_lines(&text(family), 40);
+        assert_eq!(rows.len(), 1, "строка влезает целиком");
+        let got: String = rows[0]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(
+            got,
+            "\u{1F469}\u{1F469}\u{1F467}\u{1F466}\u{1F415}END",
+            "связующие сняты: пять самостоятельных эмодзи, каждая по своей цене"
+        );
+        let buf = paint(&rows, 40);
+        // Пять эмодзи по две ячейки — `E` обязан стоять в колонке 10.
+        assert_eq!(
+            buf[(10, 0)].symbol(),
+            "E",
+            "хвост строки стоит там, где за него заплатил терминал"
+        );
+    }
+
     #[test]
     fn t_a_dingbat_row_asks_the_terminal_for_exactly_our_cells() {
         let body = "\u{2702}\u{2705}\u{2708}\u{2709}\u{270C}\u{270D}\u{270F} 34tail34end";
