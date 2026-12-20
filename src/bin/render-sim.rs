@@ -120,17 +120,26 @@ impl Default for Args {
 }
 
 /// Все флаги берут ровно одно значение: в `--flag=value` оно берётся из
-/// строки, иначе — из следующего аргумента.
+/// строки, иначе — из следующего аргумента. Голый флаг, за которым сразу
+/// идёт другой флаг, значением не снабжается вовсе: иначе `--selfheal
+/// --frames=9` означало «selfheal = --frames=9», и `--frames` исчезал.
 fn parse_args() -> Args {
-    let argv: Vec<String> = std::env::args().collect();
+    parse_from(std::env::args().collect())
+}
+
+fn parse_from(argv: Vec<String>) -> Args {
     let mut out = Args::default();
     let mut i = 1;
     while i < argv.len() {
         let (flag, value) = match argv[i].split_once('=') {
             Some((f, v)) => (f.to_string(), v.to_string()),
             None => {
-                i += 1;
-                (argv[i - 1].clone(), argv.get(i).cloned().unwrap_or_default())
+                if argv.get(i + 1).map_or(true, |v| v.starts_with("--")) {
+                    (argv[i].clone(), "1".to_string())
+                } else {
+                    i += 1;
+                    (argv[i - 1].clone(), argv[i].clone())
+                }
             }
         };
         let number = |flag: &str| -> usize {
@@ -191,7 +200,13 @@ fn parse_args() -> Args {
             "--log" => out.log = PathBuf::from(value),
             "--report" => out.report = PathBuf::from(value),
             "--tap" => out.tap = PathBuf::from(value),
-            "--selfheal" => out.selfheal = value != "false" && !value.is_empty(),
+            "--selfheal" => {
+                // Разрешающий список, а не «всё, кроме false»: `--selfheal=0`
+                // обязан выключать, а сравнение со строкой `"false"` включал
+                // самоисцеление от нуля — и стенд «без вмешательства» делал
+                // clear() на каждой находке.
+                out.selfheal = matches!(value.as_str(), "1" | "true" | "on");
+            }
             other => panic!("неизвестный аргумент {other}"),
         };
         i += 1;
@@ -1055,4 +1070,63 @@ fn restore(stdout: &mut io::Stdout, caps: &TerminalCapabilities) {
     let _ = execute!(stdout, LeaveAlternateScreen);
     let _ = disable_raw_mode();
     let _ = stdout.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_from, PathBuf};
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        std::iter::once("render-sim".to_string())
+            .chain(args.iter().map(|s| s.to_string()))
+            .collect()
+    }
+
+    /// `--selfheal=0` означает «выключено». Первая реализация сравнивала значение
+    /// со строкой `"false"`, поэтому ноль самоисцеление включал: прогон,
+    /// задуманный без вмешательства, незаметно делал `clear()` на каждой находке
+    /// и замерял уже не тот режим.
+    #[test]
+    fn t_a_zero_flag_switches_the_feature_off() {
+        for off in ["0", "false", "off", ""] {
+            let args = parse_from(argv(&[&format!("--selfheal={off}")]));
+            assert!(!args.selfheal, "значение {off:?} обязано выключать");
+        }
+        for on in ["1", "true", "on"] {
+            let args = parse_from(argv(&[&format!("--selfheal={on}")]));
+            assert!(args.selfheal, "значение {on:?} обязано включать");
+        }
+    }
+
+    /// Числовые флаги и пути доезжают как есть — на них держатся все режимы
+    /// прогона, а паника в парсере среди живого терминала особенно противна.
+    #[test]
+    fn t_numbers_and_paths_come_through() {
+        let args = parse_from(argv(&[
+            "--frames=7",
+            "--history=3",
+            "--resize-every=0",
+            "--log=/tmp/sim.log",
+        ]));
+        assert_eq!(args.frames, 7);
+        assert_eq!(args.history, 3);
+        assert_eq!(args.resize_every, 0);
+        assert!(!args.selfheal, "по умолчанию самоисцеление выключено");
+        assert_eq!(args.log, PathBuf::from("/tmp/sim.log"));
+    }
+
+    /// Голый флаг не обязан есть следующий аргумент. `--selfheal --frames=9`
+    /// читалось как «selfheal = --frames=9», из-за чего `--frames` молча
+    /// проглатывался, а feature оставался в дефолте: прогон «без вмешательства»
+    /// незаметно работал с вмешиванием.
+    #[test]
+    fn t_a_bare_flag_does_not_eat_the_next_flag() {
+        let args = parse_from(argv(&["--selfheal", "--frames=9"]));
+        assert!(args.selfheal, "голый флаг — это «включено»");
+        assert_eq!(args.frames, 9, "frames не должен быть съеден значением selfheal");
+
+        let args = parse_from(argv(&["--frames", "5", "--selfheal=0"]));
+        assert_eq!(args.frames, 5, "число через пробел по-прежнему значение");
+        assert!(!args.selfheal);
+    }
 }
