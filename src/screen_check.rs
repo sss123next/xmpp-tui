@@ -117,8 +117,22 @@ pub fn describe(want: &[String], got: &[String], limit: usize) -> String {
             "{}^ колонка {col}\n",
             " ".repeat(PREFIX + col.min(w.chars().count()))
         ));
+        let (ew, eg) = (escape_row(w), escape_row(g));
+        if ew != *w || eg != *g {
+            out.push_str(&format!("  ?want: {ew}\n  ?got : {eg}\n"));
+        }
     }
     out
+}
+
+/// Строка, в которой невидимые кодовые точки стали видимыми.
+///
+/// `escape_debug` печатаемые символы оставляет как есть, а zero-width space,
+/// combining mark, вариационные селекторы и управляющие выводит как
+/// `\u{200b}`. Граница съеденного символа — ровно то место, где такая точка и
+/// должна была бы объяснить расхождение, а на экране её нет по определению.
+fn escape_row(s: &str) -> String {
+    s.chars().flat_map(char::escape_debug).collect()
 }
 
 /// Реальная геометрия панели tmux.
@@ -349,6 +363,33 @@ mod tests {
             caret.find('^'),
             Some("  want: ".len() + 9),
             "caret под пропавшим символом: {report}"
+        );
+    }
+
+    /// Невидимые кодовые точки в отчёте обязаны быть ВИДИМЫ. Граница
+    /// съеденного символа — самое вероятное место для zero-width space,
+    /// combining mark или вариационного селектора, а на экране их нет по
+    /// определению: без экранирования лог покажет две одинаковые строки и
+    /// расхождение, которое невозможно объяснить.
+    #[test]
+    fn t_describe_shows_invisible_codepoints() {
+        let want = vec!["абв\u{200b}гд".to_string()];
+        let got = vec!["абвгд".to_string()];
+        let report = describe(&want, &got, 5);
+        assert!(
+            report.contains(r"\u{200b}"),
+            "невидимый символ должен быть виден в логе:\n{report}"
+        );
+    }
+
+    /// Если невидимок нет, дублировать строки эскейпами не нужно: лог
+    /// боевой сессии и так длинный.
+    #[test]
+    fn t_describe_omits_the_escaped_copy_when_nothing_is_hidden() {
+        let report = describe(&["привет мир".to_string()], &["привет ми".to_string()], 5);
+        assert!(
+            !report.contains("?want:"),
+            "обычный текст не надо плодить дважды:\n{report}"
         );
     }
 
