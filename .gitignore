@@ -19,3 +19,6 @@ result
 # debug binaries
 xmpp-tui-clean
 xmpp-tui.log
+
+# Рабочие файлы агентской сессии (черновики, скрипты проверок, worktrees).
+/.qwen/
