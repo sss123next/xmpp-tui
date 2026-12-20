@@ -703,13 +703,27 @@ pub fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     // Клик по сообщению запоминает и сам текст: «Quote»/«Copy» работают на любом
     // сообщении, а не только на том, где под курсором оказался JID или ссылка.
     app.context_menu.line = Some(line_text(&line).to_string());
-    // Шестой пункт — только над словом, которого словарь не знает. Безусловный
-    // пункт учил бы человека промахиваться мимо пяти настоящих, а без словаря
-    // он обещал бы то, чего клиент сделать не в силах.
+    // Два условных пункта — только над словом, которого словарь не знает.
+    // Безусловные учили бы человека промахиваться мимо пяти настоящих, а без
+    // словаря обещали бы то, чего клиент сделать не в силах.
     let misspelled = app
         .spell_checker
         .as_ref()
         .and_then(|checker| misspelled_word_in_line(&line, col, checker));
+    // Исправления — только если словарь правда что-то знает. Разница с «Add to
+    // dictionary» не косметика: неизвестное слово словарь часто не может поправить
+    // вовсе (опечатка дальше редакционного расстояния до любого варианта), и
+    // пункт обещал бы список, которого нет.
+    let fixes: Vec<String> = match (app.spell_checker.as_ref(), misspelled.as_deref()) {
+        (Some(checker), Some(word)) => checker.suggestions(word),
+        _ => Vec::new(),
+    };
+    if !fixes.is_empty() {
+        app.context_menu.items.push(MenuItem {
+            label: "Suggest fixes",
+            action: MenuAction::SuggestWords,
+        });
+    }
     if misspelled.is_some() {
         app.context_menu.items.push(MenuItem {
             label: "Add to dictionary",
@@ -838,6 +852,34 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
                 Some((_, Err(e))) => active_chat_log_mut(app).push(format!("⚠ {e}")),
                 None => active_chat_log_mut(app).push(
                     "ℹ No misspelled word under the cursor — dictionary untouched".into(),
+                ),
+            }
+        }
+        MenuAction::SuggestWords => {
+            // Варианты пересчитываются здесь, а не помнятся с открытия меню:
+            // `suggestions` — самый дорогой ход словаря (поиск по редакционным
+            // расстояниям), и держать его результат в меню значило бы держать
+            // удвоенное состояние ровно пока меню висит открытым. Слово при этом
+            // помнится (`spell_word`) — переизвлекать его по колонке нельзя: лог
+            // мог успеть сдвинуться между кликом и выбором пункта.
+            let outcome = match (app.context_menu.spell_word.clone(), app.spell_checker.as_ref()) {
+                // Вариант первым: кортеж вычисляется слева направо, и иначе
+                // `word` переезжал в него до того, как был одолжен `suggestions`.
+                (Some(word), Some(checker)) => Some((checker.suggestions(&word), word)),
+                // Слово не помнилось — меню открыто на пустом месте либо словарь
+                // выключили, пока меню висело.
+                _ => None,
+            };
+            match outcome {
+                Some((fixes, word)) if !fixes.is_empty() => active_chat_log_mut(app).push(format!(
+                    "→ \"{word}\" could be: {}",
+                    fixes.join(", ")
+                )),
+                Some((_, word)) => active_chat_log_mut(app).push(format!(
+                    "ℹ \"{word}\" — the dictionary has no corrections to offer"
+                )),
+                None => active_chat_log_mut(app).push(
+                    "ℹ No misspelled word under the cursor — nothing to correct".into(),
                 ),
             }
         }

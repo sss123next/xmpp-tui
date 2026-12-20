@@ -913,6 +913,13 @@ use crate::test_harness::*;
                 .any(|it| it.label.contains("dictionary")),
             "без словаря пункт обещал бы невозможное"
         );
+        assert!(
+            !app.context_menu
+                .items
+                .iter()
+                .any(|it| it.label.contains("uggest")),
+            "предложений без словаря тем более нет — и обещать их нечего"
+        );
     }
 
     /// Пункт привязан к месту клика, а не к факту, что в строке водится
@@ -990,6 +997,251 @@ use crate::test_harness::*;
             checker.check("helo"),
             crate::spell::SpellCheckResult::Correct,
             "отказ не имеет права исподтишка добавить слово"
+        );
+    }
+
+    /// Словарь знает варианты — меню обязано их предложить, а не только
+    /// «добавьте своё». До 2026-12-20 `SpellChecker::suggestions` не вызывался
+    /// из интерфейса ни разу: самый дорогой ход словаря лежал непротреблённым.
+    #[test]
+    fn test_the_context_menu_offers_corrections_for_an_unknown_word() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push("helo world".to_string());
+
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
+
+        let item = app
+            .context_menu
+            .items
+            .iter()
+            .find(|it| it.label.contains("uggest"))
+            .expect("словарь знает «hello» — меню обязано предложить исправление")
+            .action;
+        execute_menu_action(item, &mut app);
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("helo") && log.contains("hello"),
+            "исправление обязано называть и слово, и вариант: {log}"
+        );
+        assert!(
+            log.contains("→"),
+            "предложение — действие, оно слышно в логе: {log}"
+        );
+    }
+
+    /// «Добавить в словарь» и «исправить» — разные услуги, и обе нужны над одним
+    /// и тем же словом: добавление молча принимает опечатку как норму, а
+    /// исправление предлагает выбор. Пункт «или/или» обокрал бы p16.
+    #[test]
+    fn test_corrections_and_the_dictionary_offer_coexist() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push("helo world".to_string());
+
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
+
+        let labels: Vec<&str> = app.context_menu.items.iter().map(|it| it.label).collect();
+        assert!(
+            labels.iter().any(|l| l.contains("dictionary")),
+            "словарь не имеет права исчезать из-за нового пункта: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l.contains("uggest")),
+            "и исправления обязано быть рядом: {labels:?}"
+        );
+    }
+
+    /// Словарь не знает вариантов — пункта нет. Безусловный пункт обещал бы
+    /// список, которого не существует, и человек кликал бы в пустоту.
+    #[test]
+    fn test_the_context_menu_keeps_quiet_about_corrections_it_does_not_have() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers
+            .active_mut()
+            .messages
+            .push("q7zx world".to_string());
+
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
+
+        let checker = app.spell_checker.as_ref().expect("словарь был");
+        assert_eq!(
+            checker.check("q7zx"),
+            crate::spell::SpellCheckResult::Misspelled,
+            "предпосылка: слово неизвестное"
+        );
+        assert!(
+            checker.suggestions("q7zx").is_empty(),
+            "предпосылка: вариантов нет: {:?}",
+            checker.suggestions("q7zx")
+        );
+        assert!(
+            !app.context_menu
+                .items
+                .iter()
+                .any(|it| it.label.contains("uggest")),
+            "нечего показывать — нечего и обещать"
+        );
+    }
+
+    /// Известное слово не имеет права получать пункт об исправлении.
+    #[test]
+    fn test_the_context_menu_offers_no_corrections_for_a_known_word() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push("hello world".to_string());
+
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
+
+        assert!(
+            !app.context_menu
+                .items
+                .iter()
+                .any(|it| it.label.contains("uggest")),
+            "слово из словаря — исправлять нечего"
+        );
+    }
+
+    /// Пункт ходит за курсором, а не за фактом опечатки где-то в строке — и
+    /// меряется колонками отображения: CJK занимает две ячейки, байтовое
+    /// смещение угодило бы мимо слова.
+    #[test]
+    fn test_the_corrections_item_follows_the_cursor_not_the_line() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers
+            .active_mut()
+            .messages
+            .push("你好 helo мир".to_string());
+
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        let offers = |app: &mut App, col: u16| {
+            show_context_menu(
+                layout.chat_inner.x + col,
+                layout.chat_inner.top(),
+                app,
+                area,
+            );
+            app.context_menu
+                .items
+                .iter()
+                .any(|it| it.label.contains("uggest"))
+        };
+
+        assert!(
+            !offers(&mut app, 1),
+            "над идеограммой, которую словарь не знает, исправления нечего показывать"
+        );
+        assert!(offers(&mut app, 6), "над опечаткой — есть");
+    }
+
+    /// Без записанного слова пункт не имеет права ни паниковать, ни молчать.
+    #[test]
+    fn test_the_corrections_refuse_when_no_word_was_captured() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push("helo world".to_string());
+        assert!(
+            app.context_menu.spell_word.is_none(),
+            "предпосылка: меню ещё не открывали"
+        );
+
+        execute_menu_action(MenuAction::SuggestWords, &mut app);
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("ℹ"), "отказ обязан быть слышен: {log}");
+    }
+
+    /// Между открытием меню и кликом по пункту словарь мог перестать знать
+    /// варианты (слово успели добавить в свой словарь, словарь выключили).
+    /// Пункт тогда уже нарисован — и обязан честно сказать, что поправить нечем,
+    /// а не проглотить клик.
+    #[test]
+    fn test_the_corrections_say_so_when_the_dictionary_changed_its_mind() {
+        let mut app = make_app_with_spell();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push("helo world".to_string());
+        // Слово без вариантов: пункт теоретически нарисован по прежнему состоянию.
+        app.context_menu.spell_word = Some("q7zx".to_string());
+        let checker = app.spell_checker.as_ref().expect("словарь был");
+        assert!(
+            checker.suggestions("q7zx").is_empty(),
+            "предпосылка: вариантов нет"
+        );
+
+        execute_menu_action(MenuAction::SuggestWords, &mut app);
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("ℹ"),
+            "пустой список предложений нельзя показывать молча: {log}"
+        );
+        assert!(
+            log.contains("q7zx"),
+            "отказ обязан называть слово, о котором шла речь: {log}"
         );
     }
 

@@ -266,6 +266,7 @@ pub enum MenuAction {
     Quote,
     OpenUrl,
     AddWord,
+    SuggestWords,
 }
 
 /// Контекстное меню (правый клик).
