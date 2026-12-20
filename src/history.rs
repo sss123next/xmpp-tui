@@ -2659,6 +2659,85 @@ mod tests {
 
 
 
+    /// Стрелка вверх подставила прошлое сообщение, человек начал править его
+    /// как обычный текст — с этого момента прогулка по истории кончилась. Пока
+    /// `history_pos` об этом не знает, стрелка вниз считается ушедшей «за
+    /// конец» и припаркованным черновиком затирает ровно те символы, что
+    /// человек напечатал своими руками.
+    #[test]
+    fn test_editing_a_recalled_message_ends_the_history_walk() {
+        let mut app = make_app();
+        app.push_history("первое");
+        app.push_history("второе");
+        app.input.set_lines(vec!["черновик".to_string()], (0, 8));
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "второе");
+
+        // Ровно тот путь, которым в поле попадает нажатие: textarea + on_typed
+        let _ = app.input.insert_str(" !!");
+        let (cmd_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+
+        assert!(
+            app.history_pos.is_none(),
+            "правка подставленного обязана закрыть прогулку, а не оставить \
+             history_pos в её середине: {:?}",
+            app.history_pos
+        );
+        assert!(
+            app.history_draft.is_empty(),
+            "старый черновик больше не должен ждать стрелку вниз: {:?}",
+            app.history_draft
+        );
+
+        app.history_next();
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "второе !!",
+            "стрелка вниз не вправе затирать то, что человек дописал поверх \
+             подставленного сообщения"
+        );
+
+        // Следующая стрелка вверх обязана начать новую прогулку, припарковав
+        // уже отредактированную строку, а не тот черновик, что был до первой.
+        app.history_previous();
+        assert_eq!(app.history_draft, "второе !!");
+        assert_eq!(app.input.lines().join("\n"), "второе");
+    }
+
+    /// Движение каретки — не правка. Стрелки влево/вправо тоже доходят до
+    /// `on_typed`, и если закрывать прогулку на любом нажатии, то после
+    /// безобидного движения кареткой стрелка вниз уже не вернула бы
+    /// припаркованный черновик, а прогулка началась бы заново с того же
+    /// подставленного сообщения.
+    #[test]
+    fn test_moving_the_caret_inside_a_recalled_message_keeps_the_history_walk() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let mut app = make_app();
+        app.push_history("первое");
+        app.push_history("второе");
+        app.input.set_lines(vec!["черновик".to_string()], (0, 8));
+        app.history_previous();
+        assert_eq!(app.input.lines().join("\n"), "второе");
+
+        app.input.input(press(KeyCode::Left, KeyModifiers::NONE));
+        let (cmd_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.on_typed(&cmd_tx);
+
+        assert_eq!(
+            app.history_pos,
+            Some(1),
+            "нажатие, не изменившее текст, не вправе закрывать прогулку"
+        );
+        app.history_next();
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "черновик",
+            "черновик обязан вернуться и после движения каретки"
+        );
+    }
+
     #[test]
     fn test_history_max_capacity() {        let mut app = make_app();
         for i in 0..60 {

@@ -974,8 +974,11 @@ impl App {
         }
     }
 
-    /// Вызывается при каждом нажатии клавиши в поле ввода.
+    /// Вызывается при каждом нажатии клавиши в поле ввода — и только после
+    /// реального изменения поля: `replace_input`, подставляющий строку из
+    /// истории, сюда не заходит, поэтому правку от подстановки тут и различают.
     pub fn on_typed(&mut self, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+        self.end_history_walk_if_edited();
         self.last_typed = Instant::now();
         if !self.composing_sent {
             self.composing_sent = true;
