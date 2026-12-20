@@ -391,6 +391,145 @@ fn t_wide_graphemes_survive_scrolling() {
     }
 }
 
+/// Строки экрана, на которые сообщение разбивается *тем же* переносом, каким
+/// его рисует чат (`wrap_lines`, потом `Paragraph` без `wrap`), но отрисованные
+/// отдельно — вне окна, без прокрутки и без рамки.
+fn wrapped_rows(msg: &str, app: &App, width: u16) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in make_message_line(msg, Color::White, &app.theme) {
+        let wrapped = crate::wrap::wrap_lines(std::slice::from_ref(&line), width as usize);
+        let mut terminal = Terminal::new(TestBackend::new(width, 200)).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    Paragraph::new(wrapped),
+                    Rect::new(0, 0, width, 200),
+                )
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut one = (0..200u16)
+            .map(|y| compact(&(0..width).map(|x| buf[(x, y)].symbol()).collect::<String>()))
+            .collect::<Vec<_>>();
+        while one.last().is_some_and(|r| r.is_empty()) {
+            one.pop();
+        }
+        rows.extend(one);
+    }
+    rows
+}
+
+/// История, где сообщение **кончается** широкой вершиной.
+///
+/// Прежний корпус ставил `WIDE` в середину, а последним шёл ASCII-хвост, то
+/// есть буквально «последний символ сообщения» не проверялся ни на одной
+/// прокрутке: съеденная последняя идеограмма выглядела бы как целое сообщение,
+/// потому что ASCII-окончание оставалось на месте.
+fn wide_tailed_history(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| match i % 3 {
+            0 => format!("{PREFIX}{HEAD_MARK}{i} {} {WIDE}", words(1 + i % 4, 6 + i % 5)),
+            1 => format!("{PREFIX}{HEAD_MARK}{i} {WIDE} {} 你好{i}", words(2 + i % 3, 9)),
+            _ => format!("{PREFIX}{HEAD_MARK}{i} {}", words(3 + i % 2, 11 + i % 4)),
+        })
+        .collect()
+}
+
+/// Съедаемый последний символ — перепроверка на чистом рендере: несколько
+/// ширин терминала, все достижимые прокрутки, сообщения с широким хвостом.
+///
+/// Три утверждения, каждое ловит свой способ потерять символ:
+///
+/// * правая рамка не тронута — строка не вылезла за панель;
+/// * содержимое панели — **хвост** перенесённых строк окна (`ends_with`): ни
+///   строки не потеряно из конца, дыр нет, обрезаётся самое старое начало;
+/// * последняя строка последнего сообщения окна нарисована целиком — те самые
+///   последние символы, за которыми пришла исходная жалоба.
+#[test]
+fn t_wide_tails_survive_every_width_and_scroll() {
+    let lines = wide_tailed_history(32);
+    let mut broken = Vec::new();
+    let mut total = 0usize;
+
+    for width in [44u16, 53, 64, 72, 80, 96] {
+        let plain = make_app();
+        let s = layout(&plain, width, 24);
+        let border_empty = border_cells(&plain, width, 24, &s);
+        let text_width = chat_text_width(s.chat_inner.width);
+        let height = s.chat_inner.height as usize;
+        if lines.len() <= height {
+            broken.push(format!("width={width}: истории не за что прокручивать"));
+            continue;
+        }
+
+        for scroll in 0..=lines.len() - height {
+            total += 1;
+            let mut app = chat_app(&lines);
+            app.buffers.active_mut().set_scroll(scroll);
+            let (start, end) = app.buffers.active().visible_window(height);
+            let expected: Vec<String> = (start..end)
+                .flat_map(|i| wrapped_rows(&lines[i], &app, text_width))
+                .collect();
+            let view = pane_cells(&app, width, 24, &s);
+            let got: Vec<String> = view
+                .iter()
+                .map(|r| compact(r))
+                .filter(|r| !r.is_empty())
+                .collect();
+            let ctx = format!(
+                "width={width} scroll={scroll} окно={start}..{end}\n--- панель ---\n{}\n--- ожидалось (последние {} из {}) ---\n{}",
+                view.join("\n"),
+                expected.len().min(24),
+                expected.len(),
+                expected[expected.len().saturating_sub(24)..].join("\n")
+            );
+
+            if border_cells(&app, width, 24, &s) != border_empty {
+                broken.push(format!("{ctx}\n>>> перенос нарисован поверх правой рамки"));
+                continue;
+            }
+            if !expected.ends_with(got.as_slice()) {
+                let tail = |rows: &[String]| format!("{:?}", &rows[rows.len().saturating_sub(3)..]);
+                broken.push(format!(
+                    "{ctx}\n>>> панель ({} строк) не хвост окна ({} строк): снизу потеряны \
+                     строки. Конец панели {}, конец окна {}",
+                    got.len(),
+                    expected.len(),
+                    tail(&got),
+                    tail(&expected)
+                ));
+                continue;
+            }
+            let last_row = expected.last().cloned().unwrap_or_default();
+            if got.last().map(String::as_str) != Some(last_row.as_str()) {
+                broken.push(format!(
+                    "{ctx}\n>>> последняя строка последнего сообщения не дорисована: ждали {last_row:?}"
+                ));
+            }
+            if scroll == 0 {
+                // Вне зависимости от `visible_window`: самое свежее сообщение
+                // буфера обязано быть на экране целиком. Остальные проверки
+                // строятся от того же окна, что и рисует код, — если бы окно
+                // перестало пускать последнее сообщение, они бы этого не
+                // заметили, а человек увидел бы ровно «нет последних строк».
+                let newest = compact(lines.last().unwrap());
+                let shown = compact(&got.concat());
+                if !shown.contains(&newest) {
+                    broken.push(format!("{ctx}\n>>> самое свежее сообщение не дорисовано: {newest}"));
+                }
+            }
+        }
+    }
+
+    assert!(
+        broken.is_empty(),
+        "широкий хвост сообщения съеден на {} случаях из {}:\n{}",
+        broken.len(),
+        total,
+        broken[..broken.len().min(3)].join("\n")
+    );
+}
+
 #[test]
 fn t_click_follows_wrapped_rows() {
     let lines = vec![
