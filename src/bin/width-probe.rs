@@ -36,7 +36,35 @@ use std::io::Write;
 use std::time::Duration;
 
 use ratatui::buffer::CellWidth;
+use ratatui::style::Style;
+use ratatui::text::Line;
 use xmpp_tui::screen_check;
+use xmpp_tui::wrap::{agreed_symbol, term_advance};
+
+/// Байты, которые в этой строке действительно доезжают до терминала:
+/// `strip_joiners` (его `wrap_lines`/`TermLines` применяют до раскладки) плюс
+/// согласие `agreed_symbol` по каждому кластеру, как в `paint_line`. Мерить
+/// сырой глиф, когда движок шлёт согласованный, — враоть: `A️` в сырости стоит
+/// tmux 2, а после снятия селектора летит `A` и tmux берёт 1.
+fn paint_bytes(body: &str) -> String {
+    let no_joiner = body.replace('\u{200D}', "");
+    Line::from(no_joiner)
+        .styled_graphemes(Style::default())
+        .map(|g| agreed_symbol(g.symbol).into_owned())
+        .collect()
+}
+
+/// Сколько ячеек просит за глиф сам движок раскладки — ровно то, что платит
+/// `paint_line`: сумма `term_advance` по графемным кластерам (с учётом
+/// `agreed_symbol`, MEASURED_* и ZWJ-снятия). Сверять оракул надо с этой
+/// величиной, а не с `unicode-width`: таблица MEASURED как раз и чинит
+/// `unicode-width` там, где tmux платит иначе.
+fn engine_charge(glyph: &str) -> usize {
+    Line::from(glyph.replace('\u{200D}', ""))
+        .styled_graphemes(Style::default())
+        .map(|g| term_advance(g.symbol))
+        .sum()
+}
 
 /// Пауза между печатью глифа и захватом панели: вывод буферизован, а tmux ещё
 /// и разбирает байты своей очерёдью — без паузы capture покажет прошлый кадр.
@@ -332,6 +360,11 @@ fn main() {
     let screen_w = screen_w as usize;
 
     let mut diverged = 0usize;
+    // Опасное направление — единственное, что умеет «съедать» символ: терминал
+    // тратит больше клеток, чем посчитал движок, курсор tmux уезжает правее
+    // модели, и хвост строки вылезает за правый край. Обратное расхождение
+    // (движок просит больше) лишь оставляет пустой зазор — безопасно.
+    let mut dangerous = 0usize;
     let mut rows = 0usize;
     let glyphs: Vec<String> = if !probes.is_empty() {
         probes
@@ -344,22 +377,29 @@ fn main() {
     };
     for (idx, glyph) in glyphs.iter().map(String::as_str).enumerate() {
         let ours = glyph.cell_width() as usize;
+        let engine = engine_charge(glyph);
         let codepoints = glyph
             .chars()
             .map(|c| format!("{:04X}", c as u32))
             .collect::<Vec<_>>()
             .join("+");
-        match measure(glyph, screen_w) {
+        match measure(&paint_bytes(glyph), screen_w) {
             Some(theirs) => {
                 rows += 1;
                 // В файл — ВСЕ замеры, не только расхождения: оракул обязан
                 // быть проверен на заведомо широких и заведомо узких глифах,
                 // иначе «расхождений нет» будет означать merely «не померили».
+                // Колонки: idx, кодовые точки, unicode-width, заряд движка, tmux.
                 let _ = log
-                    .write_all(format!("{idx}\t{codepoints}\t{ours}\t{theirs}\n").as_bytes());
-                if ours != theirs {
+                    .write_all(format!("{idx}\t{codepoints}\t{ours}\t{engine}\t{theirs}\n").as_bytes());
+                if engine != theirs {
                     diverged += 1;
-                    let line = format!("{idx}\tU+{codepoints}\tOURS={ours}\tTMUX={theirs}\n");
+                    let tag = if theirs > engine { "DANGER" } else { "reserve" };
+                    if theirs > engine {
+                        dangerous += 1;
+                    }
+                    let line =
+                        format!("{idx}\tU+{codepoints}\tENGINE={engine}\tTMUX={theirs}\t{tag}\n");
                     // Только в файл: любой лишний байт в панели — это ещё и
                     // лишняя строка в сетке, которую следующий замер увидит.
                     let _ = log.write_all(line.as_bytes());
@@ -373,7 +413,8 @@ fn main() {
     }
 
     let _ = log.flush();
-    let summary = format!("width-probe: проверено {rows} глифов, расхождений {diverged}\n");
+    let summary =
+        format!("width-probe: проверено {rows} глифов, расхождений {diverged} (опасных {dangerous})\n");
     print!("{summary}");
     let _ = std::io::stdout().flush();
     // Пустая сетка панели = ослеплённый стенд (например, stdout был выведен в
