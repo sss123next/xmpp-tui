@@ -169,12 +169,16 @@ fn measure(glyph: &str, screen_w: usize) -> Option<usize> {
 
     let row = first_row()?;
     let filled = row.chars().filter(|c| *c == 'A').count();
+    // Буква `A` в самом глифе попала в сетку до заполнителя и посчитана
+    // дважды (замер `ABC` давал 2 вместо 3). Вычитаем её из глифа.
+    let in_glyph = glyph.chars().filter(|c| *c == 'A').count();
+    let filler = filled.saturating_sub(in_glyph);
     // Строка без единой `A` означает, что глиф съел всю панель шире базы — для
     // нашего набора невозможно, но и выдумывать ширину не будем.
     if filled == 0 {
         return None;
     }
-    Some(screen_w.saturating_sub(1).saturating_sub(filled))
+    Some(screen_w.saturating_sub(1).saturating_sub(filler))
 }
 
 /// Кандидаты на массовый замер (`--sweep`): блоки, где живут соединяющиеся
@@ -287,6 +291,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut out_path = "/tmp/width-probe.tsv".to_string();
     let mut sweep = false;
+    let mut probes: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
         if let Some(v) = a.strip_prefix("--out=") {
             out_path = v.to_string();
@@ -296,6 +301,19 @@ fn main() {
             }
         } else if a == "--sweep" {
             sweep = true;
+        } else if let Some(v) = a.strip_prefix("--probehex=") {
+            // Точечные пробы: кодовые точки через '-', записи через ';' —
+            // проверить конкретное тело или кластер, не гоняя весь свип.
+            for item in v.split(';').filter(|s| !s.is_empty()) {
+                let s: String = item
+                    .split('-')
+                    .filter_map(|h| u32::from_str_radix(h, 16).ok())
+                    .filter_map(char::from_u32)
+                    .collect();
+                if !s.is_empty() {
+                    probes.push(s);
+                }
+            }
         }
     }
 
@@ -315,7 +333,9 @@ fn main() {
 
     let mut diverged = 0usize;
     let mut rows = 0usize;
-    let glyphs: Vec<String> = if sweep {
+    let glyphs: Vec<String> = if !probes.is_empty() {
+        probes
+    } else if sweep {
         let mut g = candidates();
         g.extend(case_probes());
         g
