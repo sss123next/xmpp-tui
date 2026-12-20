@@ -252,6 +252,7 @@ where
             draw(f);
         }
         reassert_borders(f.buffer_mut());
+        shield_vs16_shadows(f.buffer_mut());
     };
     let result = if caps.synchronized_updates {
         let mut stdout = io::stdout();
@@ -299,6 +300,55 @@ fn reassert_borders(buffer: &mut ratatui::buffer::Buffer) {
             .is_some_and(|c| ('\u{2500}'..='\u{257F}').contains(&c));
         if border {
             cell.set_diff_option(ratatui::buffer::CellDiffOption::AlwaysUpdate);
+        }
+    }
+}
+
+/// Клетка-тень широкого кластера с VS16 не обязана попадать в терминал.
+///
+/// Дифф ratatui считает такую запись «workaround'ом» для терминалов, которые
+/// сами не очищают вторую клетку широкого глифа (`ratatui-core::buffer::diff`,
+/// признак `contains_vs16`), и пишет в тень пробел — без `MoveTo`, потому что
+/// по своему расчёту курс уже стоит в тени. Терминал, заплативший за кластер
+/// две клетки, стоит на клетку правее: пробел прилетает в соседний глиф, а
+/// остаток строки уезжает вправо и за краем переносится. Замеры 2026-12:
+/// capture-pane после явной записи пробела в тень `✌️` отдаёт две пустые клетки
+/// вместо глифа, а тап потерянного кадра показал пробел сразу за `✌️` и правый
+/// уголок рамки, перенесённый в колонку 1 следующей строки.
+///
+/// tmux (и по замерам kitty) тень чистят сами, когда печатают широкий глиф,
+/// поэтому покрытую клетку помечаем `Skip`: дифф обязан оставлять её в покое.
+/// Пустой знак здесь не случайность — тень обязана быть пустой; если в неё
+/// приехало содержимое, строка свёрстана неверно и клетку надо писать, а не
+/// прятать.
+fn shield_vs16_shadows(buffer: &mut ratatui::buffer::Buffer) {
+    use ratatui::buffer::CellWidth;
+
+    let (rows, columns) = (buffer.area().height, buffer.area().width);
+    for y in 0..rows {
+        let mut x = 0u16;
+        while x < columns {
+            let (width, shadowed) = match buffer.cell((x, y)) {
+                Some(cell) => {
+                    let width = cell.cell_width().max(1);
+                    (
+                        width,
+                        width > 1 && cell.symbol().chars().any(|c| c == '\u{FE0F}'),
+                    )
+                }
+                None => break,
+            };
+            if shadowed {
+                for dx in 1..width {
+                    let Some(shadow) = buffer.cell_mut((x + dx, y)) else {
+                        break;
+                    };
+                    if shadow.symbol().is_empty() || shadow.symbol() == " " {
+                        shadow.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
+                    }
+                }
+            }
+            x += width;
         }
     }
 }
@@ -469,7 +519,7 @@ pub fn install_panic_hook(caps: &TerminalCapabilities) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::buffer::{Buffer, CellDiffOption};
+    use ratatui::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
     use ratatui::layout::Rect;
 
     /// Хук — глобальное состояние процесса, поэтому тесты на него идут строго
@@ -527,6 +577,69 @@ mod tests {
             buffer.cell_mut((5, 1)).unwrap().diff_option,
             CellDiffOption::None,
             "текст остаётся на милости диффа"
+        );
+    }
+
+    /// Терминал платит вторую клетку за спора́нный глиф в обеих формах, а наша
+    /// модель — только если в кластере лежит VS16. Без VS16 клетка уезжает: `✌`
+    /// для нас узкий, для терминала широкий. Это оправдывает [`crate::wrap`],
+    /// дописывающий VS16 спорным скалярам, — и означает, что после `✌️` курс
+    /// терминала стоит там же, где считает буфер.
+    #[test]
+    fn test_the_vs16_form_is_the_one_our_model_charges_two_cells_for() {
+        let mut bare = Cell::default();
+        bare.set_symbol("\u{270C}");
+        let mut widened = Cell::default();
+        widened.set_symbol("\u{270C}\u{FE0F}");
+        assert_eq!(
+            bare.cell_width(),
+            1,
+            "голый U+270C наша модель считает узким"
+        );
+        assert_eq!(
+            widened.cell_width(),
+            2,
+            "с VS16 — широким, как его считает tmux (замер DSR 2026-12)"
+        );
+    }
+
+    /// Дифф ratatui для широкой клетки с VS16 дописывает пробел в соседнюю
+    /// клетку — «workaround» для терминалов, которые сами не очищают тень
+    /// широкого глифа (`ratatui-core::buffer::diff`, `contains_vs16`). tmux её
+    /// очищает, а любая запись в тень глиф стирает: capture-pane после `ESC[H
+    /// ✌️` + `ESC[G ' '` вместо `✌️` отдаёт две пустые клетки (замер 2026-12).
+    /// Хуже того, запись уходит без `MoveTo` — терминал, который уже отшагнул
+    /// две клетки за `✌️`, ставит пробел на клетку правее, и остаток строки
+    /// едет вправо: тап потерянного кадра показывал пробел сразу за `✌️`, а
+    /// правый уголок рамки — перенесённым в колонку 1 следующей строки.
+    #[test]
+    fn test_the_shadow_of_a_vs16_cluster_never_reaches_the_terminal() {
+        let mut previous = Buffer::empty(Rect::new(0, 0, 6, 1));
+        for x in 0..6 {
+            previous.cell_mut((x, 0)).unwrap().set_symbol("A");
+        }
+        let mut current = Buffer::empty(Rect::new(0, 0, 6, 1));
+        current.cell_mut((0, 0)).unwrap().set_symbol("\u{270C}\u{FE0F}");
+        current.cell_mut((2, 0)).unwrap().set_symbol("B");
+
+        shield_vs16_shadows(&mut current);
+
+        let updates: Vec<(u16, u16)> = previous
+            .diff(&current)
+            .iter()
+            .map(|(x, y, _)| (*x, *y))
+            .collect();
+        assert!(
+            updates.contains(&(0, 0)),
+            "сам кластер обязан уйти в терминал: {updates:?}"
+        );
+        assert!(
+            !updates.contains(&(1, 0)),
+            "писать в клетку-тень широкого кластера нельзя: {updates:?}"
+        );
+        assert!(
+            updates.contains(&(2, 0)),
+            "клетка за тенью — обычная, её писать можно: {updates:?}"
         );
     }
 
