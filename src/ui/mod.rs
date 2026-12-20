@@ -20,6 +20,7 @@ use xmpp_parsers::jid::Jid;
 
 use crate::app::*;
 use crate::buffer::{Buffer, BufferKind, BufferManager};
+use crate::spell::{SpellCheckResult, SpellChecker};
 use crate::theme::Theme;
 use crate::xmpp::bare_key;
 
@@ -527,6 +528,37 @@ pub fn find_jid_in_line(line: &str, col: usize) -> Option<String> {
         .map(|word| word.to_string())
 }
 
+/// Слово-ошибка под курсором мыши (колонки терминала), если словарь его не
+/// знает. Строится над [`words_in_cells`], а не над
+/// [`SpellChecker::check_line`]: тот отдаёт **байтовые** смещения, а мышь
+/// приходит колонками — на строке с иероглифами или кириллицей до слова
+/// байтовая арифметика тыкнулась бы в чужое слово.
+///
+/// Обрамление снимается, иначе клик по «helo,» добавил бы в словарь «helo,» и
+/// слово осталось бы отмечено ошибкой. Набор снимаемых символов шире, чем у
+/// [`find_jid_in_line`], и намеренно: адрес может содержать `!'` или `(smile)`
+/// в локальной части, а орфографическое написание — нет.
+///
+/// Слово без единой буквы (метка времени, голое число) не предлагается: словарь
+/// зовёт его ошибкой, а предложить человеку нечего.
+pub fn misspelled_word_in_line(line: &str, col: usize, checker: &SpellChecker) -> Option<String> {
+    words_in_cells(line)
+        .into_iter()
+        .find(|(start, width, _)| col >= *start && col < *start + *width)
+        .map(|(_, _, word)| {
+            word.trim_matches(|c| {
+                matches!(
+                    c,
+                    '<' | '>' | ',' | '.' | ':' | ';' | '!' | '?' | '(' | ')' | '[' | ']' | '"'
+                        | '\'' | '{' | '}'
+                )
+            })
+        })
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .filter(|word| matches!(checker.check(word), SpellCheckResult::Misspelled))
+        .map(|word| word.to_string())
+}
+
 /// Годится ли это значение как получатель: только настоящий JID. Ссылка под
 /// курсором адресатом быть не может — станза на «https://…» отвалилась бы на
 /// парсинге JID, а адресат тем временем сменился бы молча.
@@ -671,6 +703,20 @@ pub fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
     // Клик по сообщению запоминает и сам текст: «Quote»/«Copy» работают на любом
     // сообщении, а не только на том, где под курсором оказался JID или ссылка.
     app.context_menu.line = Some(line_text(&line).to_string());
+    // Шестой пункт — только над словом, которого словарь не знает. Безусловный
+    // пункт учил бы человека промахиваться мимо пяти настоящих, а без словаря
+    // он обещал бы то, чего клиент сделать не в силах.
+    let misspelled = app
+        .spell_checker
+        .as_ref()
+        .and_then(|checker| misspelled_word_in_line(&line, col, checker));
+    if misspelled.is_some() {
+        app.context_menu.items.push(MenuItem {
+            label: "Add to dictionary",
+            action: MenuAction::AddWord,
+        });
+    }
+    app.context_menu.spell_word = misspelled;
 }
 
 /// Обработать клик при открытом контекстном меню. `screen` — размер экрана:
@@ -773,6 +819,26 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
                 // молча не сделать ничего пользователь замечает не сразу.
                 active_chat_log_mut(app)
                     .push("ℹ No link under the cursor — nothing to open".into());
+            }
+        }
+        MenuAction::AddWord => {
+            // Слово помнится с момента открытия меню: переизвлекать его по
+            // колонке здесь значило бы зависеть от того, успел ли лог сдвинуться
+            // между кликом и выбором пункта.
+            let outcome = match (app.context_menu.spell_word.clone(), app.spell_checker.as_mut()) {
+                (Some(word), Some(checker)) => Some((word.clone(), checker.add_word(&word))),
+                // Слово не помнилось — значит меню открыто на пустом месте либо
+                // словарь выключили, пока меню висело. Отказ вслух.
+                _ => None,
+            };
+            match outcome {
+                Some((word, Ok(()))) => {
+                    active_chat_log_mut(app).push(format!("→ Added \"{word}\" to the dictionary"));
+                }
+                Some((_, Err(e))) => active_chat_log_mut(app).push(format!("⚠ {e}")),
+                None => active_chat_log_mut(app).push(
+                    "ℹ No misspelled word under the cursor — dictionary untouched".into(),
+                ),
             }
         }
     }
