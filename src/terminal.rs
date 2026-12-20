@@ -251,7 +251,6 @@ where
         if let Some(draw) = draw.take() {
             draw(f);
         }
-        reassert_borders(f.buffer_mut());
         shield_vs16_shadows(f.buffer_mut());
     };
     let result = if caps.synchronized_updates {
@@ -266,42 +265,6 @@ where
     result
         .map(|_| ())
         .map_err(|e| color_eyre::eyre::eyre!("Render error: {e}"))
-}
-
-/// Клетки рамки обязаны уходить в терминал каждый кадр и только с абсолютной
-/// позиции.
-///
-/// Терминал тратит на часть глифов больше ячеек, чем посчитала наша модель
-/// ([`crate::wrap::extra`], замер 2026-12), и после такого глифа остаток строки
-/// едет вправо. Пробелам дрейф не вредит, рамке смертелен: правый уголок
-/// уезжает за край, а `previous`-буфер остаётся уверен, что рамка на месте, —
-/// дифф в неё не приедет уже никогда. Именно это и показал тап байтов
-/// потерянного кадра: в поток не ушло ни одной печати в колонку 127.
-///
-/// Клетка с `AlwaysUpdate` попадает в дифф независимо от `previous`, а между ней
-/// и предыдущей записанной клеткой стоят неизменённые пробелы, поэтому бэкенд
-/// обязан поставить перед ней `MoveTo`: рамка встанет там, где ей положено, а не
-/// там, куда её сдвинул дрейф.
-///
-/// Класс символов — весь рамочный блок `U+2500..=U+257F`, включая горизонтали.
-/// С горизонталями я ошибся: тап потерянного кадра показал `│` в колонке 1
-/// строки нижнего `└──┘`, куда за кадр не приехало ни одной записи, — то есть
-/// залежавшийся вертикальный разделитель переживает кадр именно под
-/// горизонталью, которую дифф счёл совпавшей.
-fn reassert_borders(buffer: &mut ratatui::buffer::Buffer) {
-    for position in buffer.area().positions() {
-        let Some(cell) = buffer.cell_mut(position) else {
-            continue;
-        };
-        let border = cell
-            .symbol()
-            .chars()
-            .next()
-            .is_some_and(|c| ('\u{2500}'..='\u{257F}').contains(&c));
-        if border {
-            cell.set_diff_option(ratatui::buffer::CellDiffOption::AlwaysUpdate);
-        }
-    }
 }
 
 /// Клетка-тень широкого кластера с VS16 не обязана попадать в терминал.
@@ -519,7 +482,7 @@ pub fn install_panic_hook(caps: &TerminalCapabilities) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
+    use ratatui::buffer::{Buffer, Cell, CellWidth};
     use ratatui::layout::Rect;
 
     /// Хук — глобальное состояние процесса, поэтому тесты на него идут строго
@@ -527,58 +490,6 @@ mod tests {
     static HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     type Recorded = Arc<Mutex<Vec<(PanicAction, String)>>>;
-
-    /// Терминал доплачивает ячейку за часть глифов, и после такого глифа остаток
-    /// строки уезжает вправо. Правая рамка при этом остаётся единственной клеткой
-    /// на своём месте: `previous` уверен, что она корректна, — и дифф в неё не
-    /// приезжает никогда. Клетки рамки обязаны уходить в терминал всегда.
-    #[test]
-    fn test_border_cells_are_never_left_to_the_cache() {
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 3));
-        buffer.cell_mut((0, 0)).unwrap().set_symbol("\u{2502}");
-        buffer.cell_mut((9, 0)).unwrap().set_symbol("\u{2518}");
-        buffer.cell_mut((3, 1)).unwrap().set_symbol("\u{270C}");
-        buffer.cell_mut((4, 1)).unwrap().set_symbol("\u{2500}");
-        buffer.cell_mut((6, 1)).unwrap().set_symbol("\u{2588}");
-        buffer.cell_mut((5, 1))
-            .unwrap()
-            .set_symbol("\u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}");
-
-        reassert_borders(&mut buffer);
-
-        assert_eq!(
-            buffer.cell_mut((0, 0)).unwrap().diff_option,
-            CellDiffOption::AlwaysUpdate,
-            "левая рамка должна пересылаться каждый кадр"
-        );
-        assert_eq!(
-            buffer.cell_mut((9, 0)).unwrap().diff_option,
-            CellDiffOption::AlwaysUpdate,
-            "правый уголок стоит там, куда после широкого глифа терминал уже не доезжает"
-        );
-        assert_eq!(
-            buffer.cell_mut((3, 1)).unwrap().diff_option,
-            CellDiffOption::None,
-            "содержимому не положено попадать в дифф против себя же"
-        );
-        assert_eq!(
-            buffer.cell_mut((4, 1)).unwrap().diff_option,
-            CellDiffOption::AlwaysUpdate,
-            "под горизонталью тоже способен залежаться вертикальный разделитель: \
-             тап потерянного кадра показал `│` в колонке 1 строки, где буфер держит `─`, \
-             и за кадр в эту клетку не приехало ни одной записи"
-        );
-        assert_eq!(
-            buffer.cell_mut((6, 1)).unwrap().diff_option,
-            CellDiffOption::None,
-            "блочные элементы (U+2580..=U+259F) — не рамка: их дрейф не касается"
-        );
-        assert_eq!(
-            buffer.cell_mut((5, 1)).unwrap().diff_option,
-            CellDiffOption::None,
-            "текст остаётся на милости диффа"
-        );
-    }
 
     /// Терминал платит вторую клетку за спора́нный глиф в обеих формах, а наша
     /// модель — только если в кластере лежит VS16. Без VS16 клетка уезжает: `✌`
