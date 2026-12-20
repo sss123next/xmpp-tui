@@ -1640,6 +1640,24 @@ impl App {
         }
     }
 
+    /// Отменить прогулку по истории: вернуть припаркованный черновик и забыть
+    /// позицию. `true` означает «отменять было что» — ветка `Esc` в цикле
+    /// событий трактует это как «клавиша израсходована» и фокус не переключает,
+    /// ровно как с попапом дополнения, контекстным меню и режимом копирования:
+    /// один Esc — одно действие.
+    ///
+    /// Черновик забирается целиком (`take`), а не оставляется на потом:
+    /// прогулка уже закончена, а следующая стрелка вверх обязана припарковать
+    /// текущий текст, а не этот.
+    pub fn cancel_history_walk(&mut self) -> bool {
+        if self.history_pos.take().is_none() {
+            return false;
+        }
+        let draft = std::mem::take(&mut self.history_draft);
+        self.replace_input(&draft);
+        true
+    }
+
     /// Заменить содержимое поля ввода целиком — строкой из истории или
     /// припаркованным черновиком. Многострочный ввод (Shift+Enter) задаётся
     /// строками, а не вставкой с `\n` внутри одной: так курсор остаётся там,
@@ -2886,12 +2904,17 @@ async fn run_loop(
                             KeyCode::Down => {
                                 app.history_next();
                             }
-                            // Esc — фокус на ростер или участников комнаты
+                            // Esc — сначала отменить прогулку по истории
+                            // (вернуть припаркованный черновик), и только если
+                            // отменять нечего — фокус на ростер или участников
+                            // комнаты.
                             KeyCode::Esc if app.focus == FocusTarget::Input => {
-                                if app.buffers.active().kind == BufferKind::Muc {
-                                    app.focus = FocusTarget::Occupants;
-                                } else {
-                                    app.focus = FocusTarget::Roster;
+                                if !app.cancel_history_walk() {
+                                    if app.buffers.active().kind == BufferKind::Muc {
+                                        app.focus = FocusTarget::Occupants;
+                                    } else {
+                                        app.focus = FocusTarget::Roster;
+                                    }
                                 }
                             }
                             // Menu / Shift+F10 — контекстное меню с клавиатуры

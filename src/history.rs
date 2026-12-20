@@ -2738,6 +2738,52 @@ mod tests {
         );
     }
 
+    /// Esc — общепринятая кнопка «отменить». Прогулку по истории отменяет
+    /// ровно она: подставленное чужое сообщение должно уступить место тому
+    /// черновику, который человек писал до первой стрелки вверх. Возврат
+    /// обязан быть и одноразовым: второй Esc уже нечего отдавать, и он
+    /// освобождается под своё обычное дело (переключение фокуса на ростер).
+    #[test]
+    fn test_escape_gives_the_parked_draft_back_and_ends_the_walk() {
+        let mut app = make_app();
+        app.push_history("первое");
+        app.push_history("второе");
+        app.input.set_lines(vec!["черновик".to_string()], (0, 8));
+        app.history_previous();
+        app.history_previous();
+        assert_eq!(app.history_pos, Some(0));
+        assert_eq!(app.input.lines().join("\n"), "первое");
+
+        assert!(
+            app.cancel_history_walk(),
+            "Esc обязан застать открытую прогулку и взять её на себя"
+        );
+        assert!(
+            app.history_pos.is_none(),
+            "отменённая прогулка не должна оставаться посередине истории"
+        );
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "черновик",
+            "Esc обязан вернуть то, что человек писал до первой стрелки вверх"
+        );
+        assert!(
+            app.history_draft.is_empty(),
+            "отданный черновик не может быть отдан второй раз: {:?}",
+            app.history_draft
+        );
+
+        assert!(
+            !app.cancel_history_walk(),
+            "второй Esc нечего возвращать — он освобождается под переключение фокуса"
+        );
+        assert_eq!(
+            app.input.lines().join("\n"),
+            "черновик",
+            "повторная отмена не имеет права трогать поле ввода"
+        );
+    }
+
     #[test]
     fn test_history_max_capacity() {        let mut app = make_app();
         for i in 0..60 {
