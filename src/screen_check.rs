@@ -84,9 +84,15 @@ pub fn want_rows(buf: &Buffer) -> Vec<String> {
             let mut row = String::new();
             let mut x = 0u16;
             while x < w {
-                let symbol = buf[(x, y)].symbol();
-                row.push_str(symbol);
-                x += symbol.cell_width().max(1);
+                let cell = &buf[(x, y)];
+                row.push_str(cell.symbol());
+                // Шаг — фактическая ширина клетки (`ForcedWidth` важнее суммы
+                // ширин скаляров символа): ею же шагает дифф и за ней идёт
+                // терминал. Шаг по `UnicodeWidthStr` роняет следующую клетку
+                // после каждого кластера, где терминал платит меньше модели
+                // (деванагари `कि`), — и оракул винит терминал в съеденном
+                // символе, которого тот не терял.
+                x += cell.cell_width().max(1);
             }
             visible_cells(&row).trim_end().to_string()
         })
@@ -466,6 +472,25 @@ mod tests {
         buf[(0, 0)].set_symbol("中");
         buf[(2, 0)] = Cell::from('a');
         assert_eq!(want_rows(&buf), vec!["中a"]);
+    }
+
+    /// Клетка, чья терминальная ширина расходится с суммой ширин своих
+    /// скаляров, объявляет её диффу через `ForcedWidth` — и оракул обязан
+    /// шагать по клеткам тем же числом. С наивным шагом по `UnicodeWidthStr`
+    /// `कि` (сумма 2, сетка 1) проглатывает следующую клетку, и стенд рисует
+    /// честный терминал «съевшим символ»: матрицы `अ+ा`/`आ+ी`/`कि` оставляли
+    /// 46 ложных находок на кадр, одинаковых с обеими сторонами барьера.
+    #[test]
+    fn t_want_rows_steps_by_forced_width() {
+        use ratatui::buffer::CellDiffOption;
+        use std::num::NonZeroU16;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        buf[(0, 0)]
+            .set_symbol("\u{915}\u{93F}\u{200C}")
+            .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(1).unwrap()));
+        buf[(1, 0)] = Cell::from('X');
+        // Барьерный ZWNJ выпадает вместе с прочими нулевыми скалярами.
+        assert_eq!(want_rows(&buf), vec!["\u{915}\u{93F}X"]);
     }
 
     #[test]

@@ -234,9 +234,11 @@ fn want_rows(buf: &Buffer) -> Vec<String> {
             let mut row = String::new();
             let mut x = 0u16;
             while x < w {
-                let symbol = buf[(x, y)].symbol();
-                row.push_str(symbol);
-                x += symbol.cell_width().max(1);
+                // Ширина клетки (`ForcedWidth`) важнее суммы ширин скаляров:
+                // нею шагают дифф и терминал (см. `screen_check::want_rows`).
+                let cell = &buf[(x, y)];
+                row.push_str(cell.symbol());
+                x += cell.cell_width().max(1);
             }
             row.trim_end().to_string()
         })
