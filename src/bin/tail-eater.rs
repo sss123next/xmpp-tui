@@ -94,6 +94,11 @@ struct Args {
     /// Кадр, на котором выложить в лог обе сетки целиком (буфер и панель) —
     /// чтобы спорить не о догадках, а о символах.
     dump: usize,
+    /// Каждое N-е сообщение получает подозрительную кодовую точку в хвосте
+    /// (0 — только обычный ASCII). Проверяет, сходится ли ШИРИНА символа у
+    /// ratatui с шириной у терминала: разошлись — и вся остальная строка
+    /// уезжает на ячейку, что и выглядит как съеденный хвост.
+    weird: usize,
 }
 
 impl Args {
@@ -107,6 +112,7 @@ impl Args {
             menu_every: 0,
             churn_every: 0,
             dump: 0,
+            weird: 0,
         };
         let argv: Vec<String> = std::env::args().skip(1).collect();
         let mut i = 0;
@@ -128,6 +134,7 @@ impl Args {
                 "--menu-every" => out.menu_every = number("--menu-every"),
                 "--churn-every" => out.churn_every = number("--churn-every"),
                 "--dump" => out.dump = number("--dump"),
+                "--weird" => out.weird = number("--weird"),
                 "--log" => out.log = PathBuf::from(value.unwrap_or("/tmp/tail-eater.log")),
                 other => panic!("неизвестный аргумент {other}"),
             }
@@ -144,13 +151,18 @@ impl Args {
 /// Сообщения заведомо длинные (≈400 символов): на широком окне короткие строки
 /// не переносятся вовсе, а дыра живо именно на перенесённой строке, у самого
 /// правого края — короткая история оставила бы стенд без объекта атаки.
-fn history(count: usize) -> Vec<String> {
+fn history(count: usize, weird: usize) -> Vec<String> {
     (0..count)
         .map(|i| {
             let filler =
                 "plain latin message with several ordinary ascii words, long enough to wrap";
+            let tail = if weird != 0 && i.is_multiple_of(weird) {
+                format!(" {}", weird_tail(i / weird))
+            } else {
+                String::new()
+            };
             format!(
-                "[2026-01-{:02} 0{:02}:{:02}:00] <bob@test> {filler} {filler} number {i} and a tail {i}tail{count}end",
+                "[2026-01-{:02} 0{:02}:{:02}:00] <bob@test> {filler} {filler} number {i} and a tail {i}tail{count}end{tail}",
                 i % 28 + 1,
                 i % 24,
                 i % 60
@@ -159,7 +171,26 @@ fn history(count: usize) -> Vec<String> {
         .collect()
 }
 
-fn probe_app(messages: usize) -> App {
+/// Хвост с кодовой точкой, на которой ширина ratatui и ширина терминала
+/// расходятся чаще всего: zero-width space, combining mark, emoji с
+/// вариационным селектором, флаг-парный regional indicator, RTL mark и
+/// управляющий символ из тела сообщения.
+///
+/// Смысл не в том, чтобы нарисовать красивое, а в том, чтобы поймать сдвиг:
+/// если терминал отмерил этому символу другую ширину, чем буфер, вся остальная
+/// строка уезжает на ячейку — для наблюдателя это ровно «съеденный хвост».
+fn weird_tail(i: usize) -> &'static str {
+    match i % 6 {
+        0 => "zero\u{200b}width и хвост",
+        1 => "combining cafe\u{301} и хвост",
+        2 => "emoji \u{1F600}\u{FE0F} и хвост",
+        3 => "flags \u{1F1FA}\u{1F1F8} и хвост",
+        4 => "rtl \u{200f} mark и хвост",
+        _ => "control \u{1} char и хвост",
+    }
+}
+
+fn probe_app(messages: usize, weird: usize) -> App {
     let mut app = App::new(
         "probe@example.org".into(),
         None,
@@ -169,7 +200,7 @@ fn probe_app(messages: usize) -> App {
         None,
     );
     let idx = app.buffers.get_or_create_chat("bob@test");
-    for line in history(messages) {
+    for line in history(messages, weird) {
         app.buffers.buffers[idx].push(line);
     }
     app.activate_buffer(idx);
@@ -399,7 +430,7 @@ fn main() -> color_eyre::Result<()> {
         .join(" ");
     logln(&mut log, &format!("\n=== запуск {env} ==="));
 
-    let mut app = probe_app(args.messages);
+    let mut app = probe_app(args.messages, args.weird);
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     crossterm::terminal::enable_raw_mode()?;
