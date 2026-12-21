@@ -30,7 +30,7 @@ use ratatui::{
     Terminal,
 };
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -374,6 +374,10 @@ pub struct App {
     pub roster_visible_height: Cell<usize>,
     /// Какой элемент ростера выделен (индекс в сгруппированном списке).
     pub roster_selected: usize,
+    /// Свёрнутые группы ростера: имя группы, а [`crate::ui::ROSTER_NO_GROUP`] —
+    /// секция контактов без групп. Это состояние пользователя, а не деталь
+    /// рендера: клавиши и список обязаны смотреть в один и тот же набор.
+    pub roster_collapsed: BTreeSet<String>,
     /// Смещение списка участников комнаты (скролл).
     pub occupants_offset: usize,
     /// Высота списка участников на последнем рендере.
@@ -559,6 +563,7 @@ impl App {
             roster_offset: 0,
             roster_visible_height: Cell::new(5),
             roster_selected: 0,
+            roster_collapsed: BTreeSet::new(),
             occupants_offset: 0,
             occupants_visible_height: Cell::new(5),
             occupants_selected: 0,
@@ -626,6 +631,88 @@ impl App {
     /// чату, поэтому граница зажимается.
     pub fn roster_width(&self) -> u16 {
         self.ui.roster_width.clamp(10, 60)
+    }
+
+    /// Свернуть или развернуть группу ростера.
+    ///
+    /// Каретка после переключения ставится явно, а не остаётся на прежнем номере
+    /// строки: свернули — на заголовок (оттуда же и разворачивают), развернули —
+    /// на первый контакт группы. Отдать её на откуп прежнему индексу означало бы
+    /// потерять человека из вида при каждом нажатии.
+    pub fn toggle_roster_group(&mut self, group: &str) {
+        if !self.roster_collapsed.remove(group) {
+            self.roster_collapsed.insert(group.to_string());
+        }
+        let collapsed = self.roster_collapsed.contains(group);
+        let target = crate::ui::roster_rows(self).iter().position(|row| {
+            match row {
+                crate::ui::RosterRow::Header(name) => collapsed && name == group,
+                crate::ui::RosterRow::Contact(key) => !collapsed
+                    && self
+                        .roster
+                        .get(key)
+                        .is_some_and(|entry| crate::ui::roster_group_of(entry) == group),
+            }
+        });
+        if let Some(idx) = target {
+            self.roster_selected = idx;
+        }
+        self.clamp_roster_view();
+    }
+
+    /// F6: свёрнуто хоть что-то — разворачиваем всё, иначе сворачиваем всё разом.
+    ///
+    /// Именно полное состояние, а не «ещё на одну группу»: со «свернуть всё»
+    /// остаются одни заголовки, и разворачивать их по одному — та самая работа,
+    /// ради которой тумблер и заводят.
+    pub fn toggle_all_roster_groups(&mut self) {
+        if self.roster_collapsed.is_empty() {
+            self.roster_collapsed = self.roster_group_names().into_iter().collect();
+        } else {
+            self.roster_collapsed.clear();
+        }
+        self.clamp_roster_view();
+    }
+
+    /// Группа строки ростера под индексом: заголовок называет свою группу,
+    /// контакт — ту, в которую он попадает по правилу [`crate::ui::roster_group_of`].
+    /// Клавишам больше ничего не остаётся решать самим.
+    pub fn roster_group_at(&self, idx: usize) -> Option<String> {
+        match crate::ui::roster_rows(self).into_iter().nth(idx)? {
+            crate::ui::RosterRow::Header(group) => Some(group),
+            crate::ui::RosterRow::Contact(key) => self
+                .roster
+                .get(&key)
+                .map(crate::ui::roster_group_of),
+        }
+    }
+
+    /// Имена групп, которые сейчас есть в ростере, вместе с секцией без группы:
+    /// «свернуть всё» обязано закрыть и её, иначе контакты вне групп висели бы
+    /// незакрытыми.
+    fn roster_group_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.roster.values().map(crate::ui::roster_group_of).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Список ростера перестроился (свернули группу, скрыли оффлайн) — каретка
+    /// не имеет права остаться за краем списка.
+    fn clamp_roster_view(&mut self) {
+        let total = crate::ui::roster_rows(self).len();
+        if total == 0 {
+            self.roster_selected = 0;
+            self.roster_offset = 0;
+            return;
+        }
+        self.roster_selected = self.roster_selected.min(total - 1);
+        let visible = self.roster_visible_height.get().max(1);
+        if self.roster_selected < self.roster_offset {
+            self.roster_offset = self.roster_selected;
+        } else if self.roster_selected >= self.roster_offset + visible {
+            self.roster_offset = self.roster_selected + 1 - visible;
+        }
     }
 
     /// Видим ли таб-бар: одна строка, когда вкладок больше одной и он включён.

@@ -3597,6 +3597,204 @@ use crate::test_harness::*;
         );
     }
 
+    /// Ростер на три секции: General (один оффлайн), Friends (двое живых из
+    /// троих) и Work (оффлайн). Числа подобраны так, чтобы счётчик, сворачивание
+    /// и «скрыть оффлайн» проверялись на одном fixture, а не на трёх разных.
+    fn app_with_roster_sections() -> App {
+        use crate::app::RosterPresence as P;
+
+        let mut app = make_app();
+        app.roster = std::collections::HashMap::from([
+            (
+                "bob@example.org".to_string(),
+                roster_entry("bob@example.org", "", P::Offline),
+            ),
+            (
+                "alice@example.org".to_string(),
+                roster_entry("alice@example.org", "Friends", P::Online),
+            ),
+            (
+                "carol@example.org".to_string(),
+                roster_entry("carol@example.org", "Friends", P::Offline),
+            ),
+            (
+                "dave@example.org".to_string(),
+                roster_entry("dave@example.org", "Friends", P::Away),
+            ),
+            (
+                "rim@example.org".to_string(),
+                roster_entry("rim@example.org", "Work", P::Offline),
+            ),
+        ]);
+        app.ui.roster_width = 30;
+        app
+    }
+
+    /// Свёрнутая группа обязана оставить заголовок и не отдать ни одного
+    /// контакта: иначе сворачивание было бы удалением контактов из списка.
+    #[test]
+    fn test_collapsing_a_group_hides_its_contacts_but_keeps_the_header() {
+        let mut app = app_with_roster_sections();
+        let (_, before) = build_grouped_roster(&app);
+        assert!(
+            before.iter().any(|k| k.as_deref() == Some("alice@example.org")),
+            "премисса: до сворачивания контакт виден"
+        );
+
+        app.roster_collapsed.insert("Friends".to_string());
+        let (_, after) = build_grouped_roster(&app);
+        assert!(
+            !after.iter().any(|k| k.as_deref() == Some("alice@example.org")),
+            "свёрнутая группа не отдаёт контактов"
+        );
+        assert!(
+            after.iter().any(|k| k.as_deref() == Some("rim@example.org"))
+                && after.iter().any(|k| k.as_deref() == Some("bob@example.org")),
+            "свернули Friends — чужие секции не задеты"
+        );
+        assert_eq!(
+            after.len(),
+            before.len() - 3,
+            "трое друзей исчезли, заголовок остался на месте"
+        );
+        assert_eq!(
+            after.iter().filter(|k| k.is_none()).count(),
+            before.iter().filter(|k| k.is_none()).count(),
+            "заголовков не стало меньше — группа не удалилась"
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|r| r.contains("▸ Friends (2/3)")),
+            "свёрнутая ветка обязана выглядеть свёрнутой и не терять счётчик:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    /// Каретка после сворачивания обязана встать на заголовок группы: оттуда
+    /// человек её и разворачивает, и не теряет при этом список.
+    #[test]
+    fn test_collapsing_parks_the_cursor_on_the_group_header() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        let rows = crate::ui::roster_rows(&app);
+        let alice = rows
+            .iter()
+            .position(|r| matches!(r, RosterRow::Contact(j) if j == "alice@example.org"))
+            .expect("alice в списке");
+        app.roster_selected = alice;
+
+        app.toggle_roster_group("Friends");
+        let rows = crate::ui::roster_rows(&app);
+        assert_eq!(
+            rows.get(app.roster_selected),
+            Some(&RosterRow::Header("Friends".to_string())),
+            "свернули группу — каретка на её заголовке"
+        );
+
+        app.toggle_roster_group("Friends");
+        let rows = crate::ui::roster_rows(&app);
+        assert_eq!(
+            rows.get(app.roster_selected),
+            Some(&RosterRow::Contact("alice@example.org".to_string())),
+            "развернули — каретка вернулась на тот же контакт, а не в начало списка"
+        );
+    }
+
+    /// F6: свёрнуто хоть что-то — разворачиваем всё; иначе сворачиваем всё,
+    /// включая секцию без группы. Разворот обязан вернуть список байт в байт.
+    #[test]
+    fn test_collapsing_every_group_leaves_only_headers_and_toggles_back() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        let (items_before, idx_before) = build_grouped_roster(&app);
+
+        app.toggle_all_roster_groups();
+        let rows = crate::ui::roster_rows(&app);
+        assert!(
+            rows.iter().all(|r| matches!(r, RosterRow::Header(_))),
+            "свёрнуто всё: в списке не осталось контактов\n{rows:?}"
+        );
+        assert_eq!(
+            rows.iter().filter(|r| matches!(r, RosterRow::Header(_))).count(),
+            3,
+            "три секции: General, Friends, Work"
+        );
+
+        app.toggle_all_roster_groups();
+        let (_, idx_after) = build_grouped_roster(&app);
+        assert_eq!(idx_after, idx_before, "разворот вернул прежний список");
+        assert_eq!(
+            build_grouped_roster(&app).0.len(),
+            items_before.len(),
+            "и по количеству строк тоже"
+        );
+    }
+
+    /// Под кареткой клавишам нужно знать, какую группу трогать: контакт
+    /// принадлежит первой из своих групп, контакт без групп — секции без группы,
+    /// заголовок — самой себе.
+    #[test]
+    fn test_the_cursor_knows_which_group_it_is_standing_on() {
+        use crate::app::RosterPresence::Online;
+        use crate::ui::{roster_group_of, RosterRow, ROSTER_NO_GROUP};
+
+        let mut app = app_with_roster_sections();
+        app.roster.insert(
+            "multi@example.org".to_string(),
+            crate::app::RosterEntry {
+                jid: "multi@example.org".into(),
+                display: "multi".into(),
+                presence: Online,
+                groups: vec!["Work".into(), "Friends".into()],
+                roster_name: None,
+            },
+        );
+
+        let rows = crate::ui::roster_rows(&app);
+        let at = |want: &str| {
+            app.roster_group_at(
+                rows.iter()
+                    .position(|r| matches!(r, RosterRow::Contact(j) if j == want))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            at("multi@example.org").as_deref(),
+            Some("Work"),
+            "первая группа из перечисленных в ростере, а не первая по алфавиту"
+        );
+        assert_eq!(
+            at("bob@example.org").as_deref(),
+            Some(ROSTER_NO_GROUP),
+            "контакт без групп принадлежит секции без группы"
+        );
+        assert_eq!(
+            app.roster_group_at(
+                rows.iter()
+                    .position(|r| matches!(r, RosterRow::Header(g) if g == "Friends"))
+                    .unwrap()
+            )
+            .as_deref(),
+            Some("Friends"),
+            "заголовок называет свою группу"
+        );
+        assert_eq!(
+            app.roster_group_at(rows.len()),
+            None,
+            "за краем списка группы нет — клавиша не должна ничего сворачивать"
+        );
+
+        assert_eq!(
+            roster_group_of(&app.roster["bob@example.org"]),
+            ROSTER_NO_GROUP,
+            "правило группы — одна функция, а не два её пересказа"
+        );
+    }
 
     #[test]
     fn test_end_to_end_via_parse_roster_query() {

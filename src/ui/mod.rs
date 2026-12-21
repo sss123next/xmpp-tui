@@ -1881,14 +1881,123 @@ pub fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) ->
     }
 }
 
-/// Строка-заголовок группы в ростере: имя плюс счётчик «в сети / всего».
+/// Заголовок ростера: имя группы и счётчик «в сети / всего».
 ///
-/// «В сети» — всё, у чего есть живое присутствие, то есть любой статус кроме
-/// `Offline`: `away`/`xa`/`dnd` — человек за клавиатурой, а не отсутствующий, и
-/// сводить его к нулю значит врать о том, кто сейчас ответит. «Всего» — все
-/// контакты группы, а не только те, что влезли в панель.
-pub fn roster_header_line(name: &str, online: usize, total: usize) -> String {
-    format!(" ≡ {name} ({online}/{total})")
+/// «В сети» — любой живой статус, то есть всё кроме `Offline`: `away`/`xa`/`dnd`
+/// — человек за клавиатурой, а не отсутствующий, и свести его к нулю значит
+/// врать о том, кто сейчас ответит. «Всего» — все контакты группы, включая тех,
+/// кого свернутый заголовок прячет, чтобы по (2/9) было видно, сколько народа за
+/// ним сидит.
+///
+/// Секция без группы называется «General»: такой группы в ростере нет, а пустой
+/// заголовок выглядел бы сломанным.
+pub fn roster_header_line(name: &str, online: usize, total: usize, collapsed: bool) -> String {
+    let marker = if collapsed { '▸' } else { '≡' };
+    let name = if name.is_empty() { "General" } else { name };
+    format!(" {marker} {name} ({online}/{total})")
+}
+
+/// Ключ секции, куда попадают контакты без групп. Пустая строка выбрана не
+/// случайно: она уже сортируется первой в порядок ростера, то есть «General» —
+/// это заголовок по умолчанию, а не группа, которой у кого-то может найтись
+/// место в списке.
+pub const ROSTER_NO_GROUP: &str = "";
+
+/// Группа, в которую контакт попадает на рендере: первая из перечисленных в
+/// ростере, а если их нет — секция без группы. Единственное место, где это
+/// правило решается: навигация обязана звать его, а не пересказывать.
+pub fn roster_group_of(entry: &RosterEntry) -> String {
+    entry
+        .groups
+        .first()
+        .cloned()
+        .unwrap_or_else(|| ROSTER_NO_GROUP.to_string())
+}
+
+/// Строка ростера под своим индексом — то, что видят навигация и клавиши.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RosterRow {
+    /// Заголовок группы ([`ROSTER_NO_GROUP`] — секция без группы).
+    Header(String),
+    /// Контакт (ключ `app.roster`, а не то, что нарисовано).
+    Contact(String),
+}
+
+/// Чем занята каждая рисуемая строка ростера — в том же порядке, что отдаёт
+/// [`build_grouped_roster`], и из тех же секций: индекс строки не то место, где
+/// рендеру и поведению позволено расходиться.
+pub fn roster_rows(app: &App) -> Vec<RosterRow> {
+    let sections = roster_sections(app);
+    let mut rows = Vec::with_capacity(sections.iter().map(|s| s.entries.len() + 1).sum());
+    for s in &sections {
+        rows.push(RosterRow::Header(s.key.clone()));
+        if !s.collapsed {
+            rows.extend(s.entries.iter().map(|(_, key)| RosterRow::Contact(key.clone())));
+        }
+    }
+    rows
+}
+
+/// Секция ростера: одна группа со всем, что о ней нужно знать рендеру.
+struct RosterSection<'a> {
+    /// Имя группы либо [`ROSTER_NO_GROUP`] для контактов без групп.
+    key: String,
+    /// Контакты секции в порядке рисования: запись и ключ `app.roster`.
+    entries: Vec<(&'a RosterEntry, String)>,
+    online: usize,
+    collapsed: bool,
+}
+
+/// Все контакты ростера в порядке рисования: сначала секция без группы (её ключ
+/// — пустая строка, и она сортируется первой), затем группы по алфавиту; внутри
+/// секции — по JID.
+fn roster_ordered_entries(app: &App) -> Vec<(&RosterEntry, String)> {
+    let mut v: Vec<(&RosterEntry, String)> = app
+        .roster
+        .iter()
+        .map(|(key, entry)| (entry, key.clone()))
+        .collect();
+    v.sort_by(|(a, _), (b, _)| {
+        roster_group_of(a)
+            .cmp(&roster_group_of(b))
+            .then_with(|| a.jid.cmp(&b.jid))
+    });
+    v
+}
+
+/// Разложить ростер по секциям — единственное место, где ростер режется на
+/// группы. Отсюда идут и рендер, и навигация, и каретка: свёрнутая группа не
+/// может «забыть» свернуться для клавиш, а заголовок — разойтись со списком.
+fn roster_sections(app: &App) -> Vec<RosterSection<'_>> {
+    let mut order: Vec<String> = Vec::new();
+    let mut sections: std::collections::BTreeMap<String, Vec<(&RosterEntry, String)>> =
+        std::collections::BTreeMap::new();
+    for (entry, key) in roster_ordered_entries(app) {
+        let group = roster_group_of(entry);
+        if !sections.contains_key(&group) {
+            order.push(group.clone());
+        }
+        sections.entry(group).or_default().push((entry, key));
+    }
+
+    let mut out = Vec::with_capacity(order.len());
+    for key in order {
+        let Some(entries) = sections.remove(&key) else {
+            continue;
+        };
+        let online = entries
+            .iter()
+            .filter(|(e, _)| e.presence != RosterPresence::Offline)
+            .count();
+        let collapsed = app.roster_collapsed.contains(key.as_str());
+        out.push(RosterSection {
+            key,
+            entries,
+            online,
+            collapsed,
+        });
+    }
+    out
 }
 
 /// Построить сгруппированный по группам список для рендера ростера.
@@ -1903,80 +2012,26 @@ pub fn roster_header_line(name: &str, online: usize, total: usize) -> String {
 /// элемента (`None` — заголовок группы, `Some(key)` — контакт). Ключом можно
 /// достать запись из `app.roster`.
 pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<String>>) {
-    // Собираем контакты в упорядоченный список
-    let ordered: Vec<(&String, &RosterEntry)> = {
-        let mut v: Vec<_> = app.roster.iter().collect();
-        // Стабильный порядок по группам: сначала без группы, потом по группам.
-        v.sort_by(|(_, a), (_, b)| {
-            let a_grp = a.groups.first().map(|s| s.as_str()).unwrap_or("");
-            let b_grp = b.groups.first().map(|s| s.as_str()).unwrap_or("");
-            a_grp.cmp(b_grp).then_with(|| a.jid.cmp(&b.jid))
-        });
-        v
-    };
-
-    let mut groups: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
-    let mut no_group: Vec<usize> = Vec::new();
-    let mut jid_keys: Vec<Option<String>> = Vec::new(); // per-entry key, parallel to ordered
-
-    for (i, (jid, entry)) in ordered.iter().enumerate() {
-        if entry.groups.is_empty() {
-            no_group.push(i);
-        } else {
-            let grp = entry.groups[0].as_str();
-            groups.entry(grp).or_default().push(i);
-        }
-        jid_keys.push(Some((*jid).clone()));
-    }
-
     let mut items: Vec<ListItem<'static>> = Vec::new();
     let mut roster_idx: Vec<Option<String>> = Vec::new();
 
-    // Счётчик для заголовка: «в сети» — любой живой статус, «всего» — все
-    // контакты секции.
-    let online_of = |idxs: &[usize]| {
-        idxs.iter()
-            .filter(|&&i| ordered[i].1.presence != RosterPresence::Offline)
-            .count()
-    };
-
-    // 1. Секция без группы
-    if !no_group.is_empty() {
+    for section in roster_sections(app) {
         items.push(
-            ListItem::new(roster_header_line("General", online_of(&no_group), no_group.len()))
-                .style(Style::default().fg(app.theme.roster_group_header)),
+            ListItem::new(roster_header_line(
+                &section.key,
+                section.online,
+                section.entries.len(),
+                section.collapsed,
+            ))
+            .style(Style::default().fg(app.theme.roster_group_header)),
         );
         roster_idx.push(None); // заголовок — не контакт
-        for &i in &no_group {
-            let (_, entry) = ordered[i];
-            items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(jid_keys[i].clone());
+        if section.collapsed {
+            continue;
         }
-    }
-
-    // 2. Группы по алфавиту
-    let mut group_names: Vec<&&str> = groups.keys().collect();
-    group_names.sort();
-    for name in group_names {
-        let contacts = &groups[name];
-        items.push(
-            ListItem::new(roster_header_line(name, online_of(contacts), contacts.len()))
-                .style(Style::default().fg(app.theme.roster_group_header)),
-        );
-        roster_idx.push(None); // заголовок — не контакт
-        for &i in contacts {
-            let (_, entry) = ordered[i];
+        for (entry, key) in section.entries {
             items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(jid_keys[i].clone());
-        }
-    }
-
-    // Если групп нет и контакты все без групп — просто список контактов
-    if items.is_empty() {
-        for i in 0..ordered.len() {
-            let (_, entry) = ordered[i];
-            items.push(make_roster_contact_line(entry, app));
-            roster_idx.push(jid_keys[i].clone());
+            roster_idx.push(Some(key));
         }
     }
 
