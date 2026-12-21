@@ -1554,6 +1554,27 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             }
         }
         "/help" | "/h" => {
+            // Аргумент — тема. Страница длиннее строки справочника и печатается
+            // в тот же буфер, где уже работают перенос по ширине, прокрутка,
+            // Home/End, `/copy` и `/search`; отдельный экран под это значил бы
+            // четвёртое значение Esc.
+            if let Some(topic) = crate::help::find(args) {
+                let log = active_chat_log_mut(app);
+                log.push(format!("── {} ──", topic.title));
+                for line in topic.body.trim_start_matches('\n').lines() {
+                    log.push(line.to_string());
+                }
+                return;
+            }
+            if !args.trim().is_empty() {
+                let word = args.trim().to_string();
+                let log = active_chat_log_mut(app);
+                log.push(format!(
+                    "ℹ No help topic named '{word}'. Tab after /help browses \
+                     every page; /help prints the command table."
+                ));
+                return;
+            }
             let log = active_chat_log_mut(app);
             log.push("── Commands ──────────────────────────────".into());
             for c in COMMAND_HELP {
@@ -1565,6 +1586,12 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 .collect::<Vec<_>>()
                 .join("  ");
             log.push(format!("  {aliases}"));
+            log.push("".into());
+            log.push(
+                "  /help <topic>        — one long page for a command or a term; \
+                 Tab after /help browses them"
+                    .into(),
+            );
             log.push("".into());
             log.push("── Keys ──────────────────────────────────".into());
             const KEYS: &[(&str, &str)] = &[

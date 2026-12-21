@@ -1500,6 +1500,108 @@ use crate::test_harness::*;
             .any(|l| l.contains("/msg")));
     }
 
+    // ---- `/help <тема>`: страница طويلة, а не одна строка справочника ----
+    //
+    // Сорок написанных страниц, которые ничем не распечатать, — те же сорок
+    // ненаписанных: browse-окно показывает из страницы два десятка строк и
+    // обрывает их. `/help <тема>` обязан печатать страницу целиком в текущий
+    // буфер: перенос по ширине, PageUp/PageDown, колесо, `/copy` и `/search`
+    // там уже есть, а новый экран означал бы четвёртое значение Esc — и
+    // работало бы оно только внутри справочника.
+
+    /// Страница печатается целиком: и `usage`, и тело, и `See also`.
+    #[test]
+    fn test_help_of_a_topic_prints_that_page() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help mam", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Usage: /mam <history|more|fillgaps>"), "{log}");
+        assert!(
+            log.contains("server's copy of your message history"),
+            "напечатана не страница, а что-то другое: {log}"
+        );
+        assert!(
+            log.contains("See also: /search"),
+            "страница без указателя на соседние темы: {log}"
+        );
+        assert!(
+            log.contains("XEP-0313"),
+            "не сказано, какой это XEP: {log}"
+        );
+        assert!(
+            !log.contains("── Commands"),
+            "вместо страницы напечатана таблица команд"
+        );
+    }
+
+    /// Тема-понятие печатается так же, как команда: `/help archive` — это
+    /// страница `archive`, а не «нет такой команды».
+    #[test]
+    fn test_help_of_a_concept_prints_its_page_too() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help archive", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("three copies"),
+            "страница понятия не напечатана: {log}"
+        );
+        assert!(!log.contains("── Commands"), "напечатана таблица: {log}");
+    }
+
+    /// Ключ с косой чертой и в чужом регистре — та же страница: человек
+    /// приходит из browse-окна, где ключи печатаются без косой черты, и из
+    /// таблицы, где она есть.
+    #[test]
+    fn test_help_of_a_topic_accepts_the_slash_and_the_case_a_human_types() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help /MAM", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Usage: /mam"), "{log}");
+        assert!(!log.contains("── Commands"), "напечатана таблица: {log}");
+    }
+
+    /// Нет такой темы — это не тишина и не таблица: клиент обязан назвать
+    /// набранное слово и сказать, где лежат настоящие.
+    #[test]
+    fn test_help_of_an_unknown_topic_says_so_and_points_at_the_list() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help mammm", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        let last = app.buffers.active().messages.last().unwrap();
+        assert!(
+            last.contains("mammm"),
+            "ошибка не названа набранным словом: {last}"
+        );
+        assert!(log.contains("Tab"), "не сказано, где смотреть темы: {log}");
+        assert!(
+            !log.contains("── Commands"),
+            "неизвестная тема не должна печатать таблицу: {log}"
+        );
+    }
+
+    /// Таблица `/help` обязана сама рассказывать, что у команд есть длинные
+    /// страницы и что Tab их листает: человек, который не знает про `/help mam`,
+    /// не наберёт и `/help`, чтобы это узнать.
+    #[test]
+    fn test_the_help_table_points_at_the_pages_and_at_tab() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/help", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("/help <topic>"),
+            "таблица не говорит про `/help <тема>`: {log}"
+        );
+        assert!(
+            log.contains("Tab"),
+            "таблица не говорит про Tab: {log}"
+        );
+    }
+
 
     #[test]
     fn test_cmd_target() {
