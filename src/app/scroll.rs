@@ -143,12 +143,24 @@ pub fn scroll_chat(app: &mut App, screen: &Screen, lines: isize) {
 }
 
 /// Прокрутка в самое начало истории так, чтобы панель была полна, а самое
-/// старое сообщение стояло прижатым к её верхнему краю.
+/// старое сообщение стояло прижатым к её верхнему краю — и подгрузка
+/// следующей страницы архива.
 ///
 /// [`Buffer::scroll_to_top`] умеет отмерить только строки буфера, а панели
 /// нужны строки экрана: на рваной истории окно, отмеренное «до первого
 /// сообщения», показывало два его огрызка и пустоту до самого поля ввода.
+///
+/// Подгрузка живёт здесь, а не в ветке клавиши `Home`: «в начало» — тоже
+/// движение вверх по ленте, и жест, у которого нет продолжения, упирается в
+/// потолок буфера ровно так же, как в него упирался `PageUp`.
 pub fn scroll_chat_top(app: &mut App, screen: &Screen) {
+    pane_to_the_oldest_rows(app, screen);
+    let height = screen.chat_inner.height as usize;
+    app.try_auto_load_more(Some(height));
+}
+
+/// Поставить окно так, чтобы панель была полна от самой старой строки.
+fn pane_to_the_oldest_rows(app: &mut App, screen: &Screen) {
     let text_width = crate::ui::chat_text_width(screen.chat_inner.width) as usize;
     let height = screen.chat_inner.height as usize;
     let len = {

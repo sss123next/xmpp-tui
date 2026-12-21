@@ -1463,8 +1463,10 @@ impl App {
     }
 
     /// Автоматически подгрузить ещё истории, если скролл достиг верха буфера.
-    /// Вызывается после PageUp / ScrollUp в чате. Использует `self.cmd_tx`
-    /// для отправки MAM-запроса при исчерпании локальной истории.
+    /// Вызывается на любой жест вверх по ленте — `PageUp`, колесо мыши и
+    /// прыжок в начало (`scroll_chat_top`, клавиша `Home`). Использует
+    /// `self.cmd_tx` для отправки MAM-запроса при исчерпании локальной
+    /// истории.
     pub fn try_auto_load_more(&mut self, chat_height: Option<usize>) {
         let (scroll, msg_len, jid, kind) = {
             let buf = &self.buffers.buffers[self.buffers.active];

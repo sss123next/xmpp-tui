@@ -311,6 +311,54 @@ mod history_chain {
         );
     }
 
+    /// `Home` — тоже жест вверх: прыжок к самому старому сообщению буфера
+    /// обязан потянуть следующую страницу архива.
+    ///
+    /// Подгрузка висела только на ветках `PageUp` и колеса мыши, поэтому
+    /// `Home` упирался в потолок: человек оказывался в начале того, что уже
+    /// лежит в памяти, и дальше история не двигалась ни на строку.
+    #[test]
+    fn t_the_jump_to_the_top_loads_history_too() {
+        use crate::app::scroll::scroll_chat_top;
+
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        for i in 0..300i64 {
+            put(
+                &app,
+                "bob@test",
+                &format!("m{i:03}"),
+                Direction::Incoming,
+                1_000 + i,
+            );
+        }
+        app.load_history_at_offset("bob@test", idx, 60, 0);
+        let before = rows(&app, idx).len();
+
+        let s = screen_layout(
+            Rect::new(0, 0, 80, 16),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(16),
+        );
+        scroll_chat_top(&mut app, &s);
+
+        let after = rows(&app, idx).len();
+        assert!(after > before, "Home не подгрузил архив: {before} -> {after}");
+        let buf = &app.buffers.buffers[idx];
+        assert_eq!(buf.stamps.len(), buf.messages.len(), "метки не рассинхронизированы");
+        assert!(
+            buf.messages.iter().any(|l| l.contains("m195")),
+            "пришла следующая страница архива, а не повтор уже прочитанного: {:?}",
+            buf.messages.first()
+        );
+        assert!(
+            buf.messages.iter().any(|l| l.contains("m299")),
+            "подгрузка съела самые свежие строки буфера: {:?}",
+            buf.messages.last()
+        );
+    }
+
     // -----------------------------------------------------------------------
     // 3. Слияние архива с живым буфером
     // -----------------------------------------------------------------------
