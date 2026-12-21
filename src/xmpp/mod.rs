@@ -5623,6 +5623,283 @@ line 3</body>
             "обычное сообщение не MAM -> None");
     }
 
+    // ------------------------------------------------------------------
+    // extract_mam_forwarded против XEP-0313 §5, XEP-0203, XEP-0359
+    // ------------------------------------------------------------------
+
+    /// Обёртка выкладки: одна станция внутри `<forwarded/>`.
+    ///
+    /// Внутренняя станция обязана несть `xmlns='jabber:client'` явно: `xmlns`
+    /// на `<result/>` и `<forwarded/>` сбрасывает действующее пространство
+    /// имён subtree, и станция «по наследству» приехала бы из ns форвардинга.
+    /// Пример XEP-0313 §5 объявляет его именно так.
+    fn archived(inner: &str, forwarded_children: &str) -> Message {
+        message_from_xml(&format!(
+            r#"<message xmlns='jabber:client' from='archiver@example.org' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='wrapper'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+{forwarded_children}
+{inner}
+    </forwarded>
+  </result>
+</message>"#
+        ))
+    }
+
+    /// Битый штамп не имеет права топить строку: XEP-0082 допускает на проводе
+    /// что угодно, а потерянный текст хуже потерянной даты.
+    #[test]
+    fn t_archived_with_an_unparsable_stamp_keeps_the_text() {
+        let msg = archived(
+            "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>\
+             <body>выживи</body></message>",
+            "      <delay xmlns='urn:xmpp:delay' stamp='2020-13-45T99:00:00Z'/>",
+        );
+        let found = extract_mam_forwarded(&msg).expect("строка обязана остаться");
+        assert_eq!(found.body, "выживи");
+        assert_eq!(
+            found.stamp, None,
+            "дата, которую XEP-0082 не описывает, не превращается в «сейчас»"
+        );
+    }
+
+    /// Транспорт с локальным поясом шлёт числовое смещение — законная форма
+    /// XEP-0082, и вчерашняя станция не обязана молодеть на три часа.
+    #[test]
+    fn t_archived_reads_a_stamp_with_a_numeric_offset() {
+        let msg = archived(
+            "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>\
+             <body>привет</body></message>",
+            "      <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T03:00:00+03:00'/>",
+        );
+        let found = extract_mam_forwarded(&msg).expect("должно разбираться");
+        assert_eq!(
+            found.stamp,
+            Some(1_577_836_800),
+            "03:00+03:00 — полночь по Гринвичу"
+        );
+    }
+
+    /// `<delay/>` из чужого пространства имён — не дата (XEP-0203 называет
+    /// свой ns, и читать произвольный атрибут значит выдумывать время).
+    #[test]
+    fn t_archived_ignores_a_delay_from_a_foreign_namespace() {
+        let msg = archived(
+            "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>\
+             <body>тело</body></message>",
+            "      <delay xmlns='urn:example:delay' stamp='2020-01-01T00:00:00Z'/>",
+        );
+        let found = extract_mam_forwarded(&msg).expect("тело на месте");
+        assert_eq!(found.stamp, None, "чужой ns — не XEP-0203");
+    }
+
+    /// Клиент говорит по mam:2. Ответ архива в mam:1 — не наша выкладка:
+    /// запрос мы такой не слали, и принимать его за свою страницу значит
+    /// смешать два протокола в одном буфере.
+    #[test]
+    fn t_archived_of_an_older_mam_version_is_not_ours() {
+        let msg = message_from_xml(
+            r#"<message xmlns='jabber:client' from='archiver@example.org' type='normal'>
+  <result xmlns='urn:xmpp:mam:1' id='old'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <message xmlns='jabber:client' from='alice@example.org' type='chat'>
+        <body>из прошлого</body></message>
+    </forwarded>
+  </result>
+</message>"#,
+        );
+        assert!(
+            extract_mam_forwarded(&msg).is_none(),
+            "mam:1 не разбирается как mam:2"
+        );
+    }
+
+    /// `<forwarded/>` обязано несть ns XEP-0297, иначе это произвольный элемент.
+    #[test]
+    fn t_archived_requires_the_forwarding_namespace() {
+        let msg = message_from_xml(
+            r#"<message xmlns='jabber:client' from='archiver@example.org' type='normal'>
+  <result xmlns='urn:xmpp:mam:2' id='x'>
+    <forwarded xmlns='urn:example:forward'>
+      <message xmlns='jabber:client' from='alice@example.org' type='chat'>
+        <body>не то</body></message>
+    </forwarded>
+  </result>
+</message>"#,
+        );
+        assert!(
+            extract_mam_forwarded(&msg).is_none(),
+            "forwarded без urn:xmpp:forward:0 — не форвардинг (XEP-0297 §2)"
+        );
+    }
+
+    /// Та же станция, но застрявшая в действующем ns форвардинга (сервер
+    /// забыл объявить `jabber:client`), — не сообщение ленты: по разбору это
+    /// произвольный элемент, и принять его за чат значит показать содержимое
+    /// неизвестного расширения.
+    #[test]
+    fn t_archived_station_must_declare_the_client_namespace() {
+        let msg = archived(
+            "      <message from='alice@example.org' type='chat'><body>без ns</body></message>",
+            "",
+        );
+        assert!(
+            extract_mam_forwarded(&msg).is_none(),
+            "XEP-0313 §5 объявляет `xmlns='jabber:client'` на внутренней станции \
+             именно потому, что действующий ns здесь — urn:xmpp:forward:0"
+        );
+    }
+
+    /// Архив хранит и `<iq/>`, и `<presence/>` (XEP-0313 §5). Станция без
+    /// `<message/>` внутри — не строка ленты, а не ошибка разбора.
+    #[test]
+    fn t_archived_iq_result_is_not_a_chat_line() {
+        let msg = archived(
+            concat!(
+                "      <iq xmlns='jabber:client' type='result' id='x-1'>",
+                "<query xmlns='jabber:iq:version'/></iq>"
+            ),
+            "      <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/>",
+        );
+        assert!(
+            extract_mam_forwarded(&msg).is_none(),
+            "архивный `<iq/>` не имеет права притворяться сообщением"
+        );
+    }
+
+    /// `type='error'` в архиве — отказ, переживший выкладку: ленте важно
+    /// показать его ошибкой, а не обычным чатом.
+    #[test]
+    fn t_archived_error_stays_an_error() {
+        let msg = archived(
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='error' id='e-1'>",
+                "<error type='modify'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>",
+                "</error></message>"
+            ),
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("отказ тоже архивируется");
+        assert_eq!(
+            found.type_,
+            xmpp_parsers::message::MessageType::Error,
+            "иначе выгруженный отказ приедет в ленту обычным сообщением"
+        );
+        assert!(found.body.is_empty(), "у отказа нет `<body/>`");
+    }
+
+    /// Станция без `<body/>` (только `<subject/>`, только отметка прочтения) —
+    /// пустая строка, а не отказ разбора: направление и дату всё равно надо
+    /// знать.
+    #[test]
+    fn t_archived_without_a_body_is_empty_not_lost() {
+        let msg = archived(
+            "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>\
+             <subject>тема</subject></message>",
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("станция без тела разборна");
+        assert_eq!(found.body, "");
+    }
+
+    /// Собственная копия в архиве: автор — я сам, собеседник живёт в `to`.
+    #[test]
+    fn t_archived_own_copy_carries_the_recipient() {
+        let msg = archived(
+            "      <message xmlns='jabber:client' from='me@example.org/ноут' \
+             to='alice@example.org' type='chat'><body>я сам</body></message>",
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("копия своей станции");
+        assert_eq!(
+            found.to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("alice@example.org"),
+            "без `to` моя реплика уехала бы в буфер к самому себе"
+        );
+    }
+
+    /// Комнатная строка никуда не адресована: адресат — сама комната, он в
+    /// `from`. Отсутствие `to` — норма, а не битая станция.
+    #[test]
+    fn t_archived_room_line_needs_no_recipient() {
+        let msg = archived(
+            "      <message xmlns='jabber:client' from='room@conference.example/ник' \
+             type='groupchat'><body>всем привет</body></message>",
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("комнатная строка");
+        assert_eq!(found.to, None);
+        assert_eq!(
+            found.type_,
+            xmpp_parsers::message::MessageType::Groupchat
+        );
+    }
+
+    /// Строка без автора битая, но следующая в том же `<forwarded/>` — нет:
+    /// выходить из функции на первой же из них значило терять половину страницы.
+    #[test]
+    fn t_archived_line_without_a_sender_does_not_hide_the_next_one() {
+        let msg = archived(
+            concat!(
+                "      <message xmlns='jabber:client' type='chat'>",
+                "<body>без автора</body></message>",
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>",
+                "<body>цела</body></message>"
+            ),
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("вторую строку искать обязаны");
+        assert_eq!(found.body, "цела");
+        assert_eq!(found.from.to_string(), "alice@example.org");
+    }
+
+    /// Идентификаторов у архивной строки три: `<stanza-id/>` рядом с
+    /// `<forwarded/>` (XEP-0359 §3.2 — ключ записи в архиве), `@id` и
+    /// `<origin-id/>` самой станции. Сорта разные, дубль значения — нет.
+    #[test]
+    fn t_archived_keeps_the_archive_id_apart_from_the_stanza_id() {
+        let msg = archived(
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat' \
+                 id='живой-1'>",
+                "<origin-id xmlns='urn:xmpp:sid:0' id='живой-1'/>",
+                "<body>тело</body></message>"
+            ),
+            "      <stanza-id xmlns='urn:xmpp:sid:0' by='archiver@example.org' id='архив-9'/>",
+        );
+        let found = extract_mam_forwarded(&msg).expect("id обязаны дожить");
+        assert_eq!(
+            found.ids,
+            vec![
+                ("архив-9".to_string(), IdKind::Result),
+                ("живой-1".to_string(), IdKind::Origin),
+            ],
+            "`<stanza-id/>` архива и `@id` станции — разные ключи дедупликации; \
+             повтор `origin-id` не удваивает их"
+        );
+    }
+
+    /// `<origin-id/>` в чужом ns — не идентификатор: пустой `@id` и чужой
+    /// `<origin-id/>` не оставляют станции ни одного ключа.
+    #[test]
+    fn t_archived_empty_id_is_not_an_id() {
+        let msg = archived(
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat' \
+                 id='   '>",
+                "<origin-id xmlns='urn:example:sid' id='чужой'/>",
+                "<body>тело</body></message>"
+            ),
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("станция разборна");
+        assert!(
+            found.ids.is_empty(),
+            "пробельный `@id` не ключ, а чужой ns не XEP-0359: {:?}",
+            found.ids
+        );
+    }
+
     // -----------------------------------------------------------------------
     // search_items
     // -----------------------------------------------------------------------
