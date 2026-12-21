@@ -247,6 +247,10 @@ struct MamSession {
     fill_got_msgs: bool,
     /// Архив полностью исчерпан.
     exhausted: bool,
+    /// Курсор, по которому уже ушёл последний запрос страницы. Нужен, чтобы
+    /// оборвать пагинацию, когда сервер отвечает тем же значением: без этого
+    /// одна и та же страница вызывалась бы бесконечно.
+    last_cursor: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -295,6 +299,7 @@ impl MamEngine {
                     current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
+                    last_cursor: None,
                 };
                 let cmd = RsmState::next_cmd(
                     sess.rsm.as_ref().unwrap(),
@@ -319,6 +324,7 @@ impl MamEngine {
                     current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
+                    last_cursor: None,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
@@ -340,6 +346,7 @@ impl MamEngine {
                     current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
+                    last_cursor: None,
                 };
                 let cmd = XmppCommand::RequestMam {
                     to: jid.clone(),
@@ -392,6 +399,7 @@ impl MamEngine {
                     current_segment: Some(first.clone()),
                     fill_got_msgs: false,
                     exhausted: false,
+                    last_cursor: None,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
                 MamResult::event_and_cmd(
@@ -418,6 +426,7 @@ impl MamEngine {
                     current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
+                    last_cursor: None,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
@@ -455,6 +464,7 @@ impl MamEngine {
                     current_segment: Some(first.clone()),
                     fill_got_msgs: false,
                     exhausted: false,
+                    last_cursor: None,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
                 MamResult::event_and_cmd(
@@ -494,6 +504,7 @@ impl MamEngine {
                                     current_segment: None,
                                     fill_got_msgs: false,
                                     exhausted: false,
+                                    last_cursor: None,
                                 });
                         sess.expand_rounds += 1;
                         sess.pending_segments.extend(remaining);
@@ -558,6 +569,20 @@ impl MamEngine {
             };
 
             if let Some(ref cursor_val) = cursor {
+                // XEP-0059 §3 не обещает, что курсор меняется: на самом старом
+                // (или самом новом) uid сервер вправе отвечать тем же значением.
+                // Повторный запрос по нему — тот же набор станций и та же
+                // страница навсегда; оборачиваем пагинацию здесь, пока курсор
+                // не ушёл в `rsm`/`current_segment`.
+                let stuck = sess.last_cursor.as_deref() == Some(cursor_val.as_str());
+                if stuck {
+                    tracing::warn!(
+                        "MAM {key}: сервер повторил курсор {cursor_val:?} — пагинация остановлена"
+                    );
+                    return self.finish_session(&key, true);
+                }
+                sess.last_cursor = Some(cursor_val.clone());
+
                 // A: RsmState (Latest, SyncAll, FillGapsAll)
                 if let Some(ref mut rsm) = sess.rsm {
                     let end = match &sess.mode {
