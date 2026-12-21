@@ -217,6 +217,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
+        name: "nick",
+        usage: "/nick <nick>",
+        about: "change our nick in the current room",
+        requires_args: true,
+    },
+    CommandHelp {
         name: "mood",
         usage: "/mood [name] [text]",
         about: "show/set mood (XEP-0107)",
@@ -1418,6 +1424,41 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 }
                 _ => {
                     active_chat_log_mut(app).push("ℹ Not a MUC room — no topic to set.".into());
+                }
+            }
+        }
+        "/nick" if !args.is_empty() => {
+            // Комната опознаётся типом буфера (тот же признак, что у `/topic`):
+            // ник — свойство участия, а оно есть только в MUC.
+            let (is_muc, room) = {
+                let active = app.buffers.active();
+                (active.kind == BufferKind::Muc, active.jid.clone())
+            };
+            let nick = args.trim();
+            match (is_muc, room) {
+                (true, Some(room)) => {
+                    if nick.contains('/') {
+                        // `/` разделяет JID на голову и ресурс: ник с ним
+                        // разобрался бы как `room/a` + ресурс `b`, а не как ник
+                        // `a/b`. Здесь это сказать дешевле, чем разбираться с
+                        // ошибкой парсера на стороне соединения.
+                        active_chat_log_mut(app)
+                            .push(format!("⚠ Nick '{nick}' cannot contain '/'."));
+                    } else {
+                        let _ = cmd_tx.send(XmppCommand::ChangeNick {
+                            room: room.clone(),
+                            nick: nick.to_string(),
+                        });
+                        // Только факт отправки: ником, под которым мы стоим,
+                        // делится эхо сервера (`RoomNick`) — до него предыдущее
+                        // имя остаётся истиной, и подтверждение здесь было бы
+                        // обещанием, которое 409 уже не отзовёт.
+                        active_chat_log_mut(app)
+                            .push(format!("🏷 Nick change sent to {room}: {nick}"));
+                    }
+                }
+                _ => {
+                    active_chat_log_mut(app).push("ℹ Not a MUC room — no nick to change.".into());
                 }
             }
         }

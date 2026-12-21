@@ -264,6 +264,11 @@ pub enum XmppCommand {
     /// ему доступен аккаунт (см. [`resolve_muc_nick`]).
     JoinRoom { room: String, nick: Option<String> },
     LeaveRoom { room: String },
+    /// Сменить собственный ник в комнате (XEP-0045 §7.6). `nick` назван
+    /// человеком и уже прошёл проверку TUI: в отличие от
+    /// [`Self::JoinRoom`] здесь нечего разрешать — ник по умолчанию есть
+    /// всегда, менять его на «как было» бессмысленно.
+    ChangeNick { room: String, nick: String },
     /// Сменить тему комнаты (XEP-0045 §8.1). `room` — bare JID комнаты,
     /// станция уходит на него сама: ресурс-ник в адресате серверу не нужен.
     SetTopic { room: String, topic: String },
@@ -375,6 +380,30 @@ fn resolve_muc_nick<'a>(cmd: Option<&'a str>, account_nick: Option<&'a str>) -> 
         .filter(|s| !s.is_empty())
         .or_else(|| account_nick.map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or(DEFAULT_MUC_NICK)
+}
+
+/// Станция входа в комнату (XEP-0045 §7.2.1): availability на `room/ник` плюс
+/// `<x xmlns='muc'/>`. Без нагрузки станция — обычный presence контакта, и
+/// сервис её как вход не прочтёт.
+///
+/// Билдер один на три места входа (команда, автоджойн по закладкам, автоджойн
+/// по PEP-уведомлению): раньше станция собиралась в каждом копипастой, и
+/// правка протокола требовала вспомнить все три.
+fn muc_join_presence(to: Jid) -> Presence {
+    let mut pres = Presence::new(PresenceType::None);
+    pres.to = Some(to);
+    pres.payloads
+        .push(minidom::Element::builder("x", ns::MUC).build());
+    pres
+}
+
+/// Станция смены ника в комнате (XEP-0045 §7.6): availability на новый
+/// occupant JID и **без** нагрузки `muc`. С нею сервис прочтёт станцию как
+/// повторный вход — и ответит `409 conflict` на ник, который уже наш.
+fn nick_change_presence(to: Jid) -> Presence {
+    let mut pres = Presence::new(PresenceType::None);
+    pres.to = Some(to);
+    pres
 }
 
 // ---------------------------------------------------------------------------
@@ -909,13 +938,7 @@ async fn run(
                             match Jid::from_str(&full_jid) {
                                 Ok(to) => {
                                     let bare = to.to_bare();
-                                    let mut pres = Presence::new(PresenceType::None);
-                                    pres.to = Some(to);
-                                    // Добавляем <x xmlns='http://jabber.org/protocol/muc'/>
-                                    let muc_elem = minidom::Element::builder(
-                                        "x", "http://jabber.org/protocol/muc"
-                                    ).build();
-                                    pres.payloads.push(muc_elem);
+                                    let pres = muc_join_presence(to);
                                     if let Err(e) = client.send_stanza(pres.into()).await {
                                         tracing::error!("MUC join failed: {e}");
                                         let _ = event_tx.send(XmppEvent::Error(
@@ -943,6 +966,33 @@ async fn run(
                                     tracing::error!("MUC join rejected '{full_jid}': {e}");
                                     let _ = event_tx.send(XmppEvent::Error(
                                         format!("Cannot join '{room}' as '{nick}': {e}")
+                                    ));
+                                }
+                            }
+                        }
+                        Some(XmppCommand::ChangeNick { room, nick }) => {
+                            // Никакой optimistic-публикации RoomNick: каким
+                            // именем мы стоим в комнате, решает эхо сервера
+                            // (код 110). До него `room_nicks` хранит прежнее
+                            // имя, и подсветка упоминаний не врёт о нике,
+                            // который нам ещё не выдали (или не выдаст — 409).
+                            let full_jid = format!("{room}/{nick}");
+                            match Jid::from_str(&full_jid) {
+                                Ok(to) => {
+                                    let pres = nick_change_presence(to);
+                                    if let Err(e) = client.send_stanza(pres.into()).await {
+                                        tracing::error!("MUC nick change failed: {e}");
+                                        let _ = event_tx.send(XmppEvent::Error(
+                                            format!("Cannot change nick in '{room}': {e}")
+                                        ));
+                                    } else {
+                                        tracing::info!("Nick change requested in {room}: {nick}");
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!("MUC nick change rejected '{full_jid}': {e}");
+                                    let _ = event_tx.send(XmppEvent::Error(
+                                        format!("Cannot change nick in '{room}' to '{nick}': {e}")
                                     ));
                                 }
                             }
@@ -1180,12 +1230,7 @@ async fn handle_bookmark_iq_result(
                 let full_jid = format!("{room}/{nick}");
                 if let Ok(to) = Jid::from_str(&full_jid) {
                     let bare = to.to_bare();
-                    let mut pres = Presence::new(PresenceType::None);
-                    pres.to = Some(to);
-                    let muc_elem = minidom::Element::builder(
-                        "x", "http://jabber.org/protocol/muc"
-                    ).build();
-                    pres.payloads.push(muc_elem);
+                    let pres = muc_join_presence(to);
                     if let Err(e) = client.send_stanza(pres.into()).await {
                         tracing::warn!("Auto-join bookmark room {room} failed: {e}");
                     } else {
@@ -1229,12 +1274,7 @@ async fn handle_bookmark_pep_event(
                         let full_jid = format!("{room}/{nick}");
                         if let Ok(to) = Jid::from_str(&full_jid) {
                             let bare = to.to_bare();
-                            let mut pres = Presence::new(PresenceType::None);
-                            pres.to = Some(to);
-                            let muc_elem = minidom::Element::builder(
-                                "x", "http://jabber.org/protocol/muc"
-                            ).build();
-                            pres.payloads.push(muc_elem);
+                            let pres = muc_join_presence(to);
                             if let Err(e) = client.send_stanza(pres.into()).await {
                                 tracing::warn!("Auto-join (PEP) {room} failed: {e}");
                             } else {
@@ -4096,6 +4136,43 @@ mod tests {
         // Presence от головы комнаты (смена темы) — не присутствие участника.
         let from = Jid::from_str("room@conference.test").unwrap();
         assert!(!presence_is_muc(&from, true, &joined(&["room@conference.test"])));
+    }
+
+    #[test]
+    fn test_muc_join_presence_targets_the_occupant_jid_with_muc_payload() {
+        // Вход (XEP-0045 §7.2.1): availability на `room/ник` плюс `<x xmlns='muc'/>`.
+        let pres = muc_join_presence(Jid::from_str("room@conf.test/bob").unwrap());
+        assert_eq!(
+            pres.to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("room@conf.test/bob"),
+            "вход адресуется occupant JID, иначе сервис не поймёт, каким ником нас звать"
+        );
+        assert_eq!(pres.type_, PresenceType::None);
+        assert!(
+            pres.payloads
+                .iter()
+                .any(|p| p.is("x", "http://jabber.org/protocol/muc")),
+            "без нагрузки `muc` станция — обычный presence контакта, а не вход"
+        );
+    }
+
+    #[test]
+    fn test_nick_change_presence_carries_no_muc_payload() {
+        // XEP-0045 §7.6: смена ника — обычная presence на новый occupant JID.
+        // С `<x xmlns='muc'/>` сервис прочтёт станцию как повторный вход и
+        // ответит 409 на собственный же ник.
+        let pres = nick_change_presence(Jid::from_str("room@conf.test/hacker").unwrap());
+        assert_eq!(
+            pres.to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("room@conf.test/hacker"),
+            "ник меняется адресацией, а не телом станции"
+        );
+        assert_eq!(pres.type_, PresenceType::None);
+        assert!(
+            pres.payloads.is_empty(),
+            "нагрузка `muc` превратила бы смену ника в повторный вход: {:?}",
+            pres.payloads
+        );
     }
 
     #[test]

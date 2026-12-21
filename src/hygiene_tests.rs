@@ -126,10 +126,12 @@ fn carries_test_attribute(lines: &[&str], fn_line: usize) -> bool {
 /// спецификацию и назвав раздел своими словами.
 const MUC_SECTIONS: &[(&str, &str)] = &[
     ("7.1", "Order of Events"),
+    ("7.2.1", "Basic MUC Protocol"),
     ("7.2.2", "Presence Broadcast"),
     ("7.2.8", "Nickname Conflict"),
     ("7.4", "Sending a Message to All Occupants"),
     ("7.5", "Sending a Private Message"),
+    ("7.6", "Changing Nickname"),
     ("7.7", "Changing Availability Status"),
     ("8.1", "Modifying the Room Subject"),
     ("17.2", "Business Rules: Message"),
@@ -217,6 +219,7 @@ fn muc_cited_sections(text: &str) -> Vec<(usize, String)> {
 /// «§8.1 требует type='groupchat'»: номер существует, а утверждение — в другом
 /// разделе, и глазами такая ссылка выглядит правильно.
 const MUC_SECTION_CLUES: &[(&str, &[&str])] = &[
+    ("7.2.1", &["muc", "вход", "join", "presence", "ник", "nick"]),
     ("7.2.2", &["muc#user", "presence", "присутстви"]),
     ("7.2.8", &["conflict", "конфликт", "ник"]),
     (
@@ -233,6 +236,7 @@ const MUC_SECTION_CLUES: &[(&str, &[&str])] = &[
         ],
     ),
     ("7.5", &["личн", "private", "chat", "nick", "участник", "разговор"]),
+    ("7.6", &["nick", "ник", "presence", "occupant"]),
     ("7.7", &["show", "доступност", "away", "dnd", "presence"]),
     ("8.1", &["subject", "тем"]),
     (

@@ -333,12 +333,12 @@ paste, focus events). Проверено под настоящим pty: в жу�
 
 ### Slash-команды
 
-`/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/search`,
+`/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/nick`, `/search`,
 `/clear`, `/occupants` (`/who`), `/theme`, `/notify`, `/mood`, `/topic`, `/rawxml`, `/help` (`/h`).
 Полный список — `/help` внутри клиента и таблица в `docs/USAGE.md`.
 Команда, которой нужен аргумент, без него печатает свою строку usage (`/say <text>`), а не «Unknown»: `/help` и Tab-дополнение строятся из одного списка (`COMMAND_HELP`, алиасы — `COMMAND_ALIASES`), и сторож сверяет его с ветками диспатчера.
 Из запланированного не реализовано ничего лишнего: `/connect`, `/disconnect`,
-`/room`, `/nick`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
+`/room`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
 `/binds`, `/secrets`, `/alias`, `/history`, `/save`,
 `/last` — нет.
 

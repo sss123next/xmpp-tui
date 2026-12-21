@@ -699,6 +699,86 @@ use crate::test_harness::*;
 
 
     #[test]
+    fn test_cmd_nick_reaches_the_connection() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx); // всё, что нагенерировал /join
+
+        handle_command("/nick hacker", &mut app, &cmd_tx);
+        let got = drain_commands(&mut cmd_rx);
+        let nick = got.iter().find_map(|cmd| match cmd {
+            XmppCommand::ChangeNick { room, nick } => Some((room.clone(), nick.clone())),
+            _ => None,
+        });
+        assert_eq!(
+            nick.as_ref().map(|(r, n)| (r.as_str(), n.as_str())),
+            Some(("room@conf.test", "hacker")),
+            "`/nick` обязан уехать станцией XEP-0045 §7.6, а не переименовать вкладку: {got:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_nick_outside_a_room_refuses() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/nick hacker", &mut app, &cmd_tx);
+        let got = drain_commands(&mut cmd_rx);
+        assert!(got.is_empty(), "в личный чат ник менять негде: {got:?}");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Not a MUC room"),
+            "отказ обязан быть явным: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_nick_without_args_shows_usage() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/nick", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "ник «пусто» в комнату не шлют"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Usage: /nick"),
+            "ожидается usage, а не Unknown: {log}"
+        );
+        assert!(!log.contains("Unknown"), "команда известная: {log}");
+    }
+
+
+    #[test]
+    fn test_cmd_nick_refuses_a_slash() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/nick bad/nick", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "слэш разрезал бы occupant JID пополам"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("cannot contain '/'"),
+            "отказ обязан называть причину: {log}"
+        );
+    }
+
+
+    #[test]
     fn test_cmd_target_refuses_a_non_jid() {
         let mut app = make_app();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
