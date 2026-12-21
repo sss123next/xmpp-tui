@@ -675,3 +675,165 @@ fn test_the_key_tables_promise_the_real_page_size() {
         wrong.join("\n")
     );
 }
+
+/// Имена всех `/команд`, которые диспатчер знает по-настоящему: литералы-ветки
+/// `match` в `src/app/commands.rs`. Источник должен быть исполняемый, а не
+/// ещё один рукописный список — иначе проверка «доки совпадают с кодом»
+/// опирается на тот же класс ошибок, который ловит.
+///
+/// Из строки берём только часть до `=>`: литералы тела ветки («Usage:
+/// /upload …») командами не являются. Первым именем строки считается основная
+/// команда, остальные — алиасы (`"/quit" | "/q" =>`).
+fn command_arms() -> (Vec<String>, Vec<String>) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/commands.rs");
+    let text = std::fs::read_to_string(&path).expect("диспатч читается");
+    let mut primary = Vec::new();
+    let mut aliases = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        if !line.starts_with('"') {
+            continue;
+        }
+        let arms = line.split("=>").next().unwrap_or("");
+        let mut rest = arms;
+        let mut first = true;
+        while let Some(at) = rest.find("\"/") {
+            let name = slash_word(&rest[at + 2..]);
+            if !name.is_empty() {
+                if first {
+                    primary.push(name.clone());
+                    first = false;
+                } else {
+                    aliases.push(name);
+                }
+            }
+            rest = &rest[at + 2..];
+        }
+    }
+    primary.sort();
+    primary.dedup();
+    aliases.sort();
+    aliases.dedup();
+    (primary, aliases)
+}
+
+/// Имя команды в начале строки: латинические строчные буквы, цифры и дефис.
+fn slash_word(s: &str) -> String {
+    s.chars()
+        .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .collect()
+}
+
+/// Команды, названные в markdown: всё, что стоит в inline-коде и начинается
+/// со `/`, и всё, чем начинается строка внутри fenced-блока (образцы ввода).
+///
+/// Пути отсекаем по второму слэшу и точке: `/run/user/1000/xmpp-tui.sock` и
+/// `/tmp/x.log` — не команды, а `/history friend@host` — обещание команды.
+fn documented_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            if trimmed.starts_with('/') {
+                push_command(&mut out, trimmed);
+            }
+            continue;
+        }
+        let mut rest = line;
+        while let Some(open) = rest.find('`') {
+            let after_open = &rest[open + 1..];
+            let Some(close) = after_open.find('`') else { break };
+            push_command(&mut out, &after_open[..close]);
+            rest = &after_open[close + 1..];
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Один `/<имя>` в начале строки или inline-кода: аргументы, путь и расширение
+/// имени не входят в команду.
+fn push_command(out: &mut Vec<String>, span: &str) {
+    let Some(body) = span.strip_prefix('/') else { return };
+    let name = slash_word(body);
+    let tail = &body[name.len()..];
+    if !name.is_empty() && !tail.starts_with('/') && !tail.starts_with('.') {
+        out.push(name);
+    }
+}
+
+/// Команды из абзаца, который клянётся, что их нет («Из запланированного не
+/// реализовано …»). Это единственный легальный способ упомянуть в README
+/// несуществующую команду.
+fn readme_absent_commands(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut in_paragraph = false;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            in_paragraph = false;
+            continue;
+        }
+        if line.contains("не реализовано") {
+            in_paragraph = true;
+        }
+        if in_paragraph {
+            names.extend(documented_commands(line));
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Читатель верит документации буквально: строка таблицы «Все команды» — это
+/// обещание, что команда существует и работает. `docs/USAGE.md` врал ровно так:
+/// в таблице висела строка `/history [jid]`, которой диспатчер не знает
+/// (настоящая команда — `/mam history`), а `/search` и `/config` стояли в
+/// README-списке «не реализовано», хотя выполняются. Проверка двусторонняя:
+/// таблица обязана перечислять ровно те команды, что умеет диспетчер.
+#[test]
+fn test_no_doc_promise_or_denial_about_commands_lies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (primary, aliases) = command_arms();
+    let mut real = primary.clone();
+    real.extend(aliases.iter().cloned());
+    real.sort();
+    real.dedup();
+
+    let usage =
+        std::fs::read_to_string(root.join("docs/USAGE.md")).expect("USAGE читается");
+    let readme = std::fs::read_to_string(root.join("README.md")).expect("README читается");
+    let absent = readme_absent_commands(&readme);
+
+    let mut wrong = Vec::new();
+    for name in documented_commands(&usage) {
+        if !real.contains(&name) {
+            wrong.push(format!("docs/USAGE.md называет несуществующую команду `/{name}`"));
+        }
+    }
+    for name in documented_commands(&readme) {
+        if !real.contains(&name) && !absent.contains(&name) {
+            wrong.push(format!(
+                "README называет несуществующую команду `/{name}` (её нет и в списке «не реализовано»)"
+            ));
+        }
+    }
+    for name in &absent {
+        if real.contains(name) {
+            wrong.push(format!(
+                "README числится как «не реализовано», а `/{name}` выполняется"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "список команд в документации разошёлся с диспатчером `src/app/commands.rs`:\n{}",
+        wrong.join("\n")
+    );
+}
