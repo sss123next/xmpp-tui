@@ -1238,7 +1238,7 @@ mod history_chain {
             app.try_auto_load_more(Some(h));
         }
 
-        app.buffers.active_mut().scroll_to_bottom();
+        app.go_to_the_newest();
         let buf = app.buffers.active();
         let last = buf.messages.last().cloned().unwrap_or_default();
         assert!(
@@ -1248,6 +1248,86 @@ mod history_chain {
             buf.messages.len(),
             buf.scroll,
             buf.cut
+        );
+    }
+
+    /// То же самое, но упирающееся в ЖЁСТКИЙ потолок: назад лента разрослась до
+    /// `reader_cap`, приём строк закрыт с обеих сторон, и самое свежее
+    /// сообщение не то что не видно — его нет в буфере. `End` обязан сходить за
+    /// ним в SQLite; `scroll_to_bottom` сюда не дотягивается физически.
+    #[test]
+    fn t_end_past_the_hard_ceiling_fetches_the_tail_from_the_database() {
+        use crate::app::scroll::{scroll_chat, scroll_chat_top};
+
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        app.buffers.active_mut().set_max_lines(50);
+        let hour = 3_600i64;
+        for i in 0..600i64 {
+            put(
+                &app,
+                "bob@test",
+                &format!("a{i:04}"),
+                Direction::Incoming,
+                1_400_000_000 + i * hour,
+            );
+        }
+        app.load_archive_page("bob@test", idx, 50, None);
+
+        let s = screen_layout(
+            Rect::new(0, 0, 80, 16),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(16),
+        );
+        let h = s.chat_inner.height as usize;
+        scroll_chat_top(&mut app, &s);
+        for _ in 0..30 {
+            scroll_chat(&mut app, &s, h as isize);
+            app.try_auto_load_more(Some(h));
+        }
+        // Потолок берём здесь, а не до прохода: назад он вчетверо больше
+        // `max_lines`, и до прокрутки `reader_cap` ещё равен `max_lines`.
+        assert_eq!(
+            app.buffers.active().messages.len(),
+            app.buffers.active().reader_cap(),
+            "проход вверх не дошёл до потолка читателя — проверка ниже бессмысленна"
+        );
+
+        // Пришла самая свежая реплика. XMPP-слой записал её в базу, лента её
+        // показала и тут же срезала: снизу приём закрыт потолком.
+        put(&app, "bob@test", "z0", Direction::Incoming, 4_000_000_000);
+        app.handle_xmpp_event(make_msg_event("z0", "bob@test"));
+        let lost = !rows(&app, idx).iter().any(|l| l.contains("z0"));
+        assert!(lost, "реплика осталась в буфере — потолок не достигнут, тест не о том");
+
+        app.go_to_the_newest();
+
+        let buf = app.buffers.active();
+        let hits: Vec<&String> = buf.messages.iter().filter(|l| l.contains("z0")).collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "`End` из-под потолка не вернул самое свежее сообщение из базы \
+             (в ленте строк с z0: {})",
+            hits.len()
+        );
+        let last = buf.messages.last().cloned().unwrap_or_default();
+        assert!(
+            last.contains("z0"),
+            "`End` вернул строку, но не поставил окно на неё: последняя {last:?}, \
+             (len={}, scroll={}, cut={})",
+            buf.messages.len(),
+            buf.scroll,
+            buf.cut
+        );
+        assert_eq!(
+            buf.messages.len(),
+            buf.max_lines,
+            "окно у новых строк, а лента всё ещё раздута назад: len={}, потолок {}",
+            buf.messages.len(),
+            buf.max_lines
         );
     }
 

@@ -1433,6 +1433,120 @@ impl App {
         inserted
     }
 
+    /// Вставить строки архива в КОНЕЦ ленты — в отличие от
+    /// [`insert_archive_rows`](Self::insert_archive_rows), который вставляет в
+    /// начало и отводит курсор назад. Так догружают то, что осталось за нижним
+    /// краем, когда лента упёрлась в потолок. Курсор не двигается: он описывает,
+    /// сколько самой старой истории читатель уже видел, а догрузка снизу к этому
+    /// отношения не имеет.
+    ///
+    /// Строки идут с датой из базы, поэтому порядок в ленте держится по
+    /// штампам, а живые сообщения без метки остаются там, где встали. Дедуп по
+    /// [`seen_message_keys`](Self::seen_message_keys) нужен, чтобы строка,
+    /// которую успели показать живой, не появилась второй раз из архива.
+    fn append_archive_rows(&mut self, buf_idx: usize, msgs: &[history::HistoryMessage]) -> usize {
+        let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
+        let mut appended = 0usize;
+        for msg in msgs {
+            let direction_key = match msg.direction {
+                history::Direction::Incoming => bare_key(&msg.jid_remote),
+                history::Direction::Outgoing => "me".to_string(),
+            };
+            if seen_live.contains(&(direction_key.clone(), msg.body.clone()))
+                || seen_stamped.contains(&(direction_key, msg.body.clone(), msg.timestamp))
+            {
+                continue;
+            }
+            let direction = match msg.direction {
+                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Outgoing => "<me>".into(),
+            };
+            let ts = self.format_stamp(msg.timestamp);
+            let line = format!("[{ts}] {direction} {}", msg.body);
+            // `push_stamped` сам держит потолок (`reader_cap`) и не трогает
+            // окно, когда читатель смотрит назад.
+            self.buffers.buffers[buf_idx].push_stamped(line, Some(msg.timestamp));
+            appended += 1;
+        }
+        appended
+    }
+
+    /// Догрузить из базы то, что лента не приняла снизу. Возвращает число
+    /// принятых строк; 0 — если база не новее ленты или истории нет вовсе.
+    ///
+    /// Отправная точка — самый свежий штамп ленты. Живые сообщения пишутся без
+    /// метки, и если датированных строк нет вообще, остаётся только курсор
+    /// пагинации: он указывает на самую свежую строку, которую лента успела
+    /// показать из архива.
+    fn pull_archive_tail(&mut self, jid: &str, buf_idx: usize) -> usize {
+        let history = match self.history {
+            Some(ref h) => h,
+            None => return 0,
+        };
+        let after = match self.buffers.buffers[buf_idx]
+            .newest_stamp()
+            .or_else(|| self.buffers.buffers[buf_idx].archive_cursor.map(|c| c.0))
+        {
+            Some(ts) => ts,
+            None => return 0,
+        };
+        // Берём сразу весь возможный хвост, а не страницу за страницей: `End`
+        // обязан привести к самому свежему сообщению, а не к середине щели
+        // между лентой и базой. Сколько влезет — решит потолок ленты.
+        let limit = self.buffers.buffers[buf_idx].reader_cap();
+        let (db_newest, rows) = match history::lock_history(history) {
+            Some(h) => match (h.newest_stamp(jid), h.tail_after(jid, after, limit)) {
+                (Ok(newest), Ok(rows)) => (newest, rows),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::warn!("не догружен хвост {jid}: {e}");
+                    return 0;
+                }
+            },
+            None => return 0,
+        };
+        if db_newest.map_or(true, |ts| ts <= after) {
+            return 0;
+        }
+        let appended = self.append_archive_rows(buf_idx, &rows);
+        if appended > 0 {
+            tracing::debug!("буфер {buf_idx}: догружено {appended} строк хвоста после {after}");
+        }
+        appended
+    }
+
+    /// `End`: опустить окно к самым свежим строкам. Если лента живёт в
+    /// [`Buffer::reader_cap`](crate::buffer::Buffer::reader_cap) и часть
+    /// архива за её нижним краем осталась за буфером, хвост сначала догружается
+    /// — иначе `End` приводит в середину истории, а самое свежее сообщение
+    /// нельзя увидеть вообще.
+    /// `End`: опустить окно к самым свежим строкам. Если лента живёт в
+    /// [`Buffer::reader_cap`](crate::buffer::Buffer::reader_cap) и часть
+    /// архива за её нижним краем осталась за буфером, хвост догружается —
+    /// иначе `End` приводит в середину истории, а самое свежее сообщение нельзя
+    /// увидеть вообще.
+    ///
+    /// Порядок важен: окно опускается ДО догрузки. Пока читатель смотрит назад,
+    /// потолок ленты вчетверо больше, и обрезка дальнего (нижнего) края съела бы
+    /// ровно ту строку, которую только что принесли. Опустив окно, получаем
+    /// обычный потолок и стрижку со стороны головы — то, что и нужно.
+    pub fn go_to_the_newest(&mut self) {
+        let idx = self.buffers.active;
+        let jid = match self.buffers.buffers[idx].jid.clone() {
+            Some(jid) => jid,
+            None => {
+                // Буфер без собеседника (служебная панель): ходить в базу не за чем.
+                self.buffers.buffers[idx].scroll_to_bottom();
+                return;
+            }
+        };
+        self.buffers.buffers[idx].scroll_to_bottom();
+        self.pull_archive_tail(&jid, idx);
+        // На случай, когда догружать нечего, а лента всё ещё раздута назад:
+        // потолок теперь обычный, и сжиматься надо сразу, не дожидаясь следующей
+        // пришедшей строки.
+        self.buffers.buffers[idx].trim_far_edge_to_max();
+    }
+
     /// Загрузить следующую страницу архива — строки, лежащие строго до
     /// курсора буфера (`(timestamp, id)` последней прочитанной строки).
     /// Возвращает (размер страницы, самый свежий штамп страницы); страница
@@ -3099,7 +3213,7 @@ async fn run_loop(
                                 }
                             }
                             KeyCode::End => {
-                                app.buffers.active_mut().scroll_to_bottom();
+                                app.go_to_the_newest();
                             }
                             // Навигация по истории ввода
                             KeyCode::Up => {

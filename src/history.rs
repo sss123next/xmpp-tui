@@ -888,6 +888,52 @@ impl History {
         Ok(results)
     }
 
+    /// Хвост ленты: самые свежие `limit` сообщений строже `after`, в порядке,
+    /// обратном `before_cursor` — по возрастанию, готовые встать в конец
+    /// буфера. Так догружают то, что осталось за нижним краем, когда лента
+    /// упёрлась в [`Buffer::reader_cap`](crate::buffer::Buffer::reader_cap).
+    pub fn tail_after(
+        &self,
+        jid_remote: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, Box<dyn std::error::Error>> {
+        let limit = limit as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, jid_local, jid_remote, body, direction,
+                    timestamp, stanza_id, mam_id
+             FROM messages
+             WHERE jid_remote = ?1 AND timestamp > ?2
+             ORDER BY timestamp DESC, id DESC
+             LIMIT ?3",
+        )?;
+
+        let rows = stmt.query_map(params![jid_remote, after, limit], history_message_from_row)?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        results.reverse();
+        Ok(results)
+    }
+
+    /// Штамп самой свежей записи ленты. Нужен ленте, чтобы понять, чем
+    /// кончается её собственная копия истории: база живёт в другом слое, и
+    /// буфер не знает, до какой строки она докачана.
+    pub fn newest_stamp(
+        &self,
+        jid_remote: &str,
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        let stamp: Option<i64> = self.conn.query_row(
+            "SELECT timestamp FROM messages
+             WHERE jid_remote = ?1 ORDER BY timestamp DESC, id DESC LIMIT 1",
+            params![jid_remote],
+            |row| row.get(0),
+        )?;
+        Ok(stamp)
+    }
+
     /// Страница истории перед курсором `(timestamp, id)` — чтение архива
     /// вверх, к более старым сообщениям. `None` курсор = самая свежая страница.
     ///

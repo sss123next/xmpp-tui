@@ -96,7 +96,8 @@ render_idle_ms = 200
 # up to 4x this limit: cutting either edge there steals something the reader
 # needs — the lines above are the ones being read, the ones below are what End
 # must return to. Past that ceiling archive pages stop loading and fresh lines no
-# longer fit the buffer; /history or /search brings them back.
+# longer fit the buffer; End fetches the missing tail back from the database, and
+# /history or /search reaches the rest.
 # 0 = default (2000).
 max_buffer_lines = 2000
 
