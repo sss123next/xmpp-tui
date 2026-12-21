@@ -19,7 +19,7 @@ pub const RSM_NS: &str = "http://jabber.org/protocol/rsm";
 /// она не оказалась позже верхней: см. кламп там же.
 pub(crate) const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
 
-/// Объявил ли сервер страницу полной (XEP-0313 §4).
+/// Объявил ли сервер страницу полной (XEP-0313 §4.2).
 ///
 /// Специровка требует `complete='true'` ровно тогда, когда результатов не
 /// касался постраничный лимит, а иначе — атрибут отсутствует или `'false'`.
@@ -42,7 +42,7 @@ fn fin_is_stable(payload: &minidom::Element) -> bool {
     payload.attr("stable").map_or(true, |v| v != "false")
 }
 
-/// Статус выгрузки архива по `<fin/>` (XEP-0313 §4); `None`, если станция к
+/// Статус выгрузки архива по `<fin/>` (XEP-0313 §4.2); `None`, если станция к
 /// MAM отношения не имеет.
 pub fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
     if !payload.is("fin", "urn:xmpp:mam:2") {
@@ -58,7 +58,7 @@ pub fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
 /// Разобранный `<fin/>`: статус для пользователя плюс RSM-курсоры (XEP-0059).
 #[derive(Debug, PartialEq, Eq)]
 pub struct MamFinPage {
-    /// Страница полная — продолжать нечего (XEP-0313 §4).
+    /// Страница полная — продолжать нечего (XEP-0313 §4.2).
     pub complete: bool,
     /// Готовая строка статуса; согласована с [`Self::complete`] — расхождение
     /// «пользователю одно, движку другое» и было ошибкой.
@@ -74,13 +74,14 @@ pub struct MamFinPage {
     /// `<before>` (сервер на backward-запрос `<after>` не шлёт).
     pub rsm_first: Option<String>,
     /// `<fin queryid='…'/>` — наш же идентификатор запроса, который сервер
-    /// соизволил повторить. Обязан он повторять его лишь в `<result/>` (§5),
+    /// соизволил повторить. Обязан он повторять его лишь в `<result/>` (§4.2),
     /// поэтому `None` — не несовпадение, а просто отсутствие подсказки.
     pub queryid: Option<String>,
 }
 
-/// Разбор финишного IQ (XEP-0313 §4): `<fin/>` с обёрнутым `<set/>` (XEP-0059
-/// §3 — сервер обязан его прислать, но отсутствие не считается ошибкой).
+/// Разбор финишного IQ (XEP-0313 §4.2): `<fin/>` с обёрнутым `<set/>` (XEP-0059
+/// §2.2 — отвечающая сторона обязана вложить `<first/>`/`<last/>`, но отсутствие
+/// курсора ошибкой не считается).
 pub fn mam_fin_page(payload: &minidom::Element) -> Option<MamFinPage> {
     let status = mam_fin_status(payload)?;
     let set = payload.children().find(|c| c.is("set", RSM_NS));
@@ -114,7 +115,7 @@ pub fn mam_fin_page(payload: &minidom::Element) -> Option<MamFinPage> {
     })
 }
 
-/// Параметры одного MAM-запроса (XEP-0313 §3.5 + XEP-0059 §2.2).
+/// Параметры одного MAM-запроса (XEP-0313 §4/§4.1 + XEP-0059 §2.2).
 #[derive(Debug, Clone)]
 pub struct MamQuery<'a> {
     /// Собеседник или комната: из него берётся `with` и адресат для MUC.
@@ -129,13 +130,13 @@ pub struct MamQuery<'a> {
     pub groupchat: bool,
     /// Личный архив без `with` — некоторые серверы с фильтром молчат.
     pub no_with_filter: bool,
-    /// `<before/>`: `Some("")` — последняя страница (XEP-0059 §2.4).
+    /// `<before/>`: `Some("")` — последняя страница (XEP-0059 §2.5).
     pub rsm_before: Option<&'a str>,
     /// `<after>` — forward-курсор.
     pub rsm_after: Option<&'a str>,
-    /// `queryid` на самом `<query/>` (§3). Клиент вправе его не слать; шлём
+    /// `queryid` на самом `<query/>` (§4). Клиент вправе его не слать; шлём
     /// свой — ради того и права: сервер обязан повторить его в каждом
-    /// `<result/>` (§5), так что выкладка перестаёт быть «какой-то вообще», а
+    /// `<result/>` (§4.2), так что выкладка перестаёт быть «какой-то вообще», а
     /// привязывается к конкретному запросу.
     pub queryid: Option<&'a str>,
 }
@@ -193,7 +194,7 @@ pub fn mam_query_xml(q: &MamQuery) -> String {
         if let Some(after) = q.rsm_after {
             xml.push_str(&format!("    <after>{}</after>\n", esc(after)));
         } else if let Some(before) = q.rsm_before {
-            // Пустой `<before/>` — специальная форма XEP-0059 §2.4: последняя
+            // Пустой `<before/>` — специальная форма XEP-0059 §2.5: последняя
             // страница, то есть последние `max` сообщений архива.
             if before.is_empty() {
                 xml.push_str("    <before/>\n");
@@ -207,8 +208,8 @@ pub fn mam_query_xml(q: &MamQuery) -> String {
     xml
 }
 
-/// Куда слать запрос: комнатный архив живёт на самой комнате, личный — на
-/// собственном сервере пользователя (XEP-0313 §3.1).
+/// Куда слать запрос: §3.3 обязывает сервер отдавать личный архив на bare-JID
+/// пользователя (ему и шлём — `account.jid`), а комнатный — на самой комнате.
 pub fn mam_query_to(groupchat: bool, target: &Jid, server: &BareJid) -> Jid {
     if groupchat {
         target.clone()

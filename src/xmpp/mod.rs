@@ -164,8 +164,10 @@ pub enum XmppEvent {
     /// предупредил, что результаты могут измениться (`<fin stable='false'/>`,
     /// XEP-0313 §4.2).
     MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String>, rsm_first: Option<String>, stable: bool },
-    /// Сервер отверг MAM-запрос (XEP-0313 §7): `reason` — условие ошибки
+    /// Сервер отверг MAM-запрос: `reason` — условие ошибки
     /// (`service-unavailable`, `item-not-found`, …) или `<text/>` от сервера.
+    /// Сорта условий держит RFC 6120 §8.3.3 — XEP-0313 называет из них только
+    /// `item-not-found` (§4.1, §4.3).
     /// Отличается от [`Self::MamFinished`] тем, что архив не отдавался вовсе:
     /// помечать его загруженным или исчерпанным нельзя.
     MamError { target: Option<Jid>, reason: String },
@@ -266,14 +268,14 @@ pub enum XmppCommand {
     /// `max` — лимит станз (0 = без лимита, серверный умолчание).
     /// `start` — Unix-метка, НАчиная с которой запрашивать (forward-fill).
     /// `end` — Unix-метка, до которой запрашивать (пагинация «ещё раньше»).
-    /// `groupchat` — запрос к комнате (MUC MAM, XEP-0313 §3.1.4), а не к
-    /// серверу с фильтром `with` (личный архив, §3.1.2).
+    /// `groupchat` — запрос к архиву комнаты (§3.3: он обязан жить на bare-JID
+    /// комнаты), а не к личному архиву с фильтром `with` (фильтры — §4.1).
     /// `no_with_filter=true` отключает `<field var='with'>` — запрос по
     /// всему архиву (как логиновый MAM), полезно для gap fill, когда сервер
     /// не возвращает результаты с фильтром по контакту.
     /// `rsm_after` — UID станции, после которой вернуть следующую страницу
     /// (XEP-0059). Если задан, `rsm_before` игнорируется.
-    /// `rsm_before == Some("")` → `<before/>` (последняя страница).
+    /// `rsm_before == Some("")` → `<before/>` (последняя страница, §2.5).
     /// `rsm_before == Some(cursor)` → `<before>cursor</before>` (назад от курсора).
     RequestMam { to: Jid, max: u32, start: Option<i64>, end: Option<i64>, groupchat: bool, no_with_filter: bool, rsm_before: Option<String>, rsm_after: Option<String> },
     /// Установить настроение (XEP-0107).
@@ -1834,7 +1836,7 @@ async fn handle_event(
                         }
                         // Result/Set/Error — пробрасываем в TUI, но сначала
                         // проверяем, не ростер ли это (RFC 6121).
-                        // `<fin/>` XEP-0313 §4 живёт именно здесь, внутри
+                        // `<fin/>` XEP-0313 §4.2 живёт именно здесь, внутри
                         // `<iq type='result'/>`, а не в сообщении: прежняя
                         // проверка искала его в payloads входящих сообщений и
                         // не срабатывала никогда.
@@ -1842,8 +1844,9 @@ async fn handle_event(
                             // MAM fin (не потребляет other)
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(page) = mam_fin_page(el) {
-                                    // §4 появления queryid в `<fin/>` не требует
-                                    // (MUST на него лишь у `<result/>`, §5), так
+                                    // §4.2 появления queryid в `<fin/>` не
+                                    // требует (MUST на него лишь у `<result/>`,
+                                    // там же), так
                                     // что сверяем только то, что сервер сам
                                     // пожелал показать: чужой идентификатор —
                                     // повод насторожиться в логе, но не повод
@@ -1869,8 +1872,9 @@ async fn handle_event(
                                 }
                             }
 
-                            // MAM ошибка (XEP-0313 §7): причина — в статус-буфер,
-                            // а в движок идёт MamError, а не MamFinished:
+                            // MAM ошибка (условия — RFC 6120 §8.3.3, XEP их не
+                            // перечисляет): причина — в статус-буфер, а в движок
+                            // идёт MamError, а не MamFinished:
                             // сервер ничего не отдал, и объявлять архив
                             // загруженным (и исчерпанным) — врать пользователю.
                             if let Iq::Error { id, error, .. } = &other {
@@ -2459,12 +2463,13 @@ fn extract_muc_item(
 /// Запросить MAM-архив для конкретного адресата — комнаты, контакта или
 /// участника комнаты.
 ///
-/// **MUC MAM** (XEP-0313 §3.1.4): `groupchat = true` — IQ уходит на `target`
-/// (JID комнаты), сервер отвечает станзами этой комнаты.
+/// **MUC MAM**: `groupchat = true` — IQ уходит на `target` (bare-JID комнаты;
+/// §3.3 обязывает сервер отдавать её архив именно там), и отвечает станзами
+/// этой комнаты.
 ///
-/// **Личный архив** (§3.1.2): `groupchat = false` — IQ уходит на сервер
-/// пользователя (`server`), а `target` указывает в `<field var='with'>`,
-/// фильтруя разговор с конкретным контактом.
+/// **Личный архив**: `groupchat = false` — IQ уходит на bare-JID самого
+/// пользователя (`server` — тот же §3.3), а `target` указывает в
+/// `<field var='with'>` (§4.1), фильтруя разговор с конкретным контактом.
 ///
 /// `start` — нижняя граница даты (RFC 3339); `None` — без нижней границы.
 /// `end` — Unix-метка верхней границы; `None` — до «сейчас».
@@ -2497,7 +2502,7 @@ async fn request_mam_for_jid(
         rsm_after,
         // queryid = id самого IQ: уникальный уже потому, что уникален запрос, и
         // корреляция финиша (mam_targets) остаётся по нему же. Сервер обязан
-        // повторить его в каждом `<result/>` (XEP-0313 §5).
+        // повторить его в каждом `<result/>` (XEP-0313 §4.2).
         queryid: Some(&id),
     });
     let query: minidom::Element = query_xml.parse()
@@ -2671,7 +2676,8 @@ struct Archived {
     to: Option<Jid>,
     body: String,
     /// Чем станза называет себя: её `@id`/`<origin-id>` плюс `<stanza-id>`
-    /// обёртки `<forwarded>` — это id записи внутри архива (XEP-0313 §5.1).
+    /// обёртки `<forwarded>` — добавка к UID записи (XEP-0313 §4.2; сам UID —
+    /// в `id` у `<result/>`).
     ids: Vec<(String, IdKind)>,
     /// Дата из `<delay>` (XEP-0203), а не «сейчас».
     stamp: Option<i64>,
@@ -2704,7 +2710,7 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
                     // Stanza-id (XEP-0359) рядом с <forwarded> — id записи в
                     // архиве: он одинаков при каждой выкладке, поэтому повторную
                     // выкладку того же архива удаётся распознать. Но обязателен
-                    // не он, а `@id` обёртки `<result>` (XEP-0313 §5: «clients
+                    // не он, а `@id` обёртки `<result>` (XEP-0313 §4.2: «clients
                     // MUST NOT depend on» stanza-id), поэтому читаем оба — иначе
                     // сервер, кладущий ключ только в `@id`, выкладывает строки
                     // без ключа дедупликации, и повторная выгрузка удваивает ленту.
@@ -4471,7 +4477,7 @@ mod tests {
         );
     }
 
-    /// `<result id>` (XEP-0313 §5 — UID записи) и `<stanza-id>` обёртки
+    /// `<result id>` (XEP-0313 §4.2 — UID записи) и `<stanza-id>` обёртки
     /// `<forwarded>` — оба ключа архива; `@id` и `<origin-id>` внутренней
     /// станции — её собственный id. Первые не дают повторной выкладке удвоить
     /// строку, вторые — живой доставке встретиться со своей архивной копией.
@@ -5737,7 +5743,7 @@ line 3</body>
     }
 
     // ------------------------------------------------------------------
-    // extract_mam_forwarded против XEP-0313 §5, XEP-0203, XEP-0359
+    // extract_mam_forwarded против XEP-0313 §4.2, XEP-0203, XEP-0359
     // ------------------------------------------------------------------
 
     /// Обёртка выкладки: одна станция внутри `<forwarded/>`.
@@ -5745,12 +5751,12 @@ line 3</body>
     /// Внутренняя станция обязана несть `xmlns='jabber:client'` явно: `xmlns`
     /// на `<result/>` и `<forwarded/>` сбрасывает действующее пространство
     /// имён subtree, и станция «по наследству» приехала бы из ns форвардинга.
-    /// Пример XEP-0313 §5 объявляет его именно так.
+    /// Пример XEP-0313 §4.2 объявляет его именно так.
     fn archived(inner: &str, forwarded_children: &str) -> Message {
         archived_by("", inner, forwarded_children)
     }
 
-    /// Та же обёртка, но с `id` у `<result/>` — именно там XEP-0313 §5 держит
+    /// Та же обёртка, но с `id` у `<result/>` — именно там XEP-0313 §4.2 держит
     /// UID записи в архиве (`<stanza-id/>` — добавка, на которую клиент полагаться
     /// не имеет права).
     fn archived_by(result_id: &str, inner: &str, forwarded_children: &str) -> Message {
@@ -5870,13 +5876,15 @@ line 3</body>
         );
         assert!(
             extract_mam_forwarded(&msg).is_none(),
-            "XEP-0313 §5 объявляет `xmlns='jabber:client'` на внутренней станции \
+            "XEP-0313 §4.2 объявляет `xmlns='jabber:client'` на внутренней станции \
              именно потому, что действующий ns здесь — urn:xmpp:forward:0"
         );
     }
 
-    /// Архив хранит и `<iq/>`, и `<presence/>` (XEP-0313 §5). Станция без
-    /// `<message/>` внутри — не строка ленты, а не ошибка разбора.
+    /// `<forwarded/>` по XEP-0297 способен увезти любую станцию (о не-сообщениях
+    /// XEP-0313 §6.1 говорит только «store the `<body>` elements of a stanza»,
+    /// то есть молчит о `<iq/>` и `<presence/>`). Станция без `<message/>`
+    /// внутри — не строка ленты, а не ошибка разбора.
     #[test]
     fn t_archived_iq_result_is_not_a_chat_line() {
         let msg = archived(
@@ -5978,7 +5986,7 @@ line 3</body>
         assert_eq!(found.from.to_string(), "alice@example.org");
     }
 
-    /// XEP-0313 §5: «The result messages MUST contain a `<result/>` element with
+    /// XEP-0313 §4.2: «The result messages MUST contain a `<result/>` element with
     /// an `id` attribute that gives the current message's archive UID (archived
     /// messages MAY also contain a XEP-0359 `<stanza-id>` element, but clients
     /// MUST NOT depend on it)». Сервер, положивший ключ только в `@id` обёртки,
