@@ -28,18 +28,19 @@ pub(crate) const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
 /// backward-пагинацию в бесконечный цикл — курсор не кончается, `complete`
 /// не появляется. Значение, отличное от `'true'`, полной страницей не считается.
 fn fin_is_complete(payload: &minidom::Element) -> bool {
-    payload.attr("complete").map_or(true, |v| v == "true")
+    payload.attr("complete").is_none_or(|v| v == "true")
 }
 
 /// Отдал ли сервер выкладку стабильной (XEP-0313 §4.2).
 ///
-/// Асимметрия с [`fin_is_complete`] сознательная и предписана спецификацией:
-/// нестабильные данные сервер MUST помечать `stable='false'`, стабильные —
+/// Асимметрия с [`fin_is_complete`] предписана самой §4.2 — в отличие от
+/// `complete`, где отступление наше (см. док-строку там): нестабильные данные
+/// сервер MUST помечать `stable='false'`, стабильные —
 /// `stable='true'` «или no such attribute». Значит отсутствие атрибута здесь
 /// означает стабильность, а всё, что не равно `'false'`, стабильностью и
 /// остаётся: значение `'FALSE'` или мусор атрибутом нестабильности не является.
 fn fin_is_stable(payload: &minidom::Element) -> bool {
-    payload.attr("stable").map_or(true, |v| v != "false")
+    payload.attr("stable").is_none_or(|v| v != "false")
 }
 
 /// Статус выгрузки архива по `<fin/>` (XEP-0313 §4.2); `None`, если станция к

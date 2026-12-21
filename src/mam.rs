@@ -657,7 +657,7 @@ impl MamEngine {
             return MamResult::event_and_cmd(
                 MamEvent::Progress {
                     jid: key.clone(),
-                    message: msg.into(),
+                    message: msg,
                 },
                 cmd,
             );
@@ -735,7 +735,7 @@ impl MamEngine {
 
     /// Исчерпан ли архив для JID?
     pub fn is_exhausted(&self, jid: &str) -> bool {
-        self.exhausted_jids.contains(jid) || self.sessions.get(jid).map_or(false, |s| s.exhausted)
+        self.exhausted_jids.contains(jid) || self.sessions.get(jid).is_some_and(|s| s.exhausted)
     }
 
     /// Сбросить флаг исчерпания (при получении нового сообщения от сервера).
