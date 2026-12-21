@@ -333,8 +333,8 @@ paste, focus events). Проверено под настоящим pty: в жу�
 
 ### Slash-команды
 
-`/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/nick`, `/search`,
-`/clear`, `/occupants` (`/who`), `/theme`, `/notify`, `/mood`, `/topic`, `/rawxml`, `/help` (`/h`).
+`/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/nick`, `/muc`, `/search`,
+`/clear`, `/occupants [room]` (`/who`), `/theme`, `/notify`, `/mood`, `/topic`, `/rawxml`, `/help` (`/h`).
 Полный список — `/help` внутри клиента и таблица в `docs/USAGE.md`.
 Команда, которой нужен аргумент, без него печатает свою строку usage (`/say <text>`), а не «Unknown»: `/help` и Tab-дополнение строятся из одного списка (`COMMAND_HELP`, алиасы — `COMMAND_ALIASES`), и сторож сверяет его с ветками диспатчера.
 Из запланированного не реализовано ничего лишнего: `/connect`, `/disconnect`,
@@ -354,6 +354,27 @@ paste, focus events). Проверено под настоящим pty: в жу�
 > его по эху с кодом 110, `XmppEvent::RoomNick`; с 2026-12-21 его меняет и
 > `/nick`), или `@all`/`@here`; `muc = "all"` возвращает прежний
 > режим на каждую реплику, который в живой комнате означал пуш-тайм.
+
+> **Реальность (2026-12-21, `src/app/commands.rs`).** Комнатные команды собраны
+> в раздел: `/muc <join|leave|nick|topic|occupants|bookmark|bookmarks>` — по
+> образцу `/mam`, одной строкой в справочнике. Своей реализации у префикса нет:
+> он вызывает те же ветки, что и голое написание, и сторож сверяет не «уехала ли
+> нужная станция», а весь слепок — отправленные станции и все строки всех
+> буферов. Внутри комнаты голое написание остаётся основным: `/nick`, `/topic`,
+> `/occupants` и `/leave` без аргумента работают без префикса; префикс нужен,
+> когда команду адресуют комнате по имени (`/muc leave room@conf.test`). Голый
+> `/muc` печатает usage из справочника, неизвестная подкоманда отвергается по
+> имени и не уезжает в общий диспатчер. Заодно `/occupants <room>` перестал
+> врать: аргумент молча игнорировался и рисовал состав активной вкладки — теперь
+> читается названная комната, она же называется в заголовке и в отказе, а
+> неразборный адрес и личный чат получают отказ, а не чужой список. Тесты
+> `test_muc_prefix_does_exactly_what_the_bare_verb_does`,
+> `test_muc_without_a_subcommand_lists_them`,
+> `test_an_unknown_muc_subcommand_is_refused_by_name`,
+> `test_every_subcommand_named_in_the_muc_usage_is_dispatched`,
+> `test_occupants_of_a_named_room_reads_that_room`,
+> `test_occupants_refuses_a_room_argument_that_is_not_a_jid`,
+> `test_occupants_of_a_personal_jid_says_it_is_not_a_room`.
 
 > **Реальность (2026-12-21, `src/app/commands.rs`, `src/xmpp/mod.rs`,
 > `src/xep_0402.rs`).** `/nick <ник>` меняет наш ник в комнате по-настоящему
