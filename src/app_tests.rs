@@ -5569,6 +5569,78 @@ fn test_rawxml_refuses_an_unreadable_argument() {
     );
 }
 
+// --- /notify: тумблер OSC 777-тостов ---------------------------------------
+
+/// В отличие от `/rawxml` решение принимает само приложение: воркер тостом не
+/// заведует, так что команде уезжать некуда и не зачем.
+#[test]
+fn test_notify_off_silences_the_tost_and_says_so() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    assert!(app.notify, "по умолчанию тосты включены");
+
+    handle_command("/notify off", &mut app, &cmd_tx);
+    assert!(!app.notify, "команда обязана выключить тост");
+    let last = app.buffers.active().messages.last().unwrap().clone();
+    assert!(
+        last.contains("off"),
+        "отклик обязан назвать новое состояние, получил: {last}"
+    );
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "решение принимает приложение — воркеру слать нечего"
+    );
+}
+
+#[test]
+fn test_notify_without_an_argument_flips_the_state() {
+    let mut app = make_app();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let start = app.notify;
+
+    handle_command("/notify", &mut app, &cmd_tx);
+    assert_ne!(app.notify, start, "без аргумента команда переключает состояние");
+    handle_command("/notify", &mut app, &cmd_tx);
+    assert_eq!(app.notify, start, "второй вызов обязан вернуть прежнее состояние");
+}
+
+#[test]
+fn test_notify_refuses_an_unreadable_argument() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let start = app.notify;
+
+    handle_command("/notify иногда", &mut app, &cmd_tx);
+    assert_eq!(app.notify, start, "нечитаемый аргумент не должен менять состояние");
+    assert!(cmd_rx.try_recv().is_err(), "на мусор команда не шлётся");
+    let last = app.buffers.active().messages.last().unwrap().clone();
+    assert!(
+        last.contains("on") && last.contains("off"),
+        "отказ обязан назвать допустимые значения, получил: {last}"
+    );
+}
+
+/// Ключ конфига и команда — один и тот же тумблер: иначе «выключил в конфиге»
+/// и «выключил командой» были бы двумя разными состояниями.
+#[test]
+fn test_the_config_switch_seeds_the_command_switch() {
+    let mut ui = UiConfig::default();
+    ui.notifications.enabled = false;
+    let app = App::new(
+        "test@example.org".into(),
+        None,
+        ui,
+        crate::theme::Theme::edge(),
+        false,
+        None,
+    );
+    assert!(!app.notify, "выключенный в конфиге тост не обязан включаться при старте");
+    assert!(
+        app.personal_notification("alice", "привет", false).is_none(),
+        "такого состояния должен хватать, чтобы молчать"
+    );
+}
+
 #[test]
 fn test_a_tapped_stanza_lands_in_the_debug_tab_as_one_line() {
     let mut app = make_app();

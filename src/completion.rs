@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "copy",
     "bookmarks",
     "bookmark",
+    "notify",
     "config",
     "rawxml",
     "memory",

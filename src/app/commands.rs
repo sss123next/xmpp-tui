@@ -295,6 +295,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
+        name: "notify",
+        usage: "/notify [on|off]",
+        about: "toggle desktop notifications for messages while unfocused",
+        requires_args: false,
+    },
+    CommandHelp {
         name: "config",
         usage: "/config [example]",
         about: "print/set config",
@@ -872,6 +878,33 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         names.join(", ")
                     ));
                 }
+            }
+        }
+        "/notify" => {
+            // В отличие от `/rawxml` команде уезжать некуда: тост решает
+            // приложение (см. `app::notify`), воркер соединения его не
+            // касается. Отклик обязателен — тумблер невидим, и без строки в
+            // журнале человек не узнает, в каком состоянии его оставил вызов.
+            let on = match args.trim() {
+                "" => !app.notify,
+                "on" => true,
+                "off" => false,
+                other => {
+                    active_chat_log_mut(app)
+                        .push(format!("ℹ /notify accepts on|off (got '{other}')"));
+                    return;
+                }
+            };
+            app.notify = on;
+            if on {
+                let rooms = match app.ui.notifications.muc {
+                    crate::config::MucNotify::All => "every message",
+                    crate::config::MucNotify::Mentions => "mentions only",
+                };
+                active_chat_log_mut(app)
+                    .push(format!("ℹ notifications on — rooms: {rooms}"));
+            } else {
+                active_chat_log_mut(app).push("ℹ notifications off".into());
             }
         }
         "/config" => {
