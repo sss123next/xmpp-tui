@@ -24,6 +24,15 @@ fn result(id: &str) -> Iq {
     ))
 }
 
+/// `<iq type='error'/>` с указанным условием (RFC 6120 §8.3.3).
+fn error(id: &str, condition: &str) -> Iq {
+    iq(&format!(
+        "<iq type='error' id='{id}' to='me@example.org/tui' xmlns='jabber:client'>\
+         <error type='cancel'><{condition} xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>\
+         </error></iq>"
+    ))
+}
+
 fn jid(s: &str) -> Jid {
     Jid::from_str(s).expect("jid корректен")
 }
@@ -169,4 +178,66 @@ fn t_every_emitted_id_round_trips_back_through_the_router() {
         queue.extend(step.out.into_iter().map(|o| o.id));
     }
     assert_eq!(seen, 5, "4 чанка + close");
+}
+
+// --- Ответ об отказе -------------------------------------------------------
+
+#[test]
+fn t_a_rejected_open_tells_the_user_why() {
+    // Собеседник отказал на `<open/>` (XEP-0047 §5 требует `<error/>`). Молчать
+    // здесь — значит оставить пользователя с «session opened» и пустотой следом.
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abcdefghij", 4);
+
+    let step = ibb_route(&error("ibb-open-ibb-3", "service-unavailable"), &mut ft)
+        .expect("отказ на наш open — дело машины");
+
+    assert!(step.out.is_empty(), "отказанную сессию нечем продолжать");
+    assert!(ft.pending_ibb_opens.is_empty(), "pending open снят");
+    let [FtEvent::IbbSessionFailed { sid, error }] = &step.events[..] else {
+        panic!("отказ обязан дойти до пользователя: {:?}", step.events);
+    };
+    assert_eq!(sid, "ibb-3");
+    assert!(
+        error.contains("service-unavailable"),
+        "причину отказа надо назвать, а не прятать: {error}"
+    );
+}
+
+#[test]
+fn t_a_rejected_chunk_fails_and_frees_the_session() {
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abcdefghij", 4);
+    ibb_route(&result("ibb-open-ibb-3"), &mut ft).unwrap();
+
+    let step = ibb_route(&error("ibb-data-ibb-3-0", "not-acceptable"), &mut ft)
+        .expect("отказ на чанк — дело машины");
+
+    let [FtEvent::IbbSessionFailed { sid, error }] = &step.events[..] else {
+        panic!("отказ обязан дойти до пользователя: {:?}", step.events);
+    };
+    assert_eq!(sid, "ibb-3");
+    assert!(error.contains("not-acceptable"), "{error}");
+    assert!(
+        started_sessions(&ft).is_empty(),
+        "сессия обязана быть освобождена, иначе повторная передача не стартует"
+    );
+}
+
+#[test]
+fn t_a_rejected_close_is_reported_too() {
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abc", 4096);
+    ibb_route(&result("ibb-open-ibb-3"), &mut ft).unwrap();
+    ibb_route(&result("ibb-data-ibb-3-0"), &mut ft).unwrap();
+
+    let step = ibb_route(&error("ibb-close-ibb-3", "item-not-found"), &mut ft)
+        .expect("отказ на close — дело машины");
+
+    assert!(
+        matches!(&step.events[..], [FtEvent::IbbSessionFailed { .. }]),
+        "отказ на close — не успех передачи: {:?}",
+        step.events
+    );
+    assert!(started_sessions(&ft).is_empty(), "сессия освобождена");
 }

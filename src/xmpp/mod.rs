@@ -4090,14 +4090,28 @@ fn ibb_advance(ft: &mut xep_0363::FtState, sid: &str, step: &mut IbbStep) {
 /// Ответ на наш исходящий IBB IQ (XEP-0047 §4-6). `None` — станция не к нашей
 /// машине (id вне IBB-алфавита), её разбирает общий код.
 pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> {
-    let id = match iq {
-        Iq::Result { id, .. } => id.clone(),
+    // `id` есть и у `result`, и у `error` (RFC 6120 §8.2.3). Прежний разбор брал
+    // id только у `result`, из-за чего вся отказная ветка была недостижимой:
+    // отказ собеседника тонул в молчании сразу после «session opened».
+    let (id, refusal) = match iq {
+        Iq::Result { id, .. } => (id.clone(), None),
+        Iq::Error { id, .. } => (id.clone(), Some(extract_iq_error_text(iq))),
         _ => return None,
     };
     let mut step = IbbStep::default();
 
     if let Some(sid) = id.strip_prefix("ibb-open-") {
-        if let Some(pending) = ft.pending_ibb_opens.remove(&id) {
+        let pending = ft.pending_ibb_opens.remove(&id);
+        if let Some(reason) = refusal {
+            let peer = pending
+                .map(|p| p.peer.to_string())
+                .unwrap_or_else(|| "peer".to_string());
+            ft.outgoing_ibb.remove(sid);
+            step.events.push(FtEvent::IbbSessionFailed {
+                sid: sid.to_string(),
+                error: format!("open rejected by {peer}: {reason}"),
+            });
+        } else if let Some(pending) = pending {
             let chunks = xep_0363::chunk_data(&pending.data, pending.block_size as usize);
             let total_chunks = chunks.len();
             ft.outgoing_ibb.insert(
@@ -4117,14 +4131,34 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
 
     if let Some(rest) = id.strip_prefix("ibb-data-") {
         // sid сам содержит дефис («ibb-7»), так что режем по последнему.
-        if let Some((sid, _seq)) = rest.rsplit_once('-') {
+        let sid = rest.rsplit_once('-').map(|(sid, _seq)| sid);
+        if let (Some(sid), Some(reason)) = (sid, refusal) {
+            let peer = ft
+                .outgoing_ibb
+                .remove(sid)
+                .map(|o| o.peer.to_string())
+                .unwrap_or_else(|| "peer".to_string());
+            step.events.push(FtEvent::IbbSessionFailed {
+                sid: sid.to_string(),
+                error: format!("chunk rejected by {peer}: {reason}"),
+            });
+        } else if let Some(sid) = sid {
             ibb_advance(ft, sid, &mut step);
         }
         return Some(step);
     }
 
     if let Some(sid) = id.strip_prefix("ibb-close-") {
-        if let Some(out) = ft.outgoing_ibb.remove(sid) {
+        let out = ft.outgoing_ibb.remove(sid);
+        if let Some(reason) = refusal {
+            let peer = out
+                .map(|o| o.peer.to_string())
+                .unwrap_or_else(|| "peer".to_string());
+            step.events.push(FtEvent::IbbSessionFailed {
+                sid: sid.to_string(),
+                error: format!("close rejected by {peer}: {reason}"),
+            });
+        } else if let Some(out) = out {
             step.events.push(FtEvent::IbbSent {
                 sid: sid.to_string(),
                 peer: out.peer,
