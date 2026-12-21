@@ -525,6 +525,12 @@ pub struct App {
 /// и `(sender, body, timestamp)` для строк с меткой. См. `App::seen_message_keys`.
 type SeenKeys = (HashSet<(String, String)>, HashSet<(String, String, i64)>);
 
+/// Ключи вида ростера в таблице `app_state`. Имена — часть формата базы: их
+/// пишут и читают одни и те же методы, а молчаливое переименование стоило бы
+/// потерянной раскладки при следующем запуске.
+const ROSTER_VIEW_HIDE_OFFLINE_KEY: &str = "roster_hide_offline";
+const ROSTER_VIEW_COLLAPSED_KEY: &str = "roster_collapsed";
+
 impl App {
     pub fn new(
         jid: String,
@@ -662,6 +668,7 @@ impl App {
             self.roster_selected = idx;
         }
         self.clamp_roster_view();
+        self.save_roster_view();
     }
 
     /// F6: свёрнуто хоть что-то — разворачиваем всё, иначе сворачиваем всё разом.
@@ -676,6 +683,7 @@ impl App {
             self.roster_collapsed.clear();
         }
         self.clamp_roster_view();
+        self.save_roster_view();
     }
 
     /// Скрыть или показать контакты без живого присутствия (F5, как в mcabber).
@@ -688,6 +696,28 @@ impl App {
         let wanted = self.roster_selected_key();
         self.roster_hide_offline = !self.roster_hide_offline;
         self.park_roster_selection(wanted.as_deref());
+        self.save_roster_view();
+    }
+
+    /// Записать вид ростера в `app_state` — ту же таблицу, где живут статус и
+    /// настроение.
+    ///
+    /// Пишем в момент переключения, а не на выходе: `save_state` не вызывается
+    /// ни при падении, ни при Ctrl-C, а раскладка окна — ровно та настройка,
+    /// которую терять обиднее всего, потому что её никто не вводил словами.
+    fn save_roster_view(&self) {
+        let Some(history) = self.history.as_ref() else {
+            return;
+        };
+        let h = history.lock().unwrap();
+        let _ = h.save_app_state(
+            ROSTER_VIEW_HIDE_OFFLINE_KEY,
+            if self.roster_hide_offline { "1" } else { "0" },
+        );
+        let groups: Vec<&str> = self.roster_collapsed.iter().map(String::as_str).collect();
+        if let Ok(json) = serde_json::to_string(&groups) {
+            let _ = h.save_app_state(ROSTER_VIEW_COLLAPSED_KEY, &json);
+        }
     }
 
     /// F5 — скрыть оффлайн, F6 — свернуть/развернуть все группы.
@@ -886,6 +916,19 @@ impl App {
                 self.ui.mood.default_mood.clone()
             };
             self.own_mood = Some(mood_display);
+        }
+
+        // Вид ростера. Порога `save_on_exit` у него нет: это раскладка окна, а
+        // не анкетные данные — её не просят «сохранять при выходе», её просто
+        // хотят застать на месте. Неразобранное значение оставляем как есть:
+        // база общая, чужая запись не повод ни паниковать, ни угадывать.
+        if let Ok(Some(value)) = h.load_app_state(ROSTER_VIEW_HIDE_OFFLINE_KEY) {
+            self.roster_hide_offline = value == "1";
+        }
+        if let Ok(Some(json)) = h.load_app_state(ROSTER_VIEW_COLLAPSED_KEY) {
+            if let Ok(groups) = serde_json::from_str::<Vec<String>>(&json) {
+                self.roster_collapsed = groups.into_iter().collect();
+            }
         }
     }
 

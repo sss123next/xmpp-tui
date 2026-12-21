@@ -4021,6 +4021,134 @@ use crate::test_harness::*;
         }
     }
 
+    // ---- вид ростера переживает перезапуск ----
+
+    /// Ростер с настоящей (tempdir) базой: `app_state` — та же таблица, куда
+    /// едут статус и настроение, никакой новой таблицы для раскладки не нужно.
+    fn app_with_saved_roster() -> (App, tempfile::TempDir) {
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-roster-view-").unwrap();
+        let history = crate::history::History::open_at(dir.path()).expect("open test history");
+        let mut app = app_with_roster_sections();
+        app.history = Some(Arc::new(Mutex::new(history)));
+        (app, dir)
+    }
+
+    /// «Перезапуск»: новое приложение поверх той же базы, вызванный `load_state`.
+    fn restart_with_roster(app: App, dir: &tempfile::TempDir) -> App {
+        use std::sync::{Arc, Mutex};
+
+        drop(app);
+        let history = crate::history::History::open_at(dir.path()).expect("reopen test history");
+        let mut fresh = app_with_roster_sections();
+        fresh.history = Some(Arc::new(Mutex::new(history)));
+        fresh.load_state();
+        fresh
+    }
+
+    /// Свернули секции и выключили оффлайн — после перезапуска раскладка та же,
+    /// включая секцию «без группы» (её имя — пустая строка, самое удобное место
+    /// для «потерянного» элемента при сериализации).
+    #[test]
+    fn test_the_roster_view_survives_a_restart() {
+        let (mut app, dir) = app_with_saved_roster();
+        // F5 — последним: иначе его запись перетирается сохранением от
+        // сворачивания групп, и «забыли сохранить после F5» стало бы
+        // невидимым для теста.
+        app.toggle_roster_group("Friends");
+        app.toggle_roster_group(ROSTER_NO_GROUP);
+        app.toggle_roster_offline_visibility();
+
+        let fresh = restart_with_roster(app, &dir);
+        assert!(
+            fresh.roster_hide_offline,
+            "режим «только кто в сети» был включён — он и после перезапуска включён"
+        );
+        assert_eq!(
+            fresh.roster_collapsed.iter().cloned().collect::<Vec<_>>(),
+            vec![ROSTER_NO_GROUP.to_string(), "Friends".to_string()],
+            "свёрнуты были именно эти секции"
+        );
+    }
+
+    /// Тот же перезапуск после F6: свёрнутыми остаются все три секции, включая
+    /// безымянную. F6 меняет состояние мимо `toggle_roster_group`, и про него
+    /// забывают чаще всего.
+    #[test]
+    fn test_f6_leaves_every_group_collapsed_after_a_restart() {
+        let (mut app, dir) = app_with_saved_roster();
+        app.toggle_all_roster_groups();
+
+        let fresh = restart_with_roster(app, &dir);
+        assert_eq!(
+            fresh.roster_collapsed.iter().cloned().collect::<Vec<_>>(),
+            vec![
+                ROSTER_NO_GROUP.to_string(),
+                "Friends".to_string(),
+                "Work".to_string()
+            ],
+            "свёрнутыми остались все секции, а не те, что сворачивали руками"
+        );
+    }
+
+    /// Формат на диске — часть договора с базой: «1»/«0» и JSON-массив имён под
+    /// фиксированными ключами. Проверка сырых значений, а не только round-trip:
+    /// переименованный ключ сам по себе round-trip не ломает.
+    #[test]
+    fn test_the_roster_view_is_written_in_the_documented_format() {
+        let (mut app, _dir) = app_with_saved_roster();
+        app.toggle_roster_offline_visibility();
+        app.toggle_roster_group("Friends");
+        app.toggle_roster_group(ROSTER_NO_GROUP);
+
+        let raw = {
+            let h = app.history.as_ref().expect("history").lock().unwrap();
+            (
+                h.load_app_state("roster_hide_offline")
+                    .unwrap()
+                    .unwrap_or_default(),
+                h.load_app_state("roster_collapsed")
+                    .unwrap()
+                    .unwrap_or_default(),
+            )
+        };
+        assert_eq!(raw.0, "1", "флаг — «1», а не «true» и не «включено»");
+        assert_eq!(
+            raw.1, r#"["","Friends"]"#,
+            "свёрнутые секции — JSON-массив имён, пустое имя сохранено"
+        );
+    }
+
+    /// Пустая база — всё видно и всё развернуто. Проверяет обратную половину:
+    /// отсутствие записи не должно читаться как «включено».
+    #[test]
+    fn test_an_empty_database_starts_with_everything_visible() {
+        let (mut app, _dir) = app_with_saved_roster();
+        app.load_state();
+        assert!(!app.roster_hide_offline, "записи нет — оффлайн показан");
+        assert!(app.roster_collapsed.is_empty(), "записи нет — группы открыты");
+    }
+
+    /// Мусор в таблице не гадаем: не «1» — значит выключено, неразобранный
+    /// массив — значит ничего не свёрнуто. Паника из-за чужой записи в базе
+    /// стоила бы всего запущенного клиента.
+    #[test]
+    fn test_a_corrupted_roster_state_is_ignored_not_guessed() {
+        let (mut app, _dir) = app_with_saved_roster();
+        {
+            let h = app.history.as_ref().expect("history").lock().unwrap();
+            h.save_app_state("roster_hide_offline", "maybe").unwrap();
+            h.save_app_state("roster_collapsed", "Friends, Work").unwrap();
+        }
+        app.load_state();
+        assert!(!app.roster_hide_offline, "не «1» — не включаем");
+        assert!(
+            app.roster_collapsed.is_empty(),
+            "массив не разобрать — ничего не свёрнуто, а не «угадываем»"
+        );
+    }
+
     #[test]
     fn test_end_to_end_via_parse_roster_query() {
         use crate::xmpp::RosterItem;
