@@ -1881,6 +1881,16 @@ pub fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) ->
     }
 }
 
+/// Строка-заголовок группы в ростере: имя плюс счётчик «в сети / всего».
+///
+/// «В сети» — всё, у чего есть живое присутствие, то есть любой статус кроме
+/// `Offline`: `away`/`xa`/`dnd` — человек за клавиатурой, а не отсутствующий, и
+/// сводить его к нулю значит врать о том, кто сейчас ответит. «Всего» — все
+/// контакты группы, а не только те, что влезли в панель.
+pub fn roster_header_line(name: &str, online: usize, total: usize) -> String {
+    format!(" ≡ {name} ({online}/{total})")
+}
+
 /// Построить сгруппированный по группам список для рендера ростера.
 /// Построить сгруппированный по группам список виджетов ростера.
 ///
@@ -1922,10 +1932,19 @@ pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<St
     let mut items: Vec<ListItem<'static>> = Vec::new();
     let mut roster_idx: Vec<Option<String>> = Vec::new();
 
+    // Счётчик для заголовка: «в сети» — любой живой статус, «всего» — все
+    // контакты секции.
+    let online_of = |idxs: &[usize]| {
+        idxs.iter()
+            .filter(|&&i| ordered[i].1.presence != RosterPresence::Offline)
+            .count()
+    };
+
     // 1. Секция без группы
     if !no_group.is_empty() {
         items.push(
-            ListItem::new(" ≡ General").style(Style::default().fg(app.theme.roster_group_header)),
+            ListItem::new(roster_header_line("General", online_of(&no_group), no_group.len()))
+                .style(Style::default().fg(app.theme.roster_group_header)),
         );
         roster_idx.push(None); // заголовок — не контакт
         for &i in &no_group {
@@ -1941,7 +1960,7 @@ pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<St
     for name in group_names {
         let contacts = &groups[name];
         items.push(
-            ListItem::new(format!(" ≡ {name}"))
+            ListItem::new(roster_header_line(name, online_of(contacts), contacts.len()))
                 .style(Style::default().fg(app.theme.roster_group_header)),
         );
         roster_idx.push(None); // заголовок — не контакт

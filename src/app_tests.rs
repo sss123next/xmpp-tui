@@ -3533,6 +3533,71 @@ use crate::test_harness::*;
     }
 
 
+    /// Контакт ростера с заданной группой и присутствием. Запись собирается
+    /// напрямую: выводить счётчик заголовка через разбор presence-станций
+    /// означало бы тестировать разбор станций вместо заголовка.
+    fn roster_entry(
+        jid: &str,
+        group: &str,
+        presence: crate::app::RosterPresence,
+    ) -> crate::app::RosterEntry {
+        crate::app::RosterEntry {
+            jid: jid.into(),
+            display: jid.split('@').next().unwrap_or(jid).into(),
+            presence,
+            groups: if group.is_empty() {
+                vec![]
+            } else {
+                vec![group.into()]
+            },
+            roster_name: None,
+        }
+    }
+
+    /// Заголовок группы обязан отвечать на вопрос «сколько тут живых»: без
+    /// счётчика свёрнутая группа молчала бы о своём содержимом, и скрытый
+    /// офлайн превращал бы список в молчаливую обрезку.
+    #[test]
+    fn test_roster_group_header_counts_online_and_total() {
+        use crate::app::RosterPresence as P;
+
+        let mut app = make_app();
+        app.roster = std::collections::HashMap::from([
+            (
+                "alice@example.org".to_string(),
+                roster_entry("alice@example.org", "Friends", P::Online),
+            ),
+            (
+                "carol@example.org".to_string(),
+                roster_entry("carol@example.org", "Friends", P::Offline),
+            ),
+            (
+                "dave@example.org".to_string(),
+                roster_entry("dave@example.org", "Friends", P::Away),
+            ),
+            (
+                "bob@example.org".to_string(),
+                roster_entry("bob@example.org", "", P::Offline),
+            ),
+        ]);
+        app.ui.roster_width = 30;
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|r| r.contains("Friends (2/3)")),
+            "двое живых из троих: away — человек за клавиатурой, а не отсутствующий\n{}",
+            rows.join("\n")
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("General (0/1)")),
+            "секция контактов без группы считается так же, без особых правил\n{}",
+            rows.join("\n")
+        );
+    }
+
+
     #[test]
     fn test_end_to_end_via_parse_roster_query() {
         use crate::xmpp::RosterItem;
