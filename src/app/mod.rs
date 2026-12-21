@@ -466,6 +466,12 @@ pub struct App {
     pub tofu_challenge: Option<(String, String)>,
     /// PEP-букмарки (XEP-0402). Обновляется из `XmppEvent::BookmarksUpdated`.
     pub bookmarks: Vec<crate::xep_0402::Bookmark>,
+    /// Политика архивации сервера (XEP-0441), запрошенная соединением при
+    /// коннекте. `None` — ответа ещё нет (или сервер не поддерживает XEP-0441),
+    /// и тогда пустой архив объяснять нечем: выдумывать «не архивируется»
+    /// хуже, чем промолчать. Нужна затем, что MAM не различает пустой архив и
+    /// неархивируемый разговор.
+    pub mam_prefs: Option<crate::xep_0441::MamPrefs>,
     /// Ожидание подтверждения `/mam history --all` (полная синхронизация).
     /// `Some(buf_idx)` — пользователь набрал команду, ждёт того же снова.
     /// При втором вводе — начинаем синхронизацию.
@@ -586,6 +592,7 @@ impl App {
             }),
             tofu_challenge: None,
             bookmarks: Vec::new(),
+            mam_prefs: None,
             mam_sync_pending: None,
             pending_receipts: std::collections::HashMap::new(),
             search_active: false,

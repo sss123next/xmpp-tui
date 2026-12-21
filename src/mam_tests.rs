@@ -4909,4 +4909,203 @@ use tempfile::TempDir;
         );
     }
 
+    // ===================================================================
+    // Политика архивации (XEP-0441): чем объяснена пустая лента
+    // ===================================================================
+
+    use crate::app::{RosterEntry, RosterPresence};
+    use crate::xep_0441::{ArchiveDefault, MamPrefs};
+
+    fn policy(default: ArchiveDefault) -> MamPrefs {
+        MamPrefs { default, always: vec![], never: vec![] }
+    }
+
+    /// Буфер без единого сообщения плюс живая сессия `SyncAll`: ровно то
+    /// состояние, в котором человек видит пустую ленту после выгрузки.
+    fn silent_archive(jid_str: &str) -> (App, Jid, usize) {
+        let (mut app, _cmd_rx) = make_app_with_cmd();
+        let jid: Jid = jid_str.parse().unwrap();
+        let buf_idx = setup_buffer_no_mam(&mut app, jid_str);
+        app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(),
+            groupchat: false,
+        });
+        (app, jid, buf_idx)
+    }
+
+    /// То же для комнаты: её архив живёт на самой комнате, а предпочтения
+    /// XEP-0441 описывают личный архив пользователя.
+    fn silent_room_archive(room: &str) -> (App, Jid, usize) {
+        let (mut app, _cmd_rx) = make_app_with_cmd();
+        let jid: Jid = room.parse().unwrap();
+        let buf_idx = app.buffers.get_or_create_muc(room);
+        app.buffers.activate(buf_idx);
+        app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(),
+            groupchat: true,
+        });
+        (app, jid, buf_idx)
+    }
+
+    /// Сервер отдал пустую, но полную выкладку.
+    fn empty_fin(app: &mut App, jid: Jid) {
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(jid),
+            rsm_after: None,
+            rsm_first: None,
+            stable: true,
+        });
+    }
+
+    fn tape(app: &App, buf_idx: usize) -> String {
+        app.buffers.buffers[buf_idx].messages.join("\n")
+    }
+
+    fn roster_contact(app: &mut App, jid: &str) {
+        app.roster.insert(
+            jid.to_string(),
+            RosterEntry {
+                jid: jid.into(),
+                display: jid.into(),
+                presence: RosterPresence::Offline,
+                groups: vec![],
+                roster_name: None,
+            },
+        );
+    }
+
+    #[test]
+    fn t_an_unarchived_conversation_names_the_policy() {
+        let (mut app, jid, buf_idx) = silent_archive("alice@test");
+        app.mam_prefs = Some(policy(ArchiveDefault::Never));
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("не архивируется") && lines.contains("never"),
+            "пустая лента обязана быть объяснена политикой: {lines:?}"
+        );
+    }
+
+    /// Политика «всё пишем» не даёт права утверждать обратное: пустой архив
+    /// при такой политике — просто пустой архив.
+    #[test]
+    fn t_a_policy_that_archives_everything_stays_silent() {
+        let (mut app, jid, buf_idx) = silent_archive("alice@test");
+        app.mam_prefs = Some(policy(ArchiveDefault::Always));
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("Архив загружен"),
+            "иначе проверка ниже проходит на пустоте: {lines:?}"
+        );
+        assert!(
+            !lines.contains("не архивируется"),
+            "при default='always' выдумывать запрет нельзя: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn t_a_contact_from_the_never_list_is_blamed_on_the_list() {
+        let (mut app, jid, buf_idx) = silent_archive("alice@test");
+        let mut prefs = policy(ArchiveDefault::Always);
+        prefs.never = vec!["alice@test".into()];
+        app.mam_prefs = Some(prefs);
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("не архивируется") && lines.contains("спис"),
+            "дело в списке, а не в политике — так и надо прочитать: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn t_the_roster_policy_blames_the_roster() {
+        let (mut app, jid, buf_idx) = silent_archive("stranger@test");
+        app.mam_prefs = Some(policy(ArchiveDefault::Roster));
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("не архивируется") && lines.contains("ростер"),
+            "при default='roster' причина — отсутствие контакта в ростере: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn t_a_contact_in_the_roster_is_not_declared_unarchived() {
+        let (mut app, jid, buf_idx) = silent_archive("alice@test");
+        roster_contact(&mut app, "alice@test");
+        app.mam_prefs = Some(policy(ArchiveDefault::Roster));
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("Архив загружен"),
+            "иначе проверка ниже проходит на пустоте: {lines:?}"
+        );
+        assert!(
+            !lines.contains("не архивируется"),
+            "контакт в ростере при default='roster' архивируется: {lines:?}"
+        );
+    }
+
+    /// Пока политики нет вовсе (сервер не отвечает, не поддерживает XEP-0441,
+    /// ответил невнятицей) — о пустом архиве молчим: «не архивируется» было бы
+    /// утверждением без основания.
+    #[test]
+    fn t_an_unknown_policy_is_not_guessed_at() {
+        let (mut app, jid, buf_idx) = silent_archive("alice@test");
+        app.mam_prefs = None;
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("Архив загружен"),
+            "иначе проверка ниже проходит на пустоте: {lines:?}"
+        );
+        assert!(!lines.contains("не архивируется"), "{lines:?}");
+    }
+
+    #[test]
+    fn t_a_room_is_not_judged_by_the_personal_policy() {
+        let (mut app, jid, buf_idx) = silent_room_archive("lab@conf.test");
+        app.mam_prefs = Some(policy(ArchiveDefault::Never));
+
+        empty_fin(&mut app, jid);
+
+        let lines = tape(&app, buf_idx);
+        assert!(
+            lines.contains("Архив загружен"),
+            "комнатный буфер обязан вообще получить итог выгрузки: {lines:?}"
+        );
+        assert!(
+            !lines.contains("не архивируется"),
+            "личная политика не решает за комнатный архив: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn t_the_prefs_event_caches_the_policy() {
+        let (mut app, _cmd_rx) = make_app_with_cmd();
+        assert!(app.mam_prefs.is_none(), "до ответа сервера политики нет");
+
+        app.handle_xmpp_event(XmppEvent::MamPrefs { prefs: policy(ArchiveDefault::Never) });
+
+        assert_eq!(
+            app.mam_prefs.map(|p| p.default),
+            Some(ArchiveDefault::Never),
+            "ответ сервера обязан дожить до следующей выгрузки"
+        );
+    }
+
 

@@ -42,25 +42,61 @@ pub struct MamPrefs {
     pub never: Vec<String>,
 }
 
+/// Чем обосновано решение. Пользователю нужен именно ответ «почему», а не
+/// только вердикт: «не архивируется» без причины оставляет его наедине с
+/// пустой лентой и подозрением, что клиент что-то потерял.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveDecision {
+    /// Станции этого адресата лягут в архив.
+    Archived,
+    /// Адресат попал в список `<never/>`.
+    ListedNever,
+    /// Ни в одном списке, но политика `default='never'`.
+    DefaultNever,
+    /// Политика `default='roster'`, а собеседника в ростере нет.
+    NotInRoster,
+}
+
+impl ArchiveDecision {
+    pub fn is_archived(self) -> bool {
+        self == Self::Archived
+    }
+}
+
 impl MamPrefs {
     /// Архивируется ли переписка с `target`.
     ///
     /// `in_roster` вызывается только при `default='roster'` — у клиента нет
     /// смысла держать копию ростера ради политик, где он не нужен.
-    pub fn archives(&self, target: &str, mut in_roster: impl FnMut(&str) -> bool) -> bool {
+    pub fn archives(&self, target: &str, in_roster: impl FnMut(&str) -> bool) -> bool {
+        self.decision(target, in_roster).is_archived()
+    }
+
+    /// То же решение и его причина.
+    pub fn decision(
+        &self,
+        target: &str,
+        mut in_roster: impl FnMut(&str) -> bool,
+    ) -> ArchiveDecision {
         // Списки важнее политики — иначе `never` означает ровно ничего. Что
         // делать, когда JID угодил в оба, XEP-0441 не оговаривает: читаем
         // консервативно, раз просили не хранить — не храним.
         if self.never.iter().any(|l| listed_matches(l, target)) {
-            return false;
+            return ArchiveDecision::ListedNever;
         }
         if self.always.iter().any(|l| listed_matches(l, target)) {
-            return true;
+            return ArchiveDecision::Archived;
         }
         match self.default {
-            ArchiveDefault::Always => true,
-            ArchiveDefault::Never => false,
-            ArchiveDefault::Roster => in_roster(bare_of(target)),
+            ArchiveDefault::Always => ArchiveDecision::Archived,
+            ArchiveDefault::Never => ArchiveDecision::DefaultNever,
+            ArchiveDefault::Roster => {
+                if in_roster(bare_of(target)) {
+                    ArchiveDecision::Archived
+                } else {
+                    ArchiveDecision::NotInRoster
+                }
+            }
         }
     }
 }
@@ -296,5 +332,67 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(parse_prefs(&other), None, "пространство имён наше, элемент — другой");
+    }
+
+    /// Вердикт обязан называть причину: «не архивируется» без объяснения — тот
+    /// же пустой экран, только с галочкой.
+    #[test]
+    fn t_the_decision_names_the_reason() {
+        let listed = parsed(
+            "always",
+            "<never><jid>tybalt@capulet.lit</jid></never>",
+        )
+        .expect("политика есть");
+        assert_eq!(
+            listed.decision("tybalt@capulet.lit", |_| true),
+            ArchiveDecision::ListedNever,
+            "список `<never/>` — отдельная причина, а не default"
+        );
+
+        let forbidden = parsed(
+            "never",
+            "<always><jid>romeo@montague.lit</jid></always>",
+        )
+        .expect("политика есть");
+        assert_eq!(
+            forbidden.decision("romeo@montague.lit", |_| false),
+            ArchiveDecision::Archived,
+            "`<always/>` работает и поверх default='never'"
+        );
+        assert_eq!(
+            forbidden.decision("mercutio@verona.lit", |_| true),
+            ArchiveDecision::DefaultNever
+        );
+
+        let rosters = parsed("roster", "<always/><never/>").expect("политика есть");
+        assert_eq!(
+            rosters.decision("romeo@montague.lit", |_| true),
+            ArchiveDecision::Archived
+        );
+        assert_eq!(
+            rosters.decision("tybalt@capulet.lit", |_| false),
+            ArchiveDecision::NotInRoster,
+            "дело не в запрете, а в отсутствии контакта в ростере"
+        );
+    }
+
+    /// `archives` — удобная проекция того же решения; расхождение двух ответов
+    /// означало бы, что кто-то из них вранье.
+    #[test]
+    fn t_archives_agrees_with_the_decision() {
+        let p = parsed(
+            "roster",
+            "<always><jid>a@ex</jid></always><never><jid>b@ex</jid></never>",
+        )
+        .expect("политика есть");
+        for target in ["a@ex", "b@ex", "c@ex", "d@ex/x"] {
+            for in_roster in [true, false] {
+                assert_eq!(
+                    p.archives(target, |_| in_roster),
+                    p.decision(target, |_| in_roster).is_archived(),
+                    "расхождение для {target} при in_roster={in_roster}"
+                );
+            }
+        }
     }
 }

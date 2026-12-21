@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::mam::MamEvent;
+use crate::xep_0441::ArchiveDecision;
 use crate::xmpp::{XmppCommand, XmppEvent};
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -953,6 +954,17 @@ impl App {
                     self.apply_mam_result(result);
                 }
             }
+            XmppEvent::MamPrefs { prefs } => {
+                // Политика живёт дольше сессий, которым она что-то объясняет:
+                // сервер отдаёт её один раз на коннект (App::mam_prefs).
+                tracing::debug!(
+                    "MAM prefs: default={:?}, always={}, never={}",
+                    prefs.default,
+                    prefs.always.len(),
+                    prefs.never.len()
+                );
+                self.mam_prefs = Some(prefs);
+            }
             XmppEvent::BookmarksUpdated { items } => {
                 tracing::debug!("Bookmarks updated: {} items", items.len());
                 self.bookmarks = items;
@@ -982,8 +994,14 @@ impl App {
                 MamEvent::Progress { jid, message }
                 | MamEvent::Complete { jid, message } => {
                     tracing::info!("MAM: {jid} — {message}");
+                    let finished = matches!(event, MamEvent::Complete { .. });
                     if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
                         self.buffers.buffers[buf_idx].push(message.clone());
+                        // Галочка «архив загружен» над пустой лентой — самая
+                        // обидная из правдивых строк: она верна и бесполезна.
+                        if finished {
+                            self.explain_unarchived(jid, buf_idx);
+                        }
                     }
                 }
                 MamEvent::SessionDone { jid } => {
@@ -994,6 +1012,43 @@ impl App {
         }
 
         self.send_commands(result.commands);
+    }
+
+    /// XEP-0441: пустая лента при политике «не архивировать» — не потеря, а
+    /// ровно то, что сервер обещал. Молчать здесь значит оставить человека
+    /// искать баг там, где его нет.
+    fn explain_unarchived(&mut self, jid: &str, buf_idx: usize) {
+        // Личные предпочтения решают за личный архив. Комнатный архив живёт на
+        // самой комнате и политикой пользователя не описывается вовсе.
+        if self.buffers.buffers[buf_idx].kind == crate::buffer::BufferKind::Muc {
+            return;
+        }
+        // Реплика из архива или из локальной истории несёт метку времени;
+        // строки самой выгрузки («✓ Архив загружен.», «→ Сегмент…») пишутся без
+        // неё. Значит хоть одна помеченная строка — разговор не пустой.
+        if self.buffers.buffers[buf_idx]
+            .stamps
+            .iter()
+            .any(|stamp| stamp.is_some())
+        {
+            return;
+        }
+        let decision = match &self.mam_prefs {
+            // Политика неизвестна (сервер молчит или не поддерживает XEP-0441):
+            // «не архивируется» было бы утверждением без основания.
+            None => return,
+            Some(prefs) => prefs.decision(jid, |contact| self.roster.contains_key(contact)),
+        };
+        let reason = match decision {
+            ArchiveDecision::ListedNever => "адресат в списке «не архивировать»",
+            ArchiveDecision::DefaultNever => "политика default='never'",
+            ArchiveDecision::NotInRoster => "собеседника нет в ростере, а политика default='roster'",
+            ArchiveDecision::Archived => return,
+        };
+        let ts = self.now_formatted();
+        self.buffers.buffers[buf_idx].push(format!(
+            "[{ts}] ℹ Этот разговор сервер не архивируется: {reason} (XEP-0441) — в архиве искать нечего."
+        ));
     }
 
     /// Вызывается при каждом нажатии клавиши в поле ввода — и только после

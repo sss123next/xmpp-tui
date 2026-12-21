@@ -33,6 +33,7 @@ use xmpp_parsers::{
 use crate::config::AccountConfig;
 use crate::xep_0363::{self, FtCommand, FtEvent};
 use crate::xep_0334::{payloads_no_store, stanza_no_store};
+use crate::xep_0441::{parse_prefs, prefs_get_xml};
 use crate::xep_0313::{
     mam_fin_page, mam_query_to, mam_query_xml, mam_start, stores_in_history,
     MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
@@ -168,6 +169,11 @@ pub enum XmppEvent {
     /// Отличается от [`Self::MamFinished`] тем, что архив не отдавался вовсе:
     /// помечать его загруженным или исчерпанным нельзя.
     MamError { target: Option<Jid>, reason: String },
+    /// Предпочтения архивации сервера (XEP-0441): ответ на `<iq type='get'>`
+    /// с `<prefs/>`, который соединение шлёт при каждом коннекте. Нужны затем,
+    /// что MAM не различает «архив пуст» и «этот разговор не архивируется» —
+    /// а для человека это «нечего читать» и «тут ничего не сохранится».
+    MamPrefs { prefs: crate::xep_0441::MamPrefs },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
@@ -1354,6 +1360,31 @@ async fn handle_event(
                 }
             }
 
+            // MAM preferences (XEP-0441): заодно спрашиваем, что сервер вообще
+            // изволит архивировать. Сама выгрузка этого различия не несёт:
+            // `<fin complete='true'/>` выглядит одинаково и когда архив пуст,
+            // и когда разговор не пишется вовсе. Сервер без XEP-0441 ответит
+            // ошибкой — она проигнорирована намеренно, политики просто не будет
+            // и пустой архив останется без объяснения (см. App::mam_prefs).
+            let prefs_id = format!(
+                "mam-prefs-{}",
+                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let prefs_iq = prefs_get_xml(&prefs_id)
+                .parse::<minidom::Element>()
+                .ok()
+                .and_then(|el| Iq::try_from(el).ok());
+            match prefs_iq {
+                Some(iq) => {
+                    if let Err(e) = client.send_stanza(iq.into()).await {
+                        tracing::warn!("Failed to request MAM prefs: {e}");
+                    }
+                }
+                None => {
+                    tracing::warn!("MAM prefs: запрос не собрался, пустой архив останется необъяснённым");
+                }
+            }
+
             true
         }
         Event::Stanza(stanza) => {
@@ -1876,6 +1907,22 @@ async fn handle_event(
                                     joined_rooms,
                                 ).await;
                                 return true; // Не пробрасывать дальше как Iq-событие
+                            }
+
+                            // Предпочтения архивации (XEP-0441). Решение
+                            // «архивируется ли этот разговор» принимает TUI —
+                            // только там есть ростер, нужный политике
+                            // `default='roster'`. Отказ сервера (сервер без
+                            // XEP-0441 отвечает `service-unavailable`) под
+                            // `mam-prefs-` не подпадает: он уходит дальше как
+                            // обычный IQ, чтобы причину не хоронить молча.
+                            if iq_id.starts_with("mam-prefs-") {
+                                if let Iq::Result { payload: Some(el), .. } = &other {
+                                    if let Some(prefs) = parse_prefs(el) {
+                                        let _ = event_tx.send(XmppEvent::MamPrefs { prefs });
+                                        return true;
+                                    }
+                                }
                             }
 
                             // HTTP Upload (XEP-0363): slot request, disco#info.
