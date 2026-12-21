@@ -529,6 +529,28 @@ impl App {
                     self.room_nicks.insert(room, nick);
                 }
             }
+            XmppEvent::RoomNickRefused {
+                room,
+                nick,
+                reason,
+                retry,
+            } => {
+                // Отказ принять ник касается конкретной комнаты — в буфере
+                // статуса (прежний путь любой presence-ошибки) его никто не
+                // искал. Историю при этом не запрашиваем: нас в комнату не
+                // пустили, и MAM-запрос был бы вторым отказом поверх первого.
+                let ts = self.now_formatted();
+                let line = match retry {
+                    Some(next) => format!(
+                        "[{ts}] [{room}] ⚠ Nick '{nick}' refused — {reason}, retrying as '{next}'"
+                    ),
+                    None => format!(
+                        "[{ts}] [{room}] ⚠ Nick '{nick}' refused — {reason}, no attempts left"
+                    ),
+                };
+                let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.buffers.push_message(buf_idx, line);
+            }
             XmppEvent::RoomPresence {
                 room,
                 nick,

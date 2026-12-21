@@ -151,6 +151,17 @@ pub enum XmppEvent {
     /// нас представили, а `App` обязан понимать, обратились к нему или к
     /// соседям.
     RoomNick { room: String, nick: String },
+    /// Сервер отверг наш ник в комнате (XEP-0045 §7.6): `nick` — отвергнутое
+    /// имя, `reason` — условие отказа и серверное пояснение, `retry` — имя,
+    /// которое клиент отправил следующим (`None` — пробовать больше нечего или
+    /// перебор бестолков: `not-acceptable` предписывает ник аффилиацией).
+    /// Прежний путь вёл такой отказ в буфер статуса, где его никто не искал.
+    RoomNickRefused {
+        room: String,
+        nick: String,
+        reason: String,
+        retry: Option<String>,
+    },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
     /// Отметка о прочтении (XEP-0333): `<received/>`, `<displayed/>`,
@@ -730,6 +741,11 @@ async fn run(
         // Комнаты, в которые входили в этой сессии. Запасной опознователь
         // MUC-присутствия на случай сервера, который не приложил `muc#user`.
         let mut joined_rooms: HashSet<BareJid> = HashSet::new();
+        // Состояние ника в каждой комнате: стоим ли в ней и сколько автоповторов
+        // уже отправлено (XEP-0045 §7.6). Живёт вместе с `joined_rooms` — это
+        // состояние одной сессии воркера.
+        let mut nick_states: std::collections::HashMap<BareJid, NickState> =
+            std::collections::HashMap::new();
         // Сопоставление MAM-запроса (IQ id) → целевой JID, чтобы в финише
         // знать, для кого запрашивалась история.
         let mut mam_targets: std::collections::HashMap<String, Jid> = std::collections::HashMap::new();
@@ -749,7 +765,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -954,6 +970,10 @@ async fn run(
                                         // фантом, на который маршрутизатор
                                         // ждёт groupchat-трафик.
                                         joined_rooms.insert(bare.clone());
+                                        // Явный `/join` — новое намерение:
+                                        // лестница попыток прошлой попытки
+                                        // человеку только помешает.
+                                        nick_states.remove(&bare);
                                         tracing::info!("Joined MUC {room} as {nick}");
                                     }
                                 }
@@ -1000,6 +1020,9 @@ async fn run(
                             match Jid::from_str(&room) {
                                 Ok(to) => {
                                     joined_rooms.remove(&to.to_bare());
+                                    // Мы из комнаты вышли — и попытки сменить
+                                    // ник в ней больше не идут ни до чего.
+                                    nick_states.remove(&to.to_bare());
                                     // Ник больше не наш: без этого события
                                     // приложение помнило бы его до выхода и в
                                     // режиме `mentions` молчало бы о чужих
@@ -1325,6 +1348,7 @@ async fn handle_event(
     bookmarks_config: &crate::config::BookmarksConfig,
     ox_state: &mut OxState,
     joined_rooms: &mut HashSet<BareJid>,
+    nick_states: &mut std::collections::HashMap<BareJid, NickState>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
     bookmark_engine: &mut crate::xep_0402::BookmarkEngine,
     ft_state: &mut xep_0363::FtState,
@@ -1867,11 +1891,41 @@ async fn handle_event(
                             // ник из закладки, и ник, который мы сами попросили
                             // через /nick — включая молчаливую поправку (210).
                             if let Some(nick_ev) = own_nick_event(&pres, &from) {
+                                // Ник принят: база лестницы — теперь он, а
+                                // счётчик попыток обнулён.
+                                let (_, accepted) = split_muc_from(&from);
+                                let state = nick_states.entry(from.to_bare()).or_default();
+                                state.entered = true;
+                                state.base = accepted;
+                                state.sent = 0;
                                 let _ = event_tx.send(nick_ev);
                             }
                         }
                         None => {
-                            let _ = event_tx.send(XmppEvent::Presence(pres, from));
+                            match refused_nick_event(&pres, &from, joined_rooms) {
+                                Some(refusal) => {
+                                    let bare = from.to_bare();
+                                    let retry = next_nick_attempt(
+                                        nick_states,
+                                        &bare,
+                                        &refusal.nick,
+                                        &refusal.condition,
+                                    );
+                                    if let Some((nick, rejoin)) = &retry {
+                                        retry_nick(client, event_tx, &refusal.room, nick, *rejoin)
+                                            .await;
+                                    }
+                                    let _ = event_tx.send(XmppEvent::RoomNickRefused {
+                                        room: refusal.room,
+                                        nick: refusal.nick,
+                                        reason: refusal.reason,
+                                        retry: retry.map(|(n, _)| n),
+                                    });
+                                }
+                                None => {
+                                    let _ = event_tx.send(XmppEvent::Presence(pres, from));
+                                }
+                            }
                         }
                     }
                 }
@@ -2568,6 +2622,163 @@ fn own_nick_event(pres: &Presence, from: &Jid) -> Option<XmppEvent> {
     }
     let (room, nick) = split_muc_from(from);
     Some(XmppEvent::RoomNick { room, nick })
+}
+
+/// Условие отказа и серверное пояснение из `<error/>` общей формы
+/// (RFC 6120 §8.3.2). Разбор — сырая нагрузка, а не типизированный
+/// `StanzaError`: `xmpp-parsers` выбрасывает элемент целиком на незнакомом
+/// подэлементе, а нам важно имя любого условия — именно оно решает, повторять
+/// попытку или нет.
+fn stanza_error_details(payloads: &[minidom::Element]) -> (Option<String>, String) {
+    const STANZA_NS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
+    let Some(err) = payloads.iter().find(|el| el.name() == "error") else {
+        return (None, String::new());
+    };
+    let condition = err
+        .children()
+        .find(|c| c.ns() == STANZA_NS && c.name() != "text")
+        .map(|c| c.name().to_string());
+    let note = err
+        .children()
+        .find(|c| c.name() == "text")
+        .map(|c| c.text().trim().to_string())
+        .unwrap_or_default();
+    (condition, note)
+}
+
+/// Отклонённый сервером ник в комнате — всё, что клиент вынимает из
+/// отказа (XEP-0045 §7.6).
+#[derive(Debug)]
+struct NickRefusal {
+    room: String,
+    /// Отвергнутое имя: отказ приходит от нашего occupant JID (пример 52),
+    /// поэтому resource станции и есть то, что мы просили.
+    nick: String,
+    /// Условия отказа (`conflict`, `not-acceptable`, …) — по нему решаем,
+    /// есть ли смысл пробовать другое имя.
+    condition: String,
+    /// То же плюс `<text/>` от сервера — для человека.
+    reason: String,
+}
+
+/// Отказ принять наш ник в комнате. `None` — станция не комнатная, не ошибка,
+/// или комната нам не знакома: её разбирает общий путь presence.
+fn refused_nick_event(
+    pres: &Presence,
+    from: &Jid,
+    joined: &HashSet<BareJid>,
+) -> Option<NickRefusal> {
+    if pres.type_ != PresenceType::Error || !presence_is_muc(from, false, joined) {
+        return None;
+    }
+    let (room, nick) = split_muc_from(from);
+    let (condition, note) = stanza_error_details(&pres.payloads);
+    let condition = condition.unwrap_or_else(|| "unknown error".to_string());
+    let reason = if note.is_empty() {
+        condition.clone()
+    } else {
+        format!("{condition}: {note}")
+    };
+    Some(NickRefusal {
+        room,
+        nick,
+        condition,
+        reason,
+    })
+}
+
+/// Сколько автоповторов отправляем, когда сервис отвечает `conflict`
+/// (XEP-0045 §7.6). Потолок обязателен: сервер, где занято полдесятка
+/// соседних имён, не должен получать от клиента бесконечный перебор.
+const NICK_RETRY_LIMIT: u32 = 5;
+
+/// Состояние ника в комнате для воркера соединения: одна запись на комнату,
+/// живёт столько же, сколько само соединение (счётчик попыток переживает
+/// реконнект — бессмысленно).
+#[derive(Debug, Default, Clone)]
+struct NickState {
+    /// Сервер подтвердил наше присутствие кодом 110: повторять надо смену ника
+    /// (§7.6), а не вход (§7.2.1).
+    entered: bool,
+    /// Имя, с которого началась лестница: суффикс лепится к нему, а не к
+    /// отвергнутому станцией имени, иначе `sss2` породило бы `sss22`.
+    base: String,
+    /// Сколько попыток уже отправлено.
+    sent: u32,
+}
+
+/// Чем ответить на отказ сервиса принять ник (XEP-0045 §7.6):
+/// `Some((имя, rejoin))` — послать станцию на `имя`, где `rejoin` означает
+/// «заново войти» (нас в комнате нет), а не «сменить ник». `None` — пробовать
+/// нечего: причина не `conflict` или попытки кончились.
+fn next_nick_attempt(
+    states: &mut std::collections::HashMap<BareJid, NickState>,
+    room: &BareJid,
+    refused: &str,
+    condition: &str,
+) -> Option<(String, bool)> {
+    let state = states.entry(room.clone()).or_default();
+    if condition != "conflict" {
+        // `not-acceptable` предписывает ник аффилиацией, `forbidden` запрещает
+        // вход вовсе: любое другое имя сервис отвергнет так же.
+        state.sent = 0;
+        return None;
+    }
+    let expected = if state.sent == 0 {
+        state.base.clone()
+    } else {
+        format!("{}{}", state.base, state.sent + 1)
+    };
+    if refused != state.base && refused != expected {
+        // Лестница устарела: счётчик пережил удачный вход и `/nick`, а
+        // отклонили имя, к нашей лестнице не относящееся.
+        state.base = refused.to_string();
+        state.sent = 0;
+    }
+    if state.sent >= NICK_RETRY_LIMIT {
+        return None;
+    }
+    state.sent += 1;
+    Some((format!("{}{}", state.base, state.sent + 1), !state.entered))
+}
+
+/// Автоповтор отвергнутого ника (XEP-0045 §7.6): та же станция, что при
+/// обычном входе или смене ника, только с именем из лестницы. Проигравшую
+/// отправку молча глотать нельзя — у человека в буфере комнаты уже висит
+/// обещание «retrying as …».
+async fn retry_nick(
+    client: &mut Client,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    room: &str,
+    nick: &str,
+    rejoin: bool,
+) {
+    let fail = |e: String| {
+        let _ = event_tx.send(XmppEvent::Error(format!(
+            "Cannot retry nick '{nick}' in '{room}': {e}"
+        )));
+    };
+    let to = match Jid::from_str(&format!("{room}/{nick}")) {
+        Ok(to) => to,
+        Err(e) => {
+            tracing::warn!("Nick retry rejected '{room}/{nick}': {e}");
+            return fail(e.to_string());
+        }
+    };
+    let pres = if rejoin {
+        muc_join_presence(to)
+    } else {
+        nick_change_presence(to)
+    };
+    if let Err(e) = client.send_stanza(pres.into()).await {
+        tracing::warn!("Nick retry failed in {room}: {e}");
+        fail(e.to_string());
+    } else {
+        tracing::info!(
+            "Nick retry in {room}: {nick} ({})",
+            if rejoin { "re-enter" } else { "nick change" }
+        );
+    }
 }
 
 /// Запросить MAM-архив для конкретного адресата — комнаты, контакта или
@@ -4297,6 +4508,152 @@ mod tests {
             }
             other => panic!("ожидался RoomNick, получено {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_the_refusal_names_the_room_the_nick_and_the_reason() {
+        // Отказ приходит от нашего же occupant JID (XEP-0045 §7.6, пример 52):
+        // resource станции и есть отвергнутое имя, отдельного состояния «какой
+        // ник мы просили» не нужно.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/sss' type='error'>
+                 <error type='cancel'>
+                   <conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+                   <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>Nickname already in use</text>
+                 </error>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/sss").unwrap();
+        match refused_nick_event(&pres, &from, &joined(&["room@conf.test"])) {
+            Some(r) => {
+                assert_eq!(r.room, "room@conf.test");
+                assert_eq!(r.nick, "sss");
+                assert_eq!(r.condition, "conflict", "по условию решаем, повторять ли");
+                assert_eq!(
+                    r.reason, "conflict: Nickname already in use",
+                    "условие и серверное пояснение едут в одно человекочитаемое поле"
+                );
+            }
+            other => panic!("ожидался отказ, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_presence_error_from_a_contact_is_not_a_nick_refusal() {
+        // Отказ на presence девайса контакта к MUC отношения не имеет.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='friend@example.org/laptop' type='error'>
+                 <error type='cancel'>
+                   <service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+                 </error>
+               </presence>"#,
+        );
+        let from = Jid::from_str("friend@example.org/laptop").unwrap();
+        assert!(refused_nick_event(&pres, &from, &joined(&[])).is_none());
+    }
+
+    #[test]
+    fn test_a_refusal_from_a_room_we_are_not_in_stays_with_the_roster() {
+        // Без членства мы не отправляли в комнату ни входа, ни смены ника —
+        // станцию разбирает общий путь presence (буфер статуса).
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/sss' type='error'>
+                 <error type='cancel'>
+                   <conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+                 </error>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/sss").unwrap();
+        assert!(refused_nick_event(&pres, &from, &joined(&[])).is_none());
+    }
+
+    #[test]
+    fn test_the_retry_ladder_appends_to_the_original_nick() {
+        // Второй отказ приходит уже от `sss2`; наивный перебор по отвергнутому
+        // имени породил бы `sss22`, поэтому суффикс лепится к исходной базе.
+        let room = BareJid::from_str("room@conf.test").unwrap();
+        let mut states = std::collections::HashMap::new();
+        states.insert(room.clone(), NickState::default());
+        assert_eq!(
+            next_nick_attempt(&mut states, &room, "sss", "conflict").map(|(n, _)| n),
+            Some("sss2".to_string()),
+            "первая попытка — базовое имя с двойкой"
+        );
+        assert_eq!(
+            next_nick_attempt(&mut states, &room, "sss2", "conflict").map(|(n, _)| n),
+            Some("sss3".to_string())
+        );
+    }
+
+    #[test]
+    fn test_the_retry_ladder_gives_up_after_five_attempts() {
+        // Перебор ограничен: сервер, где занято полдесятка имён, не должен
+        // вынуждать нас стучаться в него бесконечно.
+        let room = BareJid::from_str("room@conf.test").unwrap();
+        let mut states = std::collections::HashMap::new();
+        states.insert(room.clone(), NickState::default());
+        let tried: Vec<String> = (0..8)
+            .filter_map(|_| next_nick_attempt(&mut states, &room, "sss", "conflict"))
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(
+            tried,
+            vec!["sss2", "sss3", "sss4", "sss5", "sss6"],
+            "после лимита попыток обязано наступить тишина"
+        );
+    }
+
+    #[test]
+    fn test_a_locked_roomnick_gets_no_retry() {
+        // `not-acceptable` (XEP-0045 §7.6): ник предписан аффилиацией, и
+        // сервис отвергнет любое другое имя — перебор только мешает.
+        let room = BareJid::from_str("room@conf.test").unwrap();
+        let mut states = std::collections::HashMap::new();
+        states.insert(room.clone(), NickState::default());
+        assert_eq!(next_nick_attempt(&mut states, &room, "sss", "not-acceptable"), None);
+        assert_eq!(states[&room].sent, 0, "не потраченные попытки не считаются");
+    }
+
+    #[test]
+    fn test_a_stale_ladder_restarts_from_the_nick_the_server_refused() {
+        // Счётчик переживает удачный вход и `/nick`. Если отвергнуто имя, не
+        // похожее ни на базу, ни на следующий шаг лестницы, лестница устарела.
+        let room = BareJid::from_str("room@conf.test").unwrap();
+        let mut states = std::collections::HashMap::new();
+        states.insert(
+            room.clone(),
+            NickState { entered: true, base: "sss".into(), sent: 2 },
+        );
+        assert_eq!(
+            next_nick_attempt(&mut states, &room, "boss", "conflict"),
+            Some(("boss2".to_string(), false))
+        );
+    }
+
+    #[test]
+    fn test_a_refusal_outside_the_room_retries_by_entering_again() {
+        // Пока сервер не подтвердил вход (код 110), нас в комнате нет:
+        // повторять надо станцией входа с `<x xmlns='muc'/>`, а не сменой ника
+        // (XEP-0045 §7.2.1 против §7.6).
+        let room = BareJid::from_str("room@conf.test").unwrap();
+        let mut states = std::collections::HashMap::new();
+        states.insert(room.clone(), NickState::default());
+        assert_eq!(
+            next_nick_attempt(&mut states, &room, "sss", "conflict"),
+            Some(("sss2".to_string(), true)),
+            "входа не было — повторяем вход"
+        );
+
+        let mut inside = std::collections::HashMap::new();
+        inside.insert(
+            room.clone(),
+            NickState { entered: true, base: "sss".into(), sent: 0 },
+        );
+        assert_eq!(
+            next_nick_attempt(&mut inside, &room, "sss", "conflict"),
+            Some(("sss2".to_string(), false)),
+            "мы в комнате — это смена ника"
+        );
     }
 
     #[test]

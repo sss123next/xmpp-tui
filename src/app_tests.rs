@@ -623,6 +623,53 @@ use crate::test_harness::*;
     }
 
 
+    /// Отказ сервиса принять ник (XEP-0045 §7.6) касается одной комнаты:
+    /// прежний путь вёл его в буфер статуса, где человек его не искал.
+    #[test]
+    fn test_a_refused_nick_lands_in_the_room_buffer_and_names_the_retry() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.handle_xmpp_event(XmppEvent::RoomNickRefused {
+            room: "room@conf.test".into(),
+            nick: "sss".into(),
+            reason: "conflict: Nickname already in use".into(),
+            retry: Some("sss2".into()),
+        });
+        let log = app.buffers.buffers[idx].messages.join("\n");
+        assert!(
+            log.contains("Nick 'sss' refused") && log.contains("conflict"),
+            "комната обязана показать отказ и его причину: {log}"
+        );
+        assert!(
+            log.contains("retrying as 'sss2'"),
+            "человек должен видеть, каким именем мы пробруем: {log}"
+        );
+    }
+
+    #[test]
+    fn test_an_exhausted_nick_retry_says_so_and_touches_no_other_buffer() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        let chat = app.buffers.get_or_create_chat("friend@example.org");
+        app.handle_xmpp_event(XmppEvent::RoomNickRefused {
+            room: "room@conf.test".into(),
+            nick: "sss6".into(),
+            reason: "conflict".into(),
+            retry: None,
+        });
+        assert!(
+            app.buffers.buffers[idx].messages.join("\n").contains("no attempts left"),
+            "молчаливая капитуляция выглядит как зависший клиент: {:?}",
+            app.buffers.buffers[idx].messages
+        );
+        assert!(
+            app.buffers.buffers[chat].messages.is_empty(),
+            "личному чату отказ до nick-комнаты нет: {:?}",
+            app.buffers.buffers[chat].messages
+        );
+    }
+
+
     /// Тема комнаты приезжает той же `groupchat`-станцией, только с
     /// `<subject/>` вместо `<body/>` (XEP-0045 §8.1). Роутер подсовывал её
     /// ветке личных сообщений с синтетическим телом `Subject: …`, а
