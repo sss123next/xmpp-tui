@@ -96,6 +96,11 @@ pub(crate) mod test_harness;
 #[cfg(test)]
 mod mam_tests;
 
+// MAM против спецификаций: байты запроса (XEP-0313 §3.5/§4, XEP-0059, XEP-0004),
+// разбор `<fin/>`, отказ сервера и чем движок отвечает на каждую страницу.
+#[cfg(test)]
+mod mam_protocol_tests;
+
 // Тесты всей связки истории: SQLite → буфер → merge → скролл → рендер.
 #[cfg(test)]
 mod history_chain_tests;
