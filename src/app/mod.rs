@@ -378,6 +378,9 @@ pub struct App {
     /// секция контактов без групп. Это состояние пользователя, а не деталь
     /// рендера: клавиши и список обязаны смотреть в один и тот же набор.
     pub roster_collapsed: BTreeSet<String>,
+    /// Скрывать ли контакты без живого присутствия (F5). Вид, а не удаление:
+    /// записи остаются в `roster`, счётчики считают их дальше.
+    pub roster_hide_offline: bool,
     /// Смещение списка участников комнаты (скролл).
     pub occupants_offset: usize,
     /// Высота списка участников на последнем рендере.
@@ -564,6 +567,7 @@ impl App {
             roster_visible_height: Cell::new(5),
             roster_selected: 0,
             roster_collapsed: BTreeSet::new(),
+            roster_hide_offline: false,
             occupants_offset: 0,
             occupants_visible_height: Cell::new(5),
             occupants_selected: 0,
@@ -671,6 +675,54 @@ impl App {
         } else {
             self.roster_collapsed.clear();
         }
+        self.clamp_roster_view();
+    }
+
+    /// Скрыть или показать контакты без живого присутствия (F5, как в mcabber).
+    ///
+    /// Каретка обязана остаться на видимом: скрываем — она уходит к ближайшему
+    /// контакту, показываем — остаётся там, где её оставили. Возврат к тому, кого
+    /// скрывали, пришлось бы платить памятью о выделении за экраном, а его никто
+    /// не просил.
+    pub fn toggle_roster_offline_visibility(&mut self) {
+        let wanted = self.roster_selected_key();
+        self.roster_hide_offline = !self.roster_hide_offline;
+        self.park_roster_selection(wanted.as_deref());
+    }
+
+    /// Ключ ростера под кареткой; `None` — если под ней заголовок или пусто.
+    fn roster_selected_key(&self) -> Option<String> {
+        match crate::ui::roster_rows(self)
+            .into_iter()
+            .nth(self.roster_selected)
+        {
+            Some(crate::ui::RosterRow::Contact(key)) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Перестроить список так, чтобы каретка осталась на человеке: сначала
+    /// найти прежний контакт, потом ближайший видимый вниз от прежней позиции,
+    /// затем вверх. Ориентироваться на номер строки нельзя — он как раз и
+    /// поехал.
+    fn park_roster_selection(&mut self, wanted: Option<&str>) {
+        let rows = crate::ui::roster_rows(self);
+        if rows.is_empty() {
+            self.roster_selected = 0;
+            self.roster_offset = 0;
+            return;
+        }
+        let prev = self.roster_selected.min(rows.len() - 1);
+        let is_contact = |i: usize| matches!(rows[i], crate::ui::RosterRow::Contact(_));
+        self.roster_selected = rows
+            .iter()
+            .position(|row| match row {
+                crate::ui::RosterRow::Contact(key) => Some(key.as_str()) == wanted,
+                crate::ui::RosterRow::Header(_) => false,
+            })
+            .or_else(|| (prev..rows.len()).find(|&i| is_contact(i)))
+            .or_else(|| (0..prev).rev().find(|&i| is_contact(i)))
+            .unwrap_or(prev);
         self.clamp_roster_view();
     }
 

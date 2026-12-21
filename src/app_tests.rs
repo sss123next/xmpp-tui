@@ -3796,6 +3796,125 @@ use crate::test_harness::*;
         );
     }
 
+    /// Скрыть оффлайн — не значит выкинуть из ростера: счётчик обязан считать и
+    /// спрятанных, а секция без видимых контактов обязана исчезнуть вместе со
+    /// своим заголовком, а не повиснуть нулём над пустотой.
+    #[test]
+    fn test_hiding_offline_drops_the_contacts_and_the_headers_around_them() {
+        let mut app = app_with_roster_sections();
+        app.roster_hide_offline = true;
+        let (_, idx) = build_grouped_roster(&app);
+        let keys: Vec<&str> = idx.iter().filter_map(|k| k.as_deref()).collect();
+        assert_eq!(
+            keys,
+            ["alice@example.org", "dave@example.org"],
+            "оффлайн скрыт, живые на месте"
+        );
+        assert_eq!(
+            idx.iter().filter(|k| k.is_none()).count(),
+            1,
+            "General и Work остались без контактов — их заголовки не рисуются"
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|r| r.contains("Friends (2/3)")),
+            "спрятанный контакт не исчезает из счётчика, иначе не понять, сколько скрыто:\n{}",
+            rows.join("\n")
+        );
+        assert_eq!(
+            app.roster.len(),
+            5,
+            "скрытие — это вид, а не удаление: запись обязана остаться в ростере"
+        );
+    }
+
+    /// Каретка переживает скрытие оффлайна: человек ушёл из-под неё — она
+    /// уходит к ближайшему видимому, а не в начало списка и не за край.
+    #[test]
+    fn test_hiding_offline_moves_the_cursor_to_the_next_visible_contact() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        let rows = crate::ui::roster_rows(&app);
+        let carol = rows
+            .iter()
+            .position(|r| matches!(r, RosterRow::Contact(j) if j == "carol@example.org"))
+            .expect("carol в списке");
+        app.roster_selected = carol;
+
+        app.toggle_roster_offline_visibility();
+        let rows = crate::ui::roster_rows(&app);
+        assert_eq!(
+            rows.get(app.roster_selected),
+            Some(&RosterRow::Contact("dave@example.org".to_string())),
+            "оффлайн под кареткой скрыли — карета идёт к ближайшему видимому вниз"
+        );
+
+        app.toggle_roster_offline_visibility();
+        let rows = crate::ui::roster_rows(&app);
+        assert_eq!(
+            rows.get(app.roster_selected),
+            Some(&RosterRow::Contact("dave@example.org".to_string())),
+            "обратно: каретка остаётся там, где её оставили, а не прыгает на вернувшегося"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, RosterRow::Contact(j) if j == "carol@example.org")),
+            "а вернувшийся контакт снова в списке\n{rows:?}"
+        );
+    }
+
+    /// Когда скрытие оффлайна съедает весь ростер, каретке некуда деваться:
+    /// список обязан остаться пустым, а не уехать в под-индекс.
+    #[test]
+    fn test_hiding_offline_from_an_all_offline_roster_leaves_an_empty_list() {
+        use crate::app::RosterPresence::Offline;
+
+        let mut app = make_app();
+        app.roster = std::collections::HashMap::from([
+            (
+                "bob@example.org".to_string(),
+                roster_entry("bob@example.org", "", Offline),
+            ),
+            (
+                "carol@example.org".to_string(),
+                roster_entry("carol@example.org", "Friends", Offline),
+            ),
+        ]);
+        app.roster_selected = 1;
+
+        app.toggle_roster_offline_visibility();
+        assert!(
+            crate::ui::roster_rows(&app).is_empty(),
+            "живых нет — в списке нечего показывать, даже заголовкам"
+        );
+        assert_eq!(app.roster_selected, 0, "каретка в нуле, а не за краем");
+        assert_eq!(app.roster_offset, 0);
+    }
+
+    /// Скрыли оффлайн, а под кареткой сидел живой контакт: номер строки уехал,
+    /// каретка обязана уехать за контактом, а не остаться на номере.
+    #[test]
+    fn test_hiding_offline_keeps_the_cursor_on_the_contact_it_was_on() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        app.roster_selected = crate::ui::roster_rows(&app)
+            .iter()
+            .position(|r| matches!(r, RosterRow::Contact(j) if j == "alice@example.org"))
+            .unwrap();
+
+        app.toggle_roster_offline_visibility();
+        assert_eq!(
+            crate::ui::roster_rows(&app).get(app.roster_selected),
+            Some(&RosterRow::Contact("alice@example.org".to_string())),
+            "carol выше по списку скрылась, а каретка осталась на alice"
+        );
+    }
+
     #[test]
     fn test_end_to_end_via_parse_roster_query() {
         use crate::xmpp::RosterItem;

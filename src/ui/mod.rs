@@ -1944,6 +1944,9 @@ struct RosterSection<'a> {
     key: String,
     /// Контакты секции в порядке рисования: запись и ключ `app.roster`.
     entries: Vec<(&'a RosterEntry, String)>,
+    /// Сколько контактов в секции вообще, включая скрытые фильтром —
+    /// знаменатель счётчика, чтобы (2/9) говорило, сколько народа не видно.
+    everyone: usize,
     online: usize,
     collapsed: bool,
 }
@@ -1982,17 +1985,32 @@ fn roster_sections(app: &App) -> Vec<RosterSection<'_>> {
 
     let mut out = Vec::with_capacity(order.len());
     for key in order {
-        let Some(entries) = sections.remove(&key) else {
+        let Some(members) = sections.remove(&key) else {
             continue;
         };
-        let online = entries
+        let online = members
             .iter()
             .filter(|(e, _)| e.presence != RosterPresence::Offline)
             .count();
+        let everyone = members.len();
+        let entries: Vec<(&RosterEntry, String)> = if app.roster_hide_offline {
+            members
+                .into_iter()
+                .filter(|(e, _)| e.presence != RosterPresence::Offline)
+                .collect()
+        } else {
+            members
+        };
+        // Секция, где некого показать, не показывает и заголовок: нуль над
+        // пустотой — это дыра, в которую проваливается каретка.
+        if entries.is_empty() {
+            continue;
+        }
         let collapsed = app.roster_collapsed.contains(key.as_str());
         out.push(RosterSection {
             key,
             entries,
+            everyone,
             online,
             collapsed,
         });
@@ -2020,7 +2038,7 @@ pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<St
             ListItem::new(roster_header_line(
                 &section.key,
                 section.online,
-                section.entries.len(),
+                section.everyone,
                 section.collapsed,
             ))
             .style(Style::default().fg(app.theme.roster_group_header)),
