@@ -37,6 +37,7 @@ fn query(target: &Jid) -> MamQuery<'_> {
         no_with_filter: false,
         rsm_before: None,
         rsm_after: None,
+        queryid: None,
     }
 }
 
@@ -1205,4 +1206,64 @@ fn t_unstable_page_does_not_stop_the_paging() {
          иначе предупреждение превратилось бы в потерянный архив"
     );
     assert!(!is_session_done(&next));
+}
+
+// ---------------------------------------------------------------------------
+// Идентификатор запроса (XEP-0313 §3, §5)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t_query_identifies_itself_with_a_queryid() {
+    let target = jid("alice@example.org");
+    let mut q = query(&target);
+    q.queryid = Some("mam-7");
+    assert_eq!(
+        payload(&q).attr("queryid"),
+        Some("mam-7"),
+        "XEP-0313 §3: `queryid` позволяет сопоставить выкладку с запросом, а §5 \
+         обязывает сервер повторить его в каждом `<result/>`"
+    );
+}
+
+#[test]
+fn t_query_without_a_queryid_sends_no_empty_attribute() {
+    let target = jid("alice@example.org");
+    assert_eq!(
+        payload(&query(&target)).attr("queryid"),
+        None,
+        "`queryid` необязателен: без него атрибута быть не должно — пустой он в \
+         «запрос без идентификатора» не превращается"
+    );
+}
+
+#[test]
+fn t_queryid_is_escaped_like_every_other_foreign_token() {
+    let target = jid("alice@example.org");
+    let mut q = query(&target);
+    q.queryid = Some("a&b<c>d");
+    let built: minidom::Element = mam_query_xml(&q)
+        .parse()
+        .expect("спецсимвол в идентификаторе не обязан ломать разбор станции");
+    assert_eq!(built.attr("queryid"), Some("a&b<c>d"), "атрибут должен вернуться как есть");
+}
+
+#[test]
+fn t_fin_page_keeps_the_queryid_the_server_echoed() {
+    let echoed = mam_fin_page(&fin(
+        r#"<fin xmlns='urn:xmpp:mam:2' queryid='f27' complete='true'/>"#,
+    ))
+    .expect("это <fin/> архива");
+    assert_eq!(
+        echoed.queryid.as_deref(),
+        Some("f27"),
+        "по нему и сверяем, чья это выкладка"
+    );
+
+    // §4 появления queryid в `<fin/>` не требует (MUST на него только у
+    // `<result/>`, §5), поэтому отсутствие — не несовпадение.
+    let silent = mam_fin_page(&fin(
+        r#"<fin xmlns='urn:xmpp:mam:2' complete='true'/>"#,
+    ))
+    .expect("<fin/> без queryid остаётся <fin/>");
+    assert_eq!(silent.queryid, None, "пустой строки вместо отсутствующего атрибута быть не должно");
 }

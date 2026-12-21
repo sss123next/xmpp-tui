@@ -73,6 +73,10 @@ pub struct MamFinPage {
     /// `<first/>` — самый старый UID страницы; им и уходят ещё раньше через
     /// `<before>` (сервер на backward-запрос `<after>` не шлёт).
     pub rsm_first: Option<String>,
+    /// `<fin queryid='…'/>` — наш же идентификатор запроса, который сервер
+    /// соизволил повторить. Обязан он повторять его лишь в `<result/>` (§5),
+    /// поэтому `None` — не несовпадение, а просто отсутствие подсказки.
+    pub queryid: Option<String>,
 }
 
 /// Разбор финишного IQ (XEP-0313 §4): `<fin/>` с обёрнутым `<set/>` (XEP-0059
@@ -101,6 +105,12 @@ pub fn mam_fin_page(payload: &minidom::Element) -> Option<MamFinPage> {
         stable: fin_is_stable(payload),
         rsm_after: rsm("after"),
         rsm_first: rsm("first"),
+        // Пустой атрибут — то же самое, что отсутствующий: сравнивать с ним
+        // свой идентификатор значит наровиться на ложное несовпадение.
+        queryid: payload
+            .attr("queryid")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()),
     })
 }
 
@@ -123,6 +133,11 @@ pub struct MamQuery<'a> {
     pub rsm_before: Option<&'a str>,
     /// `<after>` — forward-курсор.
     pub rsm_after: Option<&'a str>,
+    /// `queryid` на самом `<query/>` (§3). Клиент вправе его не слать; шлём
+    /// свой — ради того и права: сервер обязан повторить его в каждом
+    /// `<result/>` (§5), так что выкладка перестаёт быть «какой-то вообще», а
+    /// привязывается к конкретному запросу.
+    pub queryid: Option<&'a str>,
 }
 
 /// Экранить текст, пришедший извне (JID собеседника, RSM-курсор от сервера).
@@ -144,9 +159,15 @@ fn esc(s: &str) -> String {
 /// RSM по XEP-0059: `<max/>` первым, как в примерах спецификации, и ровно один
 /// из `<before/>`/`<after/>` — вместе они недопустимы.
 pub fn mam_query_xml(q: &MamQuery) -> String {
-    let mut xml = String::from(
-        "<query xmlns='urn:xmpp:mam:2'>\n  \
-         <x xmlns='jabber:x:data' type='submit'>\n    \
+    let mut xml = match q.queryid {
+        Some(id) => format!(
+            "<query xmlns='urn:xmpp:mam:2' queryid='{}'>\n  ",
+            esc(id)
+        ),
+        None => String::from("<query xmlns='urn:xmpp:mam:2'>\n  "),
+    };
+    xml.push_str(
+        "<x xmlns='jabber:x:data' type='submit'>\n    \
          <field var='FORM_TYPE' type='hidden'><value>urn:xmpp:mam:2</value></field>\n",
     );
     if let Some(start) = q.start {

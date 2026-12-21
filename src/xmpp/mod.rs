@@ -1785,6 +1785,18 @@ async fn handle_event(
                             // MAM fin (не потребляет other)
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
                                 if let Some(page) = mam_fin_page(el) {
+                                    // §4 появления queryid в `<fin/>` не требует
+                                    // (MUST на него лишь у `<result/>`, §5), так
+                                    // что сверяем только то, что сервер сам
+                                    // пожелал показать: чужой идентификатор —
+                                    // повод насторожиться в логе, но не повод
+                                    // выбросить fin. Адресат ответа — сам IQ id
+                                    // (RFC 6120 §8.2.3), ему и верить.
+                                    if let Some(qid) = page.queryid.as_deref() {
+                                        if qid != id.as_str() {
+                                            tracing::warn!("MAM fin {id}: сервер вернул queryid={qid}");
+                                        }
+                                    }
                                     tracing::debug!(
                                         "MAM archive replay finished ({id}): {} rsm_after={:?} rsm_first={:?}",
                                         page.status, page.rsm_after, page.rsm_first
@@ -2400,6 +2412,7 @@ async fn request_mam_for_jid(
     rsm_before: Option<&str>,
     rsm_after: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let query_xml = mam_query_xml(&MamQuery {
         target,
         start,
@@ -2409,11 +2422,14 @@ async fn request_mam_for_jid(
         no_with_filter,
         rsm_before,
         rsm_after,
+        // queryid = id самого IQ: уникальный уже потому, что уникален запрос, и
+        // корреляция финиша (mam_targets) остаётся по нему же. Сервер обязан
+        // повторить его в каждом `<result/>` (XEP-0313 §5).
+        queryid: Some(&id),
     });
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
     tracing::debug!("MAM query XML: {query_xml}");
-    let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     mam_targets.insert(id.clone(), target.clone());
     // MUC MAM → IQ на комнату; личный архив → IQ на свой сервер
     let to = mam_query_to(groupchat, target, server);
