@@ -773,6 +773,22 @@ impl MamEngine {
         self.config.min_messages = val;
     }
 
+    /// Перенести `[account.mam]` в живой движок — единственная дорога, по которой
+    /// пользовательские регуляторы до него доходят.
+    ///
+    /// `App::new` о `[account.mam]` не знает ничего (ему отдаётся только
+    /// `UiConfig`, из него — `history_gap_fill_*`), поэтому движок строится с
+    /// дефолтным `page_size`, а сюда приходит уже собранная пара. `max_stanzas`
+    /// — размер страницы RSM, которой ходит и `Latest`, и `SyncAll`, и
+    /// `Expand`; `0` означает «без лимита» (так обещано в примере конфига) и
+    /// специальной обработки не получает: `mam_query_xml` при `max = 0` не шлёт
+    /// `<set/>` вовсе, курсора сервер не вернёт, и выгрузка кончится одной
+    /// страницей — ровно то, что обещано, а не тихая подмена дефолтом.
+    pub fn apply_user_config(&mut self, max_stanzas: u32, min_messages: u32) {
+        self.config.page_size = max_stanzas;
+        self.config.min_messages = min_messages;
+    }
+
     /// Доступ к конфигу (только чтение).
     pub fn config(&self) -> &MamConfig {
         &self.config
@@ -1108,6 +1124,29 @@ mod tests {
         } else {
             panic!("expected RequestMam");
         }
+    }
+
+    /// `[account.mam] max_stanzas` обязан доезжать до движка: размер страницы,
+    /// по которой ходит `MamEngine`, — это он и есть, а не захардкоженные 50, о
+    /// которых человек в конфиге ничего не просил. До фикса значение читалось
+    /// ровно в одном месте (комнатный запрос на коннекте), и с `max_stanzas =
+    /// 1000` пагинация продолжала ходить по 50, а `/mam status` рапортовал
+    /// «page size: 50».
+    #[test]
+    fn test_the_engine_pages_at_the_configured_max_stanzas() {
+        let mut eng = MamEngine::new(MamConfig::default());
+        assert_eq!(eng.config().page_size, 50, "дефолт движка");
+        eng.apply_user_config(250, 7);
+        assert_eq!(eng.config().page_size, 250, "max_stanzas → page_size");
+        assert_eq!(
+            eng.config().min_messages, 7,
+            "min_messages доезжает тем же вызовом — два регулятора, одна дорога"
+        );
+        // 0 = «unlimited», как обещано в xmpp-tui.example.toml: `<set/>` тогда
+        // не уходит вовсе (`mam_query_xml` пишет его только при max > 0),
+        // курсора сервер не даст — движок отдаёт одну страницу всем.
+        eng.apply_user_config(0, 0);
+        assert_eq!(eng.config().page_size, 0, "0 не подменяется дефолтом");
     }
 
     #[test]

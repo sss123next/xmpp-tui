@@ -387,6 +387,7 @@ async fn main_async() -> color_eyre::Result<()> {
         }
     };
 
+    let mam_max_stanzas = account.mam.max_stanzas;
     let mam_min_messages = account.mam.min_messages;
 
     // Запуск XMPP-клиента (в отдельной задаче)
@@ -462,6 +463,7 @@ async fn main_async() -> color_eyre::Result<()> {
         theme,
         ox_enabled,
         Some(history_for_tui),
+        mam_max_stanzas,
         mam_min_messages,
     )
     .await;

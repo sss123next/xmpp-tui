@@ -608,7 +608,9 @@ tls    = "required"                # required|opportunistic → new_starttls; di
 
 [account.mam]
 enabled = true                     # по умолчанию true
-max_stanzas = 1000                 # RSM <set><max> на один backfill; 0 = без <set/>
+max_stanzas = 1000                 # RSM <set><max>: размер страницы, по которой ходит и
+                                   # MamEngine (Latest/SyncAll/Expand), и разовый backfill;
+                                   # 0 = без <set/> вовсе, то есть одна страница всем
 since = "2020-01-01T00:00:00Z"     # переопределить расчётную границу; XEP-0082 date-time
                                    # с обязательным поясом — "Z" или "+03:00". Голая дата
                                    # "2020-01-01" не разбирается: warning и расчёт

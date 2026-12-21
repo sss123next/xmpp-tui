@@ -2106,6 +2106,7 @@ pub async fn run_tui(
     theme: Theme,
     ox_enabled: bool,
     history: Option<Arc<Mutex<History>>>,
+    mam_max_stanzas: u32,
     mam_min_messages: u32,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
@@ -2134,7 +2135,10 @@ pub async fn run_tui(
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new(jid, spell_checker, ui, theme, ox_enabled, history);
-    app.mam_engine.set_min_messages(mam_min_messages);
+    // `[account.mam]` в движок: `App::new` про него не знает, а без этого шага
+    // `max_stanzas` читался бы только комнатным запросом на коннекте и
+    // игнорировался всей пагинацией (`MamEngine::apply_user_config`).
+    app.mam_engine.apply_user_config(mam_max_stanzas, mam_min_messages);
     // Загружаем сохранённое состояние (show/status/mood) из history
     app.load_state();
     // Диагностика «съедаемых» символов: сверка кадра с реальной сеткой
