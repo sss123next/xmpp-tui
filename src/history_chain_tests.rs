@@ -251,6 +251,10 @@ mod history_chain {
     /// страница, а `len` уже не растёт — значит и `end = len - scroll` не
     /// растёт, шаг вверх перестаёт делаться, а верхняя строка ленты начинает
     /// перебирать прибывающие страницы, до которых окно не доезжает никогда.
+    ///
+    /// Ушедшему назад ленте разрешено расти до жёсткого потолка
+    /// (`Buffer::reader_cap`): там подгрузка честно останавливается, а не
+    /// вырезает самые свежие строки ради старых.
     #[test]
     fn t_reading_past_the_buffer_limit_keeps_walking_back() {
         let (mut app, _dir) = app_with_history();
@@ -282,9 +286,10 @@ mod history_chain {
         };
 
         let mut cursor = app.buffers.buffers[idx].archive_cursor;
-        for page in 0..8 {
-            // Читатель ушёл на самый верх окна (так же считает `try_auto_load_more`).
-            app.buffers.buffers[idx].set_scroll_pos(cap - height, 0);
+        for page in 0..20 {
+            // Читатель ушёл на самый верх ленты (так же считает `try_auto_load_more`).
+            let len = app.buffers.buffers[idx].messages.len();
+            app.buffers.buffers[idx].set_scroll_pos(len - height, 0);
             let before = shown(&app);
             let (count, _) = app.load_archive_page("bob@test", idx, 10, cursor);
             assert!(count > 0, "страница {page} не пришла");
@@ -297,17 +302,27 @@ mod history_chain {
         }
 
         let buf = &app.buffers.buffers[idx];
-        assert_eq!(buf.messages.len(), cap, "буфер не раздут сверх лимита");
+        assert_eq!(
+            buf.messages.len(),
+            buf.reader_cap(),
+            "назад лента растёт до жёсткого потолка и не раздута дальше"
+        );
         assert_eq!(buf.stamps.len(), buf.messages.len(), "метки не рассинхронизированы");
         assert!(
-            !buf.messages.iter().any(|l| l.contains("m299")),
-            "срезан дальний от читателя край — самые новые строки, а не голова: {:?}",
+            buf.messages.iter().any(|l| l.contains("m299")),
+            "свежий хвост съеден подгрузкой: к самым новым строкам обязан \
+             возвращать End, а не /search: {:?}",
+            buf.messages.last()
+        );
+        assert!(
+            buf.messages.iter().any(|l| l.contains("m140")),
+            "история ушла в прошлое далеко за лимит (12 страниц по 10): {:?}",
             buf.messages.first()
         );
         assert!(
-            buf.messages.iter().any(|l| l.contains("m180")),
-            "история ушла в прошлое дальше лимита (8 страниц по 10): {:?}",
-            buf.messages.first()
+            !buf.messages.iter().any(|l| l.contains("m130")),
+            "за потолком подгрузка не должна вырезать свежее, чтобы впихнуть старое: \
+             курсор остаётся и страница будет прочитана, когда окно уйдёт вниз"
         );
     }
 
@@ -705,8 +720,11 @@ mod history_chain {
 
     #[test]
     fn t_unread_survives_a_trim_of_lines_above_the_window() {
-        // Trim с головы укорачивает буфер, но не имеет права сбрасывать
-        // счётчик непрочитанного: сообщения сверху не стали прочитанными.
+        // Обрезка укорачивает ленту, но не имеет права трогать непрочитанное
+        // там, где строки ниже окна целы: прибывающее снизу читатель ещё не
+        // видел. Голову ушедшему назад больше не режут вовсе (см.
+        // `Buffer::reader_cap`), поэтому проверка на обоих берегах: до потолка
+        // счётчик растёт, за потолком — не обещает строк, которых в буфере нет.
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(6);
         for i in 0..4 {
@@ -718,8 +736,23 @@ mod history_chain {
         for i in 0..4 {
             buf.push(format!("x{i}"));
         }
-        assert_eq!(buf.messages.len(), 6);
+        assert_eq!(buf.messages.len(), 9, "назад лента растёт, а не урезается");
         assert_eq!(buf.unread, 5, "счётчик живёт до фокуса");
+
+        let cap = buf.reader_cap();
+        while buf.messages.len() < cap {
+            buf.push("z".into());
+        }
+        buf.push("over".into());
+        assert_eq!(buf.messages.len(), cap, "жёсткий потолок соблюдён");
+        let (_, end) = buf.visible_window(2);
+        assert!(
+            buf.unread <= buf.messages.len() - end,
+            "бейдж зовёт на {} строк, а ниже окна осталось {} — счётчик врёт \
+             после обрезки хвоста",
+            buf.unread,
+            buf.messages.len() - end
+        );
     }
 
     #[test]
@@ -1078,6 +1111,217 @@ mod history_chain {
             data_count(&app, idx),
             1,
             "строка, записанная XMPP-слоем, вернулась загрузкой"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 14. Ход вверх по набитому буферу и ход вниз к самым свежим
+    //
+    // Оба жеста проверяются на настоящем пути: SQLite → `try_auto_load_more`
+    // → `insert_archive_rows` → `scroll_chat`. Прежние сторожа либо эмулировали
+    // загрузку (`prepend_stamped` + `trim_far_edge_to_max` руками), либо
+    // пересчитывали арифметику скролла внутри теста, поэтому боевой цикл
+    // «архивные страницы + приходящие сообщения + буфер на пределе» не
+    // проверялся нигде.
+    // -----------------------------------------------------------------------
+
+    /// Буфер на пределе, архив с дырами, комната болтает, пока читатель в
+    /// истории. Панель обязана остаться полна, а ход вверх — идти.
+    #[test]
+    fn t_reading_up_a_full_buffer_with_live_traffic_keeps_walking() {
+        use crate::app::scroll::{scroll_chat, scroll_chat_top};
+
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        // Дыры по десять суток — то, что пользователь называет «большими
+        // дырами в истории»: между репликами больше, чем `gap_fill_days`.
+        let day = 86_400i64;
+        for i in 0..3_000i64 {
+            put(
+                &app,
+                "bob@test",
+                &format!("a{i:05}"),
+                Direction::Incoming,
+                1_400_000_000 + i * 10 * day,
+            );
+        }
+        app.load_archive_page("bob@test", idx, 50, None);
+
+        let s = screen_layout(
+            Rect::new(0, 0, 80, 16),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(16),
+        );
+        let h = s.chat_inner.height as usize;
+        scroll_chat_top(&mut app, &s);
+
+        let mut prev: Option<String> = None;
+        let mut wedged = 0usize;
+        for step in 0..30 {
+            // Живая лента не ждёт, пока читатель вернётся: две реплики на шаг.
+            for k in 0..2 {
+                app.handle_xmpp_event(make_msg_event(&format!("z{step:03}k{k}"), "bob@test"));
+            }
+            scroll_chat(&mut app, &s, h as isize);
+            app.try_auto_load_more(Some(h));
+
+            let buf = app.buffers.active();
+            let (st, en) = buf.visible_window(h);
+            let anchor = buf
+                .messages
+                .get(en.saturating_sub(1))
+                .cloned()
+                .unwrap_or_default();
+            let (rows, len, scroll, cut) = (en - st, buf.messages.len(), buf.scroll, buf.cut);
+            assert!(
+                rows + 1 >= h,
+                "шаг {step}: панель потеряла строки — высоте {h} против {rows} строк \
+                 (len={len}, scroll={scroll}, cut={cut})"
+            );
+            if prev.as_deref() == Some(anchor.as_str()) {
+                wedged += 1;
+            } else {
+                wedged = 0;
+            }
+            assert!(
+                wedged < 2,
+                "шаг {step}: прокрутку вверх заклинило — лента стоит на {anchor:?} второй \
+                 шаг подряд (len={len}, scroll={scroll}, cut={cut}, панель {rows}/{h})"
+            );
+            prev = Some(anchor);
+        }
+    }
+
+    /// Читатель ушёл вверх по архиву, буфер на пределе срезал свежие строки,
+    /// он жмёт `End`. Держать ленту — обязанность окна, а не хранилища:
+    /// станции лежат в SQLite, и вниз обязаны вернуться они, а не огрызок
+    /// буфера.
+    #[test]
+    fn t_the_walk_down_ends_on_the_freshest_message() {
+        use crate::app::scroll::{scroll_chat, scroll_chat_top};
+
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        let hour = 3_600i64;
+        for i in 0..3_000i64 {
+            put(
+                &app,
+                "bob@test",
+                &format!("a{i:05}"),
+                Direction::Incoming,
+                1_400_000_000 + i * hour,
+            );
+        }
+        app.load_archive_page("bob@test", idx, 50, None);
+        // Самые свежие реплики записаны XMPP-слоем и стоят в буфере — ровно
+        // как после живого разговора.
+        for k in 0..3 {
+            put(&app, "bob@test", &format!("z{k}"), Direction::Incoming, 4_000_000_000 + k);
+            app.handle_xmpp_event(make_msg_event(&format!("z{k}"), "bob@test"));
+        }
+
+        let s = screen_layout(
+            Rect::new(0, 0, 80, 16),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(16),
+        );
+        let h = s.chat_inner.height as usize;
+        scroll_chat_top(&mut app, &s);
+        // Шестьдесят шагов — столько, сколько нужно, чтобы буфер впритирку
+        // ушёл в лимит и подстриг хвост дальним краем.
+        for _ in 0..60 {
+            scroll_chat(&mut app, &s, h as isize);
+            app.try_auto_load_more(Some(h));
+        }
+
+        app.buffers.active_mut().scroll_to_bottom();
+        let buf = app.buffers.active();
+        let last = buf.messages.last().cloned().unwrap_or_default();
+        assert!(
+            last.contains("z2"),
+            "`End` привёл не к самой свежей реплике разговора: последняя строка буфера \
+             {last:?}, а самая свежая — z2 (len={}, scroll={}, cut={})",
+            buf.messages.len(),
+            buf.scroll,
+            buf.cut
+        );
+    }
+
+    /// Читатель сидит на самом верху ленты, буфер набит до лимита, архив
+    /// локально кончился, а комната болтает. Каждое пришедшее сообщение
+    /// дописывается снизу и тут же срезает строку сверху — ровно ту, которую
+    /// человек читает. Панель обязана остаться полна, а читаемая строка —
+    /// пережить чужие реплики.
+    #[test]
+    fn t_the_archive_head_a_reader_sits_on_survives_a_chatty_room() {
+        use crate::app::scroll::{scroll_chat, scroll_chat_top};
+
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.activate_buffer(idx);
+        // 600 строк при лимите буфера в 500: локальный архив кончается, пока
+        // читатель ещё идёт вверх, — дальше подгрузки нет и держаться надо
+        // за то, что уже в окне.
+        let hour = 3_600i64;
+        for i in 0..600i64 {
+            put(
+                &app,
+                "bob@test",
+                &format!("a{i:05}"),
+                Direction::Incoming,
+                1_400_000_000 + i * hour,
+            );
+        }
+        app.load_archive_page("bob@test", idx, 50, None);
+
+        let s = screen_layout(
+            Rect::new(0, 0, 80, 16),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(16),
+        );
+        let h = s.chat_inner.height as usize;
+        scroll_chat_top(&mut app, &s);
+        for _ in 0..40 {
+            scroll_chat(&mut app, &s, h as isize);
+            app.try_auto_load_more(Some(h));
+        }
+        scroll_chat_top(&mut app, &s);
+
+        let anchor = {
+            let buf = app.buffers.active();
+            let (_, en) = buf.visible_window(h);
+            buf.messages[en - 1].clone()
+        };
+
+        // Комната болтает, пока читатель в архиве: больше реплик, чем строк
+        // буфера над окном.
+        for k in 0..60 {
+            app.handle_xmpp_event(make_msg_event(&format!("z{k:02}"), "bob@test"));
+        }
+
+        let buf = app.buffers.active();
+        let (st, en) = buf.visible_window(h);
+        assert!(
+            en - st + 1 >= h,
+            "приходящие сообщения съели панель: высоте {h} против {} строк \
+             (len={}, scroll={}, cut={})",
+            en - st,
+            buf.messages.len(),
+            buf.scroll,
+            buf.cut
+        );
+        assert!(
+            buf.messages[st..en].contains(&anchor),
+            "читаемая строка {anchor:?} исчезла из окна, пока читатель её читал \
+             (len={}, scroll={}, cut={})",
+            buf.messages.len(),
+            buf.scroll,
+            buf.cut
         );
     }
 }

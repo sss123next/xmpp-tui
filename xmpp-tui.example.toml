@@ -91,10 +91,12 @@ send_mood = false
 # When the terminal is not focused, the interval is multiplied by 10.
 render_idle_ms = 200
 
-# Maximum number of lines kept in a chat buffer. When exceeded, the edge
-# farther from the reader is trimmed: the oldest lines while the feed is read
-# from the bottom, the newest ones while scrolled back into the past (those
-# lines still live in the history database, but End does not bring them back).
+# Maximum number of lines kept in a chat buffer. Read from the bottom, the feed
+# sheds its oldest lines. Scrolled back into the past the buffer instead grows
+# up to 4x this limit: cutting either edge there steals something the reader
+# needs — the lines above are the ones being read, the ones below are what End
+# must return to. Past that ceiling archive pages stop loading and fresh lines no
+# longer fit the buffer; /history or /search brings them back.
 # 0 = default (2000).
 max_buffer_lines = 2000
 

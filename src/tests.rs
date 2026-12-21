@@ -1848,10 +1848,13 @@ use tempfile::TempDir;
         );
     }
 
-    /// Buffer overflow: вставка > max_lines → буфер на лимите, scroll корректен.
+    /// Buffer overflow: вставка сверх потолка → буфер на потолке, scroll корректен.
     ///
     /// Читатель отскроллен назад, значит режется дальний от него край — самые
     /// новые строки (они лежат в SQLite и вернутся), а не то, что он читает.
+    /// Для ушедшего назад потолок — не `max_lines`, а `Buffer::reader_cap`:
+    /// до него лента обязана помещаться целиком, иначе подгрузка жрала бы то,
+    /// что человек держит на экране.
     #[test]
     fn test_mam_buffer_overflow_during_expand() {
         let (mut app, _cmd_rx) = make_app_with_cmd();
@@ -1866,8 +1869,17 @@ use tempfile::TempDir;
         sim_mam_finished(&mut app, &jid, true, None);
         app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
 
-        // Expand 8 сообщений (должно превысить max_lines)
+        // Expand 8 сообщений (должно превысить потолок читателя)
         app.buffers.buffers[buf_idx].set_scroll_pos(8, 0);
+        let cap = app.buffers.buffers[buf_idx].reader_cap();
+        for i in 0..(cap - app.buffers.buffers[buf_idx].messages.len()) {
+            app.buffers.buffers[buf_idx].push(format!("old {i:03}"));
+        }
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            cap,
+            "буфер доведён до потолка читателя"
+        );
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
             jid: jid.clone(),
             newest: 0,
@@ -1880,7 +1892,7 @@ use tempfile::TempDir;
         sim_mam_finished(&mut app, &jid, true, None);
 
         let b = &app.buffers.buffers[buf_idx];
-        assert_eq!(b.messages.len(), 10, "buffer capped at max_lines=10");
+        assert_eq!(b.messages.len(), cap, "buffer capped at reader_cap={cap}");
         // После overflow scroll должен быть в [0, len]
         assert!(
             b.scroll <= b.messages.len(),
@@ -1896,8 +1908,8 @@ use tempfile::TempDir;
             b.messages
         );
         assert!(
-            !b.messages.iter().any(|m| m.contains("late 104")),
-            "срезан дальний от читателя край — самые свежие строки: {:?}",
+            !b.messages.iter().any(|m| m.contains("old 034")),
+            "срезан дальний от читателя край — самые новые строки буфера: {:?}",
             b.messages
         );
     }

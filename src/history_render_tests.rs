@@ -893,7 +893,13 @@ fn t_reading_up_past_the_buffer_limit_never_stalls() {
         };
         {
             let buf = app.buffers.active();
-            assert!(buf.messages.len() <= 200, "шаг {step}: буфер раздут сверх лимита");
+            // Назад ленте разрешено расти до `reader_cap` — иначе подгрузка
+            // резала бы либо читаемое, либо свежий хвост.
+            let cap = buf.reader_cap();
+            assert!(
+                buf.messages.len() <= cap,
+                "шаг {step}: буфер раздут сверх потолка {cap}"
+            );
             assert_eq!(
                 buf.stamps.len(),
                 buf.messages.len(),

@@ -18,6 +18,19 @@ pub const MAX_BUFFER_LINES: usize = 2000;
 /// потерять все сообщения.
 const MIN_BUFFER_LINES: usize = 100;
 
+/// Во сколько раз буфер вправе разрастись сверх `max_lines`, пока читатель
+/// смотрит назад.
+///
+/// `max_lines` — потолок ленты, которую смотрят снизу: там прирост идёт одним
+/// краем и резать голову безопасно. Ушедшему в архив нужны обе стороны ленты —
+/// сверху догружает страницы загрузчик, снизу прибывает живое сообщение. Резать
+/// такому читателю на `max_lines` любой край значит отнимать у него то экран
+/// (голова — это ровно те строки, что он читает: панель теряет строки и ход
+/// вверх замирает), то доступ к самым свежим строкам (`End` после этого ведёт в
+/// середину архива). Поэтому назад разрешён жёсткий потолок, а обычный лимит
+/// возвращается, как только окно снова прижато к новым строкам.
+const BACKREAD_GROWTH: usize = 4;
+
 /// Тип буфера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferKind {
@@ -131,13 +144,27 @@ impl Buffer {
         }
     }
 
+    /// Потолок строк применительно к тому, где сейчас читатель.
+    ///
+    /// См. [`BACKREAD_GROWTH`]: у отскролленного назад лента может быть длиннее
+    /// `max_lines`; как только окно вернулось к новым строкам, потолок снова
+    /// `max_lines` и раздутая назад лента тут же сжимается со стороны головы.
+    pub fn reader_cap(&self) -> usize {
+        if self.scrolled_back() {
+            self.max_lines.saturating_mul(BACKREAD_GROWTH)
+        } else {
+            self.max_lines
+        }
+    }
+
     /// Изменить лимит строк. Если текущее число строк больше нового лимита,
     /// самые старые сообщения отрезаются.
     pub fn set_max_lines(&mut self, n: usize) {
         let old = self.max_lines;
         self.max_lines = n;
-        if n < old && self.messages.len() > n {
-            self.drain_head(self.messages.len() - n);
+        let cap = self.reader_cap();
+        if n < old && self.messages.len() > cap {
+            self.drain_head(self.messages.len() - cap);
             self.scroll = self.scroll.min(self.messages.len());
         }
     }
@@ -163,11 +190,12 @@ impl Buffer {
     }
 
     /// Сбросить хвост, если буфер переполнен строками без метки.
+    ///
+    /// Какой край резать, решает [`Buffer::trim_far_edge_to_max`]: отдельной
+    /// логики здесь быть не должно, иначе служебная строка начнёт подъедать то,
+    /// что читатель держит на экране.
     pub fn trim_to_max(&mut self) {
-        if self.messages.len() > self.max_lines {
-            self.drain_head(self.messages.len() - self.max_lines);
-            self.clamp_scroll();
-        }
+        self.trim_far_edge_to_max();
     }
 
     /// Срезать избыток с того края, который дальше от читателя. Возвращает
@@ -183,13 +211,21 @@ impl Buffer {
     ///
     /// Отскролленному назад читателю режется хвост — самые новые строки.
     /// `scroll` отмеряется от нового конца, поэтому снятые снизу `n` строк
-    /// возвращаются окну вычитанием `n`: картина читателя не двигается, а в
-    /// историю можно уходить неограниченно. Срезанный хвост не потерян —
-    /// станции лежат в SQLite-истории, — но на экран их вернёт `/history`
-    /// (свежая выкладка MAM) либо `/search`, а не `End`: тот лишь опускает
-    /// окно к последним строкам буфера, каких в нём уже нет.
+    /// возвращаются окну вычитанием `n`: картина читателя не двигается. Дно при
+    /// этом — [`Buffer::reader_cap`], а не `max_lines`: на `max_lines`
+    /// начиналась погоня, где каждое прибывшее сообщение прибавляло `scroll`
+    /// (окно-то отсчитывается от нового конца) и тут же срезало строку сверху,
+    /// `scroll` упирался в `len - 1` и клампился, а панель из десятка строк
+    /// съеживалась до одной — с застывшим ходом вверх. Вглубь архива буферу
+    /// разрешено расти, поэтому читаемое остаётся целым, а прокрутка — идущей.
+    ///
+    /// Пока хвост цел, `End` приводит к самой свежей строке разговора. За
+    /// жёстким потолком срезанный хвост не потерян — станции лежат в
+    /// SQLite-истории, — но на экран их вернёт `/history` (свежая выкладка MAM)
+    /// либо `/search`, а не `End`: тот лишь опускает окно к последним строкам
+    /// буфера, каких в нём уже нет.
     pub fn trim_far_edge_to_max(&mut self) -> usize {
-        let excess = self.messages.len().saturating_sub(self.max_lines);
+        let excess = self.messages.len().saturating_sub(self.reader_cap());
         if excess == 0 {
             return 0;
         }
@@ -269,10 +305,12 @@ impl Buffer {
         self.stamps.push(stamp);
         self.messages.push(line);
         self.keep_view_in_place();
-        if self.messages.len() > self.max_lines {
-            self.drain_head(self.messages.len() - self.max_lines);
-            self.clamp_scroll();
-        }
+        self.trim_far_edge_to_max();
+        // `scroll` никогда не должен оставаться за началом ленты: пустое окно
+        // ломает и рендер, и hit-тест мыши. Раньше это следовало из обрезки
+        // головы; теперь обрезки может и не быть (назад буфер растёт), поэтому
+        // ограничение проверяется здесь всегда.
+        self.clamp_scroll();
         if self.scrolled_back() {
             self.unread += 1;
         }
@@ -1860,26 +1898,32 @@ mod tests {
         assert!(buf.messages.iter().any(|m| m.contains("pre 0")), "pre 0 must survive: {:?}", buf.messages);
     }
 
-    /// Буфер на пределе — не тупик для чтения истории. При подгрузке
-    /// очередной страницы режется дальний от читателя край (самые новые
-    /// строки), а не голова: `len` остаётся на лимите, `scroll` отмеряется от
-    /// нового конца, поэтому снятые снизу строки возвращаются окну вычитанием
-    /// того же числа — картина читателя не двигается, а в историю можно
-    /// уходить неограниченно.
+    /// Буфер на потолке — не тупик для чтения истории. При подгрузке очередной
+    /// страницы режется дальний от читателя край (самые новые строки), а не
+    /// голова: `len` остаётся на потолке, `scroll` отмеряется от нового конца,
+    /// поэтому снятые снизу строки возвращаются окну вычитанием того же числа —
+    /// картина читателя не двигается, а в историю можно уходить глубоко.
     #[test]
     fn test_a_full_buffer_backfilled_from_the_archive_slides_the_window() {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(12);
         for i in 0..12 {
-            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
+            buf.push_stamped(format!("m{i:03}"), Some(1_000 + i as i64));
         }
-        // Читатель ушёл вверх: окно — самые старые строки буфера.
+        // Читатель ушёл вверх: окно — самые старые строки буфера. С этого
+        // момента ленте разрешено расти до reader_cap, чем и пользуемся, чтобы
+        // застать её именно на пределе.
         buf.set_scroll_pos(8, 0);
+        let cap = buf.reader_cap();
+        for i in 12..cap {
+            buf.push_stamped(format!("m{i:03}"), Some(1_000 + i as i64));
+        }
+        buf.set_scroll_pos(cap - 4, 0);
         let shown: Vec<String> = {
             let (s, e) = buf.visible_window(4);
             buf.messages[s..e].to_vec()
         };
-        assert_eq!(shown, vec!["m00", "m01", "m02", "m03"]);
+        assert_eq!(shown, vec!["m000", "m001", "m002", "m003"]);
 
         // Пришла страница архива из 5 строк: батч prepend'ов + слинг буфера.
         for i in (0..5).rev() {
@@ -1888,7 +1932,7 @@ mod tests {
         let dropped = buf.trim_far_edge_to_max();
 
         assert_eq!(dropped, 5, "срезан ровно избыток, пришедший со страницы");
-        assert_eq!(buf.messages.len(), 12, "буфер не раздут сверх лимита");
+        assert_eq!(buf.messages.len(), cap, "буфер не раздут сверх потолка");
         assert_eq!(
             buf.stamps.len(),
             buf.messages.len(),
@@ -1903,12 +1947,12 @@ mod tests {
             "подгрузка утащила то, что читатель уже видит: {shown:?} -> {after:?}"
         );
         assert!(
-            !buf.messages.iter().any(|l| l == "m11"),
+            !buf.messages.iter().any(|l| l == &format!("m{:03}", cap - 1)),
             "срезан именно новый хвост, а не голова: {:?}",
             buf.messages
         );
         assert!(
-            buf.messages.iter().any(|l| l == "m00"),
+            buf.messages.iter().any(|l| l == "m000"),
             "строки, которые читатель читает, обязаны остаться: {:?}",
             buf.messages
         );
@@ -1955,20 +1999,27 @@ mod tests {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(6);
         for i in 0..6 {
-            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
         }
         buf.set_scroll_pos(4, 0);
+        // Лента доводится до потолка читателя, ушедшего назад: только на нём
+        // вставка сверху становится тесной и буфер вообще вынужден резать.
+        let cap = buf.reader_cap();
+        for i in 6..cap {
+            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
+        }
+        buf.set_scroll_pos(cap - 2, 0);
         let shown: Vec<String> = {
             let (s, e) = buf.visible_window(2);
             buf.messages[s..e].to_vec()
         };
-        assert_eq!(shown, vec!["m0", "m1"]);
+        assert_eq!(shown, vec!["m00", "m01"]);
 
         let pos = buf.find_insert_pos(999);
         assert_eq!(pos, 0, "самое старое сообщение идёт в голову");
         buf.insert_at(pos, "old".into(), Some(999));
 
-        assert_eq!(buf.messages.len(), 6, "лимит соблюдён");
+        assert_eq!(buf.messages.len(), cap, "потолок соблюдён");
         assert_eq!(buf.stamps.len(), buf.messages.len());
         assert_eq!(buf.stamps[0], Some(999), "метка встала рядом со своей строкой");
         let after: Vec<String> = {
@@ -1980,7 +2031,7 @@ mod tests {
             "окно не сдвинулось от вставки выше него: {shown:?} -> {after:?}"
         );
         assert!(
-            !buf.messages.iter().any(|l| l == "m5"),
+            !buf.messages.iter().any(|l| l == &format!("m{:02}", cap - 1)),
             "избыток ушёл в хвост: {:?}",
             buf.messages
         );
@@ -1993,26 +2044,33 @@ mod tests {
         let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
         buf.set_max_lines(6);
         for i in 0..4 {
-            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
         }
         buf.set_scroll_pos(2, 0);
         let shown: Vec<String> = {
             let (s, e) = buf.visible_window(2);
             buf.messages[s..e].to_vec()
         };
-        assert_eq!(shown, vec!["m0", "m1"]);
+        assert_eq!(shown, vec!["m00", "m01"]);
         // Живые реплики приходят снизу, пока читатель в истории: они и есть
-        // то непрочитанное, которое влезает в буфер последним.
-        buf.push_stamped("m4".into(), Some(1_004));
-        buf.push_stamped("m5".into(), Some(1_005));
-        assert_eq!(buf.unread, 2, "непрочитанное засчитано");
+        // то непрочитанное, которое влезает в буфер последним. Доводим ленту до
+        // потолка читателя — дальше резать уже приходится.
+        let cap = buf.reader_cap();
+        for i in 4..cap {
+            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
+        }
+        let arrived = cap - 4;
+        assert_eq!(buf.unread, arrived, "непрочитанное засчитано");
+        assert_eq!(buf.messages.len(), cap, "до потолка резки нет");
 
-        for i in (0..2).rev() {
-            buf.prepend_stamped(format!("old{i}"), Some(900 + i as i64));
+        // Страница архива размером со всё непрочитанное: место под неё
+        // освобождается с хвоста, и вместе с хвостом уходит счётчик.
+        for i in (0..arrived).rev() {
+            buf.prepend_stamped(format!("old{i:02}"), Some(900 + i as i64));
         }
         buf.trim_far_edge_to_max();
 
-        assert_eq!(buf.messages.len(), 6, "лимит соблюдён");
+        assert_eq!(buf.messages.len(), cap, "потолок соблюдён");
         assert_eq!(buf.stamps.len(), buf.messages.len());
         assert_eq!(buf.unread, 0, "счётчик не врет по строкам, которых нет: {:?}", buf.messages);
         let after: Vec<String> = {

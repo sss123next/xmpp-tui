@@ -1376,6 +1376,20 @@ impl App {
         if msgs.is_empty() {
             return 0;
         }
+        // Потолок читателя. Буферу разрешено разрастаться сверх `max_lines`,
+        // пока окно смотрит назад (см. `Buffer::reader_cap`); на жёстком
+        // потолке приём старых строк закрывается — резать дальше было бы либо
+        // по читаемому, либо по свежему хвосту, к которому обязан вернуть `End`.
+        // Курсор пагинации при этом НЕ двигается: страница остаётся
+        // непрочитанной и будет взята, как только окно уйдёт вниз и потолок
+        // станет обычным (либо строки освободятся).
+        let cap = self.buffers.buffers[buf_idx].reader_cap();
+        if self.buffers.buffers[buf_idx].messages.len() >= cap {
+            tracing::debug!(
+                "буфер {buf_idx}: история упёрлась в потолок {cap} строк, страница не подгружена"
+            );
+            return 0;
+        }
         let page_oldest = msgs.last().map(|m| (m.timestamp, m.id));
         {
             let buf = &mut self.buffers.buffers[buf_idx];
