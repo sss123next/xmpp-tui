@@ -32,6 +32,7 @@ use xmpp_parsers::{
 
 use crate::config::AccountConfig;
 use crate::xep_0363::{self, FtCommand, FtEvent};
+use crate::xep_0334::{payloads_no_store, stanza_no_store};
 use crate::xep_0313::{
     mam_fin_page, mam_query_to, mam_query_xml, mam_start, stores_in_history,
     MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
@@ -1374,7 +1375,7 @@ async fn handle_event(
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
                     if let Some(archived) = extract_mam_forwarded(&msg) {
-                        let Archived { from, type_, to, body, ids, stamp } = archived;
+                        let Archived { from, type_, to, body, ids, stamp, no_store } = archived;
                         let groupchat =
                             type_ == xmpp_parsers::message::MessageType::Groupchat;
                         let mine = !groupchat && is_own(&from, local_jid);
@@ -1392,7 +1393,17 @@ async fn handle_event(
                         };
                         // В TUI — только новое: выкладка архива после рестарта
                         // иначе прокрутила бы недавний разговор вторично.
-                        let fresh = if stores_in_history(groupchat, mam_config.log_muc) {
+                        let fresh = if no_store {
+                            // XEP-0334: отправитель просил станцию не сохранять.
+                            // Не показываем и мы: без записи не остается ключа
+                            // дедупликации, а выкладка архива повторяется при
+                            // каждом заходе — без `<no-store/>` эта строка
+                            // выезжала бы в ленту заново, и ровно она-то
+                            // отличалась бы от всех прочих тем, что её нельзя
+                            // ни потерять, ни вывести один раз.
+                            tracing::debug!("MAM: станция помечена <no-store/>, в историю не идёт");
+                            false
+                        } else if stores_in_history(groupchat, mam_config.log_muc) {
                             store_message(
                                 history,
                                 local_jid,
@@ -1460,16 +1471,24 @@ async fn handle_event(
                         } else {
                             from.clone()
                         };
-                        let fresh = store_message(
-                            history,
-                            local_jid,
-                            &peer.to_string(),
-                            &body,
-                            if sent { Direction::Outgoing } else { Direction::Incoming },
-                            stamp,
-                            &ids,
-                        )
-                        .show();
+                        // XEP-0334: `<no-store/>` на пересланной станции — та же
+                        // просьба, что и на живой. Показуем (доставка карбона
+                        // одиночна, удвоить её нечем), в базу не пишем.
+                        let fresh = if payloads_no_store(&inner.payloads) {
+                            tracing::debug!("Carbons: копия помечена <no-store/>, в историю не идёт");
+                            true
+                        } else {
+                            store_message(
+                                history,
+                                local_jid,
+                                &peer.to_string(),
+                                &body,
+                                if sent { Direction::Outgoing } else { Direction::Incoming },
+                                stamp,
+                                &ids,
+                            )
+                            .show()
+                        };
                         tracing::debug!(
                             "Carbons: sent={sent} peer={peer} body_len={} fresh={fresh} stamp={stamp:?} ids={:?}",
                             body.len(), ids,
@@ -1666,7 +1685,11 @@ async fn handle_event(
                             // и в RoomMessage для oldest_stamp/clear_exhausted.
                             let stamp = extract_delay(&msg);
                             // Комнатное сообщение: в историю — только по log_muc
-                            if stores_in_history(true, mam_config.log_muc) {
+                            // и только если отправитель не попросил `<no-store/>`
+                            // (XEP-0334); показать его при этом всё равно надо.
+                            if stores_in_history(true, mam_config.log_muc)
+                                && !payloads_no_store(&msg.payloads)
+                            {
                                 store_message(
                                     history,
                                     local_jid,
@@ -1701,7 +1724,10 @@ async fn handle_event(
                             } else {
                                 from.clone()
                             };
-                            if from_known {
+                            // XEP-0334: `<no-store/>` — в историю не идёт, но в
+                            // ленту идёт: просьба была о хранении, а не о
+                            // показе.
+                            if from_known && !payloads_no_store(&msg.payloads) {
                                 store_message(
                                     history,
                                     local_jid,
@@ -2602,6 +2628,10 @@ struct Archived {
     ids: Vec<(String, IdKind)>,
     /// Дата из `<delay>` (XEP-0203), а не «сейчас».
     stamp: Option<i64>,
+    /// Оригинал помечен `<no-store/>` (XEP-0334) — подсказка переезжает в
+    /// архив внутри `<forwarded/>`, и спрашивать сервера, почему она уцелела,
+    /// бессмысленно: не сохранять — решение получателя.
+    no_store: bool,
 }
 
 /// Извлечь forwarded-сообщение из MAM-обёртки.
@@ -2675,7 +2705,15 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
                             }
                         }
                         tracing::debug!("MAM extracted: from={from} type={msg_type:?} body_len={} ids={}", body.len(), ids.len());
-                        return Some(Archived { from, type_: msg_type, to, body, ids, stamp });
+                        return Some(Archived {
+                            from,
+                            type_: msg_type,
+                            to,
+                            body,
+                            ids,
+                            stamp,
+                            no_store: stanza_no_store(&msg_el),
+                        });
                     }
                 }
             }
@@ -5964,6 +6002,57 @@ line 3</body>
             found.ids.is_empty(),
             "пробельный `@id` не ключ, а чужой ns не XEP-0359: {:?}",
             found.ids
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // XEP-0334 hints на пути в историю
+    // -----------------------------------------------------------------------
+
+    /// Отправитель сказал `<no-store/>` — архивная копия этой станции не имеет
+    /// права осесть в нашей базе: XEP-0334 §2 обязывает получателя не хранить
+    /// помеченную станцию, а `<forwarded/>` переносит подсказку дословно.
+    #[test]
+    fn t_archived_carries_the_no_store_hint() {
+        let msg = archived(
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>",
+                "<no-store xmlns='urn:xmpp:hints'/>",
+                "<body>не сохраняй меня</body></message>"
+            ),
+            "",
+        );
+        let found = extract_mam_forwarded(&msg).expect("выкладка разобрана");
+        assert!(found.no_store, "подсказка обязана дожить до решения о записи");
+
+        let plain = archived(
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>",
+                "<body>обычная</body></message>"
+            ),
+            "",
+        );
+        assert!(
+            !extract_mam_forwarded(&plain).expect("разобрана").no_store,
+            "без подсказки история работает как работала"
+        );
+    }
+
+    /// `<no-permanent-store/>` — другая подсказка (хранить можно, но не вечно),
+    /// под `<no-store/>` её подводить нельзя.
+    #[test]
+    fn t_archived_no_permanent_store_is_not_no_store() {
+        let msg = archived(
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>",
+                "<no-permanent-store xmlns='urn:xmpp:hints'/>",
+                "<body>можно, но не вечно</body></message>"
+            ),
+            "",
+        );
+        assert!(
+            !extract_mam_forwarded(&msg).expect("разобрана").no_store,
+            "XEP-0334 §2 определяет четыре разные подсказки — читаем ровно одну"
         );
     }
 

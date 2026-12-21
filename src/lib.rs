@@ -17,6 +17,7 @@ pub mod ui;
 pub mod wrap;
 pub mod xep_0184;
 pub mod xep_0313;
+pub mod xep_0334;
 pub mod xep_0363;
 pub mod xep_0373;
 pub mod xep_0384;
