@@ -551,7 +551,7 @@ impl MamEngine {
             // страниц больше, не продолжаем — пользователь хочет последние
             // N сообщений, а не весь архив.
             if matches!(sess.mode, MamMode::Latest { .. }) {
-                return self.finish_session(&key, true);
+                return self.finish_session(&key, Ending::PageEnough);
             }
 
             // Выбираем курсор в зависимости от направления:
@@ -579,7 +579,7 @@ impl MamEngine {
                     tracing::warn!(
                         "MAM {key}: сервер повторил курсор {cursor_val:?} — пагинация остановлена"
                     );
-                    return self.finish_session(&key, true);
+                    return self.finish_session(&key, Ending::CursorStuck);
                 }
                 sess.last_cursor = Some(cursor_val.clone());
 
@@ -612,7 +612,7 @@ impl MamEngine {
             // Сервер сказал «неполная страница», но не дал курсора
             // (нет <after> и нет <first>) — продолжить нечем. Считаем
             // архив исчерпанным, не показываем «прервана».
-            return self.finish_session(&key, true);
+            return self.finish_session(&key, Ending::NoCursor);
         }
 
         // Шаг 2: сегмент завершён (complete:true) → следующий сегмент
@@ -668,8 +668,9 @@ impl MamEngine {
             );
         }
 
-        // Шаг 4: финализация
-        self.finish_session(&key, complete)
+        // Шаг 4: финализация. До сюда доходит только `complete='true'`: все
+        // ветки шага 1 возвращают раньше.
+        self.finish_session(&key, Ending::Complete)
     }
 
     /// Сервер отверг запрос (XEP-0313 §7): снять сессию, не объявляя архив
@@ -755,36 +756,51 @@ impl MamEngine {
 
 // ---- Внутренние методы ---------------------------------------------------
 
+/// Чем закончилась выгрузка. Статус в ленте и флаг «архив пройден» — разные
+/// следствия одного события, поэтому и задаются одним смыслом, а не булевой
+/// переживкой: `<fin complete='false'/>` без курсора штатен для ленты
+/// («продолжать нечем»), но архива до начала не касается.
+enum Ending {
+    /// `<fin complete='true'/>` — сервер отдал всё запрошенное (XEP-0313 §4).
+    Complete,
+    /// Страница неполная, но курсора нет (ни `<after/>`, ни `<first/>`):
+    /// продолжить нечем, а значит с точки зрения ленты это последняя страница.
+    NoCursor,
+    /// Сервер повторил курсор — пагинация встала на месте (XEP-0059 §3).
+    CursorStuck,
+    /// `Latest`: за одной страницей и приходили.
+    PageEnough,
+}
+
 impl MamEngine {
-    fn finish_session(&mut self, key: &str, complete: bool) -> MamResult {
+    fn finish_session(&mut self, key: &str, ending: Ending) -> MamResult {
         let mut result = MamResult::default();
 
-        let msg = if complete {
-            "✓ Архив загружен.".to_string()
-        } else {
-            "→ Загрузка архива прервана.".to_string()
+        let msg = match ending {
+            Ending::Complete | Ending::PageEnough | Ending::NoCursor => {
+                "✓ Архив загружен.".to_string()
+            }
+            Ending::CursorStuck => "→ Загрузка архива прервана.".to_string(),
         };
 
         if let Some(sess) = self.sessions.remove(key) {
-            if complete {
-                match sess.mode {
-                    MamMode::Expanding
-                    | MamMode::FillGaps { .. }
-                    | MamMode::FillGapsAll
-                    | MamMode::Latest { .. }
-                    // XEP-0313 §4: `complete='true'` означает, что дальнейшая
-                    // пагинация запрошенным данным не нужна. Для полной
-                    // синхронизации запрошены все данные — значит архив и
-                    // вправду пройден, и повторять его при каждой активации
-                    // буфера незачем.
-                    | MamMode::SyncAll => {
-                        self.exhausted_jids.insert(key.to_string());
-                    }
-                    // `Older` — одна страница до `end`: страница полна не
-                    // значит «архив кончился», он мог кончиться только на
-                    // границе окна.
-                    MamMode::Older { .. } => {}
-                }
+            let walked = match sess.mode {
+                // `Older` — одна страница до `end`: страница полна не значит
+                // «архив кончился», он мог кончиться только на границе окна.
+                MamMode::Older { .. } => false,
+                // XEP-0313 §4: `complete='true'` означает, что дальнейшая
+                // пагинация запрошенным данным не нужна. Для полной
+                // синхронизации запрошены все данные — значит архив и вправду
+                // пройден. Без этого атрибута курс мы где-то посредине, а
+                // `exhausted` заморозил бы синхронизацию до `/mam reset`.
+                MamMode::SyncAll => matches!(ending, Ending::Complete),
+                // Остальные окна (`Latest`, `Expand`, `FillGaps*`) — попытка
+                // на этот интервал исчерпана: повторяем её только по явной
+                // команде либо когда сервер сам сказал, что данных больше нет.
+                _ => true,
+            };
+            if walked {
+                self.exhausted_jids.insert(key.to_string());
             }
 
             result.events.push(MamEvent::Complete {
