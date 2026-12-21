@@ -672,6 +672,27 @@ impl MamEngine {
         self.finish_session(&key, complete)
     }
 
+    /// Сервер отверг запрос (XEP-0313 §7): снять сессию, не объявляя архив
+    /// загруженным.
+    ///
+    /// `on_finished(complete: true)` здесь не годится: он ставит `exhausted`,
+    /// а это «дошли до начала архива» — после `service-unavailable` флаг
+    /// запретил бы любую повторную попытку, а пользователю показали бы
+    /// «✓ Архив загружен» там, где не пришло ни одной станции.
+    pub fn fail_session(&mut self, target: &Jid, reason: &str) -> MamResult {
+        let key = target.to_bare().to_string();
+        if self.sessions.remove(&key).is_none() {
+            return MamResult::default();
+        }
+        let mut result = MamResult::default();
+        result.events.push(MamEvent::Complete {
+            jid: key.clone(),
+            message: format!("⚠ Архив недоступен: {reason}"),
+        });
+        result.events.push(MamEvent::SessionDone { jid: key });
+        result
+    }
+
     /// Пришло сообщение для JID — отметить (нужно для fill_got_msgs).
     pub fn note_message_arrived(&mut self, jid: &str) {
         if let Some(sess) = self.sessions.get_mut(jid) {

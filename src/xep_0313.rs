@@ -5,15 +5,31 @@
 //! Выделено из `xmpp/mod.rs` в ходе рефакторинга.
 
 use crate::config::MamConfig;
-use crate::xmpp::parse_xep0082_stamp;
+use crate::xmpp::{format_rfc3339, parse_xep0082_stamp};
+use xmpp_parsers::jid::{BareJid, Jid};
 
 /// Сколько часов архива просить при пустой истории (первый запуск).
 pub(crate) const MAM_FIRST_RUN_WINDOW_SECS: i64 = 24 * 3600;
+
+/// Пространство имён RSM (XEP-0059).
+pub const RSM_NS: &str = "http://jabber.org/protocol/rsm";
 
 /// Самая ранняя дата, которую сервер MAM обычно соглашается принять как
 /// `start` (2010-01-01). Нижняя граница окна в [`mam_start`] — но только пока
 /// она не оказалась позже верхней: см. кламп там же.
 pub(crate) const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
+
+/// Объявил ли сервер страницу полной (XEP-0313 §4).
+///
+/// Специровка требует `complete='true'` ровно тогда, когда результатов не
+/// касался постраничный лимит, а иначе — атрибут отсутствует или `'false'`.
+/// Отсутствие здесь трактуются как «полно» сознательно: серверы, которые
+/// атрибут не пишут вовсе (часть старых сборок mod_mam), иначе загоняли бы
+/// backward-пагинацию в бесконечный цикл — курсор не кончается, `complete`
+/// не появляется. Значение, отличное от `'true'`, полной страницей не считается.
+fn fin_is_complete(payload: &minidom::Element) -> bool {
+    payload.attr("complete").map_or(true, |v| v == "true")
+}
 
 /// Статус выгрузки архива по `<fin/>` (XEP-0313 §4); `None`, если станция к
 /// MAM отношения не имеет.
@@ -21,11 +37,148 @@ pub fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
     if !payload.is("fin", "urn:xmpp:mam:2") {
         return None;
     }
-    Some(match payload.attr("complete") {
-        Some("false") => "MAM: archive replay incomplete (page limit)",
-        _ => "MAM: archive replay complete",
+    Some(if fin_is_complete(payload) {
+        "MAM: archive replay complete"
+    } else {
+        "MAM: archive replay incomplete (page limit)"
     })
 }
+
+/// Разобранный `<fin/>`: статус для пользователя плюс RSM-курсоры (XEP-0059).
+#[derive(Debug, PartialEq, Eq)]
+pub struct MamFinPage {
+    /// Страница полная — продолжать нечего (XEP-0313 §4).
+    pub complete: bool,
+    /// Готовая строка статуса; согласована с [`Self::complete`] — расхождение
+    /// «пользователю одно, движку другое» и было ошибкой.
+    pub status: &'static str,
+    /// `<after/>` — курсор forward-пагинации.
+    pub rsm_after: Option<String>,
+    /// `<first/>` — самый старый UID страницы; им и уходят ещё раньше через
+    /// `<before>` (сервер на backward-запрос `<after>` не шлёт).
+    pub rsm_first: Option<String>,
+}
+
+/// Разбор финишного IQ (XEP-0313 §4): `<fin/>` с обёрнутым `<set/>` (XEP-0059
+/// §3 — сервер обязан его прислать, но отсутствие не считается ошибкой).
+pub fn mam_fin_page(payload: &minidom::Element) -> Option<MamFinPage> {
+    let status = mam_fin_status(payload)?;
+    let set = payload.children().find(|c| c.is("set", RSM_NS));
+    let rsm = |name: &str| -> Option<String> {
+        set.and_then(|s| {
+            s.children()
+                .find(|c| c.is(name, RSM_NS))
+                .map(|c| c.text())
+                // Пустой `<after/>` — не курсор: с ним уйдёт `<after></after>`,
+                // сервер вернёт первую страницу, и её же мы позовём снова. Пустой
+                // `<first/>` читается как пустой `<before/>`, то есть «последняя
+                // страница», — backward-пагинация пошла бы по кругу. Пробелы
+                // срезаются: UID — непрозрачный токен, а `<first>` с переносами
+                // строки из размеченного ответа курсором не является.
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+    };
+    Some(MamFinPage {
+        complete: fin_is_complete(payload),
+        status,
+        rsm_after: rsm("after"),
+        rsm_first: rsm("first"),
+    })
+}
+
+/// Параметры одного MAM-запроса (XEP-0313 §3.5 + XEP-0059 §2.2).
+#[derive(Debug, Clone)]
+pub struct MamQuery<'a> {
+    /// Собеседник или комната: из него берётся `with` и адресат для MUC.
+    pub target: &'a Jid,
+    /// Поле `start` — уже в штампе XEP-0082.
+    pub start: Option<&'a str>,
+    /// Поле `end` — unix-время, форматируется здесь же.
+    pub end: Option<i64>,
+    /// RSM `max`; 0 — страницу не ограничивать (тогда `<set/>` не шлём).
+    pub max: u32,
+    /// Комнатный архив: `with` не шлём, IQ идёт прямо на комнату.
+    pub groupchat: bool,
+    /// Личный архив без `with` — некоторые серверы с фильтром молчат.
+    pub no_with_filter: bool,
+    /// `<before/>`: `Some("")` — последняя страница (XEP-0059 §2.4).
+    pub rsm_before: Option<&'a str>,
+    /// `<after>` — forward-курсор.
+    pub rsm_after: Option<&'a str>,
+}
+
+/// Экранить текст, пришедший извне (JID собеседника, RSM-курсор от сервера).
+///
+/// Курсор — данные сервера, `with` — JID контрагента: в обоих местах спецсимвол
+/// `&` или `<` ломает разбор станции (`MAM query parse error`) и выгрузка
+/// молча не начинается.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&apos;")
+        .replace('"', "&quot;")
+}
+
+/// Собрать `<query xmlns='urn:xmpp:mam:2'>` — нагрузку IQ type='set'.
+///
+/// Форма XEP-0004 (`type='submit'`, скрытое `FORM_TYPE` по XEP-0068) плюс
+/// RSM по XEP-0059: `<max/>` первым, как в примерах спецификации, и ровно один
+/// из `<before/>`/`<after/>` — вместе они недопустимы.
+pub fn mam_query_xml(q: &MamQuery) -> String {
+    let mut xml = String::from(
+        "<query xmlns='urn:xmpp:mam:2'>\n  \
+         <x xmlns='jabber:x:data' type='submit'>\n    \
+         <field var='FORM_TYPE' type='hidden'><value>urn:xmpp:mam:2</value></field>\n",
+    );
+    if let Some(start) = q.start {
+        xml.push_str(&format!("    <field var='start'><value>{}</value></field>\n", esc(start)));
+    }
+    if let Some(end_ts) = q.end {
+        match format_rfc3339(end_ts) {
+            Some(end) => xml.push_str(&format!("    <field var='end'><value>{end}</value></field>\n")),
+            None => tracing::warn!("MAM end={end_ts}: не удалось отформатировать как RFC 3339, пропускаем"),
+        }
+    }
+    if !q.groupchat && !q.no_with_filter {
+        // Личный архив §3.5.2: фильтр по собеседнику — голым JID'ом, сервер
+        // сравнивает поле с to/from, ресурс только помешал бы.
+        xml.push_str(&format!(
+            "    <field var='with'><value>{}</value></field>\n",
+            esc(&q.target.to_bare().to_string())
+        ));
+    }
+    xml.push_str("  </x>\n");
+    if q.max > 0 {
+        xml.push_str(&format!("  <set xmlns='{RSM_NS}'>\n    <max>{}</max>\n", q.max));
+        if let Some(after) = q.rsm_after {
+            xml.push_str(&format!("    <after>{}</after>\n", esc(after)));
+        } else if let Some(before) = q.rsm_before {
+            // Пустой `<before/>` — специальная форма XEP-0059 §2.4: последняя
+            // страница, то есть последние `max` сообщений архива.
+            if before.is_empty() {
+                xml.push_str("    <before/>\n");
+            } else {
+                xml.push_str(&format!("    <before>{}</before>\n", esc(before)));
+            }
+        }
+        xml.push_str("  </set>\n");
+    }
+    xml.push_str("</query>");
+    xml
+}
+
+/// Куда слать запрос: комнатный архив живёт на самой комнате, личный — на
+/// собственном сервере пользователя (XEP-0313 §3.1).
+pub fn mam_query_to(groupchat: bool, target: &Jid, server: &BareJid) -> Jid {
+    if groupchat {
+        target.clone()
+    } else {
+        server.clone().into()
+    }
+}
+
 
 /// С какой даты просить MAM-архив (поле `start`, XEP-0082).
 pub fn mam_start(cfg: &MamConfig, last_seen: Option<i64>, now: i64) -> Option<String> {

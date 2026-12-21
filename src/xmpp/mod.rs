@@ -11,7 +11,7 @@ pub mod util;
 pub mod ox;
 
 // Ре-экспорт ключевых утилит для обратной совместимости.
-pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, default_jid, format_ts, format_rfc3339, is_own, extract_iq_error_text};
+pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, default_jid, format_ts, format_rfc3339, is_own, extract_iq_error_text, stanza_error_reason};
 pub use ox::{OxState, OxKeyCache};
 
 use futures::stream::StreamExt;
@@ -32,7 +32,10 @@ use xmpp_parsers::{
 
 use crate::config::AccountConfig;
 use crate::xep_0363::{self, FtCommand, FtEvent};
-use crate::xep_0313::{mam_fin_status, mam_start, stores_in_history, MAM_FIRST_RUN_WINDOW_SECS};
+use crate::xep_0313::{
+    mam_fin_page, mam_query_to, mam_query_xml, mam_start, stores_in_history,
+    MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
+};
 use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem, parse_search_query};
 use crate::xep_0373::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
@@ -157,6 +160,11 @@ pub enum XmppEvent {
     /// `complete` — полный ли архив отдан; `target` — JID, для которого
     /// запрашивалась история (если известен).
     MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String>, rsm_first: Option<String> },
+    /// Сервер отверг MAM-запрос (XEP-0313 §7): `reason` — условие ошибки
+    /// (`service-unavailable`, `item-not-found`, …) или `<text/>` от сервера.
+    /// Отличается от [`Self::MamFinished`] тем, что архив не отдавался вовсе:
+    /// помечать его загруженным или исчерпанным нельзя.
+    MamError { target: Option<Jid>, reason: String },
     /// Настроение контакта (XEP-0107).
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
@@ -1774,56 +1782,40 @@ async fn handle_event(
                         other => {
                             // MAM fin (не потребляет other)
                             if let Iq::Result { id, payload: Some(el), .. } = &other {
-                                if let Some(status) = mam_fin_status(el) {
-                                    let complete = el.attr("complete").map_or(true, |v| v == "true");
-                                    // Извлекаем RSM <after/> и <first/> из <set/> внутри fin.
-                                    // Для backward-запроса (<before/>) сервер не шлёт <after>,
-                                    // только <first> — его используем как курсор для продолжения.
-                                    let rsm_set = el.children()
-                                        .find(|c| c.is("set", "http://jabber.org/protocol/rsm"));
-                                    let rsm_after = rsm_set.and_then(|set| set.children()
-                                        .find(|c| c.is("after", "http://jabber.org/protocol/rsm"))
-                                        .map(|c| c.text()));
-                                    let rsm_first = rsm_set.and_then(|set| set.children()
-                                        .find(|c| c.is("first", "http://jabber.org/protocol/rsm"))
-                                        .map(|c| c.text()));
-                                    tracing::debug!("MAM archive replay finished ({id}): {status} rsm_after={rsm_after:?} rsm_first={rsm_first:?}");
+                                if let Some(page) = mam_fin_page(el) {
+                                    tracing::debug!(
+                                        "MAM archive replay finished ({id}): {} rsm_after={:?} rsm_first={:?}",
+                                        page.status, page.rsm_after, page.rsm_first
+                                    );
                                     let target = mam_targets.remove(id.as_str());
                                     let _ = event_tx.send(XmppEvent::MamFinished {
-                                        complete,
+                                        complete: page.complete,
                                         target,
-                                        rsm_after,
-                                        rsm_first,
+                                        rsm_after: page.rsm_after,
+                                        rsm_first: page.rsm_first,
                                     });
                                 }
                             }
 
-                            // MAM ошибка: показываем в статус-буфере и закрываем сессию
-                            if let Iq::Error { id, payload: Some(el), .. } = &other {
+                            // MAM ошибка (XEP-0313 §7): причина — в статус-буфер,
+                            // а в движок идёт MamError, а не MamFinished:
+                            // сервер ничего не отдал, и объявлять архив
+                            // загруженным (и исчерпанным) — врать пользователю.
+                            if let Iq::Error { id, error, .. } = &other {
                                 if id.starts_with("mam-") {
-                                    let error_text = el.text();
-                                    let clean = error_text.trim();
-                                    let msg = if clean.is_empty() {
-                                        format!("⚠ MAM error ({id})")
-                                    } else {
-                                        format!("⚠ MAM error ({id}): {clean}")
-                                    };
+                                    let reason = stanza_error_reason(error);
+                                    let msg = format!("⚠ MAM error ({id}): {reason}");
                                     tracing::warn!("{msg}");
                                     let _ = event_tx.send(XmppEvent::SearchResult {
                                         query: None,
                                         items: vec![],
                                         lines: vec![msg],
                                     });
-                                    // Закрываем MAM-сессию в engine, иначе
-                                    // она зависнет навсегда и has_session
+                                    // Сессию всё равно надо снять, иначе она
+                                    // зависнет навсегда и has_session
                                     // заблокирует повторные запросы.
                                     let target = mam_targets.remove(id.as_str());
-                                    let _ = event_tx.send(XmppEvent::MamFinished {
-                                        complete: true,
-                                        target,
-                                        rsm_after: None,
-                                        rsm_first: None,
-                                    });
+                                    let _ = event_tx.send(XmppEvent::MamError { target, reason });
                                 }
                             }
 
@@ -2405,75 +2397,23 @@ async fn request_mam_for_jid(
     rsm_before: Option<&str>,
     rsm_after: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut query_xml = r#"<query xmlns='urn:xmpp:mam:2'>
-  <x xmlns='jabber:x:data' type='submit'>
-    <field var='FORM_TYPE'><value>urn:xmpp:mam:2</value></field>"#.to_string();
-    if let Some(start_str) = start {
-        query_xml.push_str(&format!(
-            r#"    <field var='start'><value>{start_str}</value></field>"#,
-        ));
-    }
-    if let Some(end_ts) = end {
-        if let Some(end_str) = format_rfc3339(end_ts) {
-            query_xml.push_str(&format!(
-                r#"    <field var='end'><value>{end_str}</value></field>"#,
-            ));
-        } else {
-            tracing::warn!("MAM end={end_ts}: не удалось отформатировать как RFC 3339, пропускаем");
-        }
-    }
-    if !groupchat && !no_with_filter {
-        // Личный архив §3.1.2: фильтр по собеседнику. Отключается через
-        // `no_with_filter` для gap fill — некоторые серверы не возвращают
-        // результаты с фильтром по контакту.
-        query_xml.push_str(&format!(
-            r#"    <field var='with'><value>{}</value></field>"#,
-            target.to_bare(),
-        ));
-    }
-    query_xml.push_str(
-        r#"  </x>"#
-    );
-    if max > 0 {
-        if let Some(after) = rsm_after {
-            query_xml.push_str(&format!(
-                r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <max>{max}</max>
-    <after>{after}</after>
-  </set>"#,
-            ));
-        } else if let Some(before_val) = rsm_before {
-            if before_val.is_empty() {
-                query_xml.push_str(&format!(
-                    r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <before/>
-    <max>{max}</max>
-  </set>"#,
-                ));
-            } else {
-                query_xml.push_str(&format!(
-                    r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <before>{before_val}</before>
-    <max>{max}</max>
-  </set>"#,
-                ));
-            }
-        } else {
-            query_xml.push_str(&format!(
-                r#"  <set xmlns='http://jabber.org/protocol/rsm'>
-    <max>{max}</max>
-  </set>"#,
-            ));
-        }
-    }
-    query_xml.push_str("</query>");
+    let query_xml = mam_query_xml(&MamQuery {
+        target,
+        start,
+        end,
+        max,
+        groupchat,
+        no_with_filter,
+        rsm_before,
+        rsm_after,
+    });
     let query: minidom::Element = query_xml.parse()
         .map_err(|e: minidom::error::Error| format!("MAM query parse error: {e}"))?;
     tracing::debug!("MAM query XML: {query_xml}");
     let id = format!("mam-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     mam_targets.insert(id.clone(), target.clone());
     // MUC MAM → IQ на комнату; личный архив → IQ на свой сервер
-    let to = if groupchat { target.clone() } else { server.clone().into() };
+    let to = mam_query_to(groupchat, target, server);
     let header = IqHeader {
         from: None,
         to: Some(to),

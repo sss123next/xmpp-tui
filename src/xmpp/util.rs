@@ -110,23 +110,77 @@ pub fn format_rfc3339(ts: i64) -> Option<String> {
     )
 }
 
+/// Имя условия ошибки — то же, что имя элемента в пространстве имён станз
+/// (RFC 6120 §8.3.3).
+///
+/// `xmpp-parsers` держит провода в атрибутах `#[xml(name = ...)]` и строку не
+/// отдаёт, поэтому список здесь — единственное место, где условие становится
+/// текстом для пользователя. Match намеренно без `_`: пусть сборка упадёт, когда
+/// апстрим добавит условие, чем молча соврёт «unknown error» там, где сервер
+/// объяснил причину.
+fn condition_name(
+    condition: &xmpp_parsers::stanza_error::DefinedCondition,
+) -> &'static str {
+    use xmpp_parsers::stanza_error::DefinedCondition as C;
+    match condition {
+        C::BadRequest => "bad-request",
+        C::Conflict => "conflict",
+        C::FeatureNotImplemented => "feature-not-implemented",
+        C::Forbidden => "forbidden",
+        // `gone` и `redirect` несут `<item address='…'>` — куда идти, нам не
+        // важно: пользователю нужно имя причины, а адрес описывает `<text/>`.
+        C::Gone { .. } => "gone",
+        C::InternalServerError => "internal-server-error",
+        C::ItemNotFound => "item-not-found",
+        C::JidMalformed => "jid-malformed",
+        C::NotAcceptable => "not-acceptable",
+        C::NotAllowed => "not-allowed",
+        C::NotAuthorized => "not-authorized",
+        C::PolicyViolation => "policy-violation",
+        C::RecipientUnavailable => "recipient-unavailable",
+        C::Redirect { .. } => "redirect",
+        C::RegistrationRequired => "registration-required",
+        C::RemoteServerNotFound => "remote-server-not-found",
+        C::RemoteServerTimeout => "remote-server-timeout",
+        C::ResourceConstraint => "resource-constraint",
+        C::ServiceUnavailable => "service-unavailable",
+        C::SubscriptionRequired => "subscription-required",
+        C::UndefinedCondition => "undefined-condition",
+        C::UnexpectedRequest => "unexpected-request",
+    }
+}
+
+/// Текст ошибки по разобранному `<error/>`.
+///
+/// Человекочитаемое сообщение ищется сначала под пустым ключом (это станза без
+/// `xml:lang`, каноничная форма), затем на любом языке: показать пользователю
+/// чужой язык честнее, чем голое `service-unavailable`.
+///
+/// Для станций, где `<error/>` доходит неразобранным (`payloads` у presence и
+/// message), есть свой читатель — `app::presence_error_text` /
+/// `app::message_error_text`: `StanzaError` падает на станции с незнакомым
+/// условием, а терять из-за этого событие нельзя.
+pub fn stanza_error_reason(error: &xmpp_parsers::stanza_error::StanzaError) -> String {
+    if let Some(note) = error.texts.get("").or_else(|| error.texts.values().next()) {
+        let note = note.trim();
+        if !note.is_empty() {
+            return note.to_string();
+        }
+    }
+    condition_name(&error.defined_condition).to_string()
+}
+
 /// Извлечь текст ошибки из IQ error (для disco-ошибок, подаётся как `String`).
+///
+/// `Iq::Error.payload` — это приложенный сервером исходный XML запроса
+/// (RFC 6120 §8.3.1: «MAY include», «recipients MUST NOT rely on this»), а не
+/// само `<error/>`; `xmpp-parsers` заполняет только `payload` конструктором и
+/// оставляет его `None` при разборе с провода. Прежняя ветка
+/// `payload: Some(el)` поэтому не срабатывала никогда, и любая ошибка — отказ
+/// архива, недоступный disco — превращалась в «unknown error».
 pub fn extract_iq_error_text(iq: &xmpp_parsers::iq::Iq) -> String {
-    if let xmpp_parsers::iq::Iq::Error {
-        payload: Some(el), ..
-    } = iq
-    {
-        let text = el.text();
-        let clean = text.trim();
-        if !clean.is_empty() {
-            return clean.to_string();
-        }
-        if let Some(cond) = el
-            .children()
-            .find(|c| c.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && c.name() != "text")
-        {
-            return cond.name().to_string();
-        }
+    if let xmpp_parsers::iq::Iq::Error { error, .. } = iq {
+        return stanza_error_reason(error);
     }
     "unknown error".to_string()
 }

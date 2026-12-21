@@ -935,26 +935,15 @@ impl App {
                         rsm_first,
                         buf_msg_count,
                     );
-
-                    // Показываем статус пользователю (в буфер контакта, не активный)
-                    for event in &result.events {
-                        match event {
-                            MamEvent::Progress { jid, message }
-                            | MamEvent::Complete { jid, message } => {
-                                tracing::info!("MAM: {jid} — {message}");
-                                if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
-                                    self.buffers.buffers[buf_idx].push(message.clone().into());
-                                }
-                            }
-                            MamEvent::SessionDone { jid } => {
-                                tracing::debug!("MAM session done: {jid}");
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    // Отправляем команды (RSM-продолжение, следующий чанк и т.д.)
-                    self.send_commands(result.commands);
+                    self.apply_mam_result(result);
+                }
+            }
+            XmppEvent::MamError { target, reason } => {
+                // Сервер отверг запрос: сессия снимается, архив не «загружен»
+                // и не исчерпан (см. MamEngine::fail_session).
+                if let Some(ref target) = target {
+                    let result = self.mam_engine.fail_session(target, &reason);
+                    self.apply_mam_result(result);
                 }
             }
             XmppEvent::BookmarksUpdated { items } => {
@@ -974,6 +963,30 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Разложить события MAM-движка по буферам и отправить продолжение
+    /// (RSM-страницу, следующий сегмент и т.д.). Общий финал для `MamFinished`
+    /// и `MamError`: у них разное решение движка, а разбор событий один.
+    fn apply_mam_result(&mut self, result: crate::mam::MamResult) {
+        // Показываем статус пользователю (в буфер контакта, не активный)
+        for event in &result.events {
+            match event {
+                MamEvent::Progress { jid, message }
+                | MamEvent::Complete { jid, message } => {
+                    tracing::info!("MAM: {jid} — {message}");
+                    if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
+                        self.buffers.buffers[buf_idx].push(message.clone().into());
+                    }
+                }
+                MamEvent::SessionDone { jid } => {
+                    tracing::debug!("MAM session done: {jid}");
+                }
+                _ => {}
+            }
+        }
+
+        self.send_commands(result.commands);
     }
 
     /// Вызывается при каждом нажатии клавиши в поле ввода — и только после
