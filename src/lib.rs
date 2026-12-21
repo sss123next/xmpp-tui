@@ -4,6 +4,8 @@ pub mod completion;
 pub mod config;
 pub mod control;
 pub mod corpus;
+/// Длинные справки: список тем для `/help` + Tab и страницы для `/help <key>`.
+pub mod help;
 pub mod history;
 pub mod mam;
 pub mod screen_check;

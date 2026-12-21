@@ -1,0 +1,1965 @@
+//! Long-form help for commands and XMPP concepts.
+//!
+//! Клиент печатал `/help` как таблицу в ленту разговора: 50 строк `usage` в
+//! духе «send to JID». Тому, кто не знает, что такое MAM или MUC, такая строка
+//! не объясняет ничего, а объяснять негде — документация лежит в репозитории,
+//! куда из-под TUI дороги нет.
+//!
+//! Отсюда этот модуль: одна таблица длинных справок, которую читают и список
+//! тем (`/help` + Tab), и страница темы (`/help <key>`).
+//!
+//! # Почему таблица, а не `docs/`
+//!
+//! Многоязычность планируется, но её нет. Значит текст живёт в одном месте и
+//! целиком — перевод потом ляжет вторым столом рядом, а не расползётся по
+//! литералам из веток диспатчера. `docs/USAGE.md` остаётся документацией для
+//! человека с браузером; здесь — справка для того, кто уже в клиенте.
+//!
+//! # Формат тела
+//!
+//! Порядок разделов одинаковый у всех тем — по нему человек читает страницу
+//! бегло: `Usage:`, `What it does`, `Where it goes on the wire` (для того, кто
+//! хочет понять протокол), `Examples`, `Gotchas`, `See also:`. Раздел — это
+//! строка-заголовок без отступа и строки с отступом в три пробела под ним;
+//! переносов по ширине здесь нет, их делает рисовальщик (`wrap_lines`).
+
+/// Справка об одной теме: команда или понятие протокола.
+#[derive(Debug, Clone, Copy)]
+pub struct HelpTopic {
+    /// Ключ — имя команды без `/` или имя понятия (`jid`, `presence`). Им же
+    /// аргумент `/help <key>`.
+    pub key: &'static str,
+    /// Заголовок страницы.
+    pub title: &'static str,
+    /// Одна строка в списке тем. Список — fzf-подобный, фильтр ищет подстроку
+    /// по всей строке, поэтому сюда попадает то, чем тему называют: «archive»,
+    /// «xep-0313», «groupchat».
+    pub summary: &'static str,
+    /// Длинная справка. Начинается с `Usage:`, заканчивается `See also:`.
+    pub body: &'static str,
+    /// Ключи соседних тем. Сторож проверяет, что они существуют: ссылка на
+    /// несуществующую тему — это та же ложь, что и команда, которой нет.
+    pub see_also: &'static [&'static str],
+}
+
+/// Все темы. Порядок — порядок списка: команды, которыми пользуются каждый
+/// день, потом разделы, потом понятия.
+pub const HELP_TOPICS: &[HelpTopic] = &[
+    HelpTopic {
+        key: "msg",
+        title: "/msg — send a message to one contact",
+        summary: "msg   send a message to a JID in one go (/msg <jid> <text>)",
+        body: "\
+Usage: /msg <jid> <text>
+
+What it does
+   Sends one message to <jid> without changing anything you are looking at.
+   The current conversation stays open and stays the target of plain typing.
+   If no chat with that contact is open yet, one is created on the spot, so
+   the reply has somewhere to land.
+
+Where it goes on the wire
+   One `<message to='...' type='chat'>` with a generated `id` — ordinary
+   one-to-one chat, RFC 6120 §5.1; XEP-0045 is not involved. Delivery receipts
+   (XEP-0184) are requested if the peer asked for them.
+
+Examples
+   /msg alice@example.org hi, still on for tonight?
+   /msg room@conf.example/news hello          (a bare JID is fine)
+
+Gotchas
+   Tab completes <jid> from your roster and from chats you have opened before;
+   a typo means the message goes to a stranger, not to an error screen — an
+   XMPP server accepts mail for domains it hosts whether or not the user
+   exists. Watch the tab bar: the buffer title is the JID it went to.
+   To keep talking to that contact afterwards, use /open (or /target) first
+   and then just type.
+
+See also: /say, /target, /open, jid",
+        see_also: &["say", "target", "open", "jid"],
+    },
+    HelpTopic {
+        key: "target",
+        title: "/target — where plain typing goes",
+        summary: "target  where plain typing goes: switch the peer, current chat",
+        body: "\
+Usage: /target <jid>
+
+What it does
+   Makes that address the peer plain typing goes to, opening (or reusing) its
+   buffer and switching to it. Afterwards an ordinary line you type is a
+   message to that contact; no command is needed.
+
+Where it goes on the wire
+   Nothing — this is local state. The next thing you type is the first stanza,
+   an ordinary `<message to='peer' type='chat'>`.
+
+Examples
+   /target alice@example.org     then just type
+   /target news@conf.example     a room can be a target too
+
+Gotchas
+   The address is checked here rather than at send time, so a typo is refused
+   with `is not a JID (… — target unchanged` instead of quietly accepting it
+   and failing on your next message. A resource is accepted and then dropped:
+   `/target alice@example.org/phone` targets `alice@example.org`, because the
+   client keys contacts by the bare JID — the phone session is not a separate
+   tab. `/open` does the same thing under another name.
+
+See also: /msg, /open, jid",
+        see_also: &["msg", "open", "jid"],
+    },
+    HelpTopic {
+        key: "say",
+        title: "/say — a line that starts with a slash",
+        summary: "say     send a literal line, even one starting with /",
+        body: "\
+Usage: /say <text>
+
+What it does
+   Sends <text> to the current target. It is exactly what typing the line
+   without the leading `/` would do, and it exists for the one case plain
+   typing cannot express: text whose first character is a slash, which the
+   client would otherwise read as a command.
+
+Examples
+   /say see the note in the changelog   the text is sent verbatim
+   /say /help is not what this does     a leading slash survives
+
+Gotchas
+   Spelling it wrong has no side effects but sends nothing: an unknown word is
+   answered with `Unknown: … Try /help`, and the line stays on the screen
+   rather than going out. Like any message, it goes to the current target —
+   check the tab title before a /say you cannot unsay.
+
+See also: /msg, /target",
+        see_also: &["msg", "target"],
+    },
+    HelpTopic {
+        key: "open",
+        title: "/open — open (or create) a chat with a contact",
+        summary: "open    open a chat tab for a JID, alias /o",
+        body: "\
+Usage: /open <jid>
+
+What it does
+   Opens the buffer for a contact and switches to it, creating it if it does
+   not exist yet. Functionally identical to /target — same buffer lookup, same
+   activation — so the two differ only in the line they print.
+
+Examples
+   /open alice@example.org
+   /o news@conf.example         alias, same behaviour
+
+Gotchas
+   Opening a chat is not joining a room: `/open` on a room JID gives you a
+   buffer to write into without ever sending presence, so nobody in the room
+   sees you and no history is backfilled — use /join for that. To find a
+   contact by name rather than by address, press Tab after the command and
+   pick from the roster instead of typing a half-remembered domain.
+
+See also: /target, /join, jid",
+        see_also: &["target", "join", "jid"],
+    },
+    HelpTopic {
+        key: "close",
+        title: "/close — shut the current tab, stay subscribed",
+        summary: "close   close current tab (leaves a room, keeps roster/history)",
+        body: "\
+Usage: /close
+
+What it does
+   Closes the current buffer and moves you to its neighbour. If the buffer was
+   a room, you leave it (others see you go). Also clears what MAM remembered
+   about paging for that peer, so a later /mam history starts from scratch
+   rather than continuing a stale cursor.
+
+Examples
+   /close            while a chat or room tab is focused
+
+Gotchas
+   Nothing is deleted: the conversation stays in local history and the contact
+   stays in your roster — this is a window being shut, not a relationship
+   ending. System tabs (Status, Hotlist, Debug) cannot be closed. If you want
+   the conversation gone, use /remove — and read what it really deletes
+   before you do.
+
+See also: /remove, /leave, /mam",
+        see_also: &["remove", "leave", "mam"],
+    },
+    HelpTopic {
+        key: "remove",
+        title: "/remove — unsubscribe, and erase the local history",
+        summary: "remove  delete a contact: roster entry + local history (destructive)",
+        body: "\
+Usage: /remove <jid>
+
+What it does
+   The destructive one. Closes the buffer, asks the server to drop the contact
+   from your roster, and — when the server confirms — deletes every stored
+   message of that thread from the local database, including its search index.
+   For a room, you also leave it.
+
+Where it goes on the wire
+   An IQ-set to the server with `<item jid='...' subscription='remove'/>` in
+   the roster namespace (RFC 6120 §8.3). The deletion from SQLite happens when
+   the answer comes back, not when you press Enter.
+
+Examples
+   /remove alice@example.org
+   /remove                 the current buffer's contact (refused for system tabs)
+
+Gotchas
+   There is no confirmation prompt and no undo: the local transcript is gone,
+   and /search stops finding it (its cache is cleared for that thread). The
+   server's archive is not touched — XEP-0313 offers this client no way to
+   purge it, so /mam history can bring the text back from the server even
+   after the local copy is gone.
+
+See also: /close, /mam, archive",
+        see_also: &["close", "mam", "archive"],
+    },
+    HelpTopic {
+        key: "clear",
+        title: "/clear — wipe the lines of this buffer",
+        summary: "clear   erase the visible lines of the current buffer",
+        body: "\
+Usage: /clear
+
+What it does
+   Drops the lines of the current buffer: the transcript, the unread counter,
+   and the scroll position go with them. It is a screen wipe, not a deletion —
+   nothing leaves the machine and nothing is deleted from disk.
+
+Examples
+   /clear        after a wall of join notices you do not want to scroll past
+
+Gotchas
+   What you cleared is not gone from the database: the messages stay in SQLite
+   and come back with /mam history or the next /search. But the in-memory
+   window is gone, so /copy after a /clear copies an empty buffer, and
+   scrollback above the fold is not recoverable by scrolling — only by
+   reloading from the database.
+
+See also: /close, /copy, /mam",
+        see_also: &["close", "copy", "mam"],
+    },
+    HelpTopic {
+        key: "copy",
+        title: "/copy — copy mode: scroll, select, put on clipboard",
+        summary: "copy    copy mode: scroll back, select lines, copy to clipboard",
+        body: "\
+Usage: /copy
+
+What it does
+   Enters copy mode: the input line stops being an input line and the keys
+   below drive the transcript instead. You can scroll past what fits on
+   screen, mark a range, and put it on the clipboard either as rendered text or
+   as the raw line stored in the buffer.
+
+     j / k        scroll one line down / up
+     space        start or extend the selection
+     a            select every line in the buffer
+     c            copy the selection, formatted as displayed
+     p            copy the selection, raw
+     Esc or q     leave copy mode
+
+Examples
+   /copy  then  k k k  space  j j  c     scroll up three, select two, copy
+   /copy  then  a  p                     copy the whole buffer raw
+
+Gotchas
+   While copy mode is on, the input line shows `Copy mode: use /copy or press
+   Esc` — text you type there is not sent by Enter. The clipboard needs a
+   clipboard: under Wayland or over SSH an unavailable tool shows up as a
+   failed copy rather than a silent one. Scrolling keys in copy mode are j/k;
+   the mouse wheel works too.
+
+See also: /clear, archive",
+        see_also: &["clear", "archive"],
+    },
+    HelpTopic {
+        key: "search",
+        title: "/search — find old messages, in this buffer or everywhere",
+        summary: "search  full-text search over local history, @word, #tag, in: myself",
+        body: "\
+Usage: /search <query>
+
+What it does
+   Looks through the local SQLite database (FTS5) — not the server — for
+   messages matching the text and prints the hits with date and author.
+   Without a focused chat it searches every conversation you have; with one
+   focused it searches that conversation only, and its header says which.
+
+Examples
+   /search invoice                  plain words
+   /search @alice                   only messages from alice@example.org
+   /search #specs                   only messages tagged #specs
+   /search in: myself               only what you yourself wrote
+   /search @alice #plans            modifiers combine
+   /search alice@example.org        a bare JID alone also means that peer
+
+Gotchas
+   Search is local, so it can only find what this machine stored: messages from
+   before you started using the client, or from another device, are not here
+   until MAM backfills them — run /mam history first, then search again. An
+   empty result prints a line about the server not supporting XEP-0313 even
+   though no request was sent; the wording predates local search and only
+   means `no hits here`. There is no command that searches the server's archive
+   for you: pull it with MAM and search the local copy.
+
+See also: /mam, search-syntax, archive",
+        see_also: &["mam", "search-syntax", "archive"],
+    },
+    HelpTopic {
+        key: "mam",
+        title: "MAM — Message Archive Management (XEP-0313)",
+        summary: "mam   the server-side archive: backfill, /mam, gaps (XEP-0313)",
+        body: "\
+Usage: /mam <history|more|fillgaps>
+
+What it does
+   MAM is the server's copy of your message history. It is what lets a client
+   that has never seen this conversation show it: you ask the server, the
+   server answers with a page of old stanzas, and the client inserts them into
+   the buffer above whatever it already had. `/mam history` asks for one
+   contact or room, `/mam more` asks for the next page further back, and
+   `/mam fillgaps` looks for holes between the pages already loaded.
+
+Subcommands
+   /mam history [jid]    load one page (50 messages) older than what this
+                         buffer already has; without a JID, its own peer
+   /mam history N        same, for N messages (1..=200)
+   /mam history --all    fetch the whole archive of this peer: the first call
+                         only asks you to confirm, the second one starts it
+   /mam more             one more page further back, using the server's cursor
+   /mam fillgaps         ask about the holes between loaded pages
+
+Where it goes on the wire
+   An IQ-get to the server with `<query xmlns='urn:xmpp:mam:2'/>` and a data
+   form (JIDs, since/until, optional `with` field for one peer — XEP-0313 §4),
+   usually wrapped in `<archive namespace='...'>` so MUC archives are not
+   confused with private ones. The answer arrives as many `<result/>` messages
+   followed by one `<fin/>`, which carries the paging result set (XEP-0059) —
+   that is where the next page's cursor comes from.
+
+Examples
+   /mam history alice@example.org   load the archive with one contact
+   /mam history --all               confirm, then run it again to fetch all
+   /mam more                        one page further back in this buffer
+   /mam fillgaps                    look for what is missing between pages
+
+Gotchas
+   MAM has to be enabled per account (`[account.mam] enabled = true` in the
+   config, see /config) or nothing answers at all, and the silence looks
+   exactly like an empty archive. Not every server stores MUC traffic either,
+   and XEP-0313 offers no way to ask 'what do you store'. Archive pages walk
+   backwards in time, so 'more' means 'older', and a page that comes back
+   empty is the server saying 'that is the beginning' — which is also what it
+   says when archiving is off. What stays on screen is capped by the buffer
+   ceiling (`Buffer::reader_cap`): older lines are served from SQLite instead
+   of being kept in memory.
+
+See also: /search, /config, archive, stanza",
+        see_also: &["search", "config", "archive", "stanza"],
+    },
+    HelpTopic {
+        key: "join",
+        title: "/join — enter a multi-user chat room",
+        summary: "join    join a room (MUC, XEP-0045), with a nick",
+        body: "\
+Usage: /join <room> [nick]
+
+What it does
+   Enters a chat room, creating its tab and making it current. The room is a
+   JID like any other — `news@conf.example` — and the nick is the name other
+   people see you as inside it. Without a nick the server picks one (usually
+   the resource of your connection, or the room's default).
+
+Where it goes on the wire
+   One `<presence to='room@service/nick'>` (XEP-0045 §7.2.1). The room answers
+   with a burst of presences — one per participant — which is what fills the
+   occupant list, and with its topic.
+
+Examples
+   /join news@conf.example
+   /join news@conf.example alice      ask for a specific nick
+   /join room@conf.example            then /nick alice to rename yourself
+
+Gotchas
+   Both parts are parsed before anything is sent, so a malformed room or a
+   nick containing `/` is refused with `Cannot join '…' (…)` and no tab is
+   created. A nick already taken comes back later as a presence error (409)
+   from the room, not as a refusal here — the tab is already open by then.
+   Joining is not subscribing: a room is not a contact and does not appear in
+   your roster. `/open room@conf.example` looks similar and is not the same:
+   it makes a buffer without ever sending presence.
+
+See also: /leave, /muc, /nick, /topic",
+        see_also: &["leave", "muc", "nick", "topic"],
+    },
+    HelpTopic {
+        key: "leave",
+        title: "/leave — leave a room",
+        summary: "leave   leave the current room, or one you name",
+        body: "\
+Usage: /leave <room>
+
+What it does
+   Leaves a room. Without an argument it leaves the room you are looking at;
+   with one it leaves the room you name, which is how you clean up a room you
+   joined from another tab and forgot.
+
+Where it goes on the wire
+   `<presence to='room@service/nick' type='unavailable'/>` (XEP-0045 §7.14);
+   other participants see you leave. The local occupant list for that room is
+   dropped, since it stops being updated the moment you are out.
+
+Examples
+   /leave                       the room in the current tab
+   /leave news@conf.example     a room you are in elsewhere
+
+Gotchas
+   Leaving a room is not deleting its history: the transcript stays in the
+   database and the tab can be reopened with /join. Without an argument and
+   while looking at anything that is not a room the command does nothing but
+   print its usage. To also forget the bookmark, use /bookmark --remove.
+
+See also: /join, /close, /bookmark",
+        see_also: &["join", "close", "bookmark"],
+    },
+    HelpTopic {
+        key: "muc",
+        title: "/muc — room commands under one prefix",
+        summary: "muc     room commands as a prefix: /muc nick, /muc occupants",
+        body: "\
+Usage: /muc <join|leave|nick|topic|occupants|bookmark|bookmarks>
+
+What it does
+   A prefix, not a feature. Every subcommand runs the same code as the bare
+   command, so /muc nick and /nick behave identically. It exists so a room
+   command can be addressed explicitly when you are reading a different tab —
+   bare /topic and /nick act on the room you are looking at, and only on a
+   room.
+
+Examples
+   /muc occupants news@conf.example     who is in another room
+   /muc nick alice                       rename yourself in the current room
+   /muc join news@conf.example alice     same as /join with the same arguments
+
+Gotchas
+   An unknown subcommand is refused with the list of real ones. The prefix
+   covers only what this client can do in a room: moderation (ops, voice,
+   bans), invitations and room configuration are not implemented, and a room
+   that requires any of them must be handled in another client.
+
+See also: /join, /nick, /topic, /occupants, presence",
+        see_also: &["join", "nick", "topic", "occupants", "presence"],
+    },
+    HelpTopic {
+        key: "topic",
+        title: "/topic — the subject of a room",
+        summary: "topic   set the subject of the room you are in",
+        body: "\
+Usage: /topic <text>
+
+What it does
+   Announces a new subject for the room in the current tab. The subject is the
+   line the room shows at the top and what other clients display in their
+   roster entry for it.
+
+Where it goes on the wire
+   A `<message to='room@service' type='groupchat'>` carrying a `<subject>`
+   element (XEP-0045 §8.1). Everyone in the room receives it, including you.
+
+Examples
+   /topic release 2.3 — planning      in a room tab
+   /muc topic release 2.3             the same, spelled as a room command
+
+Gotchas
+   The client prints `Topic sent to …` — that is only the fact that it sent
+   the stanza. If the room rejects the change (not an authorisation you hold,
+   or a locked subject), no echo comes back and the old subject stays; nothing
+   else will tell you. In a one-to-one chat there is no subject to set, and
+   the command says so rather than pretending.
+
+See also: /nick, /muc",
+        see_also: &["nick", "muc"],
+    },
+    HelpTopic {
+        key: "nick",
+        title: "/nick — your name inside a room",
+        summary: "nick    change your nick in the current room (XEP-0045)",
+        body: "\
+Usage: /nick <nick>
+
+What it does
+   Renames you in the room you are currently in. A nick belongs to one
+   participation: it says nothing about your account, and the same person can
+   sit in two rooms under two names.
+
+Where it goes on the wire
+   A fresh `<presence to='room@service/newnick'>` (XEP-0045 §7.6); the room
+   replies with your new presence and an `unavailable` presence for the old
+   nick, which is how everyone learns the change.
+
+Examples
+   /nick alice
+   /muc nick alice         the same through the room prefix
+
+Gotchas
+   Only usable in a room tab — in a private chat there is no participation to
+   rename, and the client says so. A nick containing `/` is refused on the
+   spot, because the slash separates a room from a resource and the name would
+   parse as someone else. If the nick is taken the room answers with an error
+   (409) shortly after your request; the confirmation printed at send time is
+   not a promise, and until the server's echo arrives your old nick is still
+   what others see.
+
+See also: /join, /topic, presence, jid",
+        see_also: &["join", "topic", "presence", "jid"],
+    },
+    HelpTopic {
+        key: "occupants",
+        title: "/occupants — who is in the room",
+        summary: "occupants  who is here: participants of a room, alias /who",
+        body: "\
+Usage: /occupants [room]
+
+What it does
+   Prints the participants of the room in the current tab, or of the room you
+   name. The list is built from the presences the room has broadcast, so it is
+   the live set, not a roster of members.
+
+Examples
+   /occupants                       current room
+   /occupants news@conf.example     another room you are in
+   /who                             alias, same behaviour
+
+Gotchas
+   The answer is only as good as the presences received: right after /join the
+   room is still sending them, and `No occupants known for … yet.` usually
+   means 'the burst has not arrived', not 'nobody is here'. A nick can carry
+   tags such as `(moderator)` when the room announces the role. This client can
+   read roles but cannot change them — moderation belongs in a client that
+   implements it.
+
+See also: /muc, /join, presence",
+        see_also: &["muc", "join", "presence"],
+    },
+    HelpTopic {
+        key: "bookmarks",
+        title: "/bookmarks — the list of rooms you keep",
+        summary: "bookmarks  open the bookmark list (XEP-0402)",
+        body: "\
+Usage: /bookmarks
+
+What it does
+   Opens the bookmarks tab and asks the server for the current list, so what
+   you read is what the account holds rather than what this session happened
+   to remember. Bookmarks live on the server, which is why a new device shows
+   the same rooms.
+
+Examples
+   /bookmarks        open the list
+
+Gotchas
+   The list is per account, so a room you joined once and never bookmarked is
+   not in it. Auto-join on connect happens only for entries saved with
+   autojoin; see /bookmark. Rooms left with /leave keep their bookmark — the
+   two commands are not opposites.
+
+See also: /bookmark, /join",
+        see_also: &["bookmark", "join"],
+    },
+    HelpTopic {
+        key: "bookmark",
+        title: "/bookmark — save or drop one room",
+        summary: "bookmark  add/remove a room bookmark: name, nick, autojoin",
+        body: "\
+Usage: /bookmark <room> [--name N] [--nick N] [--password P] [--autojoin yes/no]
+
+What it does
+   Adds a room to the bookmarks stored on your account, or updates the entry
+   if it is already there: the display name, the nick to use there, the
+   password of a protected room, and whether to join automatically when the
+   client connects.
+
+Where it goes on the wire
+   A PEP publish of an XEP-0402 bookmark item (`<conference jid='…' name='…'
+   autojoin='…'>` with `<nick/>` and `<password/>` children). It is stored
+   under your account, so every client that reads bookmarks sees the change.
+
+Examples
+   /bookmark news@conf.example --nick alice --autojoin yes
+   /bookmark news@conf.example --name 'Project news'
+   /bookmark --remove news@conf.example      drop the entry
+
+Gotchas
+   The room is canonicalised before publishing, so the entry does not end up
+   keyed by however you happened to type it. --remove deletes the bookmark but
+   does not leave the room, and /leave does not delete the bookmark; if you
+   want both, run both. The client prints `Publishing bookmark for …` — the
+   server's answer arrives separately.
+
+See also: /bookmarks, /join, pep",
+        see_also: &["bookmarks", "join", "pep"],
+    },
+    HelpTopic {
+        key: "mood",
+        title: "/mood — how you feel, as metadata",
+        summary: "mood    set your mood (XEP-0107), none clears it",
+        body: "\
+Usage: /mood [name] [text]
+
+What it does
+   Attaches a mood from XEP-0107 to your presence — `happy`, `tired`, `afk`
+   and about eighty other names — with an optional free-text note. It is
+   metadata about you, not a message: other clients may show it as an icon or
+   ignore it entirely. Without arguments it prints what you currently have.
+
+Where it goes on the wire
+   A `<mood xmlns='http://jabber.org/protocol/mood'>` extended element on your
+   next presence (XEP-0107 §2), published through PEP. `none` sends an empty
+   mood, which is how a mood is cleared.
+
+Examples
+   /mood tired writing until late
+   /mood none                     clear it
+   /mood                          show the current mood
+
+Gotchas
+   Sending is off unless the config turns it on: with `[ui] send_mood = false`
+   the command answers `Mood sending is disabled in config` and nothing
+   leaves the machine, while incoming moods from other people are still
+   received and shown. The list of names is fixed by the specification — Tab
+   after `/mood ` completes it; an unknown word is sent as typed and most
+   servers will accept it silently, so nobody else will see anything.
+
+See also: /status, presence, pep",
+        see_also: &["status", "presence", "pep"],
+    },
+    HelpTopic {
+        key: "status",
+        title: "/status — available, away, do not disturb",
+        summary: "status  your availability: chat, away, dnd, xa + status text",
+        body: "\
+Usage: /status [chat|away|dnd|xa] [message]
+
+What it does
+   Sets how available you look to everyone who is subscribed to you, with an
+   optional line of text next to it. Without arguments it prints the status
+   you currently have (which is `chat` until you change it).
+
+     chat   available for chat
+     away   away from the keyboard
+     dnd    do not disturb
+     xa     extended away — gone for a long time
+
+Where it goes on the wire
+   A `<presence>` with a `<show>` child carrying the word and an optional
+   `<status>` with your text (RFC 6121 §4.7.2). It is broadcast to your
+   subscribers; it is not a message and nobody has to acknowledge it.
+
+Examples
+   /status dnd in a meeting until 5
+   /status chat
+   /status                      what am I set to right now
+
+Gotchas
+   The word must be one of the four; anything else is answered with `Invalid
+   status '…'` and the previous status is kept. The status is local state that
+   the client re-announces — it is not read back from the server, so a status
+   set in another client is not visible here until you set it again. Any word
+   you invent ('brb') is refused; put that in the text instead.
+
+See also: /mood, presence, roster",
+        see_also: &["mood", "presence", "roster"],
+    },
+    HelpTopic {
+        key: "upload",
+        title: "/upload — put a file on an HTTP upload service",
+        summary: "upload  send a file: upload service (XEP-0363) + offer",
+        body: "\
+Usage: /upload <file> [--jid JID] [--mime MIME]
+
+What it does
+   Uploads a file to the HTTP upload service your server advertises (or the
+   one in your config) and prints the resulting short URL. With --jid the
+   client also offers the file to that contact as a private file transfer, so
+   the other side sees an offer rather than a link to paste.
+
+Where it goes on the wire
+   A slot request (IQ-get with `<slot xmlns='urn:xmpp:http:upload:0'/>`)
+   followed by an HTTP PUT of the file to the URL the service returned
+   (XEP-0363 §6). An offer, if requested, is a `<message>` carrying a
+   `<propose>` element (XEP-0363 §11).
+
+Examples
+   /upload ~/shots/plot.png
+   /upload ~/shots/plot.png --jid alice@example.org
+   /upload report.pdf --mime application/pdf
+
+Gotchas
+   No service, no upload: a server that does not advertise one makes the
+   command fail before any bytes move, and the fix is either the server's
+   configuration or /ibb, which is slow enough to hurt. Very large files are
+   refused before the request; the ceiling is a warning about the service's
+   own limit, which is usually tens of megabytes.
+
+See also: /ibb, /ft-status, file-transfer",
+        see_also: &["ibb", "ft-status", "file-transfer"],
+    },
+    HelpTopic {
+        key: "ibb",
+        title: "/ibb — send a file through the server",
+        summary: "ibb     file over XEP-0047, no public URL, slow but always works",
+        body: "\
+Usage: /ibb <jid> <file>
+
+What it does
+   Sends a file to one contact by chopping it into small chunks wrapped in
+   messages that travel through the server. This is the fallback that needs
+   nothing from either side but an XMPP connection: no upload service, no
+   direct connection, no public URL that anyone could fetch.
+
+Where it goes on the wire
+   `<data xmlns='http://jabber.org/protocol/ibb' sid='…' seq='…'>` stanzas with
+   base64 chunks of 4 KiB (XEP-0047), each acknowledged before the next goes
+   out. That is roughly a stanza per 4 KiB, so a 10 MiB file is thousands of
+   round-tripped stanzas.
+
+Examples
+   /ibb alice@example.org ~/notes/diff.txt
+
+Gotchas
+   Slow is not an exaggeration — prefer /upload when a service exists. The
+   transfer runs in the background and shows in /ft-status; closing the tab
+   does not cancel it. Files above a few megabytes are warned about before
+   starting, and both sides must stay online for the whole transfer.
+
+See also: /upload, /ft-status, file-transfer",
+        see_also: &["upload", "ft-status", "file-transfer"],
+    },
+    HelpTopic {
+        key: "ft-status",
+        title: "/ft-status — what is transferring right now",
+        summary: "ft-status  file transfers in flight, progress, failures",
+        body: "\
+Usage: /ft-status
+
+What it does
+   Lists the file transfers this session knows about — offered, accepted,
+   in progress, finished, failed — with how far each one has got. Uploads and
+   /ibb sends run in the background, so this is how you find out what happened
+   after you continued reading.
+
+Examples
+   /ft-status
+
+Gotchas
+   The list lives in the application, not on the server: after a restart the
+   status of an interrupted transfer is not recoverable, and a transfer that
+   died with the connection may still be shown as in progress. Nothing here
+   cancels a transfer — the commands stop at reporting.
+
+See also: /upload, /ibb, file-transfer",
+        see_also: &["upload", "ibb", "file-transfer"],
+    },
+    HelpTopic {
+        key: "ox",
+        title: "/ox — OpenPGP keys for instant messaging",
+        summary: "ox      OpenPGP key on your account (XEP-0373), fingerprints",
+        body: "\
+Usage: /ox [status|publish|fingerprint|key|help]
+
+What it does
+   Works with OpenPGP keys published on your XMPP account (XEP-0373): prints
+   whether OX is active and what your fingerprint is, publishes your public
+   key so contacts can find it, and lists the keys of contacts that the client
+   has already picked up.
+
+Where it goes on the wire
+   The public key is published as an OpenPGP PEP node (XEP-0373 §4); you learn
+   your contacts' keys from PEP notifications, without asking each of them.
+
+Examples
+   /ox                    status: active, fingerprint, cached keys
+   /ox publish            put your public key on the account
+   /ox fingerprint        just the fingerprint
+   /ox key alice@example.org   a contact's key, if it has arrived
+
+Gotchas
+   Keys arrive on their own schedule: a contact who has never published one
+   simply is not in the cache, and `No OX keys cached` is the normal answer
+   early on. Publishing needs a key known to the client — see the config
+   section on OpenPGP. And the honest limitation: this client publishes and
+   reads keys, it does not currently encrypt the messages it sends, so OX here
+   is key management, not private conversation yet.
+
+See also: encryption, pep, jid",
+        see_also: &["encryption", "pep", "jid"],
+    },
+    HelpTopic {
+        key: "theme",
+        title: "/theme — colours, without restarting",
+        summary: "theme   switch palette: dark, light, edge",
+        body: "\
+Usage: /theme <name>
+
+What it does
+   Switches the whole palette — borders, timestamps, focus, the input line —
+   to one of the built-in themes. The change is immediate and applies to every
+   tab.
+
+Examples
+   /theme light        for a terminal with a white background
+   /theme dark
+   /theme edge         higher contrast
+
+Gotchas
+   The name must be one of the three, and a wrong one is answered with the
+   list. The switch lasts until the next start: the theme in the config wins
+   again on connect, so put it in the config file (see /config) to keep it.
+   True-colour themes need a terminal that reports colours honestly — a
+   TERM that claims fewer colours gives a flatter palette, not an error.
+
+See also: /config, /notify",
+        see_also: &["config", "notify"],
+    },
+    HelpTopic {
+        key: "notify",
+        title: "/notify — desktop notifications, on and off",
+        summary: "notify  desktop notifications on/off (toggles with no argument)",
+        body: "\
+Usage: /notify [on|off]
+
+What it does
+   Turns desktop notifications on or off; with no argument it flips whatever
+   the state now is. The state is invisible on screen, so every call answers
+   with the state it left you in.
+
+Examples
+   /notify off          while you read something long
+   /notify              flip it back
+   /notify on
+
+Gotchas
+   Whether a room message is worth a notification is configured separately:
+   with the config asking for mentions only, turning notifications on does not
+   make every line of a busy room shout — the answer line tells you which
+   policy is active. Notifications need a working notifier in the desktop
+   session; over SSH or in a bare terminal there is nowhere to send them, and
+   the toggle still succeeds.
+
+See also: /theme, /config",
+        see_also: &["theme", "config"],
+    },
+    HelpTopic {
+        key: "config",
+        title: "/config — where the config lives, and what goes in it",
+        summary: "config  print the config path, or the whole example config",
+        body: "\
+Usage: /config [example]
+
+What it does
+   Without arguments, prints the path of the configuration file the client is
+   actually using. With `example`, prints the bundled sample configuration in
+   full, comment lines included — every switch documented at the place you can
+   copy it from.
+
+Examples
+   /config                    which file is in effect
+   /config example            read the annotated sample
+
+Gotchas
+   The path is where the client would write, which is not necessarily where
+   you last edited it: check it after moving things around or changing XDG
+   variables. Edits to the file are read at startup — there is no reload
+   command, so restart for anything in it to take effect. Several switches
+   mentioned in other help pages live in this file: `[account.mam] enabled`,
+   `[ui] send_mood`, `[ui.notifications]`, `[ui] theme`.
+
+See also: /theme, /mam, /mood",
+        see_also: &["theme", "mam", "mood"],
+    },
+    HelpTopic {
+        key: "rawxml",
+        title: "/rawxml — log every stanza",
+        summary: "rawxml  stanza log on/off into the Debug tab (XEP debugging)",
+        body: "\
+Usage: /rawxml [on|off]
+
+What it does
+   Turns the stanza log on: every XML element that arrives gets appended to the
+   Debug tab, so you can see what the server actually sent rather than what the
+   client decided to show. Without an argument it toggles the current state.
+
+Examples
+   /rawxml on         then switch to the Debug tab
+   /rawxml            toggle
+   /rawxml off
+
+Gotchas
+   Turning it on clears the Debug tab first, so a log of the previous session
+   is gone — copy it out (/copy with the Debug tab focused) before you need it
+   twice. The log is a firehose in a busy room; leave it off outside
+   debugging, and never paste a stanza log somewhere public without reading
+   it: it contains tokens and messages verbatim.
+
+See also: /memory, stanza",
+        see_also: &["memory", "stanza"],
+    },
+    HelpTopic {
+        key: "memory",
+        title: "/memory — what the client is holding",
+        summary: "memory  memory report: RSS, buffers, roster, transfer pools",
+        body: "\
+Usage: /memory
+
+What it does
+   Prints a report of what the process is holding: RSS from the kernel, then
+   the client's own accounting — how many buffers, messages, timestamps and
+   bytes of text they carry, roster entries and their strings, contact
+   resources, file-transfer pools and buffers, and the connection task's own
+   counters.
+
+Examples
+   /memory        when the terminal feels heavier than it should
+
+Gotchas
+   It is a snapshot, not a leak detector: RSS includes whatever the allocator
+   has borrowed from the operating system and has not returned, so a number
+   that stays high after you closed a big conversation is the allocator
+   reusing ground, not the conversation still being there. The interesting
+   columns are the per-buffer line counts and total string bytes — those fall
+   when a buffer is really released.
+
+See also: /close, /rawxml",
+        see_also: &["close", "rawxml"],
+    },
+    HelpTopic {
+        key: "help",
+        title: "/help — this help, and how to read it",
+        summary: "help    the command table; Tab after /help browses long pages",
+        body: "\
+Usage: /help
+
+What it does
+   Prints the command table — every command with its usage line — and the list
+   of keys. That is the short form: one line each, enough to remind you of a
+   name, not enough to explain a protocol.
+
+   The long form is the browser: press Tab after `/help ` and a list of topics
+   opens on the left with the page under the cursor on the right. Arrow keys
+   and PageUp/PageDown move the cursor, the mouse wheel scrolls it, Enter puts
+   the topic into the command line, and Enter again opens the page full screen
+   where it wraps and scrolls.
+
+Examples
+   /help            the table of commands and keys
+   /help mam        the MAM page
+   /help jid        what a JID is
+   /help <Tab>      browse every topic
+
+Gotchas
+   A topic you cannot find is a filter problem, not a missing page: the filter
+   is a substring match over the whole list line, so `xep-0313`, `archive` and
+   `mam` all reach the same page. Concepts (jid, stanza, presence) are topics
+   too, but they are not commands — `/presence` does nothing, while
+   `/help presence` explains presence. In a `See also:` line that convention
+   continues: a name with a slash is a command you can type, a name without
+   one is a concept to open with `/help`. The client's own notices mix English
+   and Russian depending on which code path printed them; help pages quote
+   them as printed.
+
+See also: /config, /copy, stanza, jid",
+        see_also: &["config", "copy", "stanza", "jid"],
+    },
+    HelpTopic {
+        key: "quit",
+        title: "/quit — leave",
+        summary: "quit    disconnect and exit, alias /q (Ctrl+Q on empty input)",
+        body: "\
+Usage: /quit
+
+What it does
+   Disconnects and exits. Anything you typed but did not send is lost;
+   everything already sent is on the server.
+
+Examples
+   /quit
+   /q                  alias
+   Ctrl+Q              the same, but only when the input line is empty
+
+Gotchas
+   There is no confirmation and no prompt about transfers still running — an
+   /upload or /ibb in flight dies with the process, and the other side is left
+   with an offer that never completes. Check /ft-status first if that matters.
+   Ctrl+Q with text in the input line does nothing on purpose: the keystroke
+   is reserved for an empty line so a mid-sentence exit is not one keypress
+   away.
+
+See also: /close, /ft-status",
+        see_also: &["close", "ft-status"],
+    },
+    HelpTopic {
+        key: "jid",
+        title: "JID — the address, and its three parts",
+        summary: "jid   an XMPP address: local@domain/resource, what each part means",
+        body: "\
+Usage: localpart@domainpart/resourcepart
+
+What it does
+   A JID (Jabber ID, RFC 6120 §3) is an XMPP address. Only
+   `localpart@domainpart` is required; the third part names one particular
+   connected session of that account.
+     local@example.org            the account, as such
+     local@example.org/laptop     that account's laptop session
+     room@conf.example/alice      one participant inside a room
+   Messages addressed to the bare JID are delivered to all of the account's
+   sessions (the server decides which get it); messages addressed to a full
+   JID go to that one session. That is why your phone and your laptop both
+   ring: the sender addressed the bare JID.
+
+Where it goes on the wire
+   In the `to` and `from` attributes of every stanza. Your own outgoing
+   messages carry no `from` — the server fills it in, and adds the resource it
+   knows your session by.
+
+Examples
+   /target alice@example.org            talk to the account
+   /join news@conf.xmpp.example         a room is a JID too
+   /occupants news@conf.xmpp.example    its participants are full JIDs
+
+Gotchas
+   Case matters in the resource part, not in the local or domain part, and the
+   client keys contacts by the bare JID: two resources of one person are one
+   contact in the roster and two rows in `/occupants`. A room occupant's JID
+   is `room@service/nick`, so the nick you see is not an address you can
+   write to directly — write to the room, with the nick in the payload.
+
+See also: /target, /msg, /occupants, /muc, roster",
+        see_also: &["target", "msg", "occupants", "muc", "roster"],
+    },
+    HelpTopic {
+        key: "stanza",
+        title: "Stanza — the three kinds of thing XMPP sends",
+        summary: "stanza  message / presence / iq: what actually travels, XEP-0313 results",
+        body: "\
+Usage: <message/>  <presence/>  <iq/>
+
+What it does
+   A stanza is one XML element sent over the connection. There are exactly
+   three kinds, and everything in XMPP — a chat line, a mood, an archive
+   query — is one of them, usually with a namespaced extension hung off it:
+     message   a chat line, a room subject, a file offer
+     presence  'I am here', 'I am away', who is in a room
+     iq        a request and one answer: get my roster, publish this, give me
+               an upload slot
+
+Where it goes on the wire
+   Every stanza has `from` and (usually) `to`; an `<iq>` also has `type`
+   (`get`/`set` going out, `result`/`error` coming back) and an `id` that ties
+   the answer to the question. Extensions add their own namespace —
+   `urn:xmpp:mam:2` for archive queries, `http://jabber.org/protocol/mood` for
+   a mood — which is how one connection carries many unrelated features.
+
+Examples
+   /rawxml on        then read the Debug tab: every stanza, as sent
+   /help muc         which stanza joining a room really is
+
+Gotchas
+   `/rawxml on` prints incoming stanzas only; what this client sends you can
+   see in the log file (`/config` for the path). An `<iq type='error'>` in the
+   log is the server refusing a request, and it usually arrives silently —
+   several commands print only 'sent' and let the error land here.
+
+See also: /rawxml, /mam, presence, jid",
+        see_also: &["rawxml", "mam", "presence", "jid"],
+    },
+    HelpTopic {
+        key: "presence",
+        title: "Presence — who is here, and how available",
+        summary: "presence  who is online, status show/chat/away/dnd/xa, room occupants",
+        body: "\
+Usage: sent by the client; read with /status, /occupants, /mood
+
+What it does
+   Presence is the 'I exist and here is how' broadcast. It carries whether you
+   are connected at all, the availability word (`chat`, `away`, `dnd`, `xa`),
+   your status text, your mood, and — inside a room — who the participants are
+   and which nick each of them is using. The occupant list in this client is
+   nothing but the presences the room has broadcast.
+
+Where it goes on the wire
+   `<presence>` with no type means 'here'; `type='unavailable'` means 'gone'.
+   `<show>` carries away/dnd/xa (`chat` is the absence of `<show>`),
+   `<status>` the free text. It is broadcast to everyone subscribed to you
+   (RFC 6121 §4.4), and inside a room to every participant.
+
+Examples
+   /status dnd reading      announce do-not-disturb
+   /occupants               the presences this room has sent
+   /help roster               who of your contacts you are watching
+
+Gotchas
+   Presence is state that the server keeps for you, but this client keeps its
+   own copy of your own status and re-announces it: a status you set from your
+   phone is not read back. An occupant list that looks empty right after
+   /join means the presences have not arrived yet, not that the room is empty.
+
+See also: /status, /occupants, /mood, roster, stanza",
+        see_also: &["status", "occupants", "mood", "roster", "stanza"],
+    },
+    HelpTopic {
+        key: "roster",
+        title: "Roster — the contact list, and what subscribing means",
+        summary: "roster  the contact list, groups, subscriptions, why contacts appear",
+        body: "\
+Usage: the left panel; edited with /remove, filled by the server
+
+What it does
+   Your roster is the server-side list of contacts, with display names, groups
+   and a subscription state. It is stored on the account, not in this
+   machine, so every client shows the same list. The left panel is the roster
+   plus any chat you opened that is not in it.
+
+Where it goes on the wire
+   The list arrives as one `<iq type='result'>` with
+   `<query xmlns='jabber:iq:roster'>` at login, then as single-item pushes
+   when anything changes (RFC 6121 §2). Each item carries a subscription:
+   `both` means you see each other's presence, `from`/`to` one way only,
+   `none` nothing.
+
+Examples
+   /remove alice@example.org      take a contact off the list
+   /help presence                 what subscribing buys you
+
+Gotchas
+   A contact can be in your roster with no chat tab, and a chat tab can exist
+   for someone who is not in the roster at all — writing to a stranger does
+   that, and the server does not stop you. Removing a contact from the roster
+   deletes the local transcript of that conversation too (/remove), which is
+   not the case in most other clients. Rooms are not roster entries; they live
+   in bookmarks.
+
+See also: /remove, /bookmarks, presence, stanza",
+        see_also: &["remove", "bookmarks", "presence", "stanza"],
+    },
+    HelpTopic {
+        key: "archive",
+        title: "Archive — where old messages live, and which copy you see",
+        summary: "archive  three copies: server archive, local database, screen buffer",
+        body: "\
+Usage: read with /mam, /search, /copy
+
+What it does
+   There are three copies of any conversation, and they are not the same
+   thing:
+     the server's archive   what MAM (XEP-0313) can hand back, per account
+     the local database     what this machine stored, searchable with /search
+     the buffer on screen   the window in memory, capped in length
+
+Where it goes on the wire
+   The archive is fetched with MAM queries and pages (see /mam). The local
+   database is SQLite with a full-text index; nothing goes over the network
+   when you search it. The buffer is neither: it is a slice of the database
+   plus what arrived while you were looking.
+
+Examples
+   /mam history alice@example.org   pull the server's copy into the buffer
+   /search invoice                  ask the local database
+   /memory                          how much of the third copy you are holding
+
+Gotchas
+   The buffer is the shortest of the three: past its ceiling old lines stop
+   living in memory and are read from the database when you scroll — which is
+   why /copy copies what is on screen and not the whole thread. A server that
+   does not archive, or an account with archiving switched off, answers with
+   nothing at all, and 'nothing' looks exactly like an empty conversation.
+   /remove deletes the local copy only.
+
+See also: /mam, /search, /remove, search-syntax",
+        see_also: &["mam", "search", "remove", "search-syntax"],
+    },
+    HelpTopic {
+        key: "file-transfer",
+        title: "File transfer — three routes, and how to choose",
+        summary: "file-transfer  how a file gets there: /upload, /ibb, offers, /ft-status",
+        body: "\
+Usage: /upload <file> | /ibb <jid> <file>
+
+What it does
+   Two working routes, chosen by what the server offers:
+     /upload   the file goes to an HTTP upload service and comes back as a
+               short URL; with --jid the URL is also offered to that contact
+     /ibb      the file is chopped into 4 KiB base64 chunks and sent through
+               the server as messages — slow, but needs nothing from anyone
+
+Where it goes on the wire
+   /upload asks for a slot (XEP-0363 §6) and then PUTs the bytes over plain
+   HTTPS to a URL that anyone who knows it can fetch. /ibb streams
+   `<data xmlns='http://jabber.org/protocol/ibb'>` stanzas (XEP-0047), each
+   acknowledged before the next.
+
+Examples
+   /upload ~/shots/plot.png --jid alice@example.org
+   /ibb alice@example.org ~/notes/diff.txt
+   /ft-status                 what is in flight, and how far
+
+Gotchas
+   An upload URL is public in the ordinary sense: it is a link, and a link is
+   a secret only as long as nobody has it. Both routes run in the background —
+   closing the tab does not stop them, /quit does, mid-transfer. There is no
+   resume: an interrupted transfer starts again from the beginning.
+
+See also: /upload, /ibb, /ft-status, stanza",
+        see_also: &["upload", "ibb", "ft-status", "stanza"],
+    },
+    HelpTopic {
+        key: "search-syntax",
+        title: "Search syntax — @who, #tag, in: myself",
+        summary: "search-syntax  @peer, #tag, in: myself, bare JID, combining them",
+        body: "\
+Usage: /search <words> [@peer] [#tag] [in: myself]
+
+What it does
+   Full-text search over the messages stored on this machine. Plain words are
+   matched by the database's text index; the modifiers narrow the set:
+     @peer         only messages from that contact (bare JID, or roster name)
+     #tag          only messages carrying that tag
+     in: myself    only the messages you sent yourself
+   A bare JID with no `@` in front of it means the same as `@peer`.
+
+Examples
+   /search roadmap                    every message mentioning roadmap
+   /search @alice roadmap             roadmap, but only from alice
+   /search #specs                     everything tagged #specs
+   /search in: myself @bob            what you told bob
+   /search alice@example.org          everything with that peer
+
+Gotchas
+   Text search is word-based: a fragment inside a word is not found the way
+   grep would find it, and punctuation is not part of the term — search
+   `xmpp`, not `xmpp-tui`, if the hyphen was not part of the stored word.
+   The results are the local database only: nothing is asked of the server, so
+   a conversation that was never on this machine has to be pulled with /mam
+   history first. Deleting a thread (/remove) also clears its search index and
+   the cached result set, so it stops showing up immediately.
+
+See also: /search, archive, /mam",
+        see_also: &["search", "archive", "mam"],
+    },
+    HelpTopic {
+        key: "encryption",
+        title: "Encryption — what is encrypted here, and what is not",
+        summary: "encryption  TLS to the server, OpenPGP keys via /ox, no E2EE yet",
+        body: "\
+Usage: /ox for keys; the rest is configured, not commanded
+
+What it does
+   Two different protections get confused constantly, so separately:
+     transport   TLS between this client and your server. On by default, and
+                 it protects only that hop: the server reads your messages.
+     end-to-end  messages readable only by the recipient. This client does not
+                 do it yet.
+
+Where it goes on the wire
+   TLS is negotiated when the connection is established (RFC 6120 §5) and
+   covers everything after it. Keys for future end-to-end work are published
+   through XEP-0373: your public OpenPGP key sits in a PEP node of your
+   account, and contacts learn it from PEP notifications — that part is what
+   /ox publish and /ox key are for.
+
+Examples
+   /ox status              is OX active, what is my fingerprint
+   /ox publish             put my public key where contacts can find it
+   /ox key alice@…         the key the client learned for a contact
+
+Gotchas
+   Publishing a key is not encrypting anything: today the client publishes and
+   collects keys but still sends messages in clear text (protected by TLS,
+   readable by the server). Certificate handling is Trust On First Use — a
+   fingerprint you have never seen is accepted and remembered; check
+   fingerprints against the server operator if that matters to you, and see
+   the tofu log when a fingerprint changes.
+
+See also: /ox, pep, /config",
+        see_also: &["ox", "pep", "config"],
+    },
+    HelpTopic {
+        key: "pep",
+        title: "PEP — publishing small things about yourself",
+        summary: "pep  personal eventing: bookmarks, mood, public keys, own avatar",
+        body: "\
+Usage: used underneath /bookmark, /mood, /ox
+
+What it does
+   Personal Eventing Protocol is not a command; it is the plumbing that lets an
+   account publish small documents about itself so every client and every
+   contact sees the same ones. Bookmarks, your mood, your public OpenPGP key
+   all travel this way, each under its own node.
+
+Where it goes on the wire
+   A `<message>` carrying a `<pubsub xmlns='http://jabber.org/protocol/pubsub#event'>`
+   item to the bare JID (XEP-0163): publishing your bookmark list, for
+   instance, is a message to yourself that the server stores and re-broadcasts.
+   Subscribers get later versions pushed to them without asking.
+
+Examples
+   /bookmark news@conf.example --autojoin yes   publishes a PEP item
+   /ox publish                                  publishes a key item
+   /mood tired                                  publishes a mood item
+
+Gotchas
+   Because PEP items live on the server, they are shared between clients: a
+   bookmark list written by another client overwrites yours wholesale, and the
+   last writer wins. A contact who is not subscribed simply never sees your
+   updates — which usually means they use a client nobody subscribes to, not
+   that anything failed here.
+
+See also: /bookmark, /ox, /mood, stanza",
+        see_also: &["bookmark", "ox", "mood", "stanza"],
+    },
+];
+
+/// Что показывает browse-окно: список тем или список аргументов одной команды.
+///
+/// Окно переиспользует попап fzf-дополнения, поэтому здесь только модель —
+/// какой список рисовать и что показывать в предпросмотре под курсором. Одна
+/// функция на список и на предпросмотр нужна по той же причине, по которой у
+/// ростера одна функция на навигацию и рисунок: иначе предпросмотр живёт под
+/// одной строкой, а Enter срабатывает на другой.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BrowseSource {
+    /// Все темы справка — то, что человек ищет, когда не знает названия.
+    Topics,
+    /// Значения аргумента команды: `(команда, таблица значений)`.
+    Args(&'static str, &'static [(&'static str, &'static str)]),
+}
+
+/// Значения аргументов, достойные отдельной строки справки: их смысл не
+/// выводится из названия, а выбрать их надо, не читая исходники. Строка
+/// таблицы обязана быть именно тем, что подставляется в командную строку, —
+/// список этого окна одновременно является списком Tab-дополнения.
+pub static ARG_HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "status",
+        &[
+            ("chat", "available for chat; an incoming call is fine"),
+            ("away", "you are away; the client still sends your messages"),
+            ("dnd",
+             "do not disturb; ask people not to expect a quick answer"),
+            ("xa",
+             "extended away — gone long enough that a reply may not come today"),
+        ],
+    ),
+    (
+        "mood",
+        &[("none", "clear the mood (XEP-0107 sends an empty mood element)")],
+    ),
+    (
+        "theme",
+        &[
+            ("dark", "dark palette"),
+            ("light", "light palette, for terminals with a white background"),
+            ("edge", "high-contrast palette"),
+        ],
+    ),
+    (
+        "notify",
+        &[
+            ("on", "desktop notifications enabled"),
+            ("off", "desktop notifications disabled"),
+        ],
+    ),
+    (
+        "rawxml",
+        &[
+            ("on", "log every stanza in the Debug tab"),
+            ("off", "stop logging; the Debug tab keeps what it already has"),
+        ],
+    ),
+    (
+        "config",
+        &[("example", "print the bundled example configuration")],
+    ),
+    (
+        "mam",
+        &[
+            ("history", "load a page older than what the buffer has"),
+            ("more", "next page further back, following the server's cursor"),
+            ("fillgaps", "ask about the holes between loaded pages"),
+        ],
+    ),
+    (
+        "upload",
+        &[
+            ("--jid", "offer the uploaded file to this contact in private"),
+            ("--mime", "content type to announce instead of the guessed one"),
+        ],
+    ),
+    (
+        "bookmark",
+        &[
+            ("--name", "display name of the room"),
+            ("--nick", "nick to use in that room"),
+            ("--password", "password of a password-protected room"),
+            ("--autojoin", "join automatically on connect (yes|no)"),
+            ("--remove", "drop the bookmark (the room is not left)"),
+        ],
+    ),
+    (
+        "muc",
+        &[
+            ("join", "same as /join, but addressable from any tab"),
+            ("leave", "same as /leave"),
+            ("nick", "change your nick in the room"),
+            ("topic", "show or set the room subject"),
+            ("occupants", "list the participants of this or another room"),
+            ("who", "alias of occupants"),
+            ("bookmark", "save this room as a bookmark"),
+            ("bookmarks", "open the bookmarks tab"),
+        ],
+    ),
+    (
+        "ox",
+        &[
+            ("status", "what is published, and to whom you have keys"),
+            ("publish", "upload your public OpenPGP key to your account"),
+            ("fingerprint", "print the fingerprint of your key"),
+            ("key", "fetch the published key of another account"),
+            ("help", "the subcommand list of this command"),
+        ],
+    ),
+];
+
+/// Таблица значений аргумента команды, если она есть. Имя возвращается из
+/// самой таблицы, а не из строки ввода: `BrowseSource` обязан владеть
+/// `'static`-именем, а `/Help` и `/theme ` — одно и то же слово в разном
+/// регистре.
+pub fn arg_table(
+    command: &str,
+) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+    ARG_HELP
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(name, table)| (*name, *table))
+}
+
+/// Что показать browse-окну над строкой ввода, если строка — вызов справки.
+///
+/// `None` — строка к справке отношения не имеет: Tab над `/msg alice` обязан
+/// дополнять адрес, а не вываливать список тем. Отличить «не справка» от
+/// «справка со списком тем» важно ровно потому, что иначе вызывающий начал бы
+/// угадывать режим по длине строки — и угадал бы неверно.
+///
+/// Байтового положения дополняемого слова здесь нет нарочно: попап держит
+/// фильтр в собственном буфере, а слово для замены берёт из
+/// [`crate::completion::word_bounds`]). Две позиции на один и тот же кусок
+/// строки — это drift, который мы уже чинили у ростера.
+pub fn browse_source(line: &str) -> Option<BrowseSource> {
+    let trimmed = line.trim_start();
+    // Регистр имени команды диспатчеру не важен (`/HELP` работает), так что и
+    // здесь сравнение по нижнему регистру. ASCII, а не `to_lowercase`: с
+    // не-ASCII регистопреобразование меняет длину слова, а следом идёт срез
+    // по байту — `/İ<Tab>` иначе паниковал бы на границе символа.
+    let head = trimmed.split_whitespace().next()?.to_ascii_lowercase();
+    if head != "/help" && head != "/h" {
+        return None;
+    }
+    let body = trimmed[head.len()..].trim_start();
+    // `/theme` и `theme` — одно и то же имя: ведущая косая черта после
+    // `/help ` допускается, и лишние её повторы тоже.
+    let token = body.split_whitespace().next().unwrap_or_default();
+    let name = token.trim_start_matches('/');
+    let key = find(name).map(|topic| topic.key).unwrap_or(name);
+    let Some((command, table)) = arg_table(key) else {
+        return Some(BrowseSource::Topics);
+    };
+    // Имя команды ещё добирается (`/help /the`) — показываем темы, чтобы
+    // список не опустел под недописанным словом. Как только после имени есть
+    // пробел, человек перешёл к значению.
+    if body[token.len()..].starts_with(char::is_whitespace) {
+        Some(BrowseSource::Args(command, table))
+    } else {
+        Some(BrowseSource::Topics)
+    }
+}
+
+/// Строки списка browse-окна.
+pub fn browse_candidates(source: &BrowseSource) -> Vec<String> {
+    match source {
+        BrowseSource::Topics => candidates(),
+        BrowseSource::Args(_, table) => {
+            table.iter().map(|(value, _)| (*value).to_string()).collect()
+        }
+    }
+}
+
+/// Предпросмотр под курсором. Кандидат передаётся строкой списка, а не
+/// индексом: рисовальщик и обработчик Enter считают курсор одними руками.
+pub fn browse_preview(source: &BrowseSource, candidate: &str) -> String {
+    match source {
+        BrowseSource::Topics => {
+            let key = topic_of_candidate(candidate);
+            match find(key) {
+                Some(topic) => topic.body.to_string(),
+                None => format!(
+                    "No page for `{key}` yet — the topic is listed but not \
+                     written.\nEsc closes this window."
+                ),
+            }
+        }
+        BrowseSource::Args(command, table) => {
+            let value = topic_of_candidate(candidate);
+            let meaning = table
+                .iter()
+                .find(|(v, _)| *v == value)
+                .map(|(_, m)| *m)
+                .unwrap_or("no note for this value");
+            let page = find(command).map(|topic| topic.body).unwrap_or("");
+            format!(
+                "  /{command} {value} — {meaning}\n\n{page}\nFull page: /help {command}\n\
+                 (Enter completes the command line; Esc closes this window.)"
+            )
+        }
+    }
+}
+
+/// Тема по ключу: с ведущим `/` и без, в любом регистре; алиасы команд
+/// (`/h` → `help`) разворачиваются сюда же. Лишние слова после ключа не
+/// мешают: `/help /theme dnd` — это страница `/theme`, а не «нет такой темы»
+/// (из browse-окна строка складывается именно так).
+pub fn find(key: &str) -> Option<&'static HelpTopic> {
+    // `split_whitespace` сам пропускает пробелы, отдельный `trim()` тут —
+    // только работа для clippy.
+    let key = key
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('/')
+        .to_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    let key = crate::app::commands::COMMAND_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == key)
+        .map(|(_, target)| *target)
+        .unwrap_or(key.as_str());
+    HELP_TOPICS.iter().find(|t| t.key == key)
+}
+
+/// Строка темы в списке.
+pub fn list_line(topic: &HelpTopic) -> String {
+    format!("{}  {}", topic.key, topic.summary)
+}
+
+/// Все строки списка — кандидаты Tab-дополнения после `/help `.
+pub fn candidates() -> Vec<String> {
+    HELP_TOPICS.iter().map(list_line).collect()
+}
+
+/// Ключ темы из строки списка: первый токен. Одна функция на список и на
+/// подстановку — иначе список показывает «mam archive…», а вставляется
+/// «archive…».
+pub fn topic_of_candidate(line: &str) -> &str {
+    line.split_whitespace().next().unwrap_or_default()
+}
+
+/// Строки-ссылки темы в том виде, в каком их печатать (`See also: /say, jid` —
+/// команда с `/`, понятие без).
+pub fn see_also_line(topic: &HelpTopic) -> String {
+    let parts: Vec<String> = topic
+        .see_also
+        .iter()
+        .map(|k| {
+            if crate::app::commands::COMMAND_HELP
+                .iter()
+                .any(|c| c.name == *k)
+            {
+                format!("/{k}")
+            } else {
+                (*k).to_string()
+            }
+        })
+        .collect();
+    format!("See also: {}", parts.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_find_accepts_a_leading_slash_and_case() {
+        assert_eq!(find("/MAM").map(|t| t.key), Some("mam"));
+        assert_eq!(find("jid").map(|t| t.key), Some("jid"));
+        assert_eq!(
+            find(" /msg ").map(|t| t.key),
+            find("msg").map(|t| t.key),
+            "пробелы вокруг аргумента не меняют тему"
+        );
+    }
+
+    #[test]
+    fn test_find_resolves_command_aliases_to_the_same_page() {
+        // `/h` — алиас `/help`: страница должна быть одна, а не «нет темы».
+        for (alias, target) in crate::app::commands::COMMAND_ALIASES {
+            let by_alias = find(alias).map(|t| t.key);
+            let by_target = find(target).map(|t| t.key);
+            assert_eq!(
+                by_alias, by_target,
+                "алиас /{alias} обязан вести на ту же страницу, что /{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_of_nothing_is_none() {
+        assert!(find("").is_none());
+        assert!(find("/").is_none());
+        assert!(find("  ").is_none());
+        assert!(find("no_such_topic").is_none());
+    }
+
+    #[test]
+    fn test_candidate_line_carries_the_searchable_summary() {
+        // Фильтр списка — подстрока по всей строке, поэтому в ней живёт и
+        // ключ, и то, чем тему называют. Регистр фильтра не учитывает
+        // (`CompletionPopup::filtered` приводит обе стороны к нижнему), поэтому
+        // и здесь сравнение по нижнему регистру.
+        let lines = candidates();
+        let mam = lines.iter().find(|l| l.starts_with("mam ")).expect("mam");
+        let lower = mam.to_lowercase();
+        assert!(lower.contains("archive"), "{mam}");
+        assert!(lower.contains("xep-0313"), "{mam}");
+        assert_eq!(topic_of_candidate(mam), "mam", "вставляется только ключ");
+    }
+
+    /// Тема без страницы — это `/help <имя>` с отказом на ровном месте и
+    /// молчание Tab'а: человек вызвал справку о команде, о которой клиент сам
+    /// же сказал, что её знает.
+    #[test]
+    fn test_every_command_of_the_reference_has_its_own_page() {
+        let mut missing: Vec<&str> = Vec::new();
+        for command in crate::app::commands::COMMAND_HELP {
+            if find(command.name).is_none() {
+                missing.push(command.name);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "нет страниц справки для {} команд: {}",
+            missing.len(),
+            missing.join(", ")
+        );
+    }
+
+    /// Понятия, без которых «что такое MAM» остаётся без ответа, — не команды,
+    /// их ни `/help` не перечисляет, ни Tab не дополняет как команды.
+    #[test]
+    fn test_the_concepts_a_newcomer_asks_about_have_pages() {
+        for concept in [
+            "jid",
+            "stanza",
+            "presence",
+            "roster",
+            "muc",
+            "mam",
+            "archive",
+            "mood",
+            "file-transfer",
+            "search-syntax",
+            "encryption",
+            "pep",
+        ] {
+            assert!(
+                find(concept).is_some(),
+                "понятие `{concept}` объяснено быть должно"
+            );
+        }
+    }
+
+    #[test]
+    fn test_candidates_are_the_list_lines() {
+        assert_eq!(candidates(), HELP_TOPICS.iter().map(list_line).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_see_also_marks_commands_with_a_slash_and_concepts_without() {
+        let topic = find("mam").expect("mam");
+        let line = see_also_line(topic);
+        assert!(line.starts_with("See also: "), "{line}");
+        assert!(line.contains("/search"), "команда — с косой чертой: {line}");
+        assert!(line.contains(", archive"), "понятие — без: {line}");
+    }
+
+    /// Тело без `usage` из справочника — две версии одного и того же: список
+    /// обещает `/msg <jid> <text>`, а страница печатает иное.
+    #[test]
+    fn test_a_command_page_prints_the_real_usage_line() {
+        for topic in HELP_TOPICS {
+            let Some(command) = crate::app::commands::COMMAND_HELP
+                .iter()
+                .find(|c| c.name == topic.key)
+            else {
+                continue;
+            };
+            assert!(
+                topic.body.contains(command.usage),
+                "страница `{}` не печатает usage `{}`",
+                topic.key,
+                command.usage
+            );
+            assert!(
+                topic.body.starts_with("Usage:"),
+                "страница `{}` обязана начинаться с Usage:",
+                topic.key
+            );
+        }
+    }
+
+    #[test]
+    fn test_every_page_ends_with_the_sections_a_reader_scans_for() {
+        for topic in HELP_TOPICS {
+            for section in ["\nWhat it does\n", "\nExamples\n", "\nGotchas\n", "\nSee also:"] {
+                assert!(
+                    topic.body.contains(section),
+                    "на странице `{}` нет раздела {section:?}",
+                    topic.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_see_also_keys_resolve() {
+        for topic in HELP_TOPICS {
+            for link in topic.see_also {
+                assert!(
+                    find(link).is_some(),
+                    "страница `{}` ссылается на несуществующую тему `{link}`",
+                    topic.key
+                );
+            }
+        }
+    }
+
+    /// Человек пробует то, что напечатала справка, буквально. Ссылка в `See
+    /// also:` проверяется выше, а ссылка внутри тела — нет: страница `mam`
+    /// ровно так и обещала `/history <jid>`, команды, которой диспатчер не
+    /// знает (в документации за это держит
+    /// `test_no_doc_promise_or_denial_about_commands_lies`). Считаются только
+    /// голые `/имя`: в `local@example.org/laptop` косая черта — часть JID.
+    #[test]
+    fn test_a_command_named_in_a_body_is_a_command_that_exists() {
+        let mut wrong = Vec::new();
+        for topic in HELP_TOPICS {
+            for name in mentioned_commands(topic.body) {
+                let known = crate::app::commands::COMMAND_HELP
+                    .iter()
+                    .any(|c| c.name == name)
+                    || crate::app::commands::COMMAND_ALIASES
+                        .iter()
+                        .any(|(alias, _)| *alias == name);
+                if !known {
+                    wrong.push(format!(
+                        "страница `{}` советует несуществующую /{name}",
+                        topic.key
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Имена команд, названные в теле. Текст в обратных кавычках — цитата, а
+    /// не совет (именно там живут строки, которые клиент печатает), поэтому
+    /// вырезается до разбора; токены вида `local@example.org/laptop` не в
+    /// счёт — косая черта началась не с начала токена.
+    fn mentioned_commands(body: &str) -> Vec<String> {
+        let mut plain = String::with_capacity(body.len());
+        let mut quoted = false;
+        for ch in body.chars() {
+            if ch == '`' {
+                quoted = !quoted;
+                plain.push(' ');
+            } else {
+                plain.push(if quoted { ' ' } else { ch });
+            }
+        }
+        plain
+            .split_whitespace()
+            .filter_map(|token| token.strip_prefix('/'))
+            .map(|rest| {
+                rest.chars()
+                    .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+                    .collect::<String>()
+            })
+            .filter(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))
+            .collect()
+    }
+
+    /// Последняя строка тела и `See also:`, собранный из ключей, — одна и та
+    /// же строка для читателя и два разных места в коде. Расходятся молча:
+    /// текст ссылки остаётся красивым, а вести он начинает куда-то не туда
+    /// (или никуда, если ключ выбросили).
+    #[test]
+    fn test_the_see_also_line_of_a_body_is_the_line_the_keys_would_print() {
+        let mut wrong = Vec::new();
+        for topic in HELP_TOPICS {
+            let printed = topic
+                .body
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim_start();
+            let expected = see_also_line(topic);
+            if printed != expected {
+                wrong.push(format!(
+                    "{}:\n  в теле:  {printed}\n  по ключам: {expected}",
+                    topic.key
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn test_keys_are_unique() {
+        let mut seen: Vec<&str> = HELP_TOPICS.iter().map(|t| t.key).collect();
+        let total = seen.len();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), total, "ключи тем не должны повторяться");
+    }
+
+    // ── browse-режим: список слева, предпросмотр справа ───────────────────
+
+    #[test]
+    fn test_browse_of_a_bare_help_lists_the_topics() {
+        assert_eq!(browse_source("/help"), Some(BrowseSource::Topics));
+        assert_eq!(browse_source("/help "), Some(BrowseSource::Topics));
+        assert_eq!(browse_source("/h "), Some(BrowseSource::Topics));
+        assert_eq!(
+            browse_candidates(&browse_source("/help ").unwrap()),
+            candidates(),
+            "список тем в browse-режиме — он же список Tab-дополнения"
+        );
+    }
+
+    /// Обычная строка — не browse-окно: «темы» по умолчанию и «темы, потому
+    /// что человек стоит после `/help `» для вызывающего обязаны различаться,
+    /// иначе Tab над `/msg alice` откроет справочник вместо адресов.
+    #[test]
+    fn test_browse_of_an_ordinary_line_is_no_browse_at_all() {
+        assert_eq!(browse_source(""), None);
+        assert_eq!(browse_source("/msg alice hi"), None);
+        assert_eq!(browse_source("help "), None);
+        assert_eq!(browse_source("/helpme"), None);
+        assert_eq!(browse_source("/say /help theme"), None);
+    }
+
+    /// Лишние пробелы и лишние косые черты — то, что человек печатает, не
+    /// глядя. Разбор не имеет права на них спотыкаться: их ровно два места,
+    /// где они съедали смысл (между `/help` и именем и перед именем).
+    #[test]
+    fn test_browse_ignores_the_spaces_and_slashes_a_human_types() {
+        assert_eq!(browse_source("/help   "), Some(BrowseSource::Topics));
+        assert_eq!(browse_source("/help /theme"), Some(BrowseSource::Topics));
+        assert_eq!(browse_source("/help //theme"), Some(BrowseSource::Topics));
+        assert_eq!(
+            browse_source("/help   /theme  "),
+            arg_table("theme").map(|(c, t)| BrowseSource::Args(c, t))
+        );
+        assert_eq!(
+            browse_source("/HELP /STATUS x"),
+            arg_table("status").map(|(c, t)| BrowseSource::Args(c, t)),
+            "регистр имени команды диспатчеру не важен"
+        );
+    }
+
+    /// Человек, который дописал `/help ` и нажал Tab, ищет не название
+    /// команды, а значение её аргумента: `/theme` он и так видит.
+    #[test]
+    fn test_browse_after_a_command_lists_that_commands_arguments() {
+        let source = browse_source("/help /theme ").unwrap();
+        let BrowseSource::Args(command, table) = source else {
+            panic!("после `/help /theme ` ожидались аргументы, got {source:?}");
+        };
+        assert_eq!(command, "theme");
+        assert!(
+            table.iter().any(|(value, _)| *value == "dark"),
+            "палитр в списке нет: {table:?}"
+        );
+        let list = browse_candidates(&source);
+        assert!(list.contains(&"dark".to_string()), "{list:?}");
+    }
+
+    /// Несуществующая команда после `/help ` не имеет права показывать
+    /// пустой прямоугольник: список обязан вернуться к темам.
+    #[test]
+    fn test_browse_after_an_unknown_word_falls_back_to_the_topics() {
+        assert_eq!(
+            browse_source("/help /frobnicate "),
+            Some(BrowseSource::Topics)
+        );
+        assert!(!browse_candidates(&browse_source("/help /frobnicate ").unwrap()).is_empty());
+    }
+
+    #[test]
+    fn test_browse_preview_follows_the_cursor() {
+        let source = browse_source("/help ").unwrap();
+        let mam = browse_candidates(&source)
+            .into_iter()
+            .find(|line| line.starts_with("mam"))
+            .expect("mam в списке");
+        assert!(
+            browse_preview(&source, &mam).contains("server's copy"),
+            "предпросмотр строки `mam` не показывает страницу MAM"
+        );
+    }
+
+    /// Строка без страницы — не паника и не пустой прямоугольник: человек
+    /// должен понять, что произошло, и как из этого выйти.
+    #[test]
+    fn test_browse_preview_of_a_topic_without_a_page_says_so() {
+        let preview = browse_preview(&BrowseSource::Topics, "no_such  nothing here");
+        assert!(preview.contains("no_such"), "{preview}");
+        assert!(!preview.contains("Usage:"), "{preview}");
+    }
+
+    /// У значения без контекста смысл пустой: `xa` из `/status` объясняется
+    /// только страницей самой команды.
+    #[test]
+    fn test_browse_preview_of_an_argument_explains_it_and_points_at_the_page() {
+        let source = browse_source("/help /status ").unwrap();
+        let preview = browse_preview(&source, "xa");
+        assert!(preview.contains("/status"), "{preview}");
+        assert!(preview.contains("xa —"), "{preview}");
+        assert!(
+            preview.contains("/help status"),
+            "предпросмотр обязан сказать, где полная страница: {preview}"
+        );
+    }
+
+    /// Стол аргументов не имеет права отстать от справочника команд.
+    #[test]
+    fn test_every_command_with_an_argument_table_is_a_real_command() {
+        for (name, table) in ARG_HELP {
+            assert!(
+                !table.is_empty(),
+                "команда `/{name}` объявлена, но без единого аргумента"
+            );
+            assert!(
+                crate::app::commands::COMMAND_HELP
+                    .iter()
+                    .any(|c| c.name == *name),
+                "в таблице аргументов висит несуществующая команда `/{name}`"
+            );
+        }
+    }
+}
