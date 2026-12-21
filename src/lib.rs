@@ -113,6 +113,10 @@ mod history_chain_tests;
 #[cfg(test)]
 mod history_render_tests;
 
+// Файлообмен: машина IBB (XEP-0047) и поиск HTTP Upload-сервиса (XEP-0363).
+#[cfg(test)]
+mod ft_tests;
+
 // Ширина глифов: chrome не имеет права печатать то, что эмулятор считает шире
 // (`src/bin/width-probe.rs` — таблица замеров, откуда взялся этот набор).
 #[cfg(test)]

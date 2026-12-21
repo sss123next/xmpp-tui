@@ -1,0 +1,172 @@
+//! Машина исходящей передачи по IBB (XEP-0047) — без транспорта.
+//!
+//! `ibb_route` возвращает станции и события, поэтому её видно из теста: прежнее
+//! размещение внутри цикла приёма делало машину непроверяемой, чем она и
+//! воспользовалась, потеряв ответы об ошибках.
+
+use std::str::FromStr;
+
+use xmpp_parsers::{iq::Iq, jid::Jid};
+
+use crate::xmpp::ibb_route;
+use crate::xep_0363::{FtEvent, FtState};
+
+/// Разобрать станцию так, как её разбирает поток.
+fn iq(xml: &str) -> Iq {
+    let elem: minidom::Element = xml.parse().expect("станция корректна");
+    Iq::try_from(elem).expect("Iq разбирается")
+}
+
+/// Подтверждение на наш IQ с данным `id`.
+fn result(id: &str) -> Iq {
+    iq(&format!(
+        "<iq type='result' id='{id}' to='me@example.org/tui' xmlns='jabber:client'/>"
+    ))
+}
+
+fn jid(s: &str) -> Jid {
+    Jid::from_str(s).expect("jid корректен")
+}
+
+/// Открытая сессия на `sid`, данные которой режутся на `block_size` чанков.
+fn open_pending(ft: &mut FtState, sid: &str, data: &[u8], block_size: u16) {
+    let id = format!("ibb-open-{sid}");
+    ft.pending_ibb_opens.insert(
+        id,
+        crate::xep_0363::PendingIbbOpen {
+            peer: jid("friend@example.org"),
+            data: data.to_vec(),
+            filename: "note.txt".into(),
+            block_size,
+            sid: sid.to_string(),
+        },
+    );
+}
+
+fn started_sessions(ft: &FtState) -> Vec<String> {
+    ft.outgoing_ibb.keys().cloned().collect()
+}
+
+// --- Характеризация: машина остаётся прежней по успешному пути -------------
+
+#[test]
+fn t_open_confirmation_starts_the_stream_at_chunk_zero() {
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abcdefghij", 4);
+
+    let step = ibb_route(&result("ibb-open-ibb-3"), &mut ft).expect("id наш");
+
+    assert_eq!(step.out.len(), 1, "подтверждение открывает ровно один чанк");
+    assert_eq!(step.out[0].id, "ibb-data-ibb-3-0");
+    assert_eq!(step.out[0].sid, "ibb-3");
+    assert_eq!(step.out[0].to, jid("friend@example.org"));
+    let payload = &step.out[0].payload;
+    assert_eq!(payload.name(), "data", "открывать передачу должен <data/>");
+    assert_eq!(payload.attr("seq"), Some("0"));
+    assert_eq!(payload.attr("sid"), Some("ibb-3"));
+    assert_eq!(ft.outgoing_ibb["ibb-3"].next_seq, 1, "счётчик опережает отправленное");
+    assert!(ft.pending_ibb_opens.is_empty(), "pending open израсходован");
+}
+
+#[test]
+fn t_every_confirmation_pushes_the_next_chunk_and_the_last_one_closes() {
+    // 10 байт по 4 → три чанка.
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abcdefghij", 4);
+    let mut ids: Vec<String> = ibb_route(&result("ibb-open-ibb-3"), &mut ft)
+        .unwrap()
+        .out
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+
+    loop {
+        let last = ids.last().cloned().expect("чанки начались");
+        if last.starts_with("ibb-close-") {
+            break;
+        }
+        let step = ibb_route(&result(&last), &mut ft).expect("id наш");
+        assert!(step.events.is_empty(), "в середине потока показывать нечего");
+        let produced: Vec<String> = step.out.into_iter().map(|o| o.id).collect();
+        if produced.is_empty() {
+            break;
+        }
+        ids.extend(produced);
+    }
+
+    assert_eq!(
+        ids,
+        vec![
+            "ibb-data-ibb-3-0",
+            "ibb-data-ibb-3-1",
+            "ibb-data-ibb-3-2",
+            "ibb-close-ibb-3",
+        ],
+        "чанки идут по порядку и заканчиваются close"
+    );
+    assert_eq!(
+        started_sessions(&ft),
+        vec!["ibb-3".to_string()],
+        "пока close не подтверждён, сессия жива — рапортовать о готовности рано"
+    );
+
+    let step = ibb_route(&result("ibb-close-ibb-3"), &mut ft).expect("id наш");
+    assert!(
+        matches!(&step.events[..], [FtEvent::IbbSent { .. }]),
+        "готовность передачи пользователь обязан увидеть: {:?}",
+        step.events
+    );
+    assert!(started_sessions(&ft).is_empty(), "после подтверждения close сессии не остаётся");
+}
+
+#[test]
+fn t_close_confirmation_reports_the_transfer_done() {
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abc", 4096);
+    ibb_route(&result("ibb-open-ibb-3"), &mut ft).unwrap();
+    ibb_route(&result("ibb-data-ibb-3-0"), &mut ft).unwrap();
+
+    let step = ibb_route(&result("ibb-close-ibb-3"), &mut ft).expect("id наш");
+
+    assert!(step.out.is_empty(), "после close слать нечего");
+    assert!(
+        matches!(&step.events[..], [FtEvent::IbbSent { sid, peer }]
+            if sid == "ibb-3" && *peer == jid("friend@example.org")),
+        "готовность передачи пользователь обязан увидеть: {:?}",
+        step.events
+    );
+}
+
+#[test]
+fn t_a_foreign_iq_id_is_left_to_the_general_code() {
+    let mut ft = FtState::new();
+    for id in ["upload-1", "disco-upload-2", "disco-items-3", "bookmarks-4", "roster-5"] {
+        assert!(
+            ibb_route(&result(id), &mut ft).is_none(),
+            "{id} — не IBB, машина его не съедает"
+        );
+    }
+}
+
+#[test]
+fn t_every_emitted_id_round_trips_back_through_the_router() {
+    // sid сам содержит дефис — разбор id не должен на этом спотыкаться.
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-10", b"0123456789abcdef", 4);
+    let mut queue: Vec<String> = ibb_route(&result("ibb-open-ibb-10"), &mut ft)
+        .unwrap()
+        .out
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+
+    let mut seen = 0;
+    while let Some(id) = queue.pop() {
+        seen += 1;
+        assert!(seen < 50, "тупик: id плодит сам себя");
+        let step = ibb_route(&result(&id), &mut ft);
+        let step = step.unwrap_or_else(|| panic!("{id} не узнался машиной"));
+        queue.extend(step.out.into_iter().map(|o| o.id));
+    }
+    assert_eq!(seen, 5, "4 чанка + close");
+}
