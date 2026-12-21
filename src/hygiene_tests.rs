@@ -685,6 +685,47 @@ fn test_the_key_tables_promise_the_real_page_size() {
     );
 }
 
+/// Справка — не то, что человек откроет, прочтя исходники: browse-окно и
+/// длинную страницу он обязан найти в документации, иначе 40 тем остаются
+/// функцией, о которой знает только её автор. Проверка не пересказывает текст,
+/// а требует три факт, которые нельзя вывести из интерфейса до того, как в него
+/// попали: как открыть список (`Tab` после `/help`), как позвать одну страницу
+/// (`/help <тема>`) и что означают многоточие в предпросмотре (страница
+/// обрезана, а не короткая).
+#[test]
+fn test_the_docs_tell_how_to_open_and_read_the_help() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut wrong = Vec::new();
+    for relative in ["README.md", "docs/USAGE.md"] {
+        let path = root.join(relative);
+        let text = std::fs::read_to_string(&path).expect("читаемая документация пользователя");
+        if !text.contains("/help <") {
+            wrong.push(format!(
+                "{relative}: нет формы `/help <тема>` — читатель не узнает, что одна страница вызывается напрямую"
+            ));
+        }
+        if !text
+            .lines()
+            .any(|line| line.contains("/help") && line.contains("Tab"))
+        {
+            wrong.push(format!(
+                "{relative}: ни одна строка не связывает `/help` с `Tab` — вход в browse-окно описан только в коде"
+            ));
+        }
+    }
+    // Многоточие — единственный признак, что страница длиннее предпросмотра:
+    // без него читатель решает, что справка и правда обрывается.
+    let usage = std::fs::read_to_string(root.join("docs/USAGE.md")).expect("USAGE читается");
+    if !usage.contains("page continues") {
+        wrong.push("docs/USAGE.md: не объяснена пометка `… page continues` в предпросмотре".into());
+    }
+    assert!(
+        wrong.is_empty(),
+        "документация молчит о справке, которую умеет клиент:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Имена всех `/команд`, которые диспатчер знает по-настоящему: литералы-ветки
 /// `match` в `src/app/commands.rs`. Источник должен быть исполняемый, а не
 /// ещё один рукописный список — иначе проверка «доки совпадают с кодом»
