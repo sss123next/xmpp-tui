@@ -141,6 +141,14 @@ newline_modifier = "shift"
   # Check command lines (starting with /) for spelling too.
   check_commands = false
 
+  [ui.notifications]
+  # Desktop notifications (OSC 777) for messages that arrive while the
+  # terminal is not focused.  /notify toggles this at runtime.
+  enabled = true
+  # Room messages: "mentions" notifies only when someone says the nick we
+  # joined that room with (or @all / @here); "all" notifies on every message.
+  muc = "mentions"
+
   [ui.status]
   # Save status (presence show + status text) on exit and restore on startup.
   save_on_exit = true

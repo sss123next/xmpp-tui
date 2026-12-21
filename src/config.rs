@@ -29,6 +29,9 @@ pub struct UiConfig {
     pub mouse: MouseConfig,
     #[serde(default)]
     pub spelling: SpellingConfig,
+    /// OSC 777-тосты, когда терминал не в фокусе.
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
     /// Имя цветовой темы (edge / dark / light).
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -178,6 +181,7 @@ impl Default for UiConfig {
             tab_bar: TabBarConfig::default(),
             mouse: MouseConfig::default(),
             spelling: SpellingConfig::default(),
+            notifications: NotificationsConfig::default(),
             theme: default_theme(),
             send_mood: false,
             show_dates: default_show_dates(),
@@ -354,6 +358,54 @@ fn default_spelling_custom_dict() -> bool {
 }
 fn default_spelling_check_commands() -> bool {
     false
+}
+
+/// OSC 777-тосты, когда терминал не в фокусе.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationsConfig {
+    /// Тосты вообще. `/notify` переключает этот флаг на ходу; режим комнат он
+    /// не трогает — выключенный тумблер глушит и обращения.
+    #[serde(default = "default_notifications_enabled")]
+    pub enabled: bool,
+    /// Комнатные реплики. `mentions` — только когда обратились к нам; `all` —
+    /// на каждое сообщение комнаты, то есть поведение клиента до 2026-12-21.
+    #[serde(default = "default_notifications_muc")]
+    pub muc: MucNotify,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_notifications_enabled(),
+            muc: default_notifications_muc(),
+        }
+    }
+}
+
+/// Режим тостов в MUC. Значение из перечисления: опечатка обязана ломать старт,
+/// а не означать молча один из режимов.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MucNotify {
+    /// На каждую реплику комнаты.
+    All,
+    /// Только когда в теле назвали ник, под которым мы вошли в комнату, или
+    /// адрес рассылки (`@all`, `@here`).
+    Mentions,
+}
+
+impl Default for MucNotify {
+    fn default() -> Self {
+        Self::Mentions
+    }
+}
+
+fn default_notifications_enabled() -> bool {
+    true
+}
+fn default_notifications_muc() -> MucNotify {
+    MucNotify::Mentions
 }
 
 /// Аккаунт XMPP.
@@ -857,6 +909,64 @@ tls = "super-duper"
         assert_eq!(w.ui.spelling.lang, "en_US");
         assert!(w.ui.spelling.custom_dict);
         assert!(!w.ui.spelling.check_commands);
+    }
+
+    /// Тост по умолчанию включён, а комнаты тостят только по обращению:
+    /// молчать с коробки — значит потерять письма, а кричать на каждую реплику
+    /// комнаты было поведением до появления этого ключа.
+    #[test]
+    fn test_notifications_default_to_enabled_and_mentions_only() {
+        #[derive(Deserialize)]
+        struct W {
+            ui: UiConfig,
+        }
+        let w: W = toml::from_str("[ui]").expect("empty ui");
+        assert!(w.ui.notifications.enabled, "тосты включены по умолчанию");
+        assert_eq!(
+            w.ui.notifications.muc,
+            MucNotify::Mentions,
+            "комнаты по умолчанию тостят только обращения"
+        );
+    }
+
+    #[test]
+    fn test_notifications_section_is_read() {
+        #[derive(Deserialize)]
+        struct W {
+            ui: UiConfig,
+        }
+        let w: W = toml::from_str(
+            r#"
+        [ui]
+        [ui.notifications]
+        enabled = false
+        muc = "all"
+        "#,
+        )
+        .expect("notifications config");
+        assert!(!w.ui.notifications.enabled);
+        assert_eq!(w.ui.notifications.muc, MucNotify::All);
+    }
+
+    #[test]
+    fn test_an_unknown_notification_mode_is_rejected() {
+        // Значение из перечисления, и опечатка обязана быть слышна на старте,
+        // а не тихо означать один из режимов.
+        let err = toml::from_str::<Config>(
+            r#"
+        [[account]]
+        jid = "u@example.org"
+        password_command = ["true"]
+
+        [ui.notifications]
+        muc = "whisper"
+        "#,
+        )
+        .expect_err("неизвестный режим тостов обязан быть отвергнут");
+        assert!(
+            err.to_string().contains("muc"),
+            "ошибка обязана называть виноватый ключ: {err}"
+        );
     }
 
     #[test]
