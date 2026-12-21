@@ -2121,6 +2121,56 @@ use crate::test_harness::*;
     }
 
 
+    /// Незакрытый маркер не имеет права съедать остаток строки. Одиночная `*`
+    /// (умножение, глоб, список), одиночный `` ` `` или `_` в переписке
+    /// встречаются чаще, чем курсив; прежний разбор на отсутствии пары делал
+    /// `content.clear()` — и вся строка после маркера исчезала с экрана.
+    #[test]
+    fn test_parse_inline_md_unterminated_marker_keeps_text() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default();
+        let joined = |s: &str| -> String {
+            parse_inline_md(s, body, code, url)
+                .iter()
+                .map(|x| x.content.as_ref())
+                .collect()
+        };
+        assert_eq!(joined("2 * 3 = 6 и хвост"), "2 * 3 = 6 и хвост");
+        // Закрытый `` `code` `` теряет тильды — это разметка. Незакрытый обязан
+        // сохранить и тильду, и всё, что после неё.
+        assert_eq!(joined("вызов `ls -la` и ` ещё"), "вызов ls -la и ` ещё");
+        assert_eq!(joined("подчеркни _ здесь дальше"), "подчеркни _ здесь дальше");
+        assert_eq!(joined("жирный ** без конца"), "жирный ** без конца");
+    }
+
+    /// То же в многострочном сообщении — форма, в которой дефект и видели:
+    /// первая строка (обычно проза) доходила целой, а строки кода/логов после
+    /// неё — до первого одиночного маркера.
+    #[test]
+    fn test_make_message_line_unterminated_marker_keeps_continuation() {
+        let theme = Theme::edge();
+        let lines = make_message_line(
+            "[12:34] <me> первая строка\nшаг: 2 * 3 = 6 и хвост\nшаг: `code здесь",
+            theme.chat_self,
+            &theme,
+        );
+        assert_eq!(lines.len(), 3);
+        let joined: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            joined[1].ends_with("6 и хвост"),
+            "строка после первой обрезана на `*`: {joined:?}"
+        );
+        assert!(
+            joined[2].ends_with("`code здесь"),
+            "строка после первой обрезана на `` ` ``: {joined:?}"
+        );
+    }
+
+
     /// Fenced code block (`` ``` ``) в многострочном сообщении.
     #[test]
     fn test_make_message_line_code_block() {

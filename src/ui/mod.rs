@@ -1211,7 +1211,8 @@ pub fn parse_inline_md(
                             }
                             Some(c) => content.push(c),
                             None => {
-                                spans.push(Span::styled("****".to_string(), body_style));
+                                // Съедены ровно две звёздочки открытия.
+                                spans.push(Span::styled(format!("**{content}"), body_style));
                                 content.clear();
                                 break;
                             }
@@ -1231,7 +1232,7 @@ pub fn parse_inline_md(
                             Some('*') => break,
                             Some(c) => content.push(c),
                             None => {
-                                spans.push(Span::styled("*".to_string(), body_style));
+                                spans.push(Span::styled(format!("*{content}"), body_style));
                                 content.clear();
                                 break;
                             }
@@ -1254,7 +1255,7 @@ pub fn parse_inline_md(
                         Some('`') => break,
                         Some(c) => content.push(c),
                         None => {
-                            spans.push(Span::styled("`".to_string(), body_style));
+                            spans.push(Span::styled(format!("`{content}"), body_style));
                             content.clear();
                             break;
                         }
@@ -1331,7 +1332,7 @@ pub fn parse_inline_md(
                         Some('_') => break,
                         Some(c) => content.push(c),
                         None => {
-                            spans.push(Span::styled("_".to_string(), body_style));
+                            spans.push(Span::styled(format!("_{content}"), body_style));
                             content.clear();
                             break;
                         }
