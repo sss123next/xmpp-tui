@@ -4021,6 +4021,162 @@ use crate::test_harness::*;
         }
     }
 
+    // ---- навигация по строкам ростера: заголовок тоже строка ----
+
+    /// Когда свёрнуто всё, список состоит из одних заголовков — а стрелка,
+    /// перешагивающая через заголовок, перешагивала через весь ростер: каретка
+    /// замирала на месте, группы нельзя было ни выбрать, ни развернуть.
+    #[test]
+    fn test_arrows_walk_the_headers_when_every_group_is_collapsed() {
+        use crate::app::RosterMove;
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        app.toggle_all_roster_groups();
+        let rows = crate::ui::roster_rows(&app);
+        assert!(
+            rows.iter().all(|r| matches!(r, RosterRow::Header(_))),
+            "премисса: после F6 остались одни заголовки: {rows:?}"
+        );
+        assert_eq!(rows.len(), 3, "три секции — три строки");
+
+        app.roster_selected = 0;
+        app.move_roster_selection(RosterMove::Down);
+        assert_eq!(app.roster_selected, 1, "Down с заголовка — на заголовок");
+        app.move_roster_selection(RosterMove::Down);
+        assert_eq!(app.roster_selected, 2);
+        app.move_roster_selection(RosterMove::Down);
+        assert_eq!(app.roster_selected, 2, "за последнюю строку хода нет");
+
+        app.move_roster_selection(RosterMove::Up);
+        assert_eq!(app.roster_selected, 1);
+        app.move_roster_selection(RosterMove::Up);
+        assert_eq!(app.roster_selected, 0, "выше начала списка хода нет");
+
+        // Доехать до группы мало — там её и разворачивают.
+        app.roster_selected = 1;
+        assert!(app.handle_group_header_key(KeyCode::Enter));
+        assert!(
+            !app.roster_collapsed.contains("Friends"),
+            "каретка доехала до Work/General/Friends — Enter разворачивает ту, что под ней"
+        );
+    }
+
+    /// Смешанное состояние лечится тем же: вниз от последнего контакта Friends
+    /// стрелка вела через заголовок свёрнутого Work в никуда, и развернуть Work
+    /// клавиатурой было нельзя.
+    #[test]
+    fn test_down_stops_on_the_header_of_a_collapsed_group() {
+        use crate::app::RosterMove;
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        app.roster_collapsed.insert("Work".to_string());
+        app.roster_selected = crate::ui::roster_rows(&app)
+            .iter()
+            .position(|r| matches!(r, RosterRow::Contact(k) if k == "dave@example.org"))
+            .unwrap();
+
+        app.move_roster_selection(RosterMove::Down);
+        assert_eq!(
+            crate::ui::roster_rows(&app)[app.roster_selected],
+            RosterRow::Header("Work".to_string()),
+            "свёрнутая группа обязана быть достижимой стрелкой"
+        );
+        assert!(app.handle_group_header_key(KeyCode::Enter));
+        assert!(!app.roster_collapsed.contains("Work"));
+    }
+
+    /// `Home`/`End` — жест «к человеку», но когда ни один контакт не виден,
+    /// прыгать к человеку некуда: раньше `End` уезжал на нулевую строку, то есть
+    /// наверх, — ровно наоборот тому, что означает клавиша.
+    #[test]
+    fn test_home_and_end_reach_a_header_when_no_contacts_are_visible() {
+        use crate::app::RosterMove;
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        app.toggle_all_roster_groups();
+        let last = crate::ui::roster_rows(&app).len() - 1;
+
+        app.roster_selected = 0;
+        app.move_roster_selection(RosterMove::End);
+        assert_eq!(
+            app.roster_selected, last,
+            "End при одних заголовках — последняя строка, а не первая"
+        );
+        assert!(matches!(
+            crate::ui::roster_rows(&app)[app.roster_selected],
+            RosterRow::Header(_)
+        ));
+
+        app.move_roster_selection(RosterMove::Home);
+        assert_eq!(app.roster_selected, 0);
+    }
+
+    /// Пока контакты видны, `Home`/`End` — по-прежнему про людей: приземлиться
+    /// на заголовок, чтобы потом жать Enter и свернуть группу вместо открытия
+    /// чата, никто не просил.
+    #[test]
+    fn test_home_and_end_still_land_on_a_person_when_contacts_are_visible() {
+        use crate::app::RosterMove;
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        let rows = crate::ui::roster_rows(&app);
+        let first_contact = rows
+            .iter()
+            .position(|r| matches!(r, RosterRow::Contact(_)))
+            .unwrap();
+        let last_contact = rows
+            .iter()
+            .rposition(|r| matches!(r, RosterRow::Contact(_)))
+            .unwrap();
+        assert_ne!(first_contact, 0, "премисса: первая строка — заголовок");
+
+        app.roster_selected = 3;
+        app.roster_offset = 4;
+        app.move_roster_selection(RosterMove::End);
+        assert_eq!(app.roster_selected, last_contact);
+        assert!(matches!(
+            crate::ui::roster_rows(&app)[app.roster_selected],
+            RosterRow::Contact(_)
+        ));
+
+        app.move_roster_selection(RosterMove::Home);
+        assert_eq!(app.roster_selected, first_contact);
+        assert_eq!(
+            app.roster_offset, 0,
+            "`Home` показывает начало списка, а не подтягивает окно к каретке"
+        );
+    }
+
+    /// Окно ростера обязано ехать следом за кареткой в обе стороны: восемь
+    /// строк при пяти видимых — есть куда уехать.
+    #[test]
+    fn test_the_roster_window_follows_the_cursor() {
+        use crate::app::RosterMove;
+
+        let mut app = app_with_roster_sections();
+        app.roster_visible_height.set(5);
+        assert_eq!(crate::ui::roster_rows(&app).len(), 8, "премисса");
+
+        app.roster_selected = 5;
+        app.roster_offset = 5;
+        app.move_roster_selection(RosterMove::Up);
+        assert_eq!(app.roster_selected, 4);
+        assert_eq!(app.roster_offset, 4, "вверх — окно подтянулось за кареткой");
+
+        app.roster_selected = 0;
+        app.roster_offset = 0;
+        app.move_roster_selection(RosterMove::End);
+        assert_eq!(app.roster_selected, 7);
+        assert_eq!(
+            app.roster_offset, 3,
+            "вниз — окно догнало каретку и не уехало за последний экран (8 строк, 5 видимых)"
+        );
+    }
+
     // ---- вид ростера переживает перезапуск ----
 
     /// Ростер с настоящей (tempdir) базой: `app_state` — та же таблица, куда

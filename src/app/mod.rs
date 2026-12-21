@@ -531,6 +531,15 @@ type SeenKeys = (HashSet<(String, String)>, HashSet<(String, String, i64)>);
 const ROSTER_VIEW_HIDE_OFFLINE_KEY: &str = "roster_hide_offline";
 const ROSTER_VIEW_COLLAPSED_KEY: &str = "roster_collapsed";
 
+/// Куда переставить каретку ростера одной клавишей.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RosterMove {
+    Up,
+    Down,
+    Home,
+    End,
+}
+
 impl App {
     pub fn new(
         jid: String,
@@ -697,6 +706,49 @@ impl App {
         self.roster_hide_offline = !self.roster_hide_offline;
         self.park_roster_selection(wanted.as_deref());
         self.save_roster_view();
+    }
+
+    /// Шаг каретки по ростеру.
+    ///
+    /// Стрелки идут по **всем** строкам, заголовок — такая же строка, как
+    /// контакт. Прежний пропуск заголовков был написан до сворачивания, а теперь
+    /// свёрнутая группа — это один только заголовок: перешагивая через него,
+    /// до группы нельзя ни дотянуться, ни развернуть её. При полностью свёрнутом
+    /// ростере перешагивать было вообще не через что, и каретка замирала на месте.
+    ///
+    /// `Home`/`End` — жест «к человеку», а не «к краю списка»: прыгают к
+    /// первому/последнему контакту. Когда ни один контакт не виден, прыгать к
+    /// человеку некуда — тогда к первой/последней строке; раньше `End` в этом
+    /// случае уезжал на нулевую строку, то есть наверх.
+    pub fn move_roster_selection(&mut self, movement: RosterMove) {
+        let rows = crate::ui::roster_rows(self);
+        let total = rows.len();
+        if total == 0 {
+            self.roster_selected = 0;
+            self.roster_offset = 0;
+            return;
+        }
+        let is_contact = |i: usize| matches!(rows[i], crate::ui::RosterRow::Contact(_));
+        self.roster_selected = match movement {
+            RosterMove::Up => self.roster_selected.saturating_sub(1),
+            RosterMove::Down => (self.roster_selected + 1).min(total - 1),
+            RosterMove::Home => (0..total).find(|&i| is_contact(i)).unwrap_or(0),
+            RosterMove::End => (0..total)
+                .rev()
+                .find(|&i| is_contact(i))
+                .unwrap_or(total - 1),
+        };
+        if movement == RosterMove::Home {
+            self.roster_offset = 0;
+            return;
+        }
+        let visible = self.roster_visible_height.get().max(1);
+        if self.roster_selected < self.roster_offset {
+            self.roster_offset = self.roster_selected;
+        } else if self.roster_selected >= self.roster_offset + visible {
+            let new_offset = self.roster_selected + 1 - visible;
+            self.roster_offset = new_offset.min(total.saturating_sub(visible));
+        }
     }
 
     /// Записать вид ростера в `app_state` — ту же таблицу, где живут статус и
@@ -3076,87 +3128,14 @@ async fn run_loop(
                                 continue;
                             }
                             match key.code {
-                                KeyCode::Up => {
-                                    let (grouped, idx) = build_grouped_roster(app);
-                                    let total = grouped.len();
-                                    if total == 0 {
-                                        continue;
-                                    }
-                                    let mut sel = app.roster_selected.saturating_sub(1);
-                                    // Пропускаем заголовки групп (None в idx)
-                                    while sel > 0
-                                        && idx.get(sel).is_some_and(|inner| inner.is_none())
-                                    {
-                                        sel = sel.saturating_sub(1);
-                                    }
-                                    // sel может стать 0, и это может быть заголовок — проверяем
-                                    if idx.get(sel).is_some_and(|inner| inner.is_some()) {
-                                        app.roster_selected = sel;
-                                        // Авто-скролл вверх
-                                        if sel < app.roster_offset {
-                                            app.roster_offset = sel;
-                                        }
-                                    }
-                                }
-                                KeyCode::Down => {
-                                    let (grouped, idx) = build_grouped_roster(app);
-                                    let total = grouped.len();
-                                    if total == 0 {
-                                        continue;
-                                    }
-                                    if app.roster_selected + 1 < total {
-                                        let mut sel = app.roster_selected + 1;
-                                        while sel < total
-                                            && idx.get(sel).is_some_and(|inner| inner.is_none())
-                                        {
-                                            sel += 1;
-                                        }
-                                        if sel < total
-                                            && idx.get(sel).is_some_and(|inner| inner.is_some())
-                                        {
-                                            app.roster_selected = sel;
-                                            // Авто-скролл вниз
-                                            let vis = app.roster_visible_height.get();
-                                            if vis > 0 && sel >= app.roster_offset + vis {
-                                                let new_off =
-                                                    sel.saturating_add(1).saturating_sub(vis);
-                                                app.roster_offset =
-                                                    new_off.min(total.saturating_sub(vis).max(1));
-                                            }
-                                        }
-                                    }
-                                }
-                                // Home/End в ростере — прыжок к первому/последнему контакту
-                                KeyCode::Home => {
-                                    let (grouped, idx) = build_grouped_roster(app);
-                                    let total = grouped.len();
-                                    if total == 0 {
-                                        continue;
-                                    }
-                                    // Ищем первый контакт (не заголовок)
-                                    let first = (0..total).find(|&i| idx[i].is_some()).unwrap_or(0);
-                                    app.roster_selected = first;
-                                    app.roster_offset = 0;
-                                }
-                                KeyCode::End => {
-                                    let (grouped, idx) = build_grouped_roster(app);
-                                    let total = grouped.len();
-                                    if total == 0 {
-                                        continue;
-                                    }
-                                    // Ищем последний контакт (не заголовок)
-                                    let last =
-                                        (0..total).rev().find(|&i| idx[i].is_some()).unwrap_or(0);
-                                    app.roster_selected = last;
-                                    // Авто-скролл вниз
-                                    let vis = app.roster_visible_height.get().max(1);
-                                    let vis = if vis >= total { 0 } else { total - vis };
-                                    app.roster_offset = if last < vis {
-                                        0
-                                    } else {
-                                        last.saturating_add(1).saturating_sub(vis)
-                                    };
-                                }
+                                // Вся навигация — одним шагом в `App`: здесь её
+                                // не проверить ни одним тестом, а заголовки
+                                // ломались ровно потому, что никто не мог
+                                // посмотреть, куда уйдёт каретка.
+                                KeyCode::Up => app.move_roster_selection(RosterMove::Up),
+                                KeyCode::Down => app.move_roster_selection(RosterMove::Down),
+                                KeyCode::Home => app.move_roster_selection(RosterMove::Home),
+                                KeyCode::End => app.move_roster_selection(RosterMove::End),
                                 KeyCode::Enter => {
                                     let (_, idx) = build_grouped_roster(app);
                                     if let Some(Some(key)) = idx.get(app.roster_selected) {
