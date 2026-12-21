@@ -1896,9 +1896,30 @@ async fn handle_event(
                                 let (_, accepted) = split_muc_from(&from);
                                 let state = nick_states.entry(from.to_bare()).or_default();
                                 state.entered = true;
-                                state.base = accepted;
+                                state.base = accepted.clone();
                                 state.sent = 0;
                                 let _ = event_tx.send(nick_ev);
+                                // Переживает реконнект ник только в закладке:
+                                // autojoin читает `nick` из неё, а не из нашей
+                                // памяти. Комната без закладки остаётся
+                                // нетронутой — заводить её из-за ника никто не
+                                // просил.
+                                let room_bare = from.to_bare();
+                                if let Some(bm) = bookmark_engine.set_nick(&room_bare, &accepted) {
+                                    if let Some(XmppCommand::SendStanza(stanza)) =
+                                        bookmark_engine.build_publish_iq(&bm)
+                                    {
+                                        if let Err(e) = client.send_stanza(stanza).await {
+                                            tracing::warn!(
+                                                "Cannot save nick '{accepted}' into the \
+                                                 bookmark of {room_bare}: {e}"
+                                            );
+                                        }
+                                    }
+                                    let items =
+                                        bookmark_engine.all().into_iter().cloned().collect();
+                                    let _ = event_tx.send(XmppEvent::BookmarksUpdated { items });
+                                }
                             }
                         }
                         None => {

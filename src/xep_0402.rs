@@ -207,6 +207,28 @@ impl BookmarkEngine {
         self.pending_iq_id = None;
     }
 
+    /// Запомнить ник, которым сервер нас в комнате утвердил (XEP-0045 §7.6 —
+    /// ник меняем мы, а утверждает его сервер).
+    ///
+    /// Возвращает обновлённый букмарк, когда его надо опубликовать, и `None`,
+    /// когда причины для публикации нет: в закладке уже этот же ник (иначе
+    /// эхо собственной публикации вернуло бы тот же ник и второй IQ гонял бы
+    /// по кругу) либо закладки на комнату нет вовсе. Новой закладки отсюда не
+    /// заводится — список комнат принадлежит человеку, и дописывать в него
+    /// строку без спроса мы не вправе; `None` для комнаты без закладки значит
+    /// «не трогать», а не «ошибка».
+    ///
+    /// Публикация заменяет `<conference/>` целиком, поэтому ник уносит на
+    /// сервер вместе с `name`, `password` и `autojoin` — их менять нельзя.
+    pub fn set_nick(&mut self, room: &BareJid, nick: &str) -> Option<Bookmark> {
+        let bookmark = self.bookmarks.get_mut(room)?;
+        if bookmark.nick.as_deref() == Some(nick) {
+            return None;
+        }
+        bookmark.nick = Some(nick.to_string());
+        Some(bookmark.clone())
+    }
+
     /// IQ get: запросить букмарки с сервера.
     pub fn build_request_iq(&mut self) -> Option<XmppCommand> {
         let id = format!("bookmarks-get-{}", fastrand());
@@ -522,5 +544,100 @@ mod tests {
         let cmd = engine.build_request_iq();
         assert!(cmd.is_some());
         assert!(engine.is_pending("bookmarks-get-0"));
+    }
+
+    /// Движок с одним букмарком `room@conf.test`.
+    fn engine_with(conference: &str) -> BookmarkEngine {
+        let mut engine = BookmarkEngine::new();
+        let item: Element = format!(
+            r#"<item xmlns='http://jabber.org/protocol/pubsub' id='room@conf.test'>
+                   {conference}
+               </item>"#
+        )
+        .parse()
+        .unwrap();
+        engine.handle_items(vec![Item::try_from(item).unwrap()]);
+        engine
+    }
+
+    /// Комната, для которой есть полный букмарк.
+    const FULL: &str = r#"<conference xmlns='urn:xmpp:bookmarks:1' autojoin='true' name='Тест'>
+                             <nick>sss</nick>
+                             <password>s3cret</password>
+                         </conference>"#;
+
+    /// Публикация `conference` заменяет узел целиком (XEP-0402), поэтому
+    /// сохранение принятого ника обязано унести на сервер и имя, и пароль, и
+    /// `autojoin` — иначе `/nick` тихо лишит комнату авто входа.
+    #[test]
+    fn test_the_accepted_nick_rewrites_the_bookmark_whole() {
+        let mut engine = engine_with(FULL);
+        let room: BareJid = "room@conf.test".parse().unwrap();
+
+        let updated = engine
+            .set_nick(&room, "sss2")
+            .expect("ник другой — букмарк просится наружу");
+        assert_eq!(updated.nick.as_deref(), Some("sss2"));
+        assert_eq!(updated.name.as_deref(), Some("Тест"));
+        assert_eq!(updated.password.as_deref(), Some("s3cret"));
+        assert!(updated.autojoin, "авто вход не отключается сменой ника");
+
+        // Кэш обновлён сразу: следующий autojoin этой сессии должен идти
+        // уже под принятым ником, а не под прежним.
+        assert_eq!(
+            engine.get(&room).unwrap().nick.as_deref(),
+            Some("sss2"),
+            "кэш должен разделять новый ник"
+        );
+
+        // И на wire всё доезжает целым.
+        let conf = Conference::try_from(updated.to_conference_element()).unwrap();
+        assert_eq!(conf.name.as_deref(), Some("Тест"));
+        assert_eq!(conf.password.as_deref(), Some("s3cret"));
+        assert!(conf.autojoin);
+        assert_eq!(conf.nick.map(|n| n.to_string()).as_deref(), Some("sss2"));
+    }
+
+    /// Сервер подтвердил ровно тот ник, что уже лежит в закладке: второй
+    /// публикации быть не может — эхо собственной публикации вернуло бы
+    /// тот же 110 и гоняло бы IQ по кругу.
+    #[test]
+    fn test_the_bookmark_that_already_has_the_nick_stays_quiet() {
+        let mut engine = engine_with(FULL);
+        let room: BareJid = "room@conf.test".parse().unwrap();
+
+        assert!(
+            engine.set_nick(&room, "sss").is_none(),
+            "тот же ник — не изменение, а значит и не публикация"
+        );
+    }
+
+    /// Комнаты без закладки у пользователя нет — заводить её из-за смены ника
+    /// значило бы писать в его список комнат без спросу.
+    #[test]
+    fn test_a_room_without_a_bookmark_is_not_bookmarked_by_us() {
+        let mut engine = BookmarkEngine::new();
+        let room: BareJid = "room@conf.test".parse().unwrap();
+
+        assert!(
+            engine.set_nick(&room, "sss2").is_none(),
+            "букмарка нет — выдумывать его нельзя"
+        );
+        assert!(engine.all().is_empty(), "список комнат не пополнел");
+    }
+
+    /// Закладка без `<nick/>` — правило сервера: что выдали, то и запоминаем.
+    #[test]
+    fn test_a_bookmark_without_a_nick_adopts_the_granted_one() {
+        let mut engine = engine_with(
+            r#"<conference xmlns='urn:xmpp:bookmarks:1' autojoin='false' name='Тест'/>"#,
+        );
+        let room: BareJid = "room@conf.test".parse().unwrap();
+
+        let updated = engine
+            .set_nick(&room, "boss")
+            .expect("ника не было — есть что сохранять");
+        assert_eq!(updated.nick.as_deref(), Some("boss"));
+        assert!(!updated.autojoin, "autojoin остаётся как было");
     }
 }
