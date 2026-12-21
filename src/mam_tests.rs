@@ -4730,4 +4730,158 @@ use tempfile::TempDir;
         assert_eq!(newest, None);
     }
 
+    // ===================================================================
+    // XmppEvent::MamError (XEP-0313 §7): отказ архива в приложении
+    // ===================================================================
+
+    /// Буфер + живая сессия выгрузки, ничего не отправляем наружу.
+    fn failing_archive(jid_str: &str) -> (App, Jid, usize) {
+        let (mut app, _cmd_rx) = make_app_with_cmd();
+        let jid: Jid = jid_str.parse().unwrap();
+        let buf_idx = setup_buffer_no_mam(&mut app, jid_str);
+        app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(),
+            groupchat: false,
+        });
+        (app, jid, buf_idx)
+    }
+
+    /// Отказ сервера обязан донести причину. Прежняя ветка молчала: станza
+    /// `<iq type='error'/>` не имела разобранного `<error/>`, и пользователь
+    /// видел «✓ Архив загружен.» там, где архив отказал.
+    #[test]
+    fn t_mam_error_names_the_reason_in_the_conversation() {
+        let (mut app, jid, buf_idx) = failing_archive("alice@test");
+
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: Some(jid),
+            reason: "forbidden".into(),
+        });
+
+        let lines = app.buffers.buffers[buf_idx].messages.join("\n");
+        assert!(
+            lines.contains("Архив недоступен") && lines.contains("forbidden"),
+            "причина отказа обязана быть в ленте, иначе остаётся только лог: {lines:?}"
+        );
+        assert!(
+            !lines.contains("✓ Архив загружен"),
+            "отказ не имеет права выглядеть удачной выгрузкой: {lines:?}"
+        );
+    }
+
+    /// Сессия снимается, а архив НЕ помечается пройденным: иначе следующая
+    /// попытка была бы невозможна до `/mam reset`.
+    #[test]
+    fn t_mam_error_releases_the_session_and_allows_a_retry() {
+        let (mut app, jid, _) = failing_archive("alice@test");
+
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: Some(jid.clone()),
+            reason: "service-unavailable".into(),
+        });
+        assert!(
+            !app.mam_engine.has_session("alice@test"),
+            "неснятая сессия означала бы, что движок ждёт fin от запроса, \
+             который сервер уже отверг"
+        );
+        assert!(
+            !app.mam_engine.is_exhausted("alice@test"),
+            "`exhausted` значит «дошли до начала архива» — после отказа это ложь"
+        );
+
+        let again = app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid,
+            groupchat: false,
+        });
+        assert_eq!(
+            again.commands.len(),
+            1,
+            "после отказа выгрузка обязана быть возможной снова"
+        );
+    }
+
+    /// Статус идёт в буфер того разговора, которого коснулся отказ, а не
+    /// активного: выгрузка живёт в фоне, и пользователь в это время читает
+    /// другой диалог.
+    #[test]
+    fn t_mam_error_lands_in_its_own_buffer() {
+        let (mut app, alice, alice_idx) = failing_archive("alice@test");
+        let bob_idx = setup_buffer_no_mam(&mut app, "bob@test");
+        app.buffers.activate(bob_idx);
+
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: Some(alice),
+            reason: "policy-violation".into(),
+        });
+
+        let alice_lines = app.buffers.buffers[alice_idx].messages.join("\n");
+        let bob_lines = app.buffers.buffers[bob_idx].messages.join("\n");
+        assert!(
+            alice_lines.contains("policy-violation"),
+            "отказ обязан лечь в буфер своего собеседника: {alice_lines:?}"
+        );
+        assert!(
+            !bob_lines.contains("Архив недоступен"),
+            "чужой отказ не имеет права появляться в активном окне: {bob_lines:?}"
+        );
+    }
+
+    /// Отвергнутый запрос не порождает продолжения: ни RSM-страницы, ни
+    /// следующего сегмента — серверу уже всё равно.
+    #[test]
+    fn t_mam_error_sends_no_commands() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let jid: Jid = "alice@test".parse().unwrap();
+        setup_buffer_no_mam(&mut app, "alice@test");
+        app.mam_engine.handle_command(MamUserCmd::SyncAll {
+            jid: jid.clone(),
+            groupchat: false,
+        });
+        drain_commands(&mut cmd_rx);
+
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: Some(jid),
+            reason: "not-authorized".into(),
+        });
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "после отказа движок не должен слать ничего"
+        );
+    }
+
+    /// Отказ без адресата (id запроса не опознан) и отказ после того, как
+    /// сессия уже завершена, — молчание: рисовать «Архив недоступен» поверх
+    /// удачной выгрузки значит врать задним числом.
+    #[test]
+    fn t_mam_error_without_a_target_or_a_session_is_silent() {
+        let (mut app, jid, buf_idx) = failing_archive("alice@test");
+
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: None,
+            reason: "timeout".into(),
+        });
+        assert!(
+            !app.buffers.buffers[buf_idx]
+                .messages
+                .join("\n")
+                .contains("Архив недоступен"),
+            "отказ без адресата непонятно куда вставлять"
+        );
+
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: Some(jid.clone()),
+            reason: "gone".into(),
+        });
+        let after = app.buffers.buffers[buf_idx].messages.len();
+        app.handle_xmpp_event(XmppEvent::MamError {
+            target: Some(jid),
+            reason: "gone".into(),
+        });
+        assert_eq!(
+            app.buffers.buffers[buf_idx].messages.len(),
+            after,
+            "запоздалый отказ (сессии уже нет) не добавляет строк"
+        );
+    }
+
 

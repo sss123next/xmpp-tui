@@ -976,7 +976,7 @@ impl App {
                 | MamEvent::Complete { jid, message } => {
                     tracing::info!("MAM: {jid} — {message}");
                     if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
-                        self.buffers.buffers[buf_idx].push(message.clone().into());
+                        self.buffers.buffers[buf_idx].push(message.clone());
                     }
                 }
                 MamEvent::SessionDone { jid } => {
