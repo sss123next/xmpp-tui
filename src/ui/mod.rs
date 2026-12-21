@@ -1121,7 +1121,12 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
                     None => "Nothing matches this filter. Backspace widens it, \
                              Esc closes this window."
                         .to_string(),
-                    Some(candidate) => crate::help::browse_preview(source, candidate),
+                    Some(candidate) => crate::help::browse_preview(
+                        source,
+                        candidate,
+                        preview_rect.height as usize,
+                        preview_rect.width as usize,
+                    ),
                 };
                 frame.render_widget(
                     Paragraph::new(page)

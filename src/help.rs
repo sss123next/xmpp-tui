@@ -1500,8 +1500,18 @@ pub fn browse_candidates(source: &BrowseSource) -> Vec<String> {
 
 /// Предпросмотр под курсором. Кандидат передаётся строкой списка, а не
 /// индексом: рисовальщик и обработчик Enter считают курсор одними руками.
-pub fn browse_preview(source: &BrowseSource, candidate: &str) -> String {
-    match source {
+///
+/// `rows`/`cols` — прямоугольник предпросмотра. Страница длиннее его почти
+/// всегда, и тогда последняя строка говорит об этом: усечение без знака читается
+/// как «так и написано». Перенос считается [`crate::wrap::wrapped_height`] — тем
+/// же, каким рисуют, иначе пометка появилась бы на влезшей странице.
+pub fn browse_preview(
+    source: &BrowseSource,
+    candidate: &str,
+    rows: usize,
+    cols: usize,
+) -> String {
+    let page = match source {
         BrowseSource::Topics => {
             let key = topic_of_candidate(candidate);
             match find(key) {
@@ -1525,7 +1535,24 @@ pub fn browse_preview(source: &BrowseSource, candidate: &str) -> String {
                  (Enter completes the command line; Esc closes this window.)"
             )
         }
+    };
+    let lines: Vec<ratatui::text::Line> =
+        page.lines().map(ratatui::text::Line::from).collect();
+    // `rows < 2`: на одной строке пометка съела бы всё содержимое, поэтому
+    // тут страницу обрезает уже рисовальщик — выбора нет.
+    if rows < 2 || crate::wrap::wrapped_height(&lines, cols) <= rows {
+        return page;
     }
+    let kept: Vec<String> = crate::wrap::wrap_lines(&lines, cols)[..rows - 1]
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect();
+    format!("{}\n… page continues — Enter prints it", kept.join("\n"))
 }
 
 /// Тема по ключу: с ведущим `/` и без, в любом регистре; алиасы команд
@@ -1918,8 +1945,48 @@ mod tests {
             .find(|line| line.starts_with("mam"))
             .expect("mam в списке");
         assert!(
-            browse_preview(&source, &mam).contains("server's copy"),
+            browse_preview(&source, &mam, 200, 78).contains("server's copy"),
             "предпросмотр строки `mam` не показывает страницу MAM"
+        );
+    }
+
+    /// Страница в окно не влезла — предпросмотр обязан это сказать. Молчаливое
+    /// усечение читается как «так и написано»: человек решит, что раздел
+    /// `Gotchas` у команды нет, хотя он есть ниже видимого края.
+    #[test]
+    fn test_a_preview_that_does_not_fit_says_so_instead_of_stopping_mid_phrase() {
+        let source = browse_source("/help ").unwrap();
+        let mam = browse_candidates(&source)
+            .into_iter()
+            .find(|line| line.starts_with("mam"))
+            .expect("mam в списке");
+        let last = find("mam")
+            .unwrap()
+            .body
+            .trim_start_matches('\n')
+            .lines()
+            .last()
+            .unwrap()
+            .to_string();
+        let cut = browse_preview(&source, &mam, 6, 78);
+        assert!(
+            cut.contains("page continues"),
+            "обрезанная страница не помечена: {cut}"
+        );
+        assert!(!cut.contains(&last), "усечённая страница показала хвост: {cut}");
+        // Пометка — не приглашение рисовальщику обрезать её саму: вместе с
+        // обрезанным текстом она обязана влезать в `rows`.
+        let cut_lines: Vec<ratatui::text::Line> =
+            cut.lines().map(ratatui::text::Line::from).collect();
+        assert!(
+            crate::wrap::wrapped_height(&cut_lines, 78) <= 6,
+            "помеченная страница не влезает в прямоугольник предпросмотра: {cut}"
+        );
+        let whole = browse_preview(&source, &mam, 200, 78);
+        assert!(whole.contains(&last), "страница не дошла до конца: {whole}");
+        assert!(
+            !whole.contains("page continues"),
+            "пометка там, где всё влезло: {whole}"
         );
     }
 
@@ -1927,7 +1994,7 @@ mod tests {
     /// должен понять, что произошло, и как из этого выйти.
     #[test]
     fn test_browse_preview_of_a_topic_without_a_page_says_so() {
-        let preview = browse_preview(&BrowseSource::Topics, "no_such  nothing here");
+        let preview = browse_preview(&BrowseSource::Topics, "no_such  nothing here", 200, 78);
         assert!(preview.contains("no_such"), "{preview}");
         assert!(!preview.contains("Usage:"), "{preview}");
     }
@@ -1937,7 +2004,7 @@ mod tests {
     #[test]
     fn test_browse_preview_of_an_argument_explains_it_and_points_at_the_page() {
         let source = browse_source("/help /status ").unwrap();
-        let preview = browse_preview(&source, "xa");
+        let preview = browse_preview(&source, "xa", 400, 78);
         assert!(preview.contains("/status"), "{preview}");
         assert!(preview.contains("xa —"), "{preview}");
         assert!(
