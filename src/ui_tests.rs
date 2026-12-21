@@ -1875,6 +1875,94 @@ use crate::test_harness::*;
     // собственный `scroll_offset`: на `/mood ` (сотня настроений) было видно
     // девять первых, а каретка уезжала за нижний край — выбор без показа.
 
+    /// Справочное окно обязано быть широким: страницы набраны примерно в 78
+    /// колонок, и в 60-колоночном окне автодополнения из предпросмотра было бы
+    /// видно только начала слов.
+    #[test]
+    fn test_the_help_browse_window_has_room_for_a_page() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/help ".to_string()], (0, 6));
+        app.handle_tab(false);
+
+        let area = Rect::new(0, 0, 140, 40);
+        let win = completion_popup_rect(&app, area);
+        assert!(win.width >= 110, "browse-окно уже страницы: {}", win.width);
+        let (list, preview) = crate::ui::help_browse_rects(win);
+        assert!(list.width >= 20, "в списке не читается ключ темы");
+        assert!(
+            preview.width >= 70,
+            "на предпросмотре не читается строка страницы: {}",
+            preview.width
+        );
+        assert!(preview.x >= list.right(), "панели налезают друг на друга");
+        assert!(list.right() <= win.right() && preview.right() <= win.right());
+        assert!(
+            preview.bottom() < win.bottom(),
+            "предпросмотр задавил строку фильтра"
+        );
+    }
+
+    /// Обычное окно дополнения от переделки не пострадало: оно остаётся таким
+    /// же тесным, каким было (в нём нет предпросмотра, и растягивать его нечем).
+    #[test]
+    fn test_an_ordinary_completion_window_keeps_its_old_size() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+        app.handle_tab(false);
+        let win = completion_popup_rect(&app, Rect::new(0, 0, 140, 40));
+        assert_eq!((win.width, win.height), (60, 12));
+    }
+
+    /// Прямоугольники обязаны остаться внутри окна на любой ширине терминала:
+    /// на узком предпросмотр исчезает целиком, а не съедает список.
+    #[test]
+    fn test_the_help_browse_rects_never_leave_the_window() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/help ".to_string()], (0, 6));
+        app.handle_tab(false);
+        let mut previewed = 0;
+        for w in 5..150u16 {
+            let win = completion_popup_rect(&app, Rect::new(0, 0, w, 30));
+            let (list, preview) = crate::ui::help_browse_rects(win);
+            assert!(list.right() <= win.right(), "{w}: список за краем");
+            assert!(list.bottom() <= win.bottom(), "{w}: список за краем");
+            if preview.width == 0 {
+                continue;
+            }
+            previewed += 1;
+            assert!(preview.right() <= win.right(), "{w}: предпросмотр за краем");
+            assert!(preview.x >= list.right(), "{w}: панели налезают");
+        }
+        assert!(previewed > 80, "предпросмотр появился слишком поздно");
+    }
+
+    /// Предпросмотр идёт за кареткой: под курсором страница той темы, что
+    /// подсвечена в списке, а не первой темы списка.
+    #[test]
+    fn test_the_browse_preview_shows_the_page_under_the_cursor() {
+        use crate::app::CompletionMove;
+        let mut app = make_app();
+        app.input.set_lines(vec!["/help mam".to_string()], (0, 9));
+        app.handle_tab(false);
+        let idx = app
+            .filtered_candidates()
+            .iter()
+            .position(|l| l.starts_with("mam "))
+            .expect("тема mam в отфильтрованном списке");
+        app.completion_move(CompletionMove::Home);
+        for _ in 0..idx {
+            app.completion_move(CompletionMove::Down);
+        }
+
+        let text = rendered_text(&app, 140, 40);
+        assert!(text.contains("Help ("), "окно не говорит, что это справка");
+        assert!(text.contains("▸ mam"), "каретка не на теме mam: {text}");
+        assert!(
+            text.contains("Usage: /mam"),
+            "предпросмотр не показывает страницу mam: {text}"
+        );
+    }
+
     #[test]
     fn test_the_completion_popup_draws_the_window_around_the_selection() {
         let mut app = make_app();
@@ -1926,7 +2014,7 @@ use crate::test_harness::*;
         let n = app.filtered_candidates().len();
 
         let area = Rect::new(0, 0, 80, 24);
-        let popup = completion_popup_rect(area);
+        let popup = completion_popup_rect(&app, area);
         let chat = screen_layout(
             area,
             app.tab_visible(),

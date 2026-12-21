@@ -5,6 +5,7 @@
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
 use crate::config::{NewlineModifier, UiConfig};
+use crate::help::{self, BrowseSource};
 use crate::history::{self, History};
 use crate::mam::{MamConfig, MamEngine, MamEvent, MamUserCmd};
 use crate::spell::SpellChecker;
@@ -334,6 +335,14 @@ pub struct CompletionPopup {
     pub suffix: String,
     /// Границы исходного слова (байты внутри `prefix..suffix`).
     pub bounds: (usize, usize),
+    /// Browse-окно справки: `Some` — окно показывает темы или значения
+    /// аргументов, и Enter подставляет их по-своему (см.
+    /// [`App::apply_help_candidate`]). `None` — обычное дополнение слова.
+    ///
+    /// Источник живёт в самом окне, а не пересчитывается из строки ввода:
+    /// пока окно открыто, человек может набирать фильтр, и строка под окном
+    /// перестаёт описывать то, что окно показывает.
+    pub help: Option<BrowseSource>,
 }
 
 impl CompletionPopup {
@@ -2317,6 +2326,28 @@ impl App {
         let word = &line[bounds.0..bounds.1];
         let prefix = line[..bounds.0].to_string();
 
+        // Tab после `/help ` — browse-окно справки, а не дополнение адреса.
+        // Режим решается ровно один раз здесь и уезжает внутрь окна: иначе
+        // рисовальщик и Enter разбирали бы строку порознь и разъезжались с
+        // ней, как ростер до того, как навигация и рисунок стали одной
+        // функцией.
+        if let Some(source) = help::browse_source(&line) {
+            self.completion_popup = Some(CompletionPopup {
+                candidates: help::browse_candidates(&source),
+                selected: 0,
+                // Уже набранное слово — он же фильтр. Косая черта после
+                // `/help ` — украшение: `/help /the` ищет ту же тему, что
+                // `/help the`.
+                filter: word.trim_start_matches('/').to_string(),
+                scroll_offset: 0,
+                prefix: prefix.clone(),
+                suffix: line[bounds.1..].to_string(),
+                bounds,
+                help: Some(source),
+            });
+            return;
+        }
+
         self.update_jid_candidates();
         let candidates = completion::find_candidates(
             word,
@@ -2349,6 +2380,7 @@ impl App {
                 prefix: prefix.clone(),
                 suffix: line[bounds.1..].to_string(),
                 bounds,
+                help: None,
             });
         }
     }
@@ -2365,7 +2397,29 @@ impl App {
         }
         let sel = popup.selected.min(filtered.len().saturating_sub(1));
         let candidate = filtered[sel].clone();
+        if let Some(source) = popup.help {
+            self.apply_help_candidate(source, &candidate, &popup);
+            return;
+        }
         self.apply_candidate(&popup.prefix, &popup.suffix, &candidate);
+    }
+
+    /// Подстановка из browse-окна справки.
+    ///
+    /// Темы вставляются в уже набранное `/help …` одним ключом — строка списка
+    /// это ещё и аннотация, и в поле ввода ей не место. Значения аргументов
+    /// собирают команду заново: `/help ` внутри `/help /theme dark` человеку
+    /// не нужен, он смотрел справку, чтобы набрать саму команду.
+    fn apply_help_candidate(&mut self, source: BrowseSource, candidate: &str, popup: &CompletionPopup) {
+        match source {
+            BrowseSource::Topics => {
+                let key = help::topic_of_candidate(candidate);
+                self.apply_candidate(&popup.prefix, &popup.suffix, key);
+            }
+            BrowseSource::Args(command, _) => {
+                self.apply_candidate(&format!("/{command} "), "", help::topic_of_candidate(candidate));
+            }
+        }
     }
 
     /// Подставить кандидата вместо дополняемого слова и оставить каретку на

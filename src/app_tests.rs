@@ -5102,6 +5102,109 @@ use crate::test_harness::*;
         assert_eq!(app.input.lines(), ["/msg fri"]);
     }
 
+    /// Tab после `/help ` — это справочник, а не ростер: список обязан взяться
+    /// из тем справки, иначе человек, который не знает названий, получит адреса
+    /// контактов вместо подсказки.
+    #[test]
+    fn test_tab_after_help_browses_the_reference_not_the_roster() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("friend@example.org");
+        app.buffers.get_or_create_chat("friends@example.org");
+        app.input.set_lines(vec!["/help ".to_string()], (0, 6));
+
+        app.handle_tab(false);
+        let popup = app
+            .completion_popup
+            .as_ref()
+            .expect("Tab после `/help ` обязан открыть browse-окно");
+        assert!(popup.help.is_some(), "окно не знает, что это справка");
+        assert_eq!(popup.candidates, crate::help::candidates());
+        // Первая колонка — ключ, а не адрес. Искать `@` по всей строке нельзя:
+        // на странице темы `jid` адрес напечатан намеренно.
+        assert!(
+            popup.candidates.iter().all(|c| !c
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .contains('@')),
+            "в первой колонке не ключи: {:?}",
+            popup.candidates.first()
+        );
+    }
+
+    /// Слово, уже написанное после `/help `, не имеет права пропадать: Tab
+    /// продолжает набирать его, а не показывает все 40 тем. Косая черта —
+    /// украшение, фильтром она быть не может.
+    #[test]
+    fn test_tab_after_help_keeps_the_typed_word_as_the_filter() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/help /the".to_string()], (0, 10));
+
+        app.handle_tab(false);
+        let popup = app.completion_popup.as_ref().expect("попап открыт");
+        assert_eq!(popup.filter, "the", "косая черта не должна лезть в фильтр");
+        let filtered = popup.filtered();
+        assert!(
+            filtered.len() < popup.candidates.len(),
+            "фильтр не сузил список: {} из {}",
+            filtered.len(),
+            popup.candidates.len()
+        );
+        assert!(
+            filtered.iter().any(|l| l.starts_with("theme")),
+            "под `/help /the` не видно `/theme`: {filtered:?}"
+        );
+    }
+
+    /// Enter в browse-окне подставляет тему в поле ввода и ничего не
+    /// исполняет: ровно как любое другое дополнение здесь. Открывшуюся строчку
+    /// человек запускает сам — вторым Enter, и за него отвечает `/help`.
+    #[test]
+    fn test_enter_in_help_browse_completes_the_topic_into_the_input() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/help /the".to_string()], (0, 10));
+        app.handle_tab(false);
+        let chosen = app.filtered_candidates()[0].clone();
+        let key = crate::help::topic_of_candidate(&chosen);
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_none(), "попап закрыт после apply");
+        assert_eq!(
+            app.input.lines(),
+            [format!("/help {key}")],
+            "подставляется только ключ темы, а не вся строка списка"
+        );
+    }
+
+    /// Значения аргумента выбираются тем же окном, но подставляются в команду
+    /// без `/help`: человек смотрит справку про `/theme`, а в поле ввода
+    /// должна оказаться готовая `/theme dark`.
+    #[test]
+    fn test_tab_after_a_help_command_lists_values_and_enter_leaves_the_command() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/help /theme ".to_string()], (0, 13));
+
+        app.handle_tab(false);
+        let popup = app.completion_popup.as_ref().expect("попап открыт");
+        assert!(
+            matches!(
+                popup.help,
+                Some(crate::help::BrowseSource::Args("theme", _))
+            ),
+            "окно не перешло в режим аргументов: {:?}",
+            popup.help
+        );
+        assert_eq!(popup.candidates, vec!["dark", "light", "edge"]);
+
+        app.completion_next(); // dark → light
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["/theme light"],
+            "`/help ` из строки обязан исчезнуть, иначе команда не запустится"
+        );
+    }
+
     #[test]
     fn test_popup_navigation_prev_next_wraps() {
         let mut app = make_app();

@@ -13,7 +13,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 use xmpp_parsers::jid::Jid;
@@ -153,7 +153,9 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
     // кандидатов, а не ленту за окном. Клики внутрь окна не разбираются —
     // список выбирают клавишами, а Enter по каретке и так применяет то, что
     // видно. Мимо окна колесо уходит обычным путём (скролл ленты/ростера).
-    if app.completion_popup.is_some() && contains(completion_popup_rect(area), m.column, m.row) {
+    if app.completion_popup.is_some()
+        && contains(completion_popup_rect(app, area), m.column, m.row)
+    {
         match m.kind {
             MouseEventKind::ScrollDown => app.completion_wheel(scroll_lines as isize),
             MouseEventKind::ScrollUp => app.completion_wheel(-(scroll_lines as isize)),
@@ -997,14 +999,60 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     frame.render_widget(list, area);
 }
 
-/// Прямоугольник для popup-завершения: центрированный, до 60 колонок и 12 строк.
+/// Прямоугольник для popup-завершения: обычное окно — центрированное, до 60
+/// колонок и 12 строк; browse-окно справки — до 116 колонок и 26 строк.
 /// Публичен, потому что о него проверяет попад колеса [`handle_mouse`].
-pub fn completion_popup_rect(frame_area: Rect) -> Rect {
-    let max_w = 60.min(frame_area.width.saturating_sub(4));
-    let max_h = 12.min(frame_area.height.saturating_sub(4));
+///
+/// Режим («справка это или дополнение») читается из самого окна, а не
+/// пересчитывается из строки ввода: два места, решающих это порознь,
+/// обязательно разъехались бы — колесо листило бы не тот прямоугольник, который
+/// нарисован (ровно та причина, по которой у ростера одна функция на навигацию
+/// и рисунок).
+pub fn completion_popup_rect(app: &App, frame_area: Rect) -> Rect {
+    let browse = app
+        .completion_popup
+        .as_ref()
+        .is_some_and(|p| p.help.is_some());
+    // Страницы справки набраны в ~78 колонок: в 60-колоночном окне предпросмотр
+    // показал бы начала слов вместо страницы.
+    let (want_w, want_h) = if browse { (116u16, 26u16) } else { (60, 12) };
+    let max_w = want_w.min(frame_area.width.saturating_sub(4));
+    let max_h = want_h.min(frame_area.height.saturating_sub(4));
     let x = (frame_area.width.saturating_sub(max_w)) / 2;
     let y = (frame_area.height.saturating_sub(max_h)) / 2;
     Rect::new(x, y, max_w, max_h)
+}
+
+/// Прямоугольники browse-окна справки: список слева, предпросмотр справа. Оба
+/// лежат внутрь рамки и над строкой фильтра — ровно те же три строки по высоте,
+/// что отнимает [`CompletionPopup::visible_rows`], иначе страница клавиш и
+/// реальный список разойдутся.
+///
+/// Публична ради теста: на узком терминале предпросмотр обязан исчезнуть
+/// целиком (`width == 0`), а не съесть список.
+pub fn help_browse_rects(area: Rect) -> (Rect, Rect) {
+    let inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(3),
+    );
+    // Ниже 60 колонок предпросмотра не бывает: 30 из них съел бы список, а в
+    // оставшиеся 30 не читается ни одна строка страницы.
+    if inner.width < 60 {
+        return (inner, Rect::ZERO);
+    }
+    let list_w = (inner.width / 3)
+        .clamp(18, 40)
+        .min(inner.width - 31);
+    let list = Rect::new(inner.x, inner.y, list_w, inner.height);
+    let preview = Rect::new(
+        inner.x + list_w + 1,
+        inner.y,
+        inner.width - list_w - 1,
+        inner.height,
+    );
+    (list, preview)
 }
 
 /// Отрисовать popup завершения (fzf-стиль).
@@ -1014,7 +1062,7 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
         None => return,
     };
 
-    let area = completion_popup_rect(frame.area());
+    let area = completion_popup_rect(app, frame.area());
     shield_overlay(frame, area);
     frame.render_widget(Clear, area);
 
@@ -1026,13 +1074,15 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
     let visible = CompletionPopup::visible_rows(area.height);
     app.popup_visible_rows.set(visible);
     let (start, end) = CompletionPopup::window_bounds(n_filtered, popup.scroll_offset, visible);
+    let browse = popup.help.is_some();
+    let kind = if browse { "Help" } else { "Complete" };
     let title = if start > 0 || end < n_filtered {
         // Когда список не влезает, заголовок говорит, какое окно показано:
         // «Complete (100/100)» при девяти видимых строках читается как
         // обещание вывести все сто.
-        format!(" Complete ({n_filtered}/{n_total} · {start}-{}) ", end)
+        format!(" {kind} ({n_filtered}/{n_total} · {start}-{}) ", end)
     } else {
-        format!(" Complete ({n_filtered}/{n_total}) ")
+        format!(" {kind} ({n_filtered}/{n_total}) ")
     };
 
     let popup_items: Vec<ListItem> = filtered[start..end]
@@ -1050,14 +1100,38 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
         })
         .collect();
 
-    let list = List::new(popup_items).block(
-        Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(app.theme.menu_border)),
-    );
+    let frame_block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(app.theme.menu_border));
 
-    frame.render_widget(list, area);
+    match &popup.help {
+        None => {
+            frame.render_widget(List::new(popup_items).block(frame_block), area);
+        }
+        Some(source) => {
+            // Список слева, страница справки справа — предпросмотр следует за
+            // кареткой, потому что каретку двигает состояние, а эту строку
+            // списка рисует оно же.
+            let (list_rect, preview_rect) = help_browse_rects(area);
+            frame.render_widget(frame_block, area);
+            frame.render_widget(List::new(popup_items), list_rect);
+            if preview_rect.width > 0 {
+                let page = match filtered.get(popup.selected) {
+                    None => "Nothing matches this filter. Backspace widens it, \
+                             Esc closes this window."
+                        .to_string(),
+                    Some(candidate) => crate::help::browse_preview(source, candidate),
+                };
+                frame.render_widget(
+                    Paragraph::new(page)
+                        .wrap(Wrap { trim: false })
+                        .style(Style::default().fg(app.theme.menu_item)),
+                    preview_rect,
+                );
+            }
+        }
+    }
 
     // Рисуем строку фильтра внизу попапа
     let filter_area = Rect::new(
@@ -1066,10 +1140,14 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
         area.width.saturating_sub(2),
         1,
     );
-    let filter_display = if popup.filter.is_empty() {
-        " Start typing to filter… ".to_string()
-    } else {
-        format!(" Filter: {} ", popup.filter)
+    let filter_display = match (browse, popup.filter.is_empty()) {
+        // В browse-окне Enter ничего не исполняет — он кладёт готовую строчку
+        // в поле ввода, и человек запускает её сам. Строка обязана это
+        // говорить, а не обещать «Enter — и всё».
+        (true, true) => " Type to filter · Enter puts it in the input ".to_string(),
+        (true, false) => format!(" Filter: {} · Enter completes ", popup.filter),
+        (false, true) => " Start typing to filter… ".to_string(),
+        (false, false) => format!(" Filter: {} ", popup.filter),
     };
     frame.render_widget(
         Paragraph::new(filter_display)
