@@ -223,6 +223,21 @@ impl Buffer {
         }
     }
 
+    /// Вернуть окну строку, снятую снизу прибывшим сообщением.
+    ///
+    /// `scroll` отмеряется строками буфера от НОВОГО КОНЦА (`end = len -
+    /// scroll`), поэтому строка, дописанная под окном, утаскивает окно на
+    /// строку вниз сама — без всякого скролла со стороны читателя. Отскроллен-
+    /// ному назад надо прибавить ровно столько, сколько под окном легло;
+    /// прижатому вниз прибавлять нечего — он обязан идти за лентой.
+    /// Без этого любое приходящее сообщение (реплика, уведомление, статус
+    /// MAM) сдвигал читаемую страницу на строку.
+    fn keep_view_in_place(&mut self) {
+        if self.scrolled_back() {
+            self.scroll += 1;
+        }
+    }
+
     /// Системная строка, не приходящая из сети (уведомление команды, ошибка,
     /// служебный статус MAM). Не имеет метки времени и не участвует в дедупе
     /// архива, но обязана подчиняться `max_lines`.
@@ -230,6 +245,7 @@ impl Buffer {
         self.align_stamps();
         self.messages.push(line.into());
         self.stamps.push(None);
+        self.keep_view_in_place();
         self.trim_to_max();
     }
 
@@ -245,10 +261,14 @@ impl Buffer {
     }
 
     /// Добавить сообщение с меткой времени (None = живое, Some(ts) = MAM).
+    ///
+    /// Окно остаётся где было: [`Buffer::keep_view_in_place`] возвращает ему
+    /// строку, снятую снизу прибывшим сообщением.
     pub fn push_stamped(&mut self, line: String, stamp: Option<i64>) {
         self.align_stamps();
         self.stamps.push(stamp);
         self.messages.push(line);
+        self.keep_view_in_place();
         if self.messages.len() > self.max_lines {
             self.drain_head(self.messages.len() - self.max_lines);
             self.clamp_scroll();
@@ -1976,16 +1996,16 @@ mod tests {
             buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
         }
         buf.set_scroll_pos(2, 0);
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(2);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m0", "m1"]);
         // Живые реплики приходят снизу, пока читатель в истории: они и есть
         // то непрочитанное, которое влезает в буфер последним.
         buf.push_stamped("m4".into(), Some(1_004));
         buf.push_stamped("m5".into(), Some(1_005));
         assert_eq!(buf.unread, 2, "непрочитанное засчитано");
-        let shown: Vec<String> = {
-            let (s, e) = buf.visible_window(2);
-            buf.messages[s..e].to_vec()
-        };
-        assert_eq!(shown, vec!["m2", "m3"]);
 
         for i in (0..2).rev() {
             buf.prepend_stamped(format!("old{i}"), Some(900 + i as i64));
@@ -2000,6 +2020,89 @@ mod tests {
             buf.messages[s..e].to_vec()
         };
         assert_eq!(after, shown, "окно не сдвинулось: {shown:?} -> {after:?}");
+    }
+
+    /// Приходящее снизу не имеет права двигать страницу читателя.
+    ///
+    /// `scroll` отмеряется строками буфера от НОВОГО КОНЦА, поэтому одна
+    /// строка, легшая под окно, сама по себе утаскивает окно на строку вниз.
+    /// Чтобы картина осталась картиной, окну надо вернуть снятое — прибавить
+    /// `scroll`. Без этого каждое новое сообщение в оживлённой комнате
+    /// сдвигало прочитываемый текст на строку, и читать историю во время
+    /// тряпки было нельзя.
+    #[test]
+    fn test_a_line_arriving_below_the_window_leaves_the_page_alone() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..10 {
+            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+        }
+        buf.set_scroll_pos(4, 0);
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(3);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m3", "m4", "m5"]);
+
+        buf.push_stamped("live".into(), None);
+
+        let after: Vec<String> = {
+            let (s, e) = buf.visible_window(3);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(
+            after, shown,
+            "пришедшее сообщение сдвинуло страницу: {shown:?} -> {after:?}"
+        );
+        assert_eq!(buf.messages.len(), 11, "строка в буфере");
+        assert_eq!(buf.unread, 1, "и она же засчитана в непрочитанное");
+    }
+
+    /// Тот же инвариант для служебной строки: «✓ Архив загружен.» — не
+    /// чужое сообщение, но окно она двигала ровно так же.
+    #[test]
+    fn test_a_notice_line_does_not_move_the_page_either() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..8 {
+            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+        }
+        buf.set_scroll_pos(3, 0);
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(3);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m2", "m3", "m4"]);
+
+        buf.push_notice("✓ Архив загружен.");
+
+        let after: Vec<String> = {
+            let (s, e) = buf.visible_window(3);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(
+            after, shown,
+            "служебная строка сдвинула страницу: {shown:?} -> {after:?}"
+        );
+        assert_eq!(buf.unread, 0, "служебная строка не притворяется чужим сообщением");
+    }
+
+    /// Обратно: читатель прижат к новому концу — возвращать ему нечего, и
+    /// страница обязана идти за лентой.
+    #[test]
+    fn test_a_reader_at_the_bottom_still_follows_the_feed() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        for i in 0..5 {
+            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+        }
+        assert!(!buf.scrolled_back(), "читатель внизу");
+
+        buf.push("live".into());
+
+        assert_eq!(buf.scroll, 0, "вниз некуда отмерять");
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(3);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m3", "m4", "live"], "лента ведёт читателя за собой");
     }
 
     /// Вкладка `⚙` обязана существовать с самого запуска: `remove` её всё
