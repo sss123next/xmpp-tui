@@ -148,6 +148,20 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
     );
     let scroll_lines = app.ui.mouse.scroll_lines.max(1) as usize;
 
+    // Окно дополнения — оверлей поверх таб-бара, ростера и чата, поэтому его
+    // колесо разбирается раньше всех: колесо над списком кандидатов листает
+    // кандидатов, а не ленту за окном. Клики внутрь окна не разбираются —
+    // список выбирают клавишами, а Enter по каретке и так применяет то, что
+    // видно. Мимо окна колесо уходит обычным путём (скролл ленты/ростера).
+    if app.completion_popup.is_some() && contains(completion_popup_rect(area), m.column, m.row) {
+        match m.kind {
+            MouseEventKind::ScrollDown => app.completion_wheel(scroll_lines as isize),
+            MouseEventKind::ScrollUp => app.completion_wheel(-(scroll_lines as isize)),
+            _ => {}
+        }
+        return;
+    }
+
     // Если контекстное меню открыто — обрабатываем клики по нему
     if app.context_menu.visible {
         handle_context_menu_click(m, app, area);
@@ -984,7 +998,8 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
 }
 
 /// Прямоугольник для popup-завершения: центрированный, до 60 колонок и 12 строк.
-fn completion_popup_rect(frame_area: Rect) -> Rect {
+/// Публичен, потому что о него проверяет попад колеса [`handle_mouse`].
+pub fn completion_popup_rect(frame_area: Rect) -> Rect {
     let max_w = 60.min(frame_area.width.saturating_sub(4));
     let max_h = 12.min(frame_area.height.saturating_sub(4));
     let x = (frame_area.width.saturating_sub(max_w)) / 2;
@@ -1006,12 +1021,25 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
     let filtered = popup.filtered();
     let n_total = popup.candidates.len();
     let n_filtered = filtered.len();
-    let title = format!(" Complete ({n_filtered}/{n_total}) ");
+    // Высоту окна сообщает состоянию сам рисовальщик — по ней листают клавиши
+    // и колесо (ростер делает ровно то же через `roster_visible_height`).
+    let visible = CompletionPopup::visible_rows(area.height);
+    app.popup_visible_rows.set(visible);
+    let (start, end) = CompletionPopup::window_bounds(n_filtered, popup.scroll_offset, visible);
+    let title = if start > 0 || end < n_filtered {
+        // Когда список не влезает, заголовок говорит, какое окно показано:
+        // «Complete (100/100)» при девяти видимых строках читается как
+        // обещание вывести все сто.
+        format!(" Complete ({n_filtered}/{n_total} · {start}-{}) ", end)
+    } else {
+        format!(" Complete ({n_filtered}/{n_total}) ")
+    };
 
-    let popup_items: Vec<ListItem> = filtered
+    let popup_items: Vec<ListItem> = filtered[start..end]
         .iter()
         .enumerate()
-        .map(|(i, c)| {
+        .map(|(row, c)| {
+            let i = start + row;
             let prefix = if i == popup.selected { "▸ " } else { "  " };
             let style = if i == popup.selected {
                 Style::default().fg(app.theme.menu_highlight)

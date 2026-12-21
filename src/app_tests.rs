@@ -5138,6 +5138,215 @@ use crate::test_harness::*;
         );
     }
 
+    // ---- окно попапа листается, когда кандидатов больше, чем видно ----
+    //
+    // Симптом до 2026-12-22: `scroll_offset` жил в состоянии попапа, но
+    // рисовальщик его не читал — список обрезался по верхнему краю, а
+    // подсветка уезжала за нижний. На `/mood ` (сотня настроений XEP-0107)
+    // это значит «видно девять, а остальные нельзя даже увидеть».
+    // PageUp/PageDown и Home/End при этом не листали ничего: они попадали в
+    // ветку `_ =>` и молча закрывали попап вместе с фильтром.
+
+    /// Попап со списком заметно длиннее окна. Список берём настоящий —
+    /// длины настроений XEP-0107 не хардкодим, тесту важно только «кандидатов
+    /// минимум в два раза больше, чем строк окна».
+    fn popup_with_long_list(app: &mut crate::app::App, visible: usize) -> Vec<String> {
+        app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "попап открыт");
+        let candidates = app.filtered_candidates();
+        assert!(
+            candidates.len() > visible * 2,
+            "список должен быть заметно длиннее окна: {} против {visible} строк",
+            candidates.len()
+        );
+        app.popup_visible_rows.set(visible);
+        candidates
+    }
+
+    #[test]
+    fn test_the_completion_window_follows_the_selection() {
+        use crate::app::CompletionMove;
+        let mut app = make_app();
+        let candidates = popup_with_long_list(&mut app, 4);
+        let n = candidates.len();
+        assert_eq!(app.completion_popup.as_ref().unwrap().scroll_offset, 0);
+
+        for expected in 1..=4usize {
+            app.completion_move(CompletionMove::Down);
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, expected, "шаг {expected}");
+            // Четвёртый шаг — каретка встала на нижнюю строку окна: окно
+            // сдвигается на строку, а не ждёт, пока каретка уйдёт за край.
+            assert_eq!(
+                popup.scroll_offset,
+                expected.saturating_sub(3),
+                "окно следует за кареткой (шаг {expected})"
+            );
+        }
+
+        // И до самого конца: последняя позиция окна — `n - visible`.
+        for _ in 5..n {
+            app.completion_move(CompletionMove::Down);
+        }
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, n - 1, "каретка на последнем кандидате");
+            assert_eq!(popup.scroll_offset, n - 4, "окно доехало до конца списка");
+        }
+
+        // Wrap с последнего на первый был и раньше — но окно обязано уехать
+        // обратно на ноль, иначе первый кандидат снова за верхним краем.
+        app.completion_move(CompletionMove::Down);
+        let popup = app.completion_popup.as_ref().unwrap();
+        assert_eq!(popup.selected, 0, "wrap сохраняется");
+        assert_eq!(popup.scroll_offset, 0, "после wrap окно возвращается в начало");
+    }
+
+    #[test]
+    fn test_the_window_follows_the_selection_upwards_too() {
+        use crate::app::CompletionMove;
+        let mut app = make_app();
+        let candidates = popup_with_long_list(&mut app, 4);
+        let n = candidates.len();
+
+        // Up с первого — wrap на последний. Подсветка уезжала за нижний край:
+        // пользователь видел, как выбор «пропал».
+        app.completion_move(CompletionMove::Up);
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, n - 1, "prev с первого на последний");
+            assert_eq!(popup.scroll_offset, n - 4, "окно показало то, что выбрано");
+        }
+
+        // Обратно: окно стоит, пока каретка не упрётся в верхний край.
+        for _ in 0..3 {
+            app.completion_move(CompletionMove::Up);
+        }
+        assert_eq!(app.completion_popup.as_ref().unwrap().scroll_offset, n - 4);
+        app.completion_move(CompletionMove::Up);
+        assert_eq!(app.completion_popup.as_ref().unwrap().scroll_offset, n - 5);
+    }
+
+    #[test]
+    fn test_page_keys_flip_a_window_and_clamp_at_the_ends() {
+        use crate::app::CompletionMove;
+        let mut app = make_app();
+        let candidates = popup_with_long_list(&mut app, 4);
+        let n = candidates.len();
+
+        // Страница = высота окна. Каретка перепрыгивает через экран, окно
+        // подтягивается минимально — ровно чтобы каретка осталась видна.
+        app.completion_move(CompletionMove::PageDown);
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, 4, "страница = высота окна");
+            assert_eq!(popup.scroll_offset, 1);
+        }
+        app.completion_move(CompletionMove::PageDown);
+        assert_eq!(app.completion_popup.as_ref().unwrap().selected, 8);
+        // Одна клавиша — одна страница, а не одна строка.
+        app.completion_move(CompletionMove::PageUp);
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            4,
+            "PageUp отступает на окно, а не на строку"
+        );
+
+        for _ in 0..30 {
+            app.completion_move(CompletionMove::PageDown);
+        }
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, n - 1, "у конца списка страница не заворачивается");
+            assert_eq!(popup.scroll_offset, n - 4);
+        }
+
+        for _ in 0..30 {
+            app.completion_move(CompletionMove::PageUp);
+        }
+        let popup = app.completion_popup.as_ref().unwrap();
+        assert_eq!(popup.selected, 0, "у начала списка страница не заворачивается");
+        assert_eq!(popup.scroll_offset, 0);
+    }
+
+    #[test]
+    fn test_home_and_end_reach_both_ends_of_a_long_list() {
+        use crate::app::CompletionMove;
+        let mut app = make_app();
+        let candidates = popup_with_long_list(&mut app, 4);
+        let n = candidates.len();
+
+        app.completion_move(CompletionMove::End);
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, n - 1, "End — на последнего кандидата");
+            assert_eq!(popup.scroll_offset, n - 4);
+        }
+        app.completion_move(CompletionMove::Home);
+        let popup = app.completion_popup.as_ref().unwrap();
+        assert_eq!(popup.selected, 0, "Home — на первого");
+        assert_eq!(popup.scroll_offset, 0);
+    }
+
+    #[test]
+    fn test_the_wheel_walks_the_list_and_stops_at_the_edges() {
+        let mut app = make_app();
+        let candidates = popup_with_long_list(&mut app, 4);
+        let n = candidates.len();
+
+        app.completion_wheel(3);
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, 3, "колесо на 3 строки = 3 кандидата");
+            assert_eq!(popup.scroll_offset, 0, "пока каретка в окне — окно стоит");
+        }
+        app.completion_wheel(3);
+        assert_eq!(app.completion_popup.as_ref().unwrap().selected, 6);
+        assert_eq!(app.completion_popup.as_ref().unwrap().scroll_offset, 3);
+
+        app.completion_wheel(1000);
+        {
+            let popup = app.completion_popup.as_ref().unwrap();
+            assert_eq!(popup.selected, n - 1, "за конец списка каретка не уезжает");
+            assert_eq!(popup.scroll_offset, n - 4);
+        }
+        app.completion_wheel(1000);
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            n - 1,
+            "колесо не заворачивается: стрелки циклят, колесо — нет"
+        );
+
+        app.completion_wheel(-1000);
+        let popup = app.completion_popup.as_ref().unwrap();
+        assert_eq!(popup.selected, 0);
+        assert_eq!(popup.scroll_offset, 0);
+    }
+
+    #[test]
+    fn test_a_narrower_filter_keeps_the_window_inside_the_list() {
+        use crate::app::CompletionMove;
+        let mut app = make_app();
+        popup_with_long_list(&mut app, 4);
+
+        // Это не ломалось и раньше (фильтр всегда сбрасывал окно в ноль), но
+        // с появлением окна сброс — единственное, что держит его в границах.
+        app.completion_move(CompletionMove::End);
+        for c in "worried".chars() {
+            app.completion_filter_push(c);
+        }
+        let left = app.filtered_candidates();
+        assert_eq!(left, ["worried"], "фильтр свёл список к одному кандидату");
+        let popup = app.completion_popup.as_ref().unwrap();
+        assert!(popup.selected < left.len(), "выбор внутри списка");
+        assert!(
+            popup.scroll_offset + 4 <= 4,
+            "окно не выставлено за хвост: offset {}",
+            popup.scroll_offset
+        );
+    }
+
     #[test]
     fn test_popup_navigation_empty_list_no_panic() {
         let mut app = make_app();

@@ -1869,6 +1869,127 @@ use crate::test_harness::*;
         );
     }
 
+    // ---- окно fzf-дополнения: рисовальщик и колесо ----
+    //
+    // До 2026-12-22 попап рисовал кандидатов с самого начала списка, игнорируя
+    // собственный `scroll_offset`: на `/mood ` (сотня настроений) было видно
+    // девять первых, а каретка уезжала за нижний край — выбор без показа.
+
+    #[test]
+    fn test_the_completion_popup_draws_the_window_around_the_selection() {
+        let mut app = make_app();
+        app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+        app.handle_tab(false);
+        let all = app.filtered_candidates();
+        let first = all[0].clone();
+        let last = all[all.len() - 1].clone();
+        assert_ne!(first, last, "края длинного списка различаются");
+
+        let text = rendered_text(&app, 80, 20);
+        assert!(
+            text.contains(&format!("▸ {first}")),
+            "первый кандидат подсвечен: {text}"
+        );
+        assert!(!text.contains(&last), "хвост списка ещё не выехал: {text}");
+        // Рендер сам сообщает приложению высоту окна — по ней и листать.
+        // 12 строк попапа минус рамка и минус строка фильтра.
+        assert_eq!(
+            app.popup_visible_rows.get(),
+            9,
+            "высоту окна рисовальщик обязан отдать состоянию"
+        );
+
+        app.completion_wheel(1000);
+        let text = rendered_text(&app, 80, 20);
+        assert!(
+            text.contains(&format!("▸ {last}")),
+            "выбранный в конце списка кандидат нарисован: {text}"
+        );
+        assert!(
+            !text.contains(&first),
+            "начало списка уехало за верхний край: {text}"
+        );
+    }
+
+    #[test]
+    fn test_the_wheel_over_the_completion_popup_scrolls_the_list() {
+        let mut app = make_app();
+        app.ui.mouse.enabled = true;
+        app.ui.mouse.scroll_lines = 3;
+        let idx = app.buffers.get_or_create_chat("friend@example.org");
+        app.activate_buffer(idx);
+        for i in 0..40 {
+            app.buffers.buffers[idx].push_stamped(format!("m{i}"), None);
+        }
+        app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+        app.handle_tab(false);
+        let n = app.filtered_candidates().len();
+
+        let area = Rect::new(0, 0, 80, 24);
+        let popup = completion_popup_rect(area);
+        let chat = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        )
+        .chat_inner;
+        let wheel_in = |kind| event::MouseEvent {
+            kind,
+            column: popup.x + 2,
+            row: popup.y + 2,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        handle_mouse(wheel_in(MouseEventKind::ScrollDown), &mut app, area);
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            3,
+            "оборот колеса над окном = scroll_lines кандидатов"
+        );
+        assert_eq!(app.buffers.active().scroll, 0, "лента за окном не дёрнулась");
+
+        for _ in 0..30 {
+            handle_mouse(wheel_in(MouseEventKind::ScrollDown), &mut app, area);
+        }
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            n - 1,
+            "у конца списка колесо останавливается, а не перескакивает на первый"
+        );
+
+        // Оборот назад — те же `scroll_lines`, только в другую сторону. Отдельная
+        // проверка на вывернутый знак: колесо вверх обязано листать список вверх.
+        handle_mouse(wheel_in(MouseEventKind::ScrollUp), &mut app, area);
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            n - 1 - 3,
+            "колесо вверх = scroll_lines кандидатов назад"
+        );
+
+        // Колесо мимо окна — по-прежнему про ленту чата за ним.
+        handle_mouse(
+            event::MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: chat.right() - 2,
+                row: popup.bottom() + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app,
+            area,
+        );
+        assert_eq!(
+            app.buffers.active().scroll,
+            3,
+            "колесо мимо окна скроллит ленту, как раньше"
+        );
+        assert_eq!(
+            app.completion_popup.as_ref().unwrap().selected,
+            n - 1 - 3,
+            "и не трогает список дополнения"
+        );
+    }
+
     #[test]
     fn test_clicking_a_roster_contact_opens_its_conversation() {
         let roster: HashMap<String, RosterEntry> = ["a@example.org", "b@example.org"]

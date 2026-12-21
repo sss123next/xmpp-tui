@@ -349,6 +349,41 @@ impl CompletionPopup {
             .cloned()
             .collect()
     }
+
+    /// Сколько строк списка видно в попапе высотой `height` строк: рамка
+    /// отнимает две, ещё одну отнимает строка фильтра — она рисуется поверх
+    /// последнего ряда списка, и кандидат под ней всё равно не читается.
+    pub fn visible_rows(height: u16) -> usize {
+        (height as usize).saturating_sub(3).max(1)
+    }
+
+    /// Границы `[start, end)` видимого окна в отфильтрованном списке из `n`
+    /// кандидатов. Расчёт один: каретку по окну двигает состояние, а рисуется
+    /// окно этим же расчётом — иначе рисунок снова разъедется с навигацией, как
+    /// было до 2026-12-22: `scroll_offset` двигался, но рисовальщик о нём не
+    /// знал и всегда показывал начало списка.
+    pub fn window_bounds(n: usize, scroll_offset: usize, visible: usize) -> (usize, usize) {
+        let visible = visible.max(1);
+        let start = scroll_offset.min(n.saturating_sub(visible));
+        (start, (start + visible).min(n))
+    }
+
+    /// Подтянуть окно к каретке — сдвиг минимальный, ровно такой, чтобы
+    /// выбранная строка осталась видимой. Обязан вызываться после любого
+    /// движения каретки и после любой смены фильтра: список может сузиться
+    /// так, что старое смещение окажется за его хвостом.
+    pub fn follow_window(&mut self, visible: usize) {
+        let visible = visible.max(1);
+        let n = self.filtered().len();
+        self.selected = if n == 0 { 0 } else { self.selected.min(n - 1) };
+        let last_offset = n.saturating_sub(visible);
+        self.scroll_offset = self.scroll_offset.min(last_offset);
+        if self.selected < self.scroll_offset {
+            self.scroll_offset = self.selected;
+        } else if self.selected >= self.scroll_offset + visible {
+            self.scroll_offset = (self.selected + 1 - visible).min(last_offset);
+        }
+    }
 }
 
 /// Приложение TUI.
@@ -435,6 +470,11 @@ pub struct App {
     pub tab_state: Option<TabState>,
     /// fzf-подобный popup завершения (альтернатива tab_state).
     pub completion_popup: Option<CompletionPopup>,
+    /// Сколько строк списка видно в окне дополнения на последнем рендере
+    /// (высота попапа минус рамка и строка фильтра). Как и
+    /// [`App::roster_visible_height`], высоту пишет рисовальщик: без неё
+    /// навигация не знает, где у окна нижний край, и каретка уезжала за него.
+    pub popup_visible_rows: Cell<usize>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
     /// MUC-кандидаты для `/join` (букмарки + MUC-буферы).
@@ -540,6 +580,20 @@ pub enum RosterMove {
     End,
 }
 
+/// Куда переставить каретку в окне дополнения одной клавишей. Стрелки циклуют
+/// (переход с последнего кандидата на первый был и остался), а страница и
+/// Home/End упираются в края списка — перелетать через весь список на
+/// перевороте страницы хуже, чем остановиться на последнем кандидате.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionMove {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
 impl App {
     pub fn new(
         jid: String,
@@ -606,6 +660,9 @@ impl App {
             history_draft: String::new(),
             tab_state: None,
             completion_popup: None,
+            // До первого рендера исходим из попапа максимальной высоты —
+            // рисовальщик перезапишет это своей высотой на каждом кадре.
+            popup_visible_rows: Cell::new(CompletionPopup::visible_rows(12)),
             jid_candidates: Vec::new(),
             muc_candidates: Vec::new(),
             contact_resources: std::collections::HashMap::new(),
@@ -2336,63 +2393,106 @@ impl App {
         }
     }
 
-    /// Навигация вверх по списку попапа.
+    /// Шаг каретки в окне дополнения.
+    ///
+    /// Держится в [`App`], а не в цикле событий, по той же причине, по какой
+    /// туда же уехала навигация ростера: внутри `run_loop` ни один из этих
+    /// шагов не проверить, и именно поэтому окно годами не следовало за
+    /// кареткой.
+    /// После движения окно подтягивается ([`CompletionPopup::follow_window`]) —
+    /// минимальным сдвигом, достаточным, чтобы каретка осталась видна.
+    pub fn completion_move(&mut self, movement: CompletionMove) {
+        let visible = self.popup_visible_rows.get().max(1);
+        let popup = match self.completion_popup.as_mut() {
+            Some(p) => p,
+            None => return,
+        };
+        let n = popup.filtered().len();
+        if n == 0 {
+            return;
+        }
+        popup.selected = match movement {
+            CompletionMove::Up => {
+                if popup.selected == 0 {
+                    n - 1
+                } else {
+                    popup.selected - 1
+                }
+            }
+            CompletionMove::Down => {
+                if popup.selected + 1 >= n {
+                    0
+                } else {
+                    popup.selected + 1
+                }
+            }
+            CompletionMove::PageUp => popup.selected.saturating_sub(visible),
+            CompletionMove::PageDown => (popup.selected + visible).min(n - 1),
+            CompletionMove::Home => 0,
+            CompletionMove::End => n - 1,
+        };
+        popup.follow_window(visible);
+    }
+
+    /// Оборот колеса над окном дополнения: каретка идёт на `lines` строк и у
+    /// краёв останавливается. Циклить здесь хуже стрелок: три строки за раз
+    /// легко перелетают через весь список, а «неожиданный» первый кандидат под
+    /// подсветкой — это ещё и случайно выбранный кандидат.
+    pub fn completion_wheel(&mut self, lines: isize) {
+        let visible = self.popup_visible_rows.get().max(1);
+        let popup = match self.completion_popup.as_mut() {
+            Some(p) => p,
+            None => return,
+        };
+        let n = popup.filtered().len();
+        if n == 0 {
+            return;
+        }
+        let next = (popup.selected as i64 + lines as i64).clamp(0, n as i64 - 1);
+        popup.selected = next as usize;
+        popup.follow_window(visible);
+    }
+
+    /// Навигация вверх по списку попапа (стрелка). Имя осталось: его зовёт
+    /// цикл событий и тесты, а вся логика — в [`App::completion_move`].
     pub fn completion_prev(&mut self) {
-        let popup = match self.completion_popup.as_mut() {
-            Some(p) => p,
-            None => return,
-        };
-        let n = popup.filtered().len();
-        if n == 0 { return; }
-        if popup.selected == 0 {
-            popup.selected = n.saturating_sub(1);
-        } else {
-            popup.selected -= 1;
-        }
-        // Корректируем scroll_offset
-        popup.scroll_offset = popup.scroll_offset.min(popup.selected);
+        self.completion_move(CompletionMove::Up);
     }
 
-    /// Навигация вниз по списку попапа.
+    /// Навигация вниз по списку попапа (стрелка).
     pub fn completion_next(&mut self) {
-        let popup = match self.completion_popup.as_mut() {
-            Some(p) => p,
-            None => return,
-        };
-        let n = popup.filtered().len();
-        if n == 0 { return; }
-        if popup.selected >= n.saturating_sub(1) {
-            popup.selected = 0;
-            popup.scroll_offset = 0;
-        } else {
-            popup.selected += 1;
-        }
+        self.completion_move(CompletionMove::Down);
     }
 
-    /// Добавить символ к фильтру попапа.
+    /// Символ фильтра: список пересобирается и может сузиться, поэтому окно
+    /// пересчитывается целиком ([`CompletionPopup::follow_window`]) — он же
+    /// ставит каретку на первого кандидата, с которого начинают смотреть.
     pub fn completion_filter_push(&mut self, c: char) {
+        let visible = self.popup_visible_rows.get().max(1);
         if let Some(popup) = self.completion_popup.as_mut() {
             popup.filter.push(c);
             popup.selected = 0;
-            popup.scroll_offset = 0;
+            popup.follow_window(visible);
         }
     }
 
     /// Удалить последний символ из фильтра попапа.
     pub fn completion_filter_pop(&mut self) {
+        let visible = self.popup_visible_rows.get().max(1);
         if let Some(popup) = self.completion_popup.as_mut() {
             popup.filter.pop();
             popup.selected = 0;
-            popup.scroll_offset = 0;
+            popup.follow_window(visible);
         }
     }
 
     /// Очистить фильтр попапа.
     pub fn completion_filter_clear(&mut self) {
+        let visible = self.popup_visible_rows.get().max(1);
         if let Some(popup) = self.completion_popup.as_mut() {
             popup.filter.clear();
             popup.selected = 0;
-            popup.scroll_offset = 0;
+            popup.follow_window(visible);
         }
     }
 
@@ -3246,8 +3346,34 @@ async fn run_loop(
                                     app.tab_state = None;
                                     continue;
                                 }
-                                KeyCode::Up => { app.completion_prev(); continue; }
-                                KeyCode::Down => { app.completion_next(); continue; }
+                                KeyCode::Up => {
+                                    app.completion_move(CompletionMove::Up);
+                                    continue;
+                                }
+                                KeyCode::Down => {
+                                    app.completion_move(CompletionMove::Down);
+                                    continue;
+                                }
+                                // Страница и края списка. До 2026-12-22 их здесь
+                                // не было вовсе: клавиша попадала в `_ =>`, попап
+                                // закрывался вместе с фильтром, а чат под ним
+                                // прокручивался страницу — вместо списка.
+                                KeyCode::PageUp => {
+                                    app.completion_move(CompletionMove::PageUp);
+                                    continue;
+                                }
+                                KeyCode::PageDown => {
+                                    app.completion_move(CompletionMove::PageDown);
+                                    continue;
+                                }
+                                KeyCode::Home => {
+                                    app.completion_move(CompletionMove::Home);
+                                    continue;
+                                }
+                                KeyCode::End => {
+                                    app.completion_move(CompletionMove::End);
+                                    continue;
+                                }
                                 KeyCode::Backspace => { app.completion_filter_pop(); continue; }
                                 KeyCode::Char('u')
                                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
