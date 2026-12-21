@@ -143,11 +143,13 @@ pub enum XmppEvent {
     /// тема, которую сервер присылает сразу после входа, приходит без
     /// ресурса — тогда `?`.
     RoomTopic { room: String, nick: String, topic: String },
-    /// Ник, под которым мы сами стоим в комнате. Публикуется сразу после
-    /// удачного входа — вручную, по закладке или по PEP-уведомлению, — и
-    /// снимается при выходе (`nick` пустой). Нужен режиму нотификаций
-    /// `muc = "mentions"`: только воркер знает, какой ник он подставил в
-    /// `JoinRoom`, а `App` обязан понимать, обратились к нему или к соседям.
+    /// Ник, которым мы сами стоим в комнате. Объявляет **сервер** — своей
+    /// presence-станцией с кодом 110 (XEP-0045 §7.2.2), — а не клиент при
+    /// входе: гипотеза о нике врёт при `409 conflict` и при 210, когда сервис
+    /// сам поправил имя. Снимается при выходе (`nick` пустой). Нужен режиму
+    /// нотификаций `muc = "mentions"`: только воркер видит станцию, которой
+    /// нас представили, а `App` обязан понимать, обратились к нему или к
+    /// соседям.
     RoomNick { room: String, nick: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
@@ -952,10 +954,6 @@ async fn run(
                                         // фантом, на который маршрутизатор
                                         // ждёт groupchat-трафик.
                                         joined_rooms.insert(bare.clone());
-                                        let _ = event_tx.send(XmppEvent::RoomNick {
-                                            room: bare.to_string(),
-                                            nick: nick.to_string(),
-                                        });
                                         tracing::info!("Joined MUC {room} as {nick}");
                                     }
                                 }
@@ -1235,10 +1233,6 @@ async fn handle_bookmark_iq_result(
                         tracing::warn!("Auto-join bookmark room {room} failed: {e}");
                     } else {
                         joined_rooms.insert(bare.clone());
-                        let _ = event_tx.send(XmppEvent::RoomNick {
-                            room: bare.to_string(),
-                            nick: nick.to_string(),
-                        });
                         tracing::info!("Auto-joined bookmark room {room} as {nick}");
                     }
                 }
@@ -1248,13 +1242,14 @@ async fn handle_bookmark_iq_result(
 }
 
 /// Проверить, является ли входящее сообщение PEP-уведомлением об изменении
-/// букмарков (XEP-0402). Если да — обновить engine и авто-join.
+/// букмарков (XEP-0402). Если да — обновить engine и авто-join. Никакого
+/// `RoomNick` отсюда не уходит: каким ником мы встали, скажет только эхо
+/// сервера, а до него утверждать нечего.
 async fn handle_bookmark_pep_event(
     msg: &Message,
     engine: &mut crate::xep_0402::BookmarkEngine,
     client: &mut Client,
     bookmarks_config: &crate::config::BookmarksConfig,
-    event_tx: &mpsc::UnboundedSender<XmppEvent>,
 ) -> bool {
     for payload in &msg.payloads {
         let (items, retracted) = match crate::xep_0402::extract_bookmarks_event(payload) {
@@ -1273,15 +1268,10 @@ async fn handle_bookmark_pep_event(
                         );
                         let full_jid = format!("{room}/{nick}");
                         if let Ok(to) = Jid::from_str(&full_jid) {
-                            let bare = to.to_bare();
                             let pres = muc_join_presence(to);
                             if let Err(e) = client.send_stanza(pres.into()).await {
                                 tracing::warn!("Auto-join (PEP) {room} failed: {e}");
                             } else {
-                                let _ = event_tx.send(XmppEvent::RoomNick {
-                                    room: bare.to_string(),
-                                    nick: nick.to_string(),
-                                });
                                 tracing::info!("Auto-joined (PEP) {room} as {nick}");
                             }
                         }
@@ -1699,7 +1689,6 @@ async fn handle_event(
                             bookmark_engine,
                             client,
                             bookmarks_config,
-                            event_tx,
                         ).await {
                             // Отправляем событие в TUI для обновления UI
                             let items = bookmark_engine.all()
@@ -1873,6 +1862,13 @@ async fn handle_event(
                     match room_presence_event(&pres, &from, joined_rooms) {
                         Some(ev) => {
                             let _ = event_tx.send(ev);
+                            // Кем мы стоим в комнате, решает сервер: его
+                            // собственная станция с кодом 110 перекрывает и
+                            // ник из закладки, и ник, который мы сами попросили
+                            // через /nick — включая молчаливую поправку (210).
+                            if let Some(nick_ev) = own_nick_event(&pres, &from) {
+                                let _ = event_tx.send(nick_ev);
+                            }
                         }
                         None => {
                             let _ = event_tx.send(XmppEvent::Presence(pres, from));
@@ -2529,6 +2525,49 @@ fn extract_muc_item(
         return Some((None, None, None));
     }
     None
+}
+
+/// Коды `<status code='…»/>` из нагрузки `muc#user` (XEP-0045 §7.2.2). В одной
+/// станции их бывает несколько, а нечитаемый код — не повод выбрасывать
+/// остальные: он просто не попадает в список.
+fn muc_status_codes(pres: &Presence) -> Vec<u16> {
+    let mut codes = Vec::new();
+    for payload in &pres.payloads {
+        if !payload.is("x", ns::MUC_USER) {
+            continue;
+        }
+        for child in payload.children() {
+            if child.name() == "status" {
+                if let Some(code) = child.attr("code").and_then(|c| c.parse::<u16>().ok()) {
+                    codes.push(code);
+                }
+            }
+        }
+    }
+    codes
+}
+
+/// Ник, которым сервер представил **нас** в комнате: self-presence с кодом 110
+/// (XEP-0045 §7.2.2) — единственная станция, адресованная нам и говорящая
+/// «этот occupant — ты». Код 110 приходит и вместе с 210, когда сервис сам
+/// поправил ник (`OldHag` → `oldhag`), — потому имя берётся из resource
+/// приехавшей станции, а не из того, о чём мы просили.
+///
+/// `unavailable` с 303 и 110 (XEP-0045 §7.6) здесь сознательно не проходит:
+/// её resource — имя, под которым нас больше нет, и публиковать его значило бы
+/// откатить ник назад ровно в миг, когда сервер его меняет. Новый ник придёт
+/// отдельной availability-станцией.
+///
+/// `None` — станция не наша: чужое присутствие, уход, ошибка.
+fn own_nick_event(pres: &Presence, from: &Jid) -> Option<XmppEvent> {
+    if pres.type_ != PresenceType::None || from.resource().is_none() {
+        return None;
+    }
+    if !muc_status_codes(pres).contains(&110) {
+        return None;
+    }
+    let (room, nick) = split_muc_from(from);
+    Some(XmppEvent::RoomNick { room, nick })
 }
 
 /// Запросить MAM-архив для конкретного адресата — комнаты, контакта или
@@ -4173,6 +4212,91 @@ mod tests {
             "нагрузка `muc` превратила бы смену ника в повторный вход: {:?}",
             pres.payloads
         );
+    }
+
+    #[test]
+    fn test_the_self_presence_with_110_publishes_our_nick() {
+        // Код 110 стоит только в presence'е, адресованной нам (XEP-0045
+        // §7.2.2): это единственное сообщение сервиса «ты в комнате под этим
+        // именем», поэтому ник объявляет сервер, а не наша гипотеза.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/hacker'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item affiliation='member' role='participant'/>
+                   <status code='110'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/hacker").unwrap();
+        match own_nick_event(&pres, &from) {
+            Some(XmppEvent::RoomNick { room, nick }) => {
+                assert_eq!(
+                    (room.as_str(), nick.as_str()),
+                    ("room@conf.test", "hacker"),
+                    "ник берётся из resource станции, которой сервер нас представил"
+                );
+            }
+            other => panic!("ожидался RoomNick, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_another_occupant_presence_never_claims_our_nick() {
+        // Без 110 это чужое присутствие, кем бы мы в нём ни были названы.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/alice'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item affiliation='member' role='participant'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/alice").unwrap();
+        assert!(own_nick_event(&pres, &from).is_none());
+    }
+
+    #[test]
+    fn test_the_303_self_presence_does_not_publish_the_old_nick() {
+        // При смене ника сервис шлёт `unavailable` от СТАРОГО ника с кодами
+        // 303 и 110. Resource здесь — имя, под которым нас больше нет:
+        // опубликовать его значило бы откатить ник назад ровно в тот момент,
+        // когда сервер его меняет.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/thirdwitch' type='unavailable'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item affiliation='member' nick='oldhag' role='participant'/>
+                   <status code='303'/>
+                   <status code='110'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/thirdwitch").unwrap();
+        assert!(
+            own_nick_event(&pres, &from).is_none(),
+            "уход старого ника — не имя, под которым мы стоим"
+        );
+    }
+
+    #[test]
+    fn test_a_nick_modified_by_the_service_is_the_one_we_adopt() {
+        // Коды 110 + 210 (XEP-0045 §7.6): сервис сам поправил ник, например
+        // привёл его к нижнему регистру. Истина — resource приехавшей станции,
+        // а не то, о чём мы просили.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/oldhag'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item affiliation='member' role='participant'/>
+                   <status code='110'/>
+                   <status code='210'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/oldhag").unwrap();
+        match own_nick_event(&pres, &from) {
+            Some(XmppEvent::RoomNick { nick, .. }) => {
+                assert_eq!(nick, "oldhag", "исправленный сервером ник и есть наш");
+            }
+            other => panic!("ожидался RoomNick, получено {other:?}"),
+        }
     }
 
     #[test]
