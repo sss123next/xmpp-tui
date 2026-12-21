@@ -401,11 +401,19 @@ fn t_fin_page_without_rsm_is_still_a_page() {
 fn t_fin_page_status_and_complete_flag_never_disagree() {
     // Раньше `<fin/>` разбирался в двух местах независимо, и complete='maybe'
     // давал пользователю «replay complete», а движку — «неполно».
-    for attr in ["", " complete='true'", " complete='false'", " complete='maybe'", " complete='TRUE'"] {
+    //
+    // Ожидания — прямо из §4.2: полная страница только `complete='true'`,
+    // «otherwise» сервер обязан либо omit атрибут, либо поставить 'false'.
+    for (attr, expect) in [
+        ("", false),
+        (" complete='true'", true),
+        (" complete='false'", false),
+        (" complete='maybe'", false),
+        (" complete='TRUE'", false),
+    ] {
         let xml = format!("<fin xmlns='urn:xmpp:mam:2'{attr}/>");
         let f = fin(&xml);
         let page = mam_fin_page(&f).expect("<fin/>");
-        let expect = !attr.contains("false") && !attr.contains("maybe") && !attr.contains("TRUE");
         assert_eq!(page.complete, expect, "атрибут {attr:?}");
         assert_eq!(
             page.status == "MAM: archive replay complete",

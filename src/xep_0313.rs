@@ -21,22 +21,23 @@ pub(crate) const MAM_QUERY_FLOOR_TS: i64 = 1_262_304_000;
 
 /// Объявил ли сервер страницу полной (XEP-0313 §4.2).
 ///
-/// Специровка требует `complete='true'` ровно тогда, когда результатов не
-/// касался постраничный лимит, а иначе — атрибут отсутствует или `'false'`.
-/// Отсутствие здесь трактуются как «полно» сознательно: серверы, которые
-/// атрибут не пишут вовсе (часть старых сборок mod_mam), иначе загоняли бы
-/// backward-пагинацию в бесконечный цикл — курсор не кончается, `complete`
-/// не появляется. Значение, отличное от `'true'`, полной страницей не считается.
+/// Полной страницей считается только `complete='true'`: §4.2 велит ставить его
+/// ровно тогда, когда результатов не касался постраничный лимит, а иначе —
+/// «MUST either omit the 'complete' attribute, or give it a value of 'false'».
+/// Отсутствие атрибута потому читается как «неполно», а не как «неизвестно»:
+/// сервер этим самым сказал, что страница не последняя. Прежнее прочтение
+/// (отсутствие = «полно») было отступлением ради сборок mod_mam, не пишущих
+/// атрибут, и на живой сети оно выдавало вырезанную лимитом выкладку за
+/// «archive replay complete» — человек видел «всё», хотя страница была обрезана.
 fn fin_is_complete(payload: &minidom::Element) -> bool {
-    payload.attr("complete").is_none_or(|v| v == "true")
+    payload.attr("complete") == Some("true")
 }
 
 /// Отдал ли сервер выкладку стабильной (XEP-0313 §4.2).
 ///
-/// Асимметрия с [`fin_is_complete`] предписана самой §4.2 — в отличие от
-/// `complete`, где отступление наше (см. док-строку там): нестабильные данные
-/// сервер MUST помечать `stable='false'`, стабильные —
-/// `stable='true'` «или no such attribute». Значит отсутствие атрибута здесь
+/// Асимметрия с [`fin_is_complete`] предписана той же §4.2 и в ней записана
+/// прямо: нестабильные данные сервер MUST помечать `stable='false'`, стабильные
+/// — `stable='true'` «or no such attribute». Здесь отсутствие атрибута и правда
 /// означает стабильность, а всё, что не равно `'false'`, стабильностью и
 /// остаётся: значение `'FALSE'` или мусор атрибутом нестабильности не является.
 fn fin_is_stable(payload: &minidom::Element) -> bool {
@@ -336,7 +337,11 @@ mod tests {
 
         let fin2: minidom::Element = r#"<fin xmlns='urn:xmpp:mam:2'/>"#
             .parse().unwrap();
-        assert_eq!(mam_fin_status(&fin2), Some("MAM: archive replay complete"));
+        assert_eq!(
+            mam_fin_status(&fin2),
+            Some("MAM: archive replay incomplete (page limit)"),
+            "`complete` отсутствует — по §4.2 это «страница не последняя»"
+        );
 
         let fin3: minidom::Element = r#"<fin xmlns='urn:xmpp:mam:2' complete='false'/>"#
             .parse().unwrap();
@@ -345,5 +350,33 @@ mod tests {
         let not_fin: minidom::Element = r#"<iq xmlns='jabber:client'/>"#
             .parse().unwrap();
         assert_eq!(mam_fin_status(&not_fin), None);
+    }
+
+    /// §4.2 определяет полную страницу единственным способом: сервер MUST
+    /// поставить `complete='true'`, а «If it is not the last page of the result
+    /// set, the server MUST either omit the 'complete' attribute, or give it a
+    /// value of 'false'». Отсутствие атрибута — не «неизвестно», а прямой ответ
+    /// «страница не последняя». `stable` читается противоположно, и это тоже
+    /// §4.2: нестабильность MUST помечаться `stable='false'`, стабильное —
+    /// `stable='true'` «or no such attribute».
+    #[test]
+    fn test_mam_fin_reads_complete_and_stable_in_opposite_directions() {
+        let bare: minidom::Element = r#"<fin xmlns='urn:xmpp:mam:2'/>"#
+            .parse().unwrap();
+        assert_eq!(
+            mam_fin_status(&bare).unwrap(),
+            "MAM: archive replay incomplete (page limit)",
+            "<fin/> без `complete` — неполная страница"
+        );
+        assert!(
+            mam_fin_page(&bare).expect("<fin/>").stable,
+            "тот же `<fin/>` без `stable` — стабильная выкладка"
+        );
+
+        let odd: minidom::Element = r#"<fin xmlns='urn:xmpp:mam:2' complete='TRUE' stable='TRUE'/>"#
+            .parse().unwrap();
+        let page = mam_fin_page(&odd).expect("<fin/>");
+        assert!(!page.complete, "не `'true'` — не полная страница");
+        assert!(page.stable, "не `'false'` — не нестабильная");
     }
 }
