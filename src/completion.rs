@@ -75,6 +75,11 @@ const MAM_SUBCOMMANDS: &[&str] = &["history", "more", "fillgaps"];
 /// Субкоманды `/ox`.
 const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "help"];
 
+/// Подкоманды `/muc` — не свой список, а тот же, что у ветки диспатчера и у
+/// отказа «Unknown MUC subcommand»: два списка расходятся, и расхождение видно
+/// пользователю (Tab обещает то, что диспатчер отказывается выполнять).
+use crate::app::commands::MUC_SUBCOMMANDS;
+
 /// Допустимые show-значения для `/status`.
 const STATUS_SHOWS: &[&str] = &["chat", "away", "dnd", "xa"];
 
@@ -133,8 +138,16 @@ pub fn find_candidates(
             if prefix.ends_with("/ox ") || prefix.ends_with("/ox\t") {
                 return Some(OX_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
             }
-            // `/join` — только MUC-комнаты (букмарки + открытые MUC)
-            if prefix.ends_with("/join ") || prefix.ends_with("/join\t") {
+            if prefix.ends_with("/muc ") || prefix.ends_with("/muc\t") {
+                return Some(MUC_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
+            }
+            // `/join` — только MUC-комнаты (букмарки + открытые MUC). `/muc join`
+            // — та же команда за префиксом раздела, значит и список тот же.
+            if prefix.ends_with("/join ")
+                || prefix.ends_with("/join\t")
+                || prefix.ends_with("/muc join ")
+                || prefix.ends_with("/muc join\t")
+            {
                 return Some(muc_candidates.to_vec());
             }
             // `/open` — все контакты (ростер + буферы)
@@ -159,6 +172,20 @@ pub fn find_candidates(
     if let Some(prefix) = prefix {
         if prefix.ends_with("/mam ") || prefix.ends_with("/mam\t") {
             let sub_matches: Vec<String> = MAM_SUBCOMMANDS
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !sub_matches.is_empty() {
+                return Some(sub_matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/muc ` дополняем подкоманды раздела
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/muc ") || prefix.ends_with("/muc\t") {
+            let sub_matches: Vec<String> = MUC_SUBCOMMANDS
                 .iter()
                 .filter(|c| c.starts_with(word))
                 .map(|c| c.to_string())
@@ -227,7 +254,11 @@ pub fn find_candidates(
 
     // Контекстная подсказка: после `/join ` фильтруем MUC-комнаты
     if let Some(prefix) = prefix {
-        if prefix.ends_with("/join ") || prefix.ends_with("/join\t") {
+        if prefix.ends_with("/join ")
+            || prefix.ends_with("/join\t")
+            || prefix.ends_with("/muc join ")
+            || prefix.ends_with("/muc join\t")
+        {
             let lower = word.to_lowercase();
             let matches: Vec<String> = muc_candidates
                 .iter()
@@ -423,6 +454,45 @@ mod tests {
         assert_eq!(
             find_candidates("/occ", &jids, &[], None).unwrap(),
             vec!["/occupants"]
+        );
+    }
+
+    /// `/muc` — раздел по образцу `/mam`, и Tab обязан вести себя так же: после
+    /// префикса подсказывать подкоманды. Иначе префикс строго хуже голого
+    /// написания: там список команд держит в голове человек.
+    #[test]
+    fn test_find_candidates_muc_prefix_offers_subcommands() {
+        let jids: Vec<String> = vec![];
+        assert_eq!(
+            find_candidates("", &jids, &[], Some("/muc ")).unwrap(),
+            vec!["join", "leave", "nick", "topic", "occupants", "who", "bookmark", "bookmarks"],
+            "Tab сразу после префикса перечисляет подкоманды"
+        );
+        assert_eq!(
+            find_candidates("bo", &jids, &[], Some("/muc ")).unwrap(),
+            vec!["bookmark", "bookmarks"]
+        );
+        assert_eq!(
+            find_candidates("zz", &jids, &[], Some("/muc ")),
+            None,
+            "нет подходящей подкоманды — не выдумываем кандидатов"
+        );
+    }
+
+    /// Аргумент подкоманды — та же комната, что у голого написания: `/muc join `
+    /// дополняется списком комнат, как `/join `.
+    #[test]
+    fn test_find_candidates_muc_subcommand_offers_rooms() {
+        let rooms = vec!["room@conf.test".to_string()];
+        let jids: Vec<String> = vec![];
+        assert_eq!(
+            find_candidates("", &jids, &rooms, Some("/muc join ")).unwrap(),
+            rooms,
+            "после `/muc join ` — список комнат"
+        );
+        assert_eq!(
+            find_candidates("room", &jids, &rooms, Some("/muc join ")).unwrap(),
+            rooms
         );
     }
 
