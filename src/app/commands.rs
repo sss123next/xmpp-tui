@@ -283,6 +283,24 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
+        name: "upload",
+        usage: "/upload <file> [--jid JID] [--mime MIME]",
+        about: "upload a file over HTTP Upload (XEP-0363)",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "ibb",
+        usage: "/ibb <jid> <file>",
+        about: "send a file inline over In-Band Bytestreams (XEP-0047)",
+        requires_args: true,
+    },
+    CommandHelp {
+        name: "ft-status",
+        usage: "/ft-status",
+        about: "list file transfers and their progress",
+        requires_args: false,
+    },
+    CommandHelp {
         name: "occupants",
         usage: "/occupants",
         about: "show MUC occupants",
@@ -324,6 +342,23 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         about: "show memory usage of key collections",
         requires_args: false,
     },
+    CommandHelp {
+        name: "help",
+        usage: "/help",
+        about: "show this list",
+        requires_args: false,
+    },
+];
+
+/// Алиасы основных команд. Отдельного списка для них нигде нет: Tab берёт их
+/// отсюда же, откуда и команды, а `/help` печатает строку алиасов, чтобы
+/// алиас нельзя было узнать только из исходников.
+pub const COMMAND_ALIASES: &[(&str, &str)] = &[
+    ("h", "help"),
+    ("q", "quit"),
+    ("o", "open"),
+    ("who", "occupants"),
+    ("ft", "ft-status"),
 ];
 
 /// Команда из справочника, которую вызвали без обязательных аргументов: её
@@ -1392,6 +1427,12 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             for c in COMMAND_HELP {
                 log.push(format!("  {:<21}— {}", c.usage, c.about));
             }
+            let aliases = COMMAND_ALIASES
+                .iter()
+                .map(|(alias, target)| format!("/{alias} → /{target}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            log.push(format!("  {aliases}"));
             log.push("".into());
             log.push("── Keys ──────────────────────────────────".into());
             const KEYS: &[(&str, &str)] = &[

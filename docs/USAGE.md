@@ -193,7 +193,7 @@ muc = "mentions"     # "all" — тостить на каждую реплику
 | `/close` | Закрыть текущую вкладку |
 | `/mam <history\|more\|fillgaps>` | Выгрузка архива с сервера (XEP-0313) |
 | `/occupants` | Показать участников комнаты |
-| `/upload <file> [jid]` | Отдать файл через HTTP Upload (XEP-0363) |
+| `/upload <file> [--jid JID] [--mime MIME]` | Отдать файл через HTTP Upload (XEP-0363) |
 | `/ibb <jid> <file>` | Отдать файл прямо в потоке (XEP-0047), без сервера закачек |
 | `/ft-status` | Список закачек и их состояние |
 | `/theme <name>` | Сменить тему оформления |

@@ -684,7 +684,7 @@ fn test_the_key_tables_promise_the_real_page_size() {
 /// Из строки берём только часть до `=>`: литералы тела ветки («Usage:
 /// /upload …») командами не являются. Первым именем строки считается основная
 /// команда, остальные — алиасы (`"/quit" | "/q" =>`).
-fn command_arms() -> (Vec<String>, Vec<String>) {
+pub(crate) fn command_arms() -> (Vec<String>, Vec<String>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/commands.rs");
     let text = std::fs::read_to_string(&path).expect("диспатч читается");
     let mut primary = Vec::new();
@@ -836,4 +836,67 @@ fn test_no_doc_promise_or_denial_about_commands_lies() {
         "список команд в документации разошёлся с диспатчером `src/app/commands.rs`:\n{}",
         wrong.join("\n")
     );
+}
+
+/// Команд у клиента три списка: ветки `match`, справочник `COMMAND_HELP` (он
+/// же `/help`, он же usage-подсказка) и список Tab-дополнения. README клянёт,
+/// что последний «один и тот же (`COMMAND_HELP`)», — это было неправдой:
+/// `completion::COMMANDS` жил отдельно и пережил несколько команд, о которых
+/// справочник не знал (`/upload`, `/ft-status`, `/ibb`). Расхождение видно
+/// только по поведению: Tab дополняет команду, `/help` её молча не перечисляет,
+/// а вызов без аргументов отвечает «Unknown» о команде, которая работает.
+///
+/// Проверка замкнутая: справочник обязан покрывать ровно основные команды
+/// диспатчера, а Tab — основные плюс алиасы. Ни лишнего, ни недостающего.
+#[test]
+fn test_the_help_and_tab_lists_cover_exactly_the_real_commands() {
+    let (primary, aliases) = command_arms();
+
+    let help: Vec<String> = crate::app::commands::COMMAND_HELP
+        .iter()
+        .map(|c| c.name.to_string())
+        .collect();
+    let mut tab: Vec<String> = crate::completion::find_candidates("/", &[], &[], None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|word| word.trim_start_matches('/').to_string())
+        .collect();
+    tab.sort();
+    tab.dedup();
+
+    let mut expected_tab = primary.clone();
+    expected_tab.extend(aliases.iter().cloned());
+    expected_tab.sort();
+    expected_tab.dedup();
+
+    let wrong = [
+        missing(&primary, &help, "в `COMMAND_HELP`"),
+        extra(&help, &primary, &aliases, "в `COMMAND_HELP`"),
+        missing(&expected_tab, &tab, "в Tab-дополнении"),
+        extra(&tab, &primary, &aliases, "в Tab-дополнении"),
+    ]
+    .concat();
+
+    assert!(
+        wrong.is_empty(),
+        "списки команд разошлись с ветками `match` в `src/app/commands.rs`:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Чего нет в `list`, хотя должно быть.
+fn missing(expected: &[String], list: &[String], where_: &str) -> Vec<String> {
+    expected
+        .iter()
+        .filter(|name| !list.contains(name))
+        .map(|name| format!("`/{name}` нет {where_}, хотя диспатчер её знает"))
+        .collect()
+}
+
+/// Что в `list` лишнее: ни основной команды, ни алиаса.
+fn extra(list: &[String], primary: &[String], aliases: &[String], where_: &str) -> Vec<String> {
+    list.iter()
+        .filter(|name| !primary.contains(name) && !aliases.contains(name))
+        .map(|name| format!("`/{name}` есть {where_}, а такой команды диспатчер не знает"))
+        .collect()
 }

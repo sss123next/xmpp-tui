@@ -1800,6 +1800,26 @@ use crate::test_harness::*;
     }
 
 
+    /// Команду, у которой ветка отфильтрована guard'ом `!args.is_empty()`,
+    /// голый вызов обязан объяснять, а не отрицать — за это отвечает
+    /// `COMMAND_HELP`. Прошлый раз так и вышло с `/upload`: ветка есть, строки
+    /// в справочнике нет, а вызов без файла печатал «Unknown: /upload.
+    /// Try /help» о команде, которая работает.
+    #[test]
+    fn test_a_command_with_a_branch_never_answers_unknown() {
+        for name in crate::hygiene_tests::command_arms().0 {
+            let mut app = make_app();
+            let (cmd_tx, _rx) = mpsc::unbounded_channel();
+            handle_command(&format!("/{name}"), &mut app, &cmd_tx);
+            let log = app.buffers.active().messages.join("\n");
+            assert!(
+                !log.contains("Unknown"),
+                "диспатчер знает `/{name}`, а вызов без аргументов отвечает «Unknown»: {log}"
+            );
+        }
+    }
+
+
     #[test]
     fn test_join_buffers_the_room_under_its_canonical_jid() {
         let mut app = make_app();

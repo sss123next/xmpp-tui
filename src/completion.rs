@@ -4,43 +4,22 @@
 //! - Всё остальное → подсказка JID из ростера / недавних контактов
 //! - Многократный Tab циклит по кандидатам
 
-/// Список известных команд (без слэша). Синхронизирован с `handle_command` в
-/// `tui.rs`: чего нет здесь, Tab не дополняет, даже если команда работает.
-const COMMANDS: &[&str] = &[
-    "help",
-    "h",
-    "msg",
-    "say",
-    "target",
-    "search",
-    "join",
-    "leave",
-    "topic",
-    "occupants",
-    "who",
-    "clear",
-    "close",
-    "remove",
-    "mam",
-    "theme",
-    "mood",
-    "status",
-    "copy",
-    "bookmarks",
-    "bookmark",
-    "notify",
-    "config",
-    "rawxml",
-    "memory",
-    "upload",
-    "ft-status",
-    "ft",
-    "ox",
-    "quit",
-    "q",
-    "open",
-    "o",
-];
+/// Команды, которые дополняет Tab: справочник плюс алиасы. Отдельного списка
+/// больше нет — он жил своей жизнью ровно в том смысле, что Tab дополнял
+/// `/upload` и `/ft-status`, о которых `/help` молчал, а `/ibb` не дополнял
+/// никогда. Сторож `test_the_help_and_tab_lists_cover_exactly_the_real_commands`
+/// сверяет справочник, Tab и ветки `match` диспатчера.
+fn command_words() -> Vec<&'static str> {
+    crate::app::commands::COMMAND_HELP
+        .iter()
+        .map(|c| c.name)
+        .chain(
+            crate::app::commands::COMMAND_ALIASES
+                .iter()
+                .map(|(alias, _)| *alias),
+        )
+        .collect()
+}
 
 /// Состояние циклического перебора кандидатов.
 #[derive(Debug)]
@@ -277,8 +256,8 @@ pub fn find_candidates(
     }
 
     if let Some(partial) = word.strip_prefix('/') {
-        let matches: Vec<String> = COMMANDS
-            .iter()
+        let matches: Vec<String> = command_words()
+            .into_iter()
             .filter(|c| c.starts_with(partial))
             .map(|c| format!("/{c}"))
             .collect();
@@ -433,7 +412,7 @@ mod tests {
 
     #[test]
     fn test_find_candidates_completes_room_commands() {
-        // `/occupants` и `/who` диспетчер понимает, а в `COMMANDS` их не было —
+        // `/occupants` и `/who` диспетчер понимает, а в списке Tab их не было —
         // Tab их не дополнял.
         let jids: Vec<String> = vec![];
         assert_eq!(
