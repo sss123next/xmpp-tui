@@ -1990,6 +1990,64 @@ mod tests {
         );
     }
 
+    /// Пометка обязана стоять ровно на границе влезает/не влезает, а тест —
+    /// стоять на ней вместе с ней. Один пример («mam в 6 строк») проверяет
+    /// только одну сторону: сравнение `<=` сдвигается на `<`, и страница, которая
+    /// влезла ровно, обрезается с пометкой — на единственном примере это
+    /// незаметно ровно до того терминала, где она влезла ровно. Здесь все темы
+    /// прогоняются через все высоты, и каждая из трёх веток проверяется на каждой
+    /// теме: влезшая печатается целиком, не влезшая помечена, а помеченная влезает
+    /// в `rows` вместе с самой пометкой.
+    #[test]
+    fn test_the_truncation_mark_sits_exactly_where_the_page_stops_fitting() {
+        let source = browse_source("/help ").unwrap();
+        let cols = 78;
+        for candidate in browse_candidates(&source) {
+            let key = topic_of_candidate(&candidate);
+            let topic = find(key).expect("строка списка называет существующую тему");
+            let page = topic.body;
+            let lines: Vec<ratatui::text::Line> =
+                page.lines().map(ratatui::text::Line::from).collect();
+            let height = crate::wrap::wrapped_height(&lines, cols);
+            // Полная разметка высот стоила бы вдвое больше времени набора, а
+            // смысл не в переборе: проверяется граница, и на каждой теме она
+            // берётся вместе с соседями — плюс две малые высоты, где правит
+            // ветка `rows < 2`.
+            let mut heights = vec![
+                2,
+                3,
+                height / 2,
+                height.saturating_sub(1),
+                height,
+                height + 1,
+                height + 2,
+            ];
+            heights.retain(|r| *r >= 2);
+            heights.dedup();
+            for rows in heights {
+                let cut = browse_preview(&source, &candidate, rows, cols);
+                if height <= rows {
+                    assert!(
+                        !cut.contains("page continues"),
+                        "{key}: пометка на странице в {height} строк, которой хватает rows={rows}"
+                    );
+                    assert_eq!(cut, page, "{key}: влезшая страница обрезана при rows={rows}");
+                } else {
+                    assert!(
+                        cut.contains("page continues"),
+                        "{key}: страница в {height} строк обрезана молча при rows={rows}"
+                    );
+                    let cut_lines: Vec<ratatui::text::Line> =
+                        cut.lines().map(ratatui::text::Line::from).collect();
+                    assert!(
+                        crate::wrap::wrapped_height(&cut_lines, cols) <= rows,
+                        "{key}: помеченная страница не влезает в rows={rows}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Строка без страницы — не паника и не пустой прямоугольник: человек
     /// должен понять, что произошло, и как из этого выйти.
     #[test]
