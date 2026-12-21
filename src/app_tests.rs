@@ -3915,6 +3915,112 @@ use crate::test_harness::*;
         );
     }
 
+    // ---- клавиши: F5/F6 и заголовки групп ----
+
+    /// F5 — скрытие оффлайна, F6 — сворачивание всех групп. Клавиши работают из
+    /// любого фокуса, поэтому проверяются отдельно от навигации по ростеру;
+    /// посторонняя клавиша съедена быть не может, иначе она пропала бы для чата.
+    #[test]
+    fn test_f5_hides_offline_and_f6_collapses_every_group() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        assert!(
+            !app.handle_roster_hotkey(KeyCode::F(7)),
+            "ростеру принадлежат только F5 и F6"
+        );
+        assert!(!app.roster_hide_offline);
+        assert!(app.roster_collapsed.is_empty());
+
+        assert!(app.handle_roster_hotkey(KeyCode::F(5)));
+        assert!(app.roster_hide_offline, "F5 — скрыть оффлайн");
+        assert!(app.handle_roster_hotkey(KeyCode::F(5)));
+        assert!(!app.roster_hide_offline, "второй F5 — показать всех");
+
+        assert!(app.handle_roster_hotkey(KeyCode::F(6)));
+        assert!(!app.roster_collapsed.is_empty(), "F6 — свернуть всё");
+        assert!(
+            crate::ui::roster_rows(&app)
+                .iter()
+                .all(|row| matches!(row, RosterRow::Header(_))),
+            "со «свернуть всё» остаются только заголовки"
+        );
+        assert!(app.handle_roster_hotkey(KeyCode::F(6)));
+        assert!(app.roster_collapsed.is_empty(), "второй F6 — развернуть всё");
+    }
+
+    /// Left сворачивает группу под кареткой, Right разворачивает. Каретка не
+    /// уезжает с заголовка, пока группа свёрнута, и встаёт на первого контакта
+    /// при разворачивании.
+    #[test]
+    fn test_left_and_right_collapse_and_expand_the_header_under_the_cursor() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        app.roster_selected = crate::ui::roster_rows(&app)
+            .iter()
+            .position(|r| matches!(r, RosterRow::Header(g) if g == "Friends"))
+            .unwrap();
+
+        assert!(app.handle_group_header_key(KeyCode::Left));
+        assert!(app.roster_collapsed.contains("Friends"));
+        assert_eq!(
+            crate::ui::roster_rows(&app).get(app.roster_selected),
+            Some(&RosterRow::Header("Friends".to_string())),
+            "свернули — каретка осталась на заголовке, откуда и разворачивают"
+        );
+
+        assert!(app.handle_group_header_key(KeyCode::Right));
+        assert!(!app.roster_collapsed.contains("Friends"));
+        assert_eq!(
+            crate::ui::roster_rows(&app).get(app.roster_selected),
+            Some(&RosterRow::Contact("alice@example.org".to_string())),
+            "развернули — каретка на первом контакте группы"
+        );
+    }
+
+    /// На контакте клавиши группы ничего не делают: иначе Enter перестал бы
+    /// открывать чат, а Left увёл бы фокус в строку ввода.
+    #[test]
+    fn test_group_keys_do_nothing_on_a_contact_and_enter_toggles_a_header() {
+        use crate::ui::RosterRow;
+
+        let mut app = app_with_roster_sections();
+        app.roster_selected = crate::ui::roster_rows(&app)
+            .iter()
+            .position(|r| matches!(r, RosterRow::Contact(_)))
+            .unwrap();
+        for code in [KeyCode::Left, KeyCode::Right, KeyCode::Enter] {
+            assert!(
+                !app.handle_group_header_key(code),
+                "{code:?} на контакте — не клавиша группы"
+            );
+        }
+        assert!(app.roster_collapsed.is_empty());
+
+        app.roster_selected = crate::ui::roster_rows(&app)
+            .iter()
+            .position(|r| matches!(r, RosterRow::Header(g) if g == "Friends"))
+            .unwrap();
+        assert!(app.handle_group_header_key(KeyCode::Enter));
+        assert!(app.roster_collapsed.contains("Friends"), "Enter — toggle");
+        assert!(app.handle_group_header_key(KeyCode::Enter));
+        assert!(!app.roster_collapsed.contains("Friends"));
+
+        // Навигация с заголовка обязана остаться живой: съедим Down — и от
+        // свёрнутой группы нельзя было бы спуститься к следующей.
+        app.roster_selected = crate::ui::roster_rows(&app)
+            .iter()
+            .position(|r| matches!(r, RosterRow::Header(g) if g == "Friends"))
+            .unwrap();
+        for code in [KeyCode::Down, KeyCode::Up, KeyCode::Home, KeyCode::PageDown] {
+            assert!(
+                !app.handle_group_header_key(code),
+                "{code:?} не клавиша группы — навигация должна проходить"
+            );
+        }
+    }
+
     #[test]
     fn test_end_to_end_via_parse_roster_query() {
         use crate::xmpp::RosterItem;

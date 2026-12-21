@@ -690,6 +690,51 @@ impl App {
         self.park_roster_selection(wanted.as_deref());
     }
 
+    /// F5 — скрыть оффлайн, F6 — свернуть/развернуть все группы.
+    ///
+    /// Возвращает `true`, когда клавиша съедена: вызывается до веток ввода и
+    /// поиска, поэтому переключатели работают, в каком бы фокусе ни сидел
+    /// пользователь. Остальные клавиши обязаны вернуться с `false`, иначе они
+    /// исчезнут для чата.
+    pub fn handle_roster_hotkey(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::F(5) => {
+                self.toggle_roster_offline_visibility();
+                true
+            }
+            KeyCode::F(6) => {
+                self.toggle_all_roster_groups();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Left/Right/Enter, если каретка стоит на заголовке группы.
+    ///
+    /// Left сворачивает, Right разворачивает, Enter — переключает; уже в нужном
+    /// состоянии клавиша съедается, но ничего не меняет (иначе Left на свёрнутой
+    /// группе уронил бы фокус в строку ввода на глазах у пользователя). На
+    /// контакте — `false`: там Enter по-прежнему открывает чат, а Left/Right
+    /// живут своей жизнью.
+    pub fn handle_group_header_key(&mut self, code: KeyCode) -> bool {
+        let group = match crate::ui::roster_rows(self).get(self.roster_selected) {
+            Some(crate::ui::RosterRow::Header(name)) => name.clone(),
+            _ => return false,
+        };
+        let collapsed = self.roster_collapsed.contains(group.as_str());
+        let want_collapsed = match code {
+            KeyCode::Left => true,
+            KeyCode::Right => false,
+            KeyCode::Enter => !collapsed,
+            _ => return false,
+        };
+        if want_collapsed != collapsed {
+            self.toggle_roster_group(&group);
+        }
+        true
+    }
+
     /// Ключ ростера под кареткой; `None` — если под ней заголовок или пусто.
     fn roster_selected_key(&self) -> Option<String> {
         match crate::ui::roster_rows(self)
@@ -2839,6 +2884,13 @@ async fn run_loop(
                             }
                         }
 
+                        // Ростер переключается из любого фокуса — проверять
+                        // раньше поиска и контекстного меню, иначе там клавиши
+                        // глушатся своими ветками.
+                        if app.handle_roster_hotkey(key.code) {
+                            continue;
+                        }
+
                         // Если открыто контекстное меню — обрабатываем навигацию в нём
                         if app.context_menu.visible {
                             match key.code {
@@ -2974,6 +3026,12 @@ async fn run_loop(
 
                         // Фокус на ростере — навигация по списку контактов
                         if app.focus == FocusTarget::Roster {
+                            // Left/Right/Enter на заголовке — про сворачивание
+                            // группы; раньше match'а, иначе Enter открыл бы чат,
+                            // а Left увёл бы фокус в строку ввода.
+                            if app.handle_group_header_key(key.code) {
+                                continue;
+                            }
                             match key.code {
                                 KeyCode::Up => {
                                     let (grouped, idx) = build_grouped_roster(app);
