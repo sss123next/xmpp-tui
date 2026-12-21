@@ -634,3 +634,44 @@ fn test_dead_code_allowances_are_only_the_listed_ones() {
         forgotten.join("\n")
     );
 }
+
+/// Таблица клавиш обязана описывать то, что делает код, — читатель верит ей
+/// буквально. `PageUp`/`PageDown` листают на страницу, то есть на высоту
+/// панели чата (`screen.chat_inner.height`), а не на «10 строк»: с 2026-12-09
+/// страница отмеряется строками экрана, потому что прежние `scroll += 10` на
+/// истории с переносами были полэкрана или два, а без потолка ещё и уводили
+/// окно в пустой экран. Строка без слова о высоте — это либо устаревшее
+/// обещание, либо исчезнувшее описание; читатель не различит ни то ни другое.
+#[test]
+fn test_the_key_tables_promise_the_real_page_size() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut wrong = Vec::new();
+    for relative in ["README.md", "docs/USAGE.md"] {
+        let path = root.join(relative);
+        let text = std::fs::read_to_string(&path).expect("читаемая документация пользователя");
+        let row = text
+            .lines()
+            .map(str::trim)
+            // `Ctrl+PageUp` — переключение буфера, другая ветка и другая строка
+            // таблицы; под проверкой только листовка чата.
+            .find(|line| {
+                line.starts_with('|')
+                    && line.contains("PageUp")
+                    && line.contains("PageDown")
+                    && !line.contains("Ctrl")
+            });
+        match row {
+            None => wrong.push(format!("{relative}: в таблице клавиш нет строки про `PageUp` / `PageDown`")),
+            Some(line) if !line.contains("высот") => {
+                wrong.push(format!("{relative}: {line}"))
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "страница чата равна высоте панели (`screen.chat_inner.height`), а таблицы клавиш \
+         обещают иное:\n{}",
+        wrong.join("\n")
+    );
+}
