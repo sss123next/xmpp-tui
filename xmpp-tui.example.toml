@@ -91,8 +91,11 @@ send_mood = false
 # When the terminal is not focused, the interval is multiplied by 10.
 render_idle_ms = 200
 
-# Maximum number of lines kept in a chat buffer. When exceeded, the oldest
-# messages are trimmed. 0 = default (2000).
+# Maximum number of lines kept in a chat buffer. When exceeded, the edge
+# farther from the reader is trimmed: the oldest lines while the feed is read
+# from the bottom, the newest ones while scrolled back into the past (those
+# lines still live in the history database, but End does not bring them back).
+# 0 = default (2000).
 max_buffer_lines = 2000
 
 # Maximum message body size in bytes. Longer messages are automatically split
