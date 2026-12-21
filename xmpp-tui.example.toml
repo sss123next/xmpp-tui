@@ -113,6 +113,26 @@ input_expand_pct = 30
 # Default: "shift"
 newline_modifier = "shift"
 
+# Show dates in message timestamps.
+show_dates = true
+
+# Timestamp format: "time" (HH:MM), "datetime" (YYYY-MM-DD HH:MM),
+# "date" (YYYY-MM-DD), "iso" (RFC 3339), "relative" (Today/Yesterday/…).
+date_format = "time"
+
+# Auto-load messages within this many minutes on buffer activation (0 = off).
+history_auto_load_minutes = 0
+
+# Auto-fill time gaps in message history (days; 0 = off).  When the oldest
+# known message is older than this threshold, a forward MAM request is sent to
+# load messages that lie between known date boundaries.
+history_gap_fill_days = 7
+
+# Step size for gap-fill chunks (days).  The range between now and the oldest
+# stamp is split into chunks of this size; each chunk is fetched in a separate
+# MAM query.  1 = daily chunks, 7 = weekly chunks.
+history_gap_fill_step_days = 1
+
   [ui.tab_bar]
   # Show tab bar when multiple conversation buffers are open.
   enabled = true
@@ -165,26 +185,6 @@ newline_modifier = "shift"
   default_mood = ""
   # Default mood text (optional).
   default_mood_text = ""
-
-  [ui.dates]
-  # Show dates in message timestamps.
-  show = true
-  # Format: "time" (HH:MM), "datetime" (YYYY-MM-DD HH:MM),
-  #         "date" (YYYY-MM-DD), "iso" (RFC 3339), "relative" (Today/Yesterday/…).
-  format = "time"
-
-  [ui.history]
-  # Auto-load messages within this many minutes on buffer activation (0 = off).
-  auto_load_minutes = 0
-  # Auto-fill time gaps in message history (days; 0 = off).
-  # When the oldest known message is older than this threshold, a forward MAM
-  # request is sent to load messages that lie between known date boundaries.
-  gap_fill_days = 7
-  # Step size for gap-fill chunks (days).
-  # The range between now and oldest_stamp is split into chunks of this size;
-  # each chunk is fetched in a separate MAM query. RSM pagination fills the
-  # rest within a single chunk. 1 = daily chunks, 7 = weekly chunks.
-  gap_fill_step_days = 1
 
 # ── Control socket ──────────────────────────────────────────────────────────
 [control]

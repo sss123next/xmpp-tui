@@ -1319,4 +1319,36 @@ tls = "super-duper"
             schema.len()
         );
     }
+
+    /// `xmpp-tui.example.toml` человек получает дословно: `/config example`
+    /// печатает этот файл в журнал, а `main.rs` выдаёт его же на `config-example`.
+    /// Значит он обязан разбираться реальной схемой, а не только быть валидным
+    /// TOML: `UiConfig` с `deny_unknown_fields` отвергает выдуманную секцию
+    /// целиком, и молчавшая проверка делала из «примера» конфиг, который клиент
+    /// не принимает.
+    #[test]
+    fn test_the_shipped_example_config_is_parseable() {
+        let example = std::fs::read_to_string("xmpp-tui.example.toml")
+            .expect("пример читается из корня пакета");
+        let cfg: Config = toml::from_str(&example)
+            .expect("xmpp-tui.example.toml обязан разбираться реальной схемой `Config`");
+        assert!(!cfg.account.is_empty(), "пример обязан описывать учётную запись");
+
+        // Разбирается — ещё не значит «в схеме»: структура без
+        // `deny_unknown_fields` молча проглотит ключ-призрак.
+        let value: toml::Value = toml::from_str(&example).expect("пример — валидный TOML");
+        let mut keys = Vec::new();
+        dotted_keys(&value, "", &mut keys);
+        keys.sort();
+        keys.dedup();
+        let root = fields_of("").expect("корневая таблица обязана перечислить поля схемы");
+        let mut schema = schema_leaves("", "", &root);
+        schema.sort();
+        schema.dedup();
+        let extra: Vec<&String> = keys.iter().filter(|k| !schema.contains(k)).collect();
+        assert!(
+            extra.is_empty(),
+            "в xmpp-tui.example.toml есть ключи вне схемы `Config`: {extra:?}"
+        );
+    }
 }
