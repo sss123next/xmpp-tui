@@ -597,11 +597,9 @@ fn t_error_iq_without_a_defined_condition_is_not_an_iq_error() {
     // которая вообще не дошла до разбора.
     for xml in [
         r#"<iq type='error' id='mam-9' xmlns='jabber:client'><error type='cancel'/></iq>"#,
-        &format!(
-            r#"<iq type='error' id='mam-10' xmlns='jabber:client'>
-                 <error type='cancel'><unsupported xmlns='urn:xmpp:example'/></error>
-               </iq>"#
-        ),
+        r#"<iq type='error' id='mam-10' xmlns='jabber:client'>
+             <error type='cancel'><unsupported xmlns='urn:xmpp:example'/></error>
+           </iq>"#,
     ] {
         let elem: minidom::Element = xml.parse().unwrap();
         assert!(
@@ -771,6 +769,14 @@ fn t_latest_asks_for_the_last_page_and_stops_after_one() {
     assert_eq!(p.before.as_deref(), Some(""), "пустой <before/> = последние max станций");
     assert_eq!(p.after, None, "backward-пагинация не имеет права слать <after/>");
     assert_eq!(p.max, eng.config().page_size);
+    assert_eq!(
+        p.to,
+        jid("alice@example.org"),
+        "движок отдаёт адрес разговора как есть: переписывать его на \
+         собственный сервер обязан xmpp-слой (`mam_query_to`, см. \
+         t_personal_archive_is_queried_at_the_users_own_server). Если это \
+         начнёт делать и движок, два слоя будут перетирать адрес друг друга"
+    );
 
     // Сервер говорит «страниц обещано больше» — Latest всё равно кончает: он
     // обещал пользователю последние N сообщений, а не весь архив.
@@ -1101,7 +1107,7 @@ fn t_expand_splits_the_window_below_the_oldest_stored_message() {
         "второй сегмент обязан примыкать к верхней границе окна, без дыры \
          между сегментами"
     );
-    assert_eq!(p.groupchat, false);
+    assert!(!p.groupchat, "личный архив собеседника — не комната");
 }
 
 #[test]
