@@ -170,6 +170,43 @@ impl Buffer {
         }
     }
 
+    /// Срезать избыток с того края, который дальше от читателя. Возвращает
+    /// число срезанных строк.
+    ///
+    /// `trim_to_max` режет голову. Это правильно, когда ленту смотрят снизу:
+    /// дальний край там — самые старые строки. Но загрузчик истории вызывается,
+    /// когда окно уже прижато к верхнему краю, и там голова — это ровно то,
+    /// что человек читает. Срезая её, клиент замораживал `len`, следом
+    /// замирало `end = len - scroll` и ход вверх останавливался: буфер на
+    /// лимите превращался в тупик, где верхняя строка ленты перебирает
+    /// прибывающие страницы, до которых окно не доезжает никогда.
+    ///
+    /// Отскролленному назад читателю режется хвост — самые новые строки.
+    /// `scroll` отмеряется от нового конца, поэтому снятые снизу `n` строк
+    /// возвращаются окну вычитанием `n`: картина читателя не двигается, а в
+    /// историю можно уходить неограниченно. Срезанное живёт в SQLite и
+    /// вернётся на экран по `End`.
+    pub fn trim_far_edge_to_max(&mut self) -> usize {
+        let excess = self.messages.len().saturating_sub(self.max_lines);
+        if excess == 0 {
+            return 0;
+        }
+        if !self.scrolled_back() {
+            self.drain_head(excess);
+            self.clamp_scroll();
+            return excess;
+        }
+        let kept = self.messages.len() - excess;
+        self.messages.truncate(kept);
+        self.stamps.truncate(self.stamps.len().min(kept));
+        self.scroll = self.scroll.saturating_sub(excess).min(kept.saturating_sub(1));
+        // Непрочитанное — это всегда хвостовые строки (`push` снизу), так что
+        // снятый хвост уносит и его: иначе бейдж зовёт на строки, которых уже
+        // нет в буфере.
+        self.unread = self.unread.saturating_sub(excess);
+        excess
+    }
+
     /// Сдвинуть курсор пагинации архива на самую старую строку страницы.
     ///
     /// Курсор ходит только в сторону старого: страница могла прийти и из
@@ -244,21 +281,13 @@ impl Buffer {
         let pos = pos.min(self.messages.len());
         // Выравниваем stamps, если он отстаёт от messages.
         self.align_stamps();
-        // Освобождаем место с головы ДО вставки, иначе drain после вставки
-        // снёс бы только что положенное сообщение вместе с excess'ом (когда
-        // вставка в начало — позиция 0 попадает в зону drain'а).
-        let drained = if self.messages.len() >= self.max_lines {
-            let excess = self.messages.len() + 1 - self.max_lines;
-            self.drain_head(excess);
-            excess
-        } else {
-            0
-        };
-        // Корректируем позицию: drain убрал drained элементов с головы.
-        let pos = pos.saturating_sub(drained).min(self.messages.len());
         self.stamps.insert(pos, stamp);
         self.messages.insert(pos, line);
-        self.clamp_scroll();
+        // Избыток уходит в дальний от читателя край. Раньше место освобождали
+        // drain'ом головы ДО вставки: ниже окна всё уезжало на строку вверх, а
+        // сама вставка прилетала в зону drain'а (позиция 0 оказывалась отрезана
+        // вместе с избытком).
+        self.trim_far_edge_to_max();
     }
 
     /// Найти позицию для вставки сообщения с заданной меткой, чтобы сохранить
@@ -1807,6 +1836,168 @@ mod tests {
         assert_eq!(buf.messages.len(), 10);
         assert!(buf.messages.iter().any(|m| m.contains("pre 9")), "pre 9 must survive: {:?}", buf.messages);
         assert!(buf.messages.iter().any(|m| m.contains("pre 0")), "pre 0 must survive: {:?}", buf.messages);
+    }
+
+    /// Буфер на пределе — не тупик для чтения истории. При подгрузке
+    /// очередной страницы режется дальний от читателя край (самые новые
+    /// строки), а не голова: `len` остаётся на лимите, `scroll` отмеряется от
+    /// нового конца, поэтому снятые снизу строки возвращаются окну вычитанием
+    /// того же числа — картина читателя не двигается, а в историю можно
+    /// уходить неограниченно.
+    #[test]
+    fn test_a_full_buffer_backfilled_from_the_archive_slides_the_window() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(12);
+        for i in 0..12 {
+            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
+        }
+        // Читатель ушёл вверх: окно — самые старые строки буфера.
+        buf.set_scroll_pos(8, 0);
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(4);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m00", "m01", "m02", "m03"]);
+
+        // Пришла страница архива из 5 строк: батч prepend'ов + слинг буфера.
+        for i in (0..5).rev() {
+            buf.prepend_stamped(format!("old{i}"), Some(900 + i as i64));
+        }
+        let dropped = buf.trim_far_edge_to_max();
+
+        assert_eq!(dropped, 5, "срезан ровно избыток, пришедший со страницы");
+        assert_eq!(buf.messages.len(), 12, "буфер не раздут сверх лимита");
+        assert_eq!(
+            buf.stamps.len(),
+            buf.messages.len(),
+            "метки не рассинхронизированы со строками"
+        );
+        let after: Vec<String> = {
+            let (s, e) = buf.visible_window(4);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(
+            after, shown,
+            "подгрузка утащила то, что читатель уже видит: {shown:?} -> {after:?}"
+        );
+        assert!(
+            !buf.messages.iter().any(|l| l == "m11"),
+            "срезан именно новый хвост, а не голова: {:?}",
+            buf.messages
+        );
+        assert!(
+            buf.messages.iter().any(|l| l == "m00"),
+            "строки, которые читатель читает, обязаны остаться: {:?}",
+            buf.messages
+        );
+        assert!(
+            buf.messages.iter().any(|l| l == "old0"),
+            "вся страница на месте (вставка в голову): {:?}",
+            buf.messages
+        );
+    }
+
+    /// Читателю, прижатому к новому концу, дальний край — как раз голова:
+    /// резать хвост значит украсть у него самые свежие строки. Здесь old
+    /// поведение (срезать старых) остаётся правильным.
+    #[test]
+    fn test_a_reader_pinned_to_the_bottom_still_loses_the_oldest() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(12);
+        for i in 0..12 {
+            buf.push_stamped(format!("m{i:02}"), Some(1_000 + i as i64));
+        }
+        for i in (0..5).rev() {
+            buf.prepend_stamped(format!("old{i}"), Some(900 + i as i64));
+        }
+        buf.trim_far_edge_to_max();
+        assert_eq!(buf.messages.len(), 12);
+        assert!(
+            buf.messages.iter().any(|l| l == "m11"),
+            "низ ленты цел: {:?}",
+            buf.messages
+        );
+        assert!(
+            !buf.messages.iter().any(|l| l == "old0"),
+            "ушёл дальний край — самое старое, что только что пришло: {:?}",
+            buf.messages
+        );
+    }
+
+    /// Backfill из MAM в забитый буфер не имеет права сдвигать строки под
+    /// ногами: раньше место освобождалось drain'ом с головы ДО вставки, из-за
+    /// чего всё, что лежало ниже окна, уезжало на одну строку вверх, а сама
+    /// вставка прилетала в зону drain'а.
+    #[test]
+    fn test_backfill_into_a_full_buffer_leaves_the_view_alone() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(6);
+        for i in 0..6 {
+            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+        }
+        buf.set_scroll_pos(4, 0);
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(2);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m0", "m1"]);
+
+        let pos = buf.find_insert_pos(999);
+        assert_eq!(pos, 0, "самое старое сообщение идёт в голову");
+        buf.insert_at(pos, "old".into(), Some(999));
+
+        assert_eq!(buf.messages.len(), 6, "лимит соблюдён");
+        assert_eq!(buf.stamps.len(), buf.messages.len());
+        assert_eq!(buf.stamps[0], Some(999), "метка встала рядом со своей строкой");
+        let after: Vec<String> = {
+            let (s, e) = buf.visible_window(2);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(
+            after, shown,
+            "окно не сдвинулось от вставки выше него: {shown:?} -> {after:?}"
+        );
+        assert!(
+            !buf.messages.iter().any(|l| l == "m5"),
+            "избыток ушёл в хвост: {:?}",
+            buf.messages
+        );
+    }
+
+    /// Строки, срезанные с хвоста, не могут оставить после себя непрочитанное,
+    /// которого в буфере уже нет: бейдж зовёт на строки, которых нет.
+    #[test]
+    fn test_dropping_the_newest_tail_also_drops_its_unread() {
+        let mut buf = Buffer::new(0, BufferKind::Chat, None, "t".into());
+        buf.set_max_lines(6);
+        for i in 0..4 {
+            buf.push_stamped(format!("m{i}"), Some(1_000 + i as i64));
+        }
+        buf.set_scroll_pos(2, 0);
+        // Живые реплики приходят снизу, пока читатель в истории: они и есть
+        // то непрочитанное, которое влезает в буфер последним.
+        buf.push_stamped("m4".into(), Some(1_004));
+        buf.push_stamped("m5".into(), Some(1_005));
+        assert_eq!(buf.unread, 2, "непрочитанное засчитано");
+        let shown: Vec<String> = {
+            let (s, e) = buf.visible_window(2);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(shown, vec!["m2", "m3"]);
+
+        for i in (0..2).rev() {
+            buf.prepend_stamped(format!("old{i}"), Some(900 + i as i64));
+        }
+        buf.trim_far_edge_to_max();
+
+        assert_eq!(buf.messages.len(), 6, "лимит соблюдён");
+        assert_eq!(buf.stamps.len(), buf.messages.len());
+        assert_eq!(buf.unread, 0, "счётчик не врет по строкам, которых нет: {:?}", buf.messages);
+        let after: Vec<String> = {
+            let (s, e) = buf.visible_window(2);
+            buf.messages[s..e].to_vec()
+        };
+        assert_eq!(after, shown, "окно не сдвинулось: {shown:?} -> {after:?}");
     }
 
     /// Вкладка `⚙` обязана существовать с самого запуска: `remove` её всё

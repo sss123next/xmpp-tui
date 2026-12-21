@@ -246,6 +246,71 @@ mod history_chain {
         assert!(buf.stamps.len() <= buf.messages.len());
     }
 
+    /// Лимит буфера не имеет права быть тупиком для чтения истории. Симптом
+    /// был такой: на большом архиве окно доходит до верхнего края, приходит
+    /// страница, а `len` уже не растёт — значит и `end = len - scroll` не
+    /// растёт, шаг вверх перестаёт делаться, а верхняя строка ленты начинает
+    /// перебирать прибывающие страницы, до которых окно не доезжает никогда.
+    #[test]
+    fn t_reading_past_the_buffer_limit_keeps_walking_back() {
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        let cap = 40;
+        let height = 6;
+        app.buffers.buffers[idx].set_max_lines(cap);
+        for i in 0..300i64 {
+            put(
+                &app,
+                "bob@test",
+                &format!("m{i:03}"),
+                Direction::Incoming,
+                1_000 + i,
+            );
+        }
+        // Первая страница — самые свежие 40 строк, буфер сразу на лимите.
+        app.load_history_at_offset("bob@test", idx, cap, 0);
+        assert_eq!(
+            app.buffers.buffers[idx].messages.len(),
+            cap,
+            "буфер заполнен до лимита"
+        );
+
+        let shown = |app: &App| {
+            let buf = &app.buffers.buffers[idx];
+            let (s, e) = buf.visible_window(height);
+            buf.messages[s..e].to_vec()
+        };
+
+        let mut cursor = app.buffers.buffers[idx].archive_cursor;
+        for page in 0..8 {
+            // Читатель ушёл на самый верх окна (так же считает `try_auto_load_more`).
+            app.buffers.buffers[idx].set_scroll_pos(cap - height, 0);
+            let before = shown(&app);
+            let (count, _) = app.load_archive_page("bob@test", idx, 10, cursor);
+            assert!(count > 0, "страница {page} не пришла");
+            cursor = app.buffers.buffers[idx].archive_cursor;
+            assert_eq!(
+                shown(&app),
+                before,
+                "подгрузка стр. {page} утащила то, что читатель уже видит"
+            );
+        }
+
+        let buf = &app.buffers.buffers[idx];
+        assert_eq!(buf.messages.len(), cap, "буфер не раздут сверх лимита");
+        assert_eq!(buf.stamps.len(), buf.messages.len(), "метки не рассинхронизированы");
+        assert!(
+            !buf.messages.iter().any(|l| l.contains("m299")),
+            "срезан дальний от читателя край — самые новые строки, а не голова: {:?}",
+            buf.messages.first()
+        );
+        assert!(
+            buf.messages.iter().any(|l| l.contains("m180")),
+            "история ушла в прошлое дальше лимита (8 страниц по 10): {:?}",
+            buf.messages.first()
+        );
+    }
+
     // -----------------------------------------------------------------------
     // 3. Слияние архива с живым буфером
     // -----------------------------------------------------------------------

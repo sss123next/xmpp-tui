@@ -810,3 +810,142 @@ fn t_enter_opens_the_result_shown_on_screen() {
         "Enter должен открывать результат, показанный на строке {line}"
     );
 }
+
+/// Буфер на пределе + крупный архив: прокрутка вверх не имеет права
+/// останавливаться, а верх экрана — перебирать прибывающие страницы. Пока
+/// оверфлоу резал голову, страница архива вставлялась в ту же голову и тут
+/// же уезжала обратно: `len` замирал, вместе с ним замирал `end = len -
+/// scroll`, окно стояло на месте, а наверху мигал то один, то другой кусок
+/// истории.
+#[test]
+fn t_reading_up_past_the_buffer_limit_never_stalls() {
+    // Метка сообщения в строке ленты: `msg0007` у живых, `p001m042` у
+    // пришедших из архива. По ней и считаем, что именно видно вверху экрана.
+    let marker = |line: &str| -> Option<String> {
+        line.split_whitespace().find(|t| {
+            let b = t.as_bytes();
+            b.starts_with(b"msg") || (b.first() == Some(&b'p') && b.get(1).is_some_and(|c| c.is_ascii_digit()))
+        }).map(str::to_string)
+    };
+    // Порядок строк ленты: чем больше число, тем свежее. Живые сообщения
+    // новее любых страниц архива; чем больше номер страницы, тем она старее,
+    // а внутри страницы строки идут по возрастанию `k` (`prepend_stamped`
+    // разворачивает пачку задом наперёд).
+    let mut rank: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for i in 0..200i64 {
+        rank.insert(format!("msg{i:04}"), 1_000 + i);
+    }
+
+    let mut app = make_app();
+    let idx = app.buffers.get_or_create_chat("bob@test");
+    // Сообщения переносятся на несколько строк экрана — как живой MUC-треп:
+    // именно так проверяется шаг на строку терминала, а не на сообщение.
+    for i in 0..200 {
+        app.buffers.buffers[idx].push(format!(
+            "{PREFIX}msg{i:04} {}",
+            (0..30)
+                .map(|w| format!("слово{w}{}", (i + w) % 10))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
+    app.activate_buffer(idx);
+    app.buffers.buffers[idx].set_max_lines(200);
+    let s = layout(&app, 80, 16);
+    let h = s.chat_inner.height as usize;
+    // Читатель уже у верхнего края ленты — то самое состояние, в котором
+    // `try_auto_load_more` обязан вызвать подгрузку.
+    scroll_chat_top(&mut app, &s);
+
+    let mut page = 0usize;
+    let mut prev_rank: Option<i64> = None;
+    let (mut first_rank, mut last_rank) = (0i64, 0i64);
+    let window = |app: &App| -> Vec<String> {
+        let buf = app.buffers.active();
+        let (st, en) = buf.visible_window(h);
+        buf.messages[st..en].to_vec()
+    };
+    for step in 0..120 {
+        let (scroll, len, anchor) = {
+            let buf = app.buffers.active();
+            let end = buf.messages.len() - buf.scroll;
+            (
+                buf.scroll,
+                buf.messages.len(),
+                buf.messages[..end].last().cloned().unwrap_or_default(),
+            )
+        };
+        // Так же решает `try_auto_load_more`: страница приходит, когда окно
+        // дошло до верхнего края.
+        let loaded = if scroll + 3 >= len.saturating_sub(h) {
+            page += 1;
+            for k in (0..50).rev() {
+                let body = format!("p{page:03}m{k:03}");
+                let stamp = k as i64 - page as i64 * 50;
+                rank.insert(body.clone(), stamp);
+                app.buffers.buffers[idx]
+                    .prepend_stamped(format!("{PREFIX}{body} zz zzzz zzzzz zzzzzz zzzzzzz zzzz"), Some(stamp));
+            }
+            app.buffers.buffers[idx].trim_far_edge_to_max();
+            true
+        } else {
+            false
+        };
+        {
+            let buf = app.buffers.active();
+            assert!(buf.messages.len() <= 200, "шаг {step}: буфер раздут сверх лимита");
+            assert_eq!(
+                buf.stamps.len(),
+                buf.messages.len(),
+                "шаг {step}: метки разъехались со строками"
+            );
+            if loaded {
+                // Строка, на которой держалось чтение, обязана пережить
+                // подгрузку и остаться в окне: срез с нового края её
+                // проглатывает, и читатель слетает на чужое место.
+                assert!(
+                    window(&app).contains(&anchor),
+                    "шаг {step}: подгрузка выбросила из окна строку, на которой читал: {anchor}"
+                );
+            }
+        }
+        scroll_chat(&mut app, &s, h as isize);
+
+        // Верх экрана — первое сообщение, чья метка попалась в панели.
+        let screen_rows = pane(&render(&app, 80, 16), &s);
+        let top_rank = screen_rows
+            .iter()
+            .find_map(|r| marker(r))
+            .and_then(|m| rank.get(&m).copied())
+            .expect("в панели обязательно есть помеченное сообщение");
+        if let Some(prev) = prev_rank {
+            assert!(
+                top_rank <= prev,
+                "шаг {step}: экран отъехал вниз от того, что читатель уже прочитал ({prev} -> {top_rank})"
+            );
+        }
+        if step == 0 {
+            first_rank = top_rank;
+        }
+        last_rank = top_rank;
+        prev_rank = Some(top_rank);
+    }
+
+    assert!(page >= 3, "страницы действительно подгружались: {page}");
+    assert!(
+        first_rank - last_rank >= 30,
+        "читатель продвинулся в прошлое только на {} строк",
+        first_rank - last_rank
+    );
+    // Дальний от читателя край (самые новые строки) уехал из буфера — в
+    // противоположном конце ленты теперь самая старая строка архива.
+    let oldest = format!("p{page:03}m000");
+    assert!(
+        app.buffers.buffers[idx]
+            .messages
+            .first()
+            .is_some_and(|l| l.contains(&oldest)),
+        "история ушла в прошлое дальше лимита: {:?}",
+        app.buffers.buffers[idx].messages.first()
+    );
+}

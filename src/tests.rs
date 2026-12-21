@@ -1848,7 +1848,10 @@ use tempfile::TempDir;
         );
     }
 
-    /// Buffer overflow: вставка > max_lines → старые отрезаны, scroll корректен.
+    /// Buffer overflow: вставка > max_lines → буфер на лимите, scroll корректен.
+    ///
+    /// Читатель отскроллен назад, значит режется дальний от него край — самые
+    /// новые строки (они лежат в SQLite и вернутся), а не то, что он читает.
     #[test]
     fn test_mam_buffer_overflow_during_expand() {
         let (mut app, _cmd_rx) = make_app_with_cmd();
@@ -1864,7 +1867,7 @@ use tempfile::TempDir;
         app.buffers.buffers[buf_idx].oldest_stamp = Some(100);
 
         // Expand 8 сообщений (должно превысить max_lines)
-        app.buffers.buffers[buf_idx].scroll = 8;
+        app.buffers.buffers[buf_idx].set_scroll_pos(8, 0);
         let eng_result = app.mam_engine.handle_command(MamUserCmd::Expand {
             jid: jid.clone(),
             newest: 0,
@@ -1885,10 +1888,17 @@ use tempfile::TempDir;
             b.scroll,
             b.messages.len()
         );
-        // Самые свежие (late 104) должны выжить
+        // Читатель отскроллен назад: оверфлоу режет дальний от него край, а
+        // не строки, до которых он дотянулся взглядом.
         assert!(
-            b.messages.iter().any(|m| m.contains("late 104")),
-            "latest сообщение выживает после overflow"
+            b.messages.iter().any(|m| m.contains("late 100")),
+            "то, что читатель видит, обязано выжить после overflow: {:?}",
+            b.messages
+        );
+        assert!(
+            !b.messages.iter().any(|m| m.contains("late 104")),
+            "срезан дальний от читателя край — самые свежие строки: {:?}",
+            b.messages
         );
     }
 
