@@ -119,10 +119,14 @@ impl TerminalCapabilities {
         }
 
         if self.kitty_keyboard {
+            // REPORT_ALTERNATE_KEYS обязателен: без него терминал обязан слать
+            // базовый несдвинутый кодпоинт, и `Shift+a` долетает до поля ввода
+            // как `a` (второй слой — `app::apply_shift_layer`).
             crossterm::execute!(
                 out,
                 crossterm::event::PushKeyboardEnhancementFlags(
                     crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | crossterm::event::KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
                         | crossterm::event::KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
                 )
             )?;
@@ -880,6 +884,34 @@ mod tests {
         assert!(caps.pixel_dimensions.is_none());
         assert!(caps.multiplexer.is_none());
         assert_eq!(caps.color_depth, ColorDepth::Color256);
+    }
+
+    /// Набор флагов kitty — это байт на проводе, и он же обещание терминала.
+    /// Без `REPORT_ALTERNATE_KEYS` (`0b100`) терминал обязан присылать базовый
+    /// несдвинутый кодпоинт, а сдвинутый знак — только третьим числом, которое
+    /// без этого флага не приходит никогда. То есть `Shift+a` долетал до нас как
+    /// `Char('a') + SHIFT`, и в поле ввода печаталась строчная буква.
+    #[test]
+    fn test_enable_all_asks_for_shifted_keys() {
+        let mut caps = TerminalCapabilities::default();
+        caps.kitty_keyboard = true;
+        let mut out = Vec::new();
+        caps.enable_all(&mut out).expect("включение в буфер");
+        let seq = String::from_utf8(out).expect("последовательности ASCII");
+        // 0b0001 disambiguate | 0b0100 alternate keys | 0b1000 all keys as CSI-u
+        assert!(
+            seq.contains("\x1b[>13u"),
+            "запрошен неполный набор флагов (ожидались 1|4|8): {seq:?}"
+        );
+
+        // Без поддержки kitty ничего не слали — не включаем протокол молча.
+        let caps = TerminalCapabilities::default();
+        let mut out = Vec::new();
+        caps.enable_all(&mut out).expect("включение в буфер");
+        assert!(
+            !String::from_utf8_lossy(&out).contains('u'),
+            "без kitty флагов на проводе быть не должно"
+        );
     }
 
     /// OSC заканчивается BEL (`\x07`) или ST (`ESC \`). Заголовок и тело

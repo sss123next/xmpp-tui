@@ -2505,6 +2505,67 @@ use crate::test_harness::*;
     }
 
 
+    /// В kitty-протоколе базовый кодпоинт приходит НЕСДВИНУТЫМ: «shift-ность»
+    /// живёт только в байте модификаторов, а сдвинутый знак терминал добавляет
+    /// третьим числом — и только если запрошен REPORT_ALTERNATE_KEYS. Пока мы
+    /// его не просили, `Char('a') + SHIFT` доезжал до поля ввода как `a`.
+    #[test]
+    fn test_shift_layer_uppercases_letters_of_any_layout() {
+        let k = crate::app::apply_shift_layer(press(KeyCode::Char('a'), KeyModifiers::SHIFT));
+        assert_eq!(k.code, KeyCode::Char('A'), "латиница");
+        let k = crate::app::apply_shift_layer(press(KeyCode::Char('ф'), KeyModifiers::SHIFT));
+        assert_eq!(k.code, KeyCode::Char('Ф'), "раскладка не латинская");
+    }
+
+
+    /// Всё, что helper трогать не обязан.
+    #[test]
+    fn test_shift_layer_leaves_alone_what_is_already_shifted() {
+        // Признак сдвига сохраняем: на нём держится выделение Shift+стрелка.
+        let k = crate::app::apply_shift_layer(press(KeyCode::Char('a'), KeyModifiers::SHIFT));
+        assert!(k.modifiers.contains(KeyModifiers::SHIFT));
+
+        // Терминал с REPORT_ALTERNATE_KEYS сам подставил сдвинутый знак и сам
+        // снял SHIFT (crossterm это делает в разборе CSI-u) — второй раз
+        // применять слой некуда: to_uppercase идемпотентен.
+        assert_eq!(
+            crate::app::apply_shift_layer(press(KeyCode::Char('A'), KeyModifiers::NONE)).code,
+            KeyCode::Char('A')
+        );
+        assert_eq!(
+            crate::app::apply_shift_layer(press(KeyCode::Char('A'), KeyModifiers::SHIFT)).code,
+            KeyCode::Char('A')
+        );
+        // Без shift не трогаем вообще.
+        assert_eq!(
+            crate::app::apply_shift_layer(press(KeyCode::Char('a'), KeyModifiers::NONE)).code,
+            KeyCode::Char('a')
+        );
+        // Комбинации: матчи в run_loop сравнивают набор модификаторов целиком
+        // (`Ctrl+q` — это `modifiers == CONTROL`).
+        assert_eq!(
+            crate::app::apply_shift_layer(press(
+                KeyCode::Char('q'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            ))
+            .code,
+            KeyCode::Char('q'),
+            "Ctrl+Shift+q не должен превращаться в тот же код, что Ctrl+Q"
+        );
+        // Цифры и пунктуация: сдвинутый слой зависит от раскладки (русская `4`
+        // + shift — `;`, американская — `$`), угадывать не будем — это дело
+        // терминала, ему и просить alternate keys.
+        assert_eq!(
+            crate::app::apply_shift_layer(press(KeyCode::Char('2'), KeyModifiers::SHIFT)).code,
+            KeyCode::Char('2')
+        );
+        assert_eq!(
+            crate::app::apply_shift_layer(press(KeyCode::Enter, KeyModifiers::SHIFT)).code,
+            KeyCode::Enter
+        );
+    }
+
+
     #[test]
     fn test_a_room_chat_state_is_queued_as_groupchat() {
         let mut app = make_app();

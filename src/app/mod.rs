@@ -2294,6 +2294,38 @@ pub fn is_quit_key(key: &KeyEvent, input: &TextArea<'static>) -> bool {
         && input.lines().iter().all(|line| line.trim().is_empty())
 }
 
+/// Применить сдвинутый слой к клавише, пришедшей из kitty-протокола.
+///
+/// В CSI-u кодпоинт — базовый, НЕ сдвинутый: «shift-ность» живёт исключительно
+/// в байте модификаторов, а сдвинутый знак терминал добавляет третьим числом и
+/// только когда запрошен `REPORT_ALTERNATE_KEYS`. Первый защитный слой — тот
+/// флаг ([`crate::terminal::TerminalCapabilities::enable_all`]); здесь второй,
+/// для терминалов, которые флаг проигнорировали. Без обоих `Shift+a` долетал до
+/// поля ввода как `a`.
+///
+/// Трогаем только буквы: `char::to_uppercase` знает раскладку не хуже нас
+/// (кириллица включительно) и идемпотентен, так что уже сдвинутый знак из
+/// первого слоя не портится. Цифры и пунктуацию не трогаем — их сдвинутый слой
+/// зависит от раскладки (`4`+shift — `;` в русской, `$` в американской),
+/// угадывать нечего. Набор модификаторов сохраняем как есть: на `SHIFT`
+/// держится выделение текстового поля, а комбинации вида `Ctrl+Shift+q` матчатся
+/// в `run_loop` по точному набору.
+pub fn apply_shift_layer(key: KeyEvent) -> KeyEvent {
+    if key.modifiers == KeyModifiers::SHIFT {
+        if let KeyCode::Char(c) = key.code {
+            if c.is_alphabetic() {
+                if let Some(shifted) = c.to_uppercase().next() {
+                    return KeyEvent {
+                        code: KeyCode::Char(shifted),
+                        ..key
+                    };
+                }
+            }
+        }
+    }
+    key
+}
+
 async fn run_loop(
     caps: &TerminalCapabilities,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
@@ -2413,7 +2445,12 @@ async fn run_loop(
         //    Пока нет событий, поток просто спит — 0% CPU. Когда клавиша
         //    нажата, poll возвращается мгновенно, и мы обрабатываем ввод.
         if crossterm::event::poll(tokio::time::Duration::from_millis(idle_ms))? {
-            let crossterm_event = crossterm::event::read()?;
+            let mut crossterm_event = crossterm::event::read()?;
+            if let Event::Key(key) = &crossterm_event {
+                if key.kind == KeyEventKind::Press {
+                    crossterm_event = Event::Key(apply_shift_layer(*key));
+                }
+            }
             dirty = true;
             match crossterm_event {
                 Event::Key(key) => {
