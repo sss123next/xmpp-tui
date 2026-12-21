@@ -91,8 +91,9 @@ pub enum IdKind {
     Origin,
     /// `<stanza-id xmlns='urn:xmpp:sid:0'/>` (XEP-0359).
     Stanza,
-    /// `<result-id xmlns='urn:xmpp:sid:0'/>` — id записи внутри архива
-    /// (XEP-0313 §8.1); существует только у MAM-копии.
+    /// Id записи внутри архива: `@id` обёртки `<result>` (XEP-0313 §5 — обязанный
+    /// UID) и `<stanza-id xmlns='urn:xmpp:sid:0'/>` рядом с `<forwarded/>`
+    /// (XEP-0359); существует только у MAM-копии.
     Result,
 }
 

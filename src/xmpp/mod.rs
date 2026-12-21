@@ -2607,8 +2607,15 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
 
                     // Stanza-id (XEP-0359) рядом с <forwarded> — id записи в
                     // архиве: он одинаков при каждой выкладке, поэтому повторную
-                    // выкладку того же архива удаётся распознать.
+                    // выкладку того же архива удаётся распознать. Но обязателен
+                    // не он, а `@id` обёртки `<result>` (XEP-0313 §5: «clients
+                    // MUST NOT depend on» stanza-id), поэтому читаем оба — иначе
+                    // сервер, кладущий ключ только в `@id`, выкладывает строки
+                    // без ключа дедупликации, и повторная выгрузка удваивает ленту.
                     let mut ids: Vec<(String, IdKind)> = Vec::new();
+                    if let Some(uid) = el.attr("id") {
+                        push_id(&mut ids, uid, IdKind::Result);
+                    }
                     if let Some(sid) = child.children()
                         .find(|e| e.is("stanza-id", ns::SID))
                         .and_then(|e| e.attr("id"))
@@ -4360,10 +4367,10 @@ mod tests {
         );
     }
 
-    /// `<stanza-id>` обёртки `<forwarded>` — id записи внутри архива, `@id` и
-    /// `<origin-id>` внутренней станции — её собственный id. Первые не дают
-    /// повторной выкладке удвоить строку, вторые — живой доставке встретиться
-    /// со своей архивной копией.
+    /// `<result id>` (XEP-0313 §5 — UID записи) и `<stanza-id>` обёртки
+    /// `<forwarded>` — оба ключа архива; `@id` и `<origin-id>` внутренней
+    /// станции — её собственный id. Первые не дают повторной выкладке удвоить
+    /// строку, вторые — живой доставке встретиться со своей архивной копией.
     #[test]
     fn test_extract_mam_forwarded_collects_ids() {
         let xml = r#"<message xmlns='jabber:client' from='server@example.org' type='normal'>
@@ -4389,10 +4396,12 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                ("q1".to_string(), IdKind::Result),
                 ("archive-9".to_string(), IdKind::Result),
                 ("xtui-7".to_string(), IdKind::Origin),
             ],
-            "`@id` и `<origin-id>` — одно значение, сворачивается в один ключ"
+            "`@id` и `<origin-id>` — одно значение, сворачивается в один ключ; \
+             UID из `<result id/>` идёт первым, он обязательный"
         );
     }
 
@@ -5634,9 +5643,21 @@ line 3</body>
     /// имён subtree, и станция «по наследству» приехала бы из ns форвардинга.
     /// Пример XEP-0313 §5 объявляет его именно так.
     fn archived(inner: &str, forwarded_children: &str) -> Message {
+        archived_by("", inner, forwarded_children)
+    }
+
+    /// Та же обёртка, но с `id` у `<result/>` — именно там XEP-0313 §5 держит
+    /// UID записи в архиве (`<stanza-id/>` — добавка, на которую клиент полагаться
+    /// не имеет права).
+    fn archived_by(result_id: &str, inner: &str, forwarded_children: &str) -> Message {
+        let id = if result_id.is_empty() {
+            String::new()
+        } else {
+            format!(" id='{result_id}'")
+        };
         message_from_xml(&format!(
             r#"<message xmlns='jabber:client' from='archiver@example.org' type='normal'>
-  <result xmlns='urn:xmpp:mam:2' id='wrapper'>
+  <result xmlns='urn:xmpp:mam:2'{id}>
     <forwarded xmlns='urn:xmpp:forward:0'>
 {forwarded_children}
 {inner}
@@ -5853,12 +5874,38 @@ line 3</body>
         assert_eq!(found.from.to_string(), "alice@example.org");
     }
 
-    /// Идентификаторов у архивной строки три: `<stanza-id/>` рядом с
-    /// `<forwarded/>` (XEP-0359 §3.2 — ключ записи в архиве), `@id` и
-    /// `<origin-id/>` самой станции. Сорта разные, дубль значения — нет.
+    /// XEP-0313 §5: «The result messages MUST contain a `<result/>` element with
+    /// an `id` attribute that gives the current message's archive UID (archived
+    /// messages MAY also contain a XEP-0359 `<stanza-id>` element, but clients
+    /// MUST NOT depend on it)». Сервер, положивший ключ только в `@id` обёртки,
+    /// не обязан оставить строку без ключа дедупликации.
+    #[test]
+    fn t_archived_reads_the_uid_from_the_result_wrapper() {
+        let msg = archived_by(
+            "uid-77",
+            concat!(
+                "      <message xmlns='jabber:client' from='alice@example.org' type='chat'>",
+                "<body>из архива</body></message>"
+            ),
+            "      <delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/>",
+        );
+        let found = extract_mam_forwarded(&msg).expect("выкладка разобрана");
+        assert_eq!(
+            found.ids,
+            vec![("uid-77".to_string(), IdKind::Result)],
+            "ключ дедупликации обязан браться из `<result id/>` — `<stanza-id/>` \
+             в этой выкладке нет вовсе"
+        );
+    }
+
+    /// Идентификаторов у архивной строки три сорта: UID записи из `@id` обёртки
+    /// `<result/>` и `<stanza-id/>` рядом с `<forwarded/>` (оба — ключи архива,
+    /// IdKind::Result), плюс `@id`/`<origin-id/>` самой станции. Разные сорта не
+    /// сливаются, повтор значения внутри сорта не удваивается.
     #[test]
     fn t_archived_keeps_the_archive_id_apart_from_the_stanza_id() {
-        let msg = archived(
+        let msg = archived_by(
+            "выкладка-1",
             concat!(
                 "      <message xmlns='jabber:client' from='alice@example.org' type='chat' \
                  id='живой-1'>",
@@ -5871,6 +5918,7 @@ line 3</body>
         assert_eq!(
             found.ids,
             vec![
+                ("выкладка-1".to_string(), IdKind::Result),
                 ("архив-9".to_string(), IdKind::Result),
                 ("живой-1".to_string(), IdKind::Origin),
             ],
