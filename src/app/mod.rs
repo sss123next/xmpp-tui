@@ -2326,6 +2326,53 @@ pub fn apply_shift_layer(key: KeyEvent) -> KeyEvent {
     key
 }
 
+/// Сколько кадров подряд готовы перерисовать из-за несовпавшего размера.
+pub const RESIZE_REDRAW_BUDGET: u32 = 5;
+
+/// Ожидание размера терминала после `Event::Resize`.
+///
+/// Ветка `Event::Resize` не может просто «ничего не делать»: перерисовку делает
+/// `Terminal::autoresize`, который меряет терминал сам (`TIOCGWINSZ`) в момент
+/// кадра, а событие приходит раньше, чем мультиплексор успевает поменять ответ
+/// ioctl (проверялось на tmux). Значит кадр, нарисованный сразу за событием,
+/// выходит СТАРОЙ геометрией, а дальше всё зависит от удачи: без нового события
+/// экран живёт с ней до `idle_ms`, который без фокуса доходит до 5 с.
+///
+/// Хранитель и сравнивает два источника — объявленный событием размер и площадь
+/// реально нарисованного кадра. Бюджет нужен, чтобы не гонять цикл по 20 кадров
+/// в секунду на терминале, который размер не согласует никогда: ради нуля
+/// процентов CPU в простое и существовал флаг `dirty`.
+#[derive(Debug, Default)]
+pub struct ResizeWatch {
+    wanted: Option<(u16, u16)>,
+    retries: u32,
+}
+
+impl ResizeWatch {
+    /// Терминал объявил новый размер.
+    pub fn note(&mut self, width: u16, height: u16) {
+        self.wanted = Some((width, height));
+        self.retries = RESIZE_REDRAW_BUDGET;
+    }
+
+    /// Нужно ли перерисовать кадр размером `drawn`. `true` только пока кадр не
+    /// доехал до объявленного размера и бюджет не исчерпан.
+    pub fn stale(&mut self, drawn: (u16, u16)) -> bool {
+        let Some(wanted) = self.wanted else {
+            return false;
+        };
+        if drawn == wanted {
+            self.wanted = None;
+            return false;
+        }
+        if self.retries == 0 {
+            return false;
+        }
+        self.retries -= 1;
+        true
+    }
+}
+
 async fn run_loop(
     caps: &TerminalCapabilities,
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
@@ -2336,6 +2383,9 @@ async fn run_loop(
 ) -> color_eyre::Result<()> {
     let mut should_quit = false;
     let mut signals = Signals::new();
+    // Ждём, пока нарисованный кадр совпадёт с размером, который терминал
+    // объявил последним `Event::Resize`.
+    let mut resize_watch = ResizeWatch::default();
     // Флаг «есть что перерисовать»: взводится при любом XMPP-событии или
     // действии пользователя; снимается после рендера. Позволяет не дёргать
     // `terminal.draw()` впустую, что и было главной причиной 20% CPU.
@@ -2420,9 +2470,9 @@ async fn run_loop(
             let mut frame_area = (0u16, 0u16);
             render_with_sync(caps, terminal, |f| {
                 ui(f, app);
+                frame_area = (f.area().width, f.area().height);
                 if screen_checker.enabled() {
                     want = crate::screen_check::want_rows(f.buffer_mut());
-                    frame_area = (f.area().width, f.area().height);
                 }
             })?;
             if screen_checker.after_frame(&want, frame_area, "кадр") {
@@ -2439,6 +2489,9 @@ async fn run_loop(
             app.check_composing_timer(&xmpp_cmd_tx);
             last_render = tokio::time::Instant::now();
             dirty = false;
+            if resize_watch.stale(frame_area) {
+                dirty = true;
+            }
         }
 
         // 3. Ввод — блокирующий `poll(idle_ms)` вместо старого 5-мс busy-poll.
@@ -3123,8 +3176,8 @@ async fn run_loop(
                         }
                     }
                 }
-                Event::Resize(_, _) => {
-                    // Обрабатывается crossterm автоматически; принудительный redraw не нужен
+                Event::Resize(width, height) => {
+                    resize_watch.note(width, height);
                 }
                 Event::Mouse(m) => {
                     let area = terminal.get_frame().area();

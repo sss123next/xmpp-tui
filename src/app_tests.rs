@@ -2566,6 +2566,44 @@ use crate::test_harness::*;
     }
 
 
+    /// Терминал объявил новый размер событием `Resize`, а `Terminal::autoresize`
+    /// меряет терминал сам (`TIOCGWINSZ`) и в tmux успевает снять СТАРЫЙ размер
+    /// раньше, чем тот изменится: кадр выходит старой геометрией и, если
+    /// дальнейших событий нет (а без фокуса `idle_ms` — до 5 с), так и висит.
+    /// Хранитель обязан настаивать на перерисовке, пока кадр не совпадёт.
+    #[test]
+    fn t_resize_watch_insists_until_the_frame_matches() {
+        let mut w = crate::app::ResizeWatch::default();
+        assert!(!w.stale((80, 24)), "без события Resize перерисовку не просим");
+
+        w.note(120, 40);
+        assert!(w.stale((80, 24)), "кадр старой геометрии надо перерисовать");
+        assert!(w.stale((80, 24)), "и ещё раз, пока терминал не согласовал размер");
+        assert!(!w.stale((120, 40)), "кадр доехал до объявленного размера");
+        assert!(!w.stale((80, 24)), "после совпадения watch молчит навсегда");
+    }
+
+    /// Цикл событий спит в `poll(idle_ms)` между кадрами, но упорно
+    /// перерисовывать «в никуда» — это 20 кадров в секунду вместо 0: ровно тот
+    /// 20% CPU, ради которого и вводился `dirty`. Терминал, который никогда не
+    /// согласует `TIOCGWINSZ` с объявленным размером, не должен разгонять цикл.
+    #[test]
+    fn t_resize_watch_gives_up_instead_of_spinning() {
+        let mut w = crate::app::ResizeWatch::default();
+        w.note(200, 50);
+        let redraws = (0..200).filter(|_| w.stale((80, 24))).count();
+        assert!(
+            redraws > 0 && redraws <= crate::app::RESIZE_REDRAW_BUDGET as usize,
+            "перерисовок должно быть конечное число, получено {redraws}"
+        );
+        assert!(!w.stale((80, 24)), "бюджет исчерпан — цикл не крутится");
+
+        // Новое событие Resize — новый бюджет: растянули сплит дважды.
+        w.note(100, 30);
+        assert!(w.stale((80, 24)));
+    }
+
+
     #[test]
     fn test_a_room_chat_state_is_queued_as_groupchat() {
         let mut app = make_app();
