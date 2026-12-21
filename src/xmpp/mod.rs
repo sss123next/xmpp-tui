@@ -162,6 +162,17 @@ pub enum XmppEvent {
         reason: String,
         retry: Option<String>,
     },
+    /// Участник комнаты переименовался (XEP-0045 §7.6): сервис шлёт
+    /// `unavailable` от прежнего ника с кодом 303 и новым именем в `item/@nick`.
+    /// `old_nick` — resource этой станции, `new_nick` — имя из `<item/>`. Это
+    /// не уход: присутствие того же участника придёт следом под новым именем,
+    /// поэтому список надо переписать на месте — иначе человек потеряет и
+    /// порядок, и выделение, а в логе прочтёт «left».
+    RoomOccupantRenamed {
+        room: String,
+        old_nick: String,
+        new_nick: String,
+    },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
     /// Отметка о прочтении (XEP-0333): `<received/>`, `<displayed/>`,
@@ -1883,7 +1894,7 @@ async fn handle_event(
                     let from = pres.from.clone()
                         .unwrap_or_else(default_jid);
 
-                    match room_presence_event(&pres, &from, joined_rooms) {
+                    match room_presence_signal(&pres, &from, joined_rooms) {
                         Some(ev) => {
                             let _ = event_tx.send(ev);
                             // Кем мы стоим в комнате, решает сервер: его
@@ -2570,6 +2581,57 @@ fn room_presence_event(
         role,
         show: presence_show_name(pres).map(str::to_string),
     })
+}
+
+/// Ник из `item/@nick` нагрузки `muc#user` (XEP-0045 §7.6). Вне станции 303
+/// атрибут встречается редко и ничего не значит, но читается он именно там:
+/// сервис кладёт туда новое имя, под которым участник стоит теперь.
+fn muc_item_nick(pres: &Presence) -> Option<String> {
+    pres.payloads
+        .iter()
+        .find(|p| p.is("x", ns::MUC_USER))?
+        .children()
+        .find(|c| c.name() == "item")?
+        .attr("nick")
+        .map(str::to_string)
+}
+
+/// Переименование участника (XEP-0045 §7.6): `(комната, прежний ник, новый ник)`
+/// из станции `unavailable` с кодом 303. Прежний ник — resource станции, новый
+/// — `item/@nick`; без него переименовывать нечего, и станция остаётся уходом.
+/// `availability` с кодом 303 переименованием не считается: прощаться не с чем.
+fn occupant_rename(pres: &Presence, from: &Jid) -> Option<(String, String, String)> {
+    if pres.type_ != PresenceType::Unavailable {
+        return None;
+    }
+    if !muc_status_codes(pres).contains(&303) {
+        return None;
+    }
+    let new_nick = muc_item_nick(pres)?;
+    let (room, old_nick) = split_muc_from(from);
+    if new_nick == old_nick {
+        return None;
+    }
+    Some((room, old_nick, new_nick))
+}
+
+/// Что комнатная presence-станция сообщает о списке участников: событие
+/// переименования (XEP-0045 §7.6) либо обычное присутствие. Порядок здесь и
+/// есть весь смысл: пропустим станцию 303 обычным путём — `App` выбросит
+/// участника из списка, а следующая availability вернёт его в конец, и у
+/// человека поедут и порядок, и выделение.
+fn room_presence_signal(
+    pres: &Presence,
+    from: &Jid,
+    joined: &HashSet<BareJid>,
+) -> Option<XmppEvent> {
+    occupant_rename(pres, from)
+        .map(|(room, old_nick, new_nick)| XmppEvent::RoomOccupantRenamed {
+            room,
+            old_nick,
+            new_nick,
+        })
+        .or_else(|| room_presence_event(pres, from, joined))
 }
 
 /// Нагрузка `muc#user` в presence'е (XEP-0045 §7.2.2): `jid`/`affiliation`/`role`
@@ -4674,6 +4736,127 @@ mod tests {
             next_nick_attempt(&mut inside, &room, "sss", "conflict"),
             Some(("sss2".to_string(), false)),
             "мы в комнате — это смена ника"
+        );
+    }
+
+    /// Станция переименования (XEP-0045 §7.6): `unavailable` от прежнего ника,
+    /// код 303 и новый ник в `item/@nick`.
+    const RENAME_303: &str = r#"<presence xmlns='jabber:client' from='room@conf.test/thirdwitch' type='unavailable'>
+         <x xmlns='http://jabber.org/protocol/muc#user'>
+           <item nick='oldhag' affiliation='member' role='participant'/>
+           <status code='303'/>
+         </x>
+       </presence>"#;
+
+    #[test]
+    fn test_the_303_station_names_both_nicks_of_the_rename() {
+        let pres = presence_from_xml(RENAME_303);
+        let from = Jid::from_str("room@conf.test/thirdwitch").unwrap();
+        assert_eq!(
+            occupant_rename(&pres, &from),
+            Some((
+                "room@conf.test".to_string(),
+                "thirdwitch".to_string(),
+                "oldhag".to_string()
+            )),
+            "прежний ник — в resource станции, новый — в item/@nick"
+        );
+    }
+
+    #[test]
+    fn test_an_ordinary_leave_is_not_a_rename() {
+        // Серверы кладут `item/@nick` и в обычные станции (уход, смена
+        // аффилиации). Без кода 303 это уход, каким бы именем станция ни была
+        // подписана — иначе список участников переименовывался бы молча.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/alice' type='unavailable'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item nick='someone' affiliation='member' role='none'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/alice").unwrap();
+        assert!(
+            occupant_rename(&pres, &from).is_none(),
+            "без кода 303 это уход, и список должен это отразить"
+        );
+    }
+
+    #[test]
+    fn test_a_303_without_the_new_nick_is_a_leave_after_all() {
+        // Новый ник сервер обязан прислать в `item/@nick`. Без него
+        // переименовывать нечего, и станция уезжает обычным путём: потеря
+        // участника честнее, чем выдуманное имя.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/alice' type='unavailable'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item affiliation='member' role='participant'/>
+                   <status code='303'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/alice").unwrap();
+        assert!(occupant_rename(&pres, &from).is_none());
+    }
+
+    #[test]
+    fn test_an_available_303_is_not_a_rename() {
+        // 303 приходит станцией `unavailable`; `availability` с таким кодом —
+        // уже новое присутствие, а не прощание со старым именем.
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/oldhag'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item nick='thirdwitch' affiliation='member' role='participant'/>
+                   <status code='303'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/oldhag").unwrap();
+        assert!(occupant_rename(&pres, &from).is_none());
+    }
+
+    #[test]
+    fn test_the_rename_outranks_the_leave_in_the_dispatch() {
+        // 303-станция — не уход: обычная обработка выкинула бы участника из
+        // списка, а следующая availability вернула бы его в конец.
+        let pres = presence_from_xml(RENAME_303);
+        let from = Jid::from_str("room@conf.test/thirdwitch").unwrap();
+        match room_presence_signal(&pres, &from, &joined(&["room@conf.test"])) {
+            Some(XmppEvent::RoomOccupantRenamed {
+                room,
+                old_nick,
+                new_nick,
+            }) => {
+                assert_eq!(
+                    (room.as_str(), old_nick.as_str(), new_nick.as_str()),
+                    ("room@conf.test", "thirdwitch", "oldhag")
+                );
+            }
+            other => panic!(
+                "ожидался Rename, получено {other:?} — станция 303 ушла в путь ухода"
+            ),
+        }
+    }
+
+    #[test]
+    fn test_a_plain_leave_still_routes_as_presence() {
+        let pres = presence_from_xml(
+            r#"<presence xmlns='jabber:client' from='room@conf.test/alice' type='unavailable'>
+                 <x xmlns='http://jabber.org/protocol/muc#user'>
+                   <item affiliation='member' role='none'/>
+                 </x>
+               </presence>"#,
+        );
+        let from = Jid::from_str("room@conf.test/alice").unwrap();
+        assert!(
+            matches!(
+                room_presence_signal(&pres, &from, &joined(&["room@conf.test"])),
+                Some(XmppEvent::RoomPresence {
+                    available: false,
+                    ..
+                })
+            ),
+            "обычный уход не надо перехватывать"
         );
     }
 

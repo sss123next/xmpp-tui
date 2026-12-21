@@ -551,6 +551,28 @@ impl App {
                 let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.buffers.push_message(buf_idx, line);
             }
+            XmppEvent::RoomOccupantRenamed {
+                room,
+                old_nick,
+                new_nick,
+            } => {
+                // Переименование — событие комнаты, а не вход и не уход: в лог
+                // оно идёт строкой `***`, как смена темы. Историю не просим:
+                // буфер комнаты создан нашим участием, а станция 303 не
+                // сообщает, что мы чего-то не видели.
+                let ts = self.now_formatted();
+                let line =
+                    format!("[{ts}] [{room}] *** {old_nick} is now known as {new_nick}");
+                let buf_idx = self.buffers.get_or_create_muc(&room);
+                self.buffers.push_message(buf_idx, line);
+                if let Some(occupants) = self.room_occupants.get_mut(&room) {
+                    // Карточка правится на месте: позиция участника, выделение
+                    // и скролл списка остаются там, где были.
+                    if let Some(occupant) = occupants.iter_mut().find(|o| o.nick == old_nick) {
+                        occupant.nick = new_nick;
+                    }
+                }
+            }
             XmppEvent::RoomPresence {
                 room,
                 nick,

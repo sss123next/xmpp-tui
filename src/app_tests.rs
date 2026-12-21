@@ -5250,6 +5250,80 @@ use crate::test_harness::*;
     }
 
     #[test]
+    fn test_a_renamed_occupant_keeps_his_place_in_the_list() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "carol", None));
+        app.occupants_selected = 1; // bob
+
+        app.handle_xmpp_event(XmppEvent::RoomOccupantRenamed {
+            room: "room@conf.test".into(),
+            old_nick: "bob".into(),
+            new_nick: "robert".into(),
+        });
+
+        let occ = &app.room_occupants["room@conf.test"];
+        let nicks: Vec<&str> = occ.iter().map(|o| o.nick.as_str()).collect();
+        assert_eq!(
+            nicks,
+            ["alice", "robert", "carol"],
+            "переименованный не должен падать в конец списка, как выбитый и вернувшийся"
+        );
+        assert_eq!(app.occupants_selected, 1, "выделение стоит на прежнем месте");
+        assert_eq!(occ[1].nick, "robert");
+    }
+
+    #[test]
+    fn test_the_availability_that_follows_a_rename_adds_no_duplicate() {
+        // За станцией 303 всегда идёт availability от нового ника — она обязана
+        // обновить карточку на месте, а не завести второго человека.
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+
+        app.handle_xmpp_event(XmppEvent::RoomOccupantRenamed {
+            room: "room@conf.test".into(),
+            old_nick: "bob".into(),
+            new_nick: "robert".into(),
+        });
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "robert".into(),
+            available: true,
+            jid: None,
+            affiliation: Some("member".into()),
+            role: Some("moderator".into()),
+            show: None,
+        });
+
+        let occ = &app.room_occupants["room@conf.test"];
+        assert_eq!(occ.len(), 2, "robert не добавился вторым");
+        assert_eq!(occ[1].nick, "robert");
+        assert_eq!(occ[1].role.as_deref(), Some("moderator"), "карточка обновлена");
+    }
+
+    #[test]
+    fn test_the_rename_is_written_as_a_rename_not_as_a_leave() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        app.handle_xmpp_event(XmppEvent::RoomOccupantRenamed {
+            room: "room@conf.test".into(),
+            old_nick: "thirdwitch".into(),
+            new_nick: "oldhag".into(),
+        });
+        let log = app.buffers.buffers[idx].messages.join("\n");
+        assert!(
+            log.contains("thirdwitch is now known as oldhag"),
+            "комната должна показать переименование: {log}"
+        );
+        assert!(
+            !log.contains("thirdwitch left"),
+            "переименованный участник не покидал комнату: {log}"
+        );
+    }
+
+    #[test]
     fn test_occupants_switching_muc_buffers_shows_correct_room() {
         let mut app = make_app();
         app.handle_xmpp_event(room_join_event("alpha@conf.test", "alice", None));
