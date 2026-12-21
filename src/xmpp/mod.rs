@@ -143,6 +143,12 @@ pub enum XmppEvent {
     /// тема, которую сервер присылает сразу после входа, приходит без
     /// ресурса — тогда `?`.
     RoomTopic { room: String, nick: String, topic: String },
+    /// Ник, под которым мы сами стоим в комнате. Публикуется сразу после
+    /// удачного входа — вручную, по закладке или по PEP-уведомлению, — и
+    /// снимается при выходе (`nick` пустой). Нужен режиму нотификаций
+    /// `muc = "mentions"`: только воркер знает, какой ник он подставил в
+    /// `JoinRoom`, а `App` обязан понимать, обратились к нему или к соседям.
+    RoomNick { room: String, nick: String },
     /// Подтверждение доставки (XEP-0184).
     MessageReceipt { id: String, from: Jid },
     /// Отметка о прочтении (XEP-0333): `<received/>`, `<displayed/>`,
@@ -922,7 +928,11 @@ async fn run(
                                         // `joined_rooms` и после неудачи —
                                         // фантом, на который маршрутизатор
                                         // ждёт groupchat-трафик.
-                                        joined_rooms.insert(bare);
+                                        joined_rooms.insert(bare.clone());
+                                        let _ = event_tx.send(XmppEvent::RoomNick {
+                                            room: bare.to_string(),
+                                            nick: nick.to_string(),
+                                        });
                                         tracing::info!("Joined MUC {room} as {nick}");
                                     }
                                 }
@@ -942,6 +952,14 @@ async fn run(
                             match Jid::from_str(&room) {
                                 Ok(to) => {
                                     joined_rooms.remove(&to.to_bare());
+                                    // Ник больше не наш: без этого события
+                                    // приложение помнило бы его до выхода и в
+                                    // режиме `mentions` молчало бы о чужих
+                                    // разговорах под нашим именем.
+                                    let _ = event_tx.send(XmppEvent::RoomNick {
+                                        room: to.to_bare().to_string(),
+                                        nick: String::new(),
+                                    });
                                     let mut pres = Presence::new(PresenceType::Unavailable);
                                     pres.to = Some(to);
                                     if let Err(e) = client.send_stanza(pres.into()).await {
@@ -1171,7 +1189,11 @@ async fn handle_bookmark_iq_result(
                     if let Err(e) = client.send_stanza(pres.into()).await {
                         tracing::warn!("Auto-join bookmark room {room} failed: {e}");
                     } else {
-                        joined_rooms.insert(bare);
+                        joined_rooms.insert(bare.clone());
+                        let _ = event_tx.send(XmppEvent::RoomNick {
+                            room: bare.to_string(),
+                            nick: nick.to_string(),
+                        });
                         tracing::info!("Auto-joined bookmark room {room} as {nick}");
                     }
                 }
@@ -1187,6 +1209,7 @@ async fn handle_bookmark_pep_event(
     engine: &mut crate::xep_0402::BookmarkEngine,
     client: &mut Client,
     bookmarks_config: &crate::config::BookmarksConfig,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
 ) -> bool {
     for payload in &msg.payloads {
         let (items, retracted) = match crate::xep_0402::extract_bookmarks_event(payload) {
@@ -1215,6 +1238,10 @@ async fn handle_bookmark_pep_event(
                             if let Err(e) = client.send_stanza(pres.into()).await {
                                 tracing::warn!("Auto-join (PEP) {room} failed: {e}");
                             } else {
+                                let _ = event_tx.send(XmppEvent::RoomNick {
+                                    room: bare.to_string(),
+                                    nick: nick.to_string(),
+                                });
                                 tracing::info!("Auto-joined (PEP) {room} as {nick}");
                             }
                         }
@@ -1632,6 +1659,7 @@ async fn handle_event(
                             bookmark_engine,
                             client,
                             bookmarks_config,
+                            event_tx,
                         ).await {
                             // Отправляем событие в TUI для обновления UI
                             let items = bookmark_engine.all()

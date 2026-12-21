@@ -178,12 +178,17 @@ impl App {
                     tracing::info!("MAM msg: key='{key}' buf={buf_idx} from='{from}' body='{body}' stamp={stamp:?}");
                 }
 
-                // OSC 777 нотификация, если терминал не в фокусе
-                // и сообщение живое (не MAM/Carbon-архив).
-                if !self.focused && stamp.is_none() && !body.is_empty() {
+                // Тост, если терминал не в фокусе и сообщение живое (не
+                // MAM/Carbon-архив). Решение о тосте — в `app::notify`: там же
+                // живёт выключатель, которого раньше это условие не видело.
+                {
                     let from_str = from.to_string();
                     let nick = from.node().map(|n| n.as_ref()).unwrap_or(&from_str);
-                    notify_osc777(nick, body);
+                    if let Some((title, text)) =
+                        self.personal_notification(nick, body, stamp.is_some())
+                    {
+                        notify_osc777(&title, &text);
+                    }
                 }
             }
             XmppEvent::OwnMessage { peer, body, stamp } => {
@@ -498,9 +503,10 @@ impl App {
                     self.mam_engine.clear_exhausted(&room);
                 }
 
-                // OSC 777 нотификация, если терминал не в фокусе
-                if !self.focused && !body.is_empty() {
-                    notify_osc777(&format!("[{room}]"), &body);
+                // Тост на реплику комнаты: в режиме по умолчанию только если в
+                // теле прозвучал наш ник (см. `app::notify`).
+                if let Some((title, text)) = self.room_notification(&room, &body) {
+                    notify_osc777(&title, &text);
                 }
             }
             XmppEvent::RoomTopic { room, nick, topic } => {
@@ -512,6 +518,16 @@ impl App {
                 let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);
+            }
+            XmppEvent::RoomNick { room, nick } => {
+                // Ник, под которым мы стоим в комнате (пустой — вышли). Нужен
+                // режиму `muc = "mentions"`: без него не отличить обращение к
+                // нам от обращения к соседям.
+                if nick.is_empty() {
+                    self.room_nicks.remove(&room);
+                } else {
+                    self.room_nicks.insert(room, nick);
+                }
             }
             XmppEvent::RoomPresence {
                 room,

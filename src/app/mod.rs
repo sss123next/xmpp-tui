@@ -43,6 +43,7 @@ pub mod commands;
 pub use commands::*;
 pub mod event;
 pub use event::*;
+pub mod notify;
 pub mod scroll;
 pub use scroll::*;
 
@@ -400,8 +401,17 @@ pub struct App {
     pub context_menu: ContextMenu,
     /// Терминал в фокусе (для нотификаций).
     pub focused: bool,
+    /// Тостить ли OSC 777, когда терминал не в фокусе. Стартовое значение
+    /// приходит из `[ui.notifications]`, дальше им распоряжается `/notify`.
+    /// Флаг глобальный для всех разговоров: «выключил нотификации» не должно
+    /// означать «выключил половину».
+    pub notify: bool,
     /// Участники комнат MUC (room_jid → список участников в порядке появления).
     pub room_occupants: std::collections::HashMap<String, Vec<Occupant>>,
+    /// Ник, под которым мы стоим в комнате (room_jid → ник). Публикует воркер:
+    /// только он знает, какой ник подставил в `JoinRoom`. Пустая запись — не
+    /// ошибка, а комната, вход в которую ещё не подтверждён.
+    pub room_nicks: std::collections::HashMap<String, String>,
     /// Текущая цветовая тема.
     pub theme: Theme,
     /// История отправленных сообщений (ring buffer).
@@ -558,10 +568,14 @@ impl App {
             typing: Vec::new(),
             spell_checker,
             spell_highlights_for: None,
+            // Читаем до того, как `ui` уедет в структуру: начальное значение
+            // даёт `[ui.notifications]`, дальше распоряжается `/notify`.
+            notify: ui.notifications.enabled,
             ui,
             context_menu: ContextMenu::new(),
             focused: true,
             room_occupants: std::collections::HashMap::new(),
+            room_nicks: std::collections::HashMap::new(),
             theme,
             input_history: Vec::new(),
             history_pos: None,
