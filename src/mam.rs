@@ -750,10 +750,19 @@ impl MamEngine {
                     MamMode::Expanding
                     | MamMode::FillGaps { .. }
                     | MamMode::FillGapsAll
-                    | MamMode::Latest { .. } => {
+                    | MamMode::Latest { .. }
+                    // XEP-0313 §4: `complete='true'` означает, что дальнейшая
+                    // пагинация запрошенным данным не нужна. Для полной
+                    // синхронизации запрошены все данные — значит архив и
+                    // вправду пройден, и повторять его при каждой активации
+                    // буфера незачем.
+                    | MamMode::SyncAll => {
                         self.exhausted_jids.insert(key.to_string());
                     }
-                    _ => {}
+                    // `Older` — одна страница до `end`: страница полна не
+                    // значит «архив кончился», он мог кончиться только на
+                    // границе окна.
+                    MamMode::Older { .. } => {}
                 }
             }
 
