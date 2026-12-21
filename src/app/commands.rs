@@ -223,6 +223,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
+        name: "muc",
+        usage: "/muc <join|leave|nick|topic|occupants|bookmark|bookmarks>",
+        about: "room commands; in a room the bare verbs work without the prefix",
+        requires_args: true,
+    },
+    CommandHelp {
         name: "mood",
         usage: "/mood [name] [text]",
         about: "show/set mood (XEP-0107)",
@@ -308,8 +314,8 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "occupants",
-        usage: "/occupants",
-        about: "show MUC occupants",
+        usage: "/occupants [room]",
+        about: "show room occupants (another room by JID)",
         requires_args: false,
     },
     CommandHelp {
@@ -365,6 +371,20 @@ pub const COMMAND_ALIASES: &[(&str, &str)] = &[
     ("o", "open"),
     ("who", "occupants"),
     ("ft", "ft-status"),
+];
+
+/// Подкоманды `/muc`. Один список и для ветки, и для отказа с перечнем:
+/// второй перечень отдельно от ветки неизбежно расходится с ней, а его читают
+/// человек, которому отказали, и тест-сторож (`/help`-usage ↔ диспатчер).
+const MUC_SUBCOMMANDS: &[&str] = &[
+    "join",
+    "leave",
+    "nick",
+    "topic",
+    "occupants",
+    "who",
+    "bookmark",
+    "bookmarks",
 ];
 
 /// Команда из справочника, которую вызвали без обязательных аргументов: её
@@ -512,6 +532,36 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     app.room_occupants.remove(&room);
                     active_chat_log_mut(app).push(format!("→ Leaving {room}"));
                 }
+            }
+        }
+        "/muc" => {
+            // Комнатные команды собраны под один префикс по образцу `/mam`.
+            // Своей реализации у них нет и быть не должно: префикс делегирует
+            // тем же веткам, что и голое написание, иначе `/muc nick` и `/nick`
+            // разошлись бы по поведению. Внутри комнаты голое написание остаётся
+            // основным (`/nick`, `/topic`, `/occupants` работают без префикса),
+            // префикс нужен, когда команду адресуют конкретной комнате.
+            let sub = args.trim();
+            if sub.is_empty() {
+                let cmd = command_without_args("/muc");
+                let usage = cmd.map_or("/muc <subcommand>", |c| c.usage);
+                active_chat_log_mut(app).push(format!("ℹ Usage: {usage}"));
+                return;
+            }
+            let (sub_cmd, sub_args) = match sub.split_once(' ') {
+                Some((c, rest)) => (c, rest.trim()),
+                None => (sub, ""),
+            };
+            if MUC_SUBCOMMANDS.contains(&sub_cmd) {
+                // `sub_args` тримается: вызванная ветка режет аргументы по
+                // первому пробелу, и `/muc  join  room@conf` без нормализации
+                // отдала бы ей пустую комнату (`/join  room@conf`).
+                handle_command(&format!("/{sub_cmd} {sub_args}"), app, cmd_tx);
+            } else {
+                active_chat_log_mut(app).push(format!(
+                    "ℹ Unknown MUC subcommand '{sub_cmd}'. Use: {}",
+                    MUC_SUBCOMMANDS.join(", ")
+                ));
             }
         }
         "/search" if !args.is_empty() => {
@@ -847,54 +897,94 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
         "/occupants" | "/who" => {
             // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
             // `jid` заполнен и у чатов — по нему `/occupants` врал в личном чате.
-            let (is_muc, room) = {
-                let active = app.buffers.active();
-                (active.kind == BufferKind::Muc, active.jid.clone())
-            };
-            if !is_muc {
-                active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
+            // Аргумент называет другую комнату (тем же путём идёт
+            // `/muc occupants <room>`): проигнорировать его и нарисовать состав
+            // активной вкладки значило бы наврать про состав названной.
+            let named = args.trim();
+            let room = if named.is_empty() {
+                let (kind, jid) = {
+                    let active = app.buffers.active();
+                    (active.kind, active.jid.clone())
+                };
+                if kind != BufferKind::Muc {
+                    active_chat_log_mut(app).push("ℹ Not a MUC room — no occupants.".into());
+                    return;
+                }
+                jid
             } else {
-                let mut occupants = room
-                    .as_ref()
-                    .and_then(|r| app.room_occupants.get(r))
-                    .cloned()
-                    .unwrap_or_default();
-                if occupants.is_empty() {
-                    active_chat_log_mut(app)
-                        .push("ℹ No occupant info available for this room.".into());
-                } else {
-                    // Порядок прихода presence'ей произволен — показываем по нику.
-                    occupants.sort_by_key(|o| o.nick.to_lowercase());
-                    active_chat_log_mut(app).push(format!("👥 {} occupants:", occupants.len()));
-                    for o in &occupants {
-                        // `@affiliation` — постоянная связь с комнатой, role —
-                        // текущая. `none` не печатаем: это то же самое, что ничего.
-                        let mut tags: Vec<String> = Vec::new();
-                        if let Some(ref a) = o.affiliation {
-                            if a != "none" {
-                                tags.push(format!("@{a}"));
-                            }
-                        }
-                        if let Some(ref r) = o.role {
-                            if r != "none" {
-                                tags.push(r.clone());
-                            }
-                        }
-                        // Доступность — словом протокола рядом с ролью: `dnd`
-                        // читается, а `Dnd` из `Debug` перечисления — нет.
-                        if let Some(ref s) = o.show {
-                            tags.push(s.clone());
-                        }
-                        if let Some(ref j) = o.jid {
-                            tags.push(j.clone());
-                        }
-                        let suffix = if tags.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({})", tags.join(", "))
-                        };
-                        active_chat_log_mut(app).push(format!("  • {}{}", o.nick, suffix));
+                match canonical_bare_jid(named) {
+                    Err(reason) => {
+                        active_chat_log_mut(app).push(format!(
+                            "⚠ Cannot list occupants of '{named}' ({reason}) — not a JID"
+                        ));
+                        return;
                     }
+                    Ok(room) => {
+                        // Названный адрес вполне может оказаться личным чатом —
+                        // участников нет у него в принципе, а не «пока нет».
+                        if app
+                            .buffers
+                            .find_by_jid(&room)
+                            .is_some_and(|idx| app.buffers.buffers[idx].kind != BufferKind::Muc)
+                        {
+                            active_chat_log_mut(app)
+                                .push("ℹ Not a MUC room — no occupants.".into());
+                            return;
+                        }
+                        Some(room)
+                    }
+                }
+            };
+            let mut occupants = room
+                .as_ref()
+                .and_then(|r| app.room_occupants.get(r))
+                .cloned()
+                .unwrap_or_default();
+            if occupants.is_empty() {
+                // «this room» указал бы на активную вкладку, а не на ту, о
+                // которую споткнулись: названная комната называется в отказе.
+                let subject = match (&room, named.is_empty()) {
+                    (Some(room), false) => room.clone(),
+                    _ => "this room".to_string(),
+                };
+                active_chat_log_mut(app)
+                    .push(format!("ℹ No occupant info available for {subject}."));
+            } else {
+                // Порядок прихода presence'ей произволен — показываем по нику.
+                occupants.sort_by_key(|o| o.nick.to_lowercase());
+                let header = match (&room, named.is_empty()) {
+                    (Some(room), false) => format!("👥 {} occupants of {room}:", occupants.len()),
+                    _ => format!("👥 {} occupants:", occupants.len()),
+                };
+                active_chat_log_mut(app).push(header);
+                for o in &occupants {
+                    // `@affiliation` — постоянная связь с комнатой, role —
+                    // текущая. `none` не печатаем: это то же самое, что ничего.
+                    let mut tags: Vec<String> = Vec::new();
+                    if let Some(ref a) = o.affiliation {
+                        if a != "none" {
+                            tags.push(format!("@{a}"));
+                        }
+                    }
+                    if let Some(ref r) = o.role {
+                        if r != "none" {
+                            tags.push(r.clone());
+                        }
+                    }
+                    // Доступность — словом протокола рядом с ролью: `dnd`
+                    // читается, а `Dnd` из `Debug` перечисления — нет.
+                    if let Some(ref s) = o.show {
+                        tags.push(s.clone());
+                    }
+                    if let Some(ref j) = o.jid {
+                        tags.push(j.clone());
+                    }
+                    let suffix = if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", tags.join(", "))
+                    };
+                    active_chat_log_mut(app).push(format!("  • {}{}", o.nick, suffix));
                 }
             }
         }

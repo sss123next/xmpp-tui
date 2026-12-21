@@ -825,6 +825,256 @@ use crate::test_harness::*;
     }
 
 
+    /// Комнатные команды собраны под один префикс по образцу `/mam`: у `/muc`
+    /// нет и не может быть собственного поведения — он обязан выдать ровно те
+    /// же станции и ровно ту же ленту, что и голоая форма. Сверяется слепок
+    /// целиком (все буферы со всеми строками), а не «есть ли нужная станция»:
+    /// префикс не в праве ни недоделать, ни доделать лишнего.
+    #[test]
+    fn test_muc_prefix_does_exactly_what_the_bare_verb_does() {
+        for (sub, bare) in [
+            ("nick hacker", "/nick hacker"),
+            ("topic План на неделю", "/topic План на неделю"),
+            ("join second@conf.test n1", "/join second@conf.test n1"),
+            ("leave room@conf.test", "/leave room@conf.test"),
+            // Голый `/leave` без аргумента — ветка «выйти из текущей комнаты»;
+            // малейший хвостовой пробел, который сюда подставит префикс, уводит
+            // её в ветку с аргументом, где пустая строка — неразборный JID.
+            ("leave", "/leave"),
+            // Двойной пробел после подкоманды: делегируемая ветка режет аргументы
+            // по первому пробелу, без нормализации она увидела бы пустую комнату.
+            (
+                "join  second@conf.test n1",
+                "/join second@conf.test n1",
+            ),
+            ("occupants", "/occupants"),
+            ("bookmarks", "/bookmarks"),
+            (
+                "bookmark room@conf.test --name Комната",
+                "/bookmark room@conf.test --name Комната",
+            ),
+        ] {
+            let probe = |prefixed: bool| {
+                let mut app = make_app();
+                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+                handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+                drain_commands(&mut cmd_rx);
+                let line = if prefixed {
+                    format!("/muc {sub}")
+                } else {
+                    bare.to_string()
+                };
+                handle_command(&line, &mut app, &cmd_tx);
+                let sent = format!("{:?}", drain_commands(&mut cmd_rx));
+                let tape = app
+                    .buffers
+                    .buffers
+                    .iter()
+                    .map(|b| {
+                        format!(
+                            "{}|{:?}|\n{}",
+                            b.jid.clone().unwrap_or_default(),
+                            b.kind,
+                            b.messages.join("\n")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n===\n");
+                (sent, tape)
+            };
+            assert_eq!(
+                probe(true),
+                probe(false),
+                "`/muc {sub}` разошёлся с `{bare}`"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_muc_without_a_subcommand_lists_them() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        handle_command("/muc", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "голый `/muc` не имеет права ничего отправлять"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Usage: /muc"),
+            "ожидается usage, а не Unknown: {log}"
+        );
+        assert!(!log.contains("Unknown"), "команда известная: {log}");
+        for sub in [
+            "join",
+            "leave",
+            "nick",
+            "topic",
+            "occupants",
+            "bookmark",
+            "bookmarks",
+        ] {
+            assert!(
+                log.contains(sub),
+                "usage обязан перечислить подкоманду `{sub}`: {log}"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_an_unknown_muc_subcommand_is_refused_by_name() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/muc summon room@conf.test", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "подкоманды нет — станций уехать не должно"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Unknown MUC subcommand 'summon'"),
+            "отказ обязан назвать то, чего не знает: {log}"
+        );
+        assert!(
+            log.contains("join") && log.contains("bookmarks"),
+            "и перечислить настоящие подкоманды: {log}"
+        );
+    }
+
+
+    /// Комнаты, к которым мы подключены, живут в одном списке `room_occupants`,
+    /// но `/occupants` умел показать только активную: аргумент-комната молча
+    /// игнорировался, и из вкладки одной комнаты список другой не узнать —
+    /// при этом на экране выглядело так, будто показала именно её.
+    #[test]
+    fn test_occupants_of_a_named_room_reads_that_room() {
+        for line in [
+            "/muc occupants first@conf.test",
+            "/occupants first@conf.test",
+        ] {
+            let mut app = make_app();
+            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+            handle_command("/join first@conf.test bob", &mut app, &cmd_tx);
+            handle_command("/join second@conf.test bob", &mut app, &cmd_tx);
+            drain_commands(&mut cmd_rx);
+            app.handle_xmpp_event(room_join_event("first@conf.test", "alice", Some("member")));
+            app.handle_xmpp_event(room_join_event(
+                "second@conf.test",
+                "boris",
+                Some("moderator"),
+            ));
+            let second = app
+                .buffers
+                .find_by_jid("second@conf.test")
+                .expect("вторая комната открыта /join");
+            app.activate_buffer(second);
+            assert_eq!(
+                app.buffers.active().jid.as_deref(),
+                Some("second@conf.test"),
+                "предпосылка теста: активна другая комната"
+            );
+
+            handle_command(line, &mut app, &cmd_tx);
+            let log = app.buffers.active().messages.join("\n");
+            // Сверяемся по строкам списка (`• ник`), а не по подстроке ника:
+            // присутствие boris оставило в этой ленте свой join-рапорт.
+            assert!(
+                log.contains("• alice"),
+                "`{line}` обязан показать участников названной комнаты: {log}"
+            );
+            assert!(
+                !log.contains("• boris"),
+                "`{line}` показал список активной комнаты вместо названной: {log}"
+            );
+        }
+    }
+
+
+    #[test]
+    fn test_occupants_refuses_a_room_argument_that_is_not_a_jid() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("member")));
+
+        handle_command("/muc occupants https://example.org/x", &mut app, &cmd_tx);
+        assert!(drain_commands(&mut cmd_rx).is_empty(), "список — не станция");
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            !log.contains("• alice"),
+            "на неразборный адрес нельзя отвечать списком (т. е. составом текущей) комнаты: {log}"
+        );
+        assert!(
+            log.contains("not a JID"),
+            "отказ обязан называть причину: {log}"
+        );
+    }
+
+
+    /// Ветка «названный адрес — не комната» нужна ровно затем, чтобы не
+    /// обещать «пока нет данных об участниках» там, где участников не бывает.
+    #[test]
+    fn test_occupants_of_a_personal_jid_says_it_is_not_a_room() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/target friend@example.org", &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/muc occupants friend@example.org", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Not a MUC room"),
+            "личный чат комнатой прикидывается не должен: {log}"
+        );
+        assert!(
+            !log.contains("No occupant info"),
+            "«нет данных» обещает, что они могут появиться: {log}"
+        );
+    }
+
+
+    /// Перечень подкоманд в справочнике и набор, который принимает ветка, живут
+    /// в разных местах, — расходится это молча: `/help` обещает `/muc <что-то>`,
+    /// а диспатчер на это отвечает отказом. Сторож берёт перечень ровно из usage
+    /// и требует, чтобы каждая названная позиция принималась.
+    #[test]
+    fn test_every_subcommand_named_in_the_muc_usage_is_dispatched() {
+        let entry = COMMAND_HELP
+            .iter()
+            .find(|c| c.name == "muc")
+            .expect("раздел `/muc` в справочнике");
+        let list = entry
+            .usage
+            .split_once('<')
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .map(|(inner, _)| inner)
+            .unwrap_or_default();
+        assert!(
+            !list.is_empty(),
+            "usage `/muc` обязан перечислять подкоманды: {}",
+            entry.usage
+        );
+        for sub in list.split('|') {
+            let mut app = make_app();
+            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+            handle_command(&format!("/muc {sub}"), &mut app, &cmd_tx);
+            drain_commands(&mut cmd_rx);
+            let log = app.buffers.active().messages.join("\n");
+            assert!(
+                !log.contains("Unknown MUC subcommand"),
+                "`/help` обещает `/muc {sub}`, а диспатчер её не принимает: {log}"
+            );
+        }
+    }
+
+
     #[test]
     fn test_cmd_target_refuses_a_non_jid() {
         let mut app = make_app();
