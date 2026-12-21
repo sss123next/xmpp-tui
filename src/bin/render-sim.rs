@@ -18,6 +18,12 @@
 //!      Такие кадры считаются в `hidden` и находками не являются;
 //!   3. `unstable` — повторный рендер без изменений не имеет права менять
 //!      сетку: изменился — значит кадр зависит не от состояния приложения;
+//! * оракул траектории прокрутки (`--db-history`): жест вверх обязан двигать
+//!   либо окно, либо длину ленты (подгрузка из базы). Стоять на месте разрешено
+//!   только в двух местах — у потолка читателя и на самом верху ленты;
+//! * оракул `End` (`--db-history`): после похода на самый верх самое свежее
+//!   сообщение базы обязано вернуться в ленту — за потолком его в буфере нет,
+//!   и `scroll_to_bottom` туда не дотягивается;
 //! * каждый кадр пишется в machine-readable отчёт, а код выхода ненулевой,
 //!   если найдено хоть что-то: прогон обязан сам отвечать «виноват или нет».
 //!
@@ -26,9 +32,14 @@
 //!
 //! ```text
 //! cargo run --release --bin render-sim -- --pane %24 --frames 400 \
+//!     --history=200 --db-history=6000 \
 //!     --log /run/user/1000/taileater/sim.log \
 //!     --report /run/user/1000/taileater/sim.jsonl
 //! ```
+//!
+//! Без `--db-history` базы нет — стенд проверяет только нарисованное и к
+//! подгрузке архива слеп. С нею лента упирается в потолок за десяток страниц,
+//! и оба оракула прокрутки включаются.
 //!
 //! Оговорка та же, что у `tail-eater`: tmux — промежуточный эмулятор и
 //! показывает СВОЮ сетку. Для настоящего экрана kitty нужен
@@ -53,6 +64,7 @@ use xmpp_parsers::jid::Jid;
 
 use xmpp_tui::app::App;
 use xmpp_tui::config::UiConfig;
+use xmpp_tui::history::{Direction, History};
 use xmpp_tui::terminal::{notify_osc777, render_with_sync, TerminalCapabilities};
 use xmpp_tui::theme::Theme;
 use xmpp_tui::xmpp::XmppEvent;
@@ -69,6 +81,10 @@ struct Args {
     frames: usize,
     groups: Vec<String>,
     history: usize,
+    /// Сколько строк лежит в SQLite (`--db-history`). Ноль — базы нет, и стенд
+    /// физически не видит путь «буфер кончился, дальше база»: ровно так он
+    /// встречал дефекты прокрутки до 2026-12-21 и прошёл мимо них.
+    db_history: usize,
     frame_delay: Duration,
     scroll_every: usize,
     menu_every: usize,
@@ -101,6 +117,7 @@ impl Default for Args {
             frames: 400,
             groups: Vec::new(),
             history: 24,
+            db_history: 0,
             frame_delay: Duration::from_millis(120),
             scroll_every: 29,
             menu_every: 31,
@@ -163,6 +180,9 @@ fn parse_from(argv: Vec<String>) -> Args {
             }
             "--history" => {
                 out.history = number("--history");
+            }
+            "--db-history" => {
+                out.db_history = number("--db-history");
             }
             "--frame-delay" => {
                 out.frame_delay = Duration::from_millis(number("--frame-delay") as u64);
@@ -278,6 +298,14 @@ struct Tally {
     /// Находки, снятые с прокрученной назад панели: там сравнивали историю, а
     /// не кадр, — то есть доказательства в них нет.
     blinded_grid: usize,
+    /// Кадры, где прокрутку вверх заклинило: жест был, а не двинулось ни окно,
+    /// ни длина ленты — читатель стоит на месте.
+    wedged: usize,
+    /// Кадры, где вверх не двинулись по законной причине: лента упёрлась в
+    /// потолок читателя либо окно уже на самом верху.
+    stuck_legit: usize,
+    /// `End` после похода вверх не вернул к самому свежему сообщению базы.
+    stale_tail: usize,
     /// Кадры, где маркера нет и в нашем кадре: строка не попала в окно. Это
     /// прокрутка, а не потерянный символ, — находкой не считается.
     hidden: usize,
@@ -286,7 +314,7 @@ struct Tally {
 
 impl Tally {
     fn total(&self) -> usize {
-        self.diff + self.marker + self.unstable + self.blind
+        self.diff + self.marker + self.unstable + self.blind + self.wedged + self.stale_tail
     }
 }
 
@@ -317,7 +345,12 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     }
     logln(&mut log, &format!("кейсов в прогоне: {}", cases.len()));
 
-    let mut app = probe_app(args.history);
+    let (mut app, db_dir) = probe_app(args.history, args.db_history);
+    let db_ready = args.db_history > 0;
+    // Траектория окна для оракула прокрутки: куда смотрел верх окна на прошлой
+    // прокрутке и сколько шагов подряд он не двигался.
+    let mut prev_end: Option<usize> = None;
+    let mut stuck_streak = 0usize;
     let idx_chat = app.buffers.find_by_jid("alice@example.org").unwrap_or(0);
     let idx_room = app.buffers.get_or_create_muc("corpus@conf.example.org");
 
@@ -455,8 +488,52 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         }
         if args.scroll_every != 0 && frame % args.scroll_every == 0 {
             perturbation = "scroll";
+            // Жест уходит в активный буфер (`scroll_chat` двигает
+            // `buffers.active_mut()`), а кадры чередуют активный то с alice,
+            // то с комнатой. Оракул обязан мерить тот же буфер, куда ушёл
+            // жест, иначе на чётных кадрах он замеряет alice, которую колесо
+            // не трогало, и рисует фантомное «заклинило».
+            let act = app.buffers.active;
+            let pre = {
+                let b = &app.buffers.buffers[act];
+                (b.messages.len(), b.scroll)
+            };
             wheel(&mut app, 5, true);
             wheel(&mut app, 2, false);
+            // Оракул траектории. Жест вверх обязан двигать хотя бы одно из
+            // двух: окно (пока лента позволяет) или её длину (подгрузка из
+            // базы). Если не двигается ничего — читатель стоит на месте, и это
+            // ровно тот дефект, из-за которого прокрутку клинило на лимите
+            // буфера: `keep_view_in_place` прибавлял `scroll`, обрезка головы
+            // тут же убирала строку, а кламп возвращал окно вниз. Легальных
+            // причин стоять две: потолок читателя и окно на самом верху ленты.
+            if db_ready {
+                let b = &app.buffers.buffers[act];
+                let (len, scroll, cap) = (b.messages.len(), b.scroll, b.reader_cap());
+                let end = len.saturating_sub(scroll);
+                if len >= cap || scroll + pane_h as usize >= len {
+                    tally.stuck_legit += 1;
+                    stuck_streak = 0;
+                } else if Some(end) == prev_end {
+                    stuck_streak += 1;
+                    if stuck_streak >= 2 {
+                        tally.wedged += 1;
+                        logln(
+                            &mut log,
+                            &format!(
+                                ">>> НАХОДКА wedged: кадр {frame}: вверх не двинулось — окно стоит \
+                                 на {end} второй шаг подряд (len={len}, scroll={scroll}, \
+                                 потолок={cap}), до жеста было len={}, scroll={}",
+                                pre.0, pre.1
+                            ),
+                        );
+                        stuck_streak = 0;
+                    }
+                } else {
+                    stuck_streak = 0;
+                }
+                prev_end = Some(end);
+            }
         }
         if args.resize_every != 0 && frame % args.resize_every == 0 && window.is_some() {
             perturbation = "resize";
@@ -727,7 +804,55 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     if let Some(w) = window {
         resize_window(&Some(w), pane_w);
     }
+    // Оракул «End к самым свежим». Уходим на самый верх ленты и возвращаемся
+    // вниз. За потолком читателя самых свежих строк в буфере нет физически —
+    // их срезала обрезка дальнего края, — и `go_to_the_newest` обязан принести
+    // их из базы. `scroll_to_bottom` сюда не дотягивается: он опускает окно на
+    // то, что в ленте осталось.
+    if db_ready {
+        app.activate_buffer(idx_chat);
+        wheel(&mut app, 600, true);
+        // Живые кадры пишутся в ленту без метки (2026), архив датирован 2014.
+        // Чтобы оракул проверял ровно возврат ДОТЯНУТОГО хвоста, а не просто
+        // живую строку, заводим в базе сообщение заведомо свеже всего, что
+        // есть, — ровно как одиночный `z0` в юнит-тесте. Лента под потолком
+        // его потеряла снизу; `End` обязан вернуть его последним.
+        let fresh = archive_body(args.db_history);
+        let fresh_ts = 1_400_000_000 + args.db_history as i64 * 3_600;
+        {
+            let store = app.history.as_ref().expect("база симуляции");
+            let h = store.lock().expect("база симуляции не отравлена");
+            h.insert(
+                "corpus@example.org",
+                "alice@example.org",
+                &fresh,
+                Direction::Incoming,
+                fresh_ts,
+            )
+            .expect("не записано самое свежее сообщение");
+        }
+        app.go_to_the_newest();
+        let last = app.buffers.buffers[idx_chat]
+            .messages
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let want = format!("конец {:05}", args.db_history);
+        if !last.contains(&want) {
+            tally.stale_tail += 1;
+            logln(
+                &mut log,
+                &format!(
+                    ">>> НАХОДКА stale-tail: после похода вверх `End` оставил последней строкой \
+                     {last:?}, а самое свежее сообщение базы — {want:?}"
+                ),
+            );
+        }
+    }
     restore(&mut stdout, &caps);
+    if let Some(dir) = &db_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     // Ни одной удавшейся инъекции — значит самопроверка не состоялась и
     // прогон не может утверждать, что он что-то видит.
@@ -744,7 +869,9 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         &format!(
             "=== итог: кадров {}, diff {}, marker {}, unstable {}, скрыто прокруткой {}, \
              кадров с историей на экране {}, самопроверок {} (поймана: {}), \
-             провалов самопроверки {}, ресайзов {}, исцелено полным кадром {}/{} ===",
+             провалов самопроверки {}, ресайзов {}, исцелено полным кадром {}/{}, \
+             заклинивших прокруток {} (ещё {} стояли законно: потолок/верх ленты), \
+             End без свежего хвоста {} ===",
             args.frames,
             tally.diff,
             tally.marker,
@@ -756,7 +883,10 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             tally.blind,
             resizes,
             tally.healed,
-            tally.heal_tried
+            tally.heal_tried,
+            tally.wedged,
+            tally.stuck_legit,
+            tally.stale_tail
         ),
     );
     for (group, bad) in &tally.per_group {
@@ -765,7 +895,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     report_line(
         &mut report,
         &format!(
-            "{{\"summary\":true,\"frames\":{},\"diff\":{},\"marker\":{},\"hidden\":{},\"blinded_grid\":{},\"unstable\":{},\"blind\":{},\"selftests\":{},\"selftest_caught\":{},\"resizes\":{}}}",
+            "{{\"summary\":true,\"frames\":{},\"diff\":{},\"marker\":{},\"hidden\":{},\"blinded_grid\":{},\"unstable\":{},\"blind\":{},\"selftests\":{},\"selftest_caught\":{},\"resizes\":{},\"wedged\":{},\"stuck_legit\":{},\"stale_tail\":{}}}",
             args.frames,
             tally.diff,
             tally.marker,
@@ -775,7 +905,10 @@ fn run(args: Args) -> color_eyre::Result<usize> {
             tally.blind,
             injections,
             selftest_caught,
-            resizes
+            resizes,
+            tally.wedged,
+            tally.stuck_legit,
+            tally.stale_tail
         ),
     );
     let _ = log.flush();
@@ -783,18 +916,65 @@ fn run(args: Args) -> color_eyre::Result<usize> {
     Ok(tally.total())
 }
 
+/// Строка локального архива. Маркер в хвосте — то, чем оракул узнаёт самое
+/// свежее сообщение базы в ленте.
+fn archive_body(i: usize) -> String {
+    format!(
+        "архив симуляции {i:05} — предыстория, достаточно длинная, чтобы перенос \
+         резал строку в разных колонках, конец {i:05}"
+    )
+}
+
+/// База симуляции: свой каталог в temp, живёт до конца прогона.
+fn history_store(rows: usize) -> (std::sync::Arc<std::sync::Mutex<History>>, PathBuf) {
+    let path = std::env::temp_dir().join(format!("xmpp-tui-render-sim-{}", std::process::id()));
+    std::fs::create_dir_all(&path).expect("не создан каталог базы симуляции");
+    let db = History::open_at(&path).expect("не открыта база симуляции");
+    for i in 0..rows {
+        db.insert(
+            "corpus@example.org",
+            "alice@example.org",
+            &archive_body(i),
+            Direction::Incoming,
+            1_400_000_000 + i as i64 * 3_600,
+        )
+        .expect("не записана строка архива симуляции");
+    }
+    (std::sync::Arc::new(std::sync::Mutex::new(db)), path)
+}
+
 /// Стартовая история: буферы не должны быть пустыми — прокрутка и перенос
 /// интересны только на непустом буфере.
-fn probe_app(history: usize) -> App {
+///
+/// `db_history` — сколько строк лежит в SQLite, а не в буфере. С нулём стенд
+/// проверяет только нарисованное; с ненулем включается боевой путь подгрузки
+/// (`try_auto_load_more` → `load_archive_page` → база) и потолок читателя, за
+/// которым лента перестаёт принимать страницы — то есть та ветка, где
+/// рождались дефекты прокрутки. Возвращает и каталог базы: удалить его обязан
+/// вызывающий.
+fn probe_app(history: usize, db_history: usize) -> (App, Option<PathBuf>) {
+    let mut db_dir = None;
+    let store = if db_history > 0 {
+        let (db, path) = history_store(db_history);
+        db_dir = Some(path);
+        Some(db)
+    } else {
+        None
+    };
     let mut app = App::new(
         "corpus@example.org".into(),
         None,
         UiConfig::default(),
         Theme::edge(),
         false,
-        None,
+        store,
     );
     let idx = app.buffers.get_or_create_chat("alice@example.org");
+    if db_history > 0 {
+        // Лента должна упёрться в потолок за десяток страниц подгрузки, иначе
+        // стенд снова пройдёт мимо ветки, где всё и ломалось.
+        app.buffers.buffers[idx].set_max_lines(history.max(8));
+    }
     for i in 0..history {
         app.buffers.buffers[idx].push(format!(
             "[2026-01-{:02} 0{:02}:00:00] <alice@test> предыстория симуляции, достаточно длинная, \
@@ -803,7 +983,7 @@ fn probe_app(history: usize) -> App {
             i % 24
         ));
     }
-    app
+    (app, db_dir)
 }
 
 /// Приток участников, тема, набор текста, квитанции — всё, что меняет строки
