@@ -374,7 +374,11 @@ paste, focus events). Проверено под настоящим pty: в жу�
 > `test_every_subcommand_named_in_the_muc_usage_is_dispatched`,
 > `test_occupants_of_a_named_room_reads_that_room`,
 > `test_occupants_refuses_a_room_argument_that_is_not_a_jid`,
-> `test_occupants_of_a_personal_jid_says_it_is_not_a_room`.
+> `test_occupants_of_a_personal_jid_says_it_is_not_a_room`. Tab за префиксом
+> дополняет ровно то же, что за голым написанием: `/muc ` перечисляет подкоманды
+> (список один — `MUC_SUBCOMMANDS`, он же у ветки и в отказе), `/muc join `
+> дополняет комнаты (`test_find_candidates_muc_prefix_offers_subcommands`,
+> `test_find_candidates_muc_subcommand_offers_rooms`).
 
 > **Реальность (2026-12-21, `src/app/commands.rs`, `src/xmpp/mod.rs`,
 > `src/xep_0402.rs`).** `/nick <ник>` меняет наш ник в комнате по-настоящему
