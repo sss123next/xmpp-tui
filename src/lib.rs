@@ -22,6 +22,7 @@ pub mod xep_0363;
 pub mod xep_0373;
 pub mod xep_0384;
 pub mod xep_0402;
+pub mod xep_0441;
 pub mod xmpp;
 
 use std::path::PathBuf;
