@@ -199,17 +199,28 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
                             app.occupants_selected = idx;
                         }
                     } else {
-                        // Ростер: открыть разговор с контактом
+                        // Ростер: контакт открывает разговор, заголовок сворачивает
+                        // группу. Строки те же, что рисуются и по которым ходят
+                        // стрелки, — иначе заголовок был бы доступен только
+                        // клавиатуре.
                         let idx = app.roster_offset + usize::from(m.row - inner.top());
-                        let (_, roster_idx) = build_grouped_roster(app);
-                        if let Some(Some(key)) = roster_idx.get(idx) {
-                            if let Some(entry) = app.roster.get(key.as_str()) {
-                                let jid = entry.jid.clone();
-                                let buf_idx = app.buffers.get_or_create_chat(&jid);
-                                app.activate_buffer(buf_idx);
-                                active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
-                                app.roster_selected = idx;
+                        match roster_rows(app).into_iter().nth(idx) {
+                            Some(RosterRow::Header(group)) => {
+                                // Каретку ставит сам `toggle_roster_group`:
+                                // сворачивание — на заголовок, разворачивание —
+                                // на первый контакт группы.
+                                app.toggle_roster_group(&group);
                             }
+                            Some(RosterRow::Contact(key)) => {
+                                if let Some(entry) = app.roster.get(key.as_str()) {
+                                    let jid = entry.jid.clone();
+                                    let buf_idx = app.buffers.get_or_create_chat(&jid);
+                                    app.activate_buffer(buf_idx);
+                                    active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
+                                    app.roster_selected = idx;
+                                }
+                            }
+                            None => {}
                         }
                     }
                 }

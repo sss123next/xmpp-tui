@@ -1761,6 +1761,114 @@ use crate::test_harness::*;
     }
 
 
+    /// Клик по заголовку группы сворачивает её и разворачивает обратно — тот же
+    /// жест, что `Left`/`Right`/`Enter` с каретки на заголовке. Мышь ходит по
+    /// тем же строкам, что рендер и навигация, иначе заголовок был бы доступен
+    /// только клавиатуре.
+    #[test]
+    fn test_mouse_click_on_a_group_header_toggles_the_group() {
+        let roster: HashMap<String, RosterEntry> = [
+            ("bob@example.org", Vec::<String>::new()),
+            ("alice@example.org", vec!["Friends".to_string()]),
+        ]
+        .iter()
+        .map(|(jid, groups)| {
+            let key = roster_key(jid);
+            (
+                key,
+                RosterEntry {
+                    jid: (*jid).into(),
+                    display: (*jid).into(),
+                    presence: RosterPresence::Online,
+                    groups: groups.clone(),
+                    roster_name: None,
+                },
+            )
+        })
+        .collect();
+        let mut app = App {
+            roster,
+            ..make_app()
+        };
+        app.ui.mouse.enabled = true;
+        // Строки ростера: 0 — `≡ General`, 1 — bob, 2 — `≡ Friends`, 3 — alice.
+        let rows = crate::ui::roster_rows(&app);
+        assert_eq!(rows.len(), 4, "премисса на две секции: {rows:?}");
+
+        let area = Rect::new(0, 0, 60, 20);
+        let inner = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        )
+        .roster_inner;
+        let header_click = event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: inner.left() + 1,
+            row: inner.top() + 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        let target_before = app.current_target.clone();
+        let buffers_before = app.buffers.len();
+
+        handle_mouse(header_click, &mut app, area);
+        assert!(
+            app.roster_collapsed.contains("Friends"),
+            "клик по заголовку сворачивает группу"
+        );
+        assert!(
+            !crate::ui::roster_rows(&app)
+                .iter()
+                .any(|r| matches!(r, crate::ui::RosterRow::Contact(k) if k == "alice@example.org")),
+            "свёрнутая группа не отдаёт контактов"
+        );
+        assert_eq!(
+            app.current_target, target_before,
+            "заголовок — не контакт: адресат менять некому"
+        );
+        assert_eq!(
+            app.buffers.len(),
+            buffers_before,
+            "клик по заголовку не обязан открывать новую вкладку"
+        );
+        assert_eq!(
+            crate::ui::roster_rows(&app)[app.roster_selected],
+            crate::ui::RosterRow::Header("Friends".to_string()),
+            "каретка обязана остаться на том, по чему ударили"
+        );
+
+        handle_mouse(header_click, &mut app, area);
+        assert!(
+            !app.roster_collapsed.contains("Friends"),
+            "второй клик по тому же месту разворачивает"
+        );
+
+        // Клик по контакту — по-прежнему про разговор (заголовок его не свёл на
+        // нет), и каретка обязана уехать на кликнутую строку: `toggle_roster_group`
+        // оставил её на alice, так что сверять есть с чем.
+        handle_mouse(
+            event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: inner.left() + 1,
+                row: inner.top() + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app,
+            area,
+        );
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("bob@example.org"),
+            "клик по контакту меняет адресата как раньше"
+        );
+        assert_eq!(
+            crate::ui::roster_rows(&app)[app.roster_selected],
+            crate::ui::RosterRow::Contact("bob@example.org".to_string()),
+            "каретка становится на кликнутую строку"
+        );
+    }
+
     #[test]
     fn test_clicking_a_roster_contact_opens_its_conversation() {
         let roster: HashMap<String, RosterEntry> = ["a@example.org", "b@example.org"]
