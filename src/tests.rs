@@ -2838,39 +2838,67 @@ use tempfile::TempDir;
         assert!(start <= 19 && 19 < end, "last msg 19 in window at scroll=0");
     }
 
-    /// Проверка: scroll_chat достигает scroll=0 (дна) за конечное число шагов.
-    /// Эмулирует последовательные PageDown до упора.
+    /// Проверка: БОЕВОЙ `scroll_chat` опускает окно ко дну ленты за конечное
+    /// число шагов вниз. Прежде тест назывался в честь `scroll_chat`, но не
+    /// вызывал его: сам вычитал `height` из `scroll` в цикле `while scroll > 0`
+    /// и тут же проверял, что дошёл до нуля. Ноль достигался условием цикла, а
+    /// не прокруткой — проверка не могла покраснеть и не видела ни `cut`, ни
+    /// переноса строк, то есть ровно того, на чём прокрутку и клинило.
     #[test]
     fn test_scroll_chat_reaches_bottom() {
-        let mut buf = crate::buffer::Buffer::new(0, crate::buffer::BufferKind::Chat, None, "t".into());
-        buf.set_max_lines(100);
+        use crate::app::scroll::{scroll_chat, scroll_chat_top};
 
-        // 50 сообщений, height = 14, max_offset = 36
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("bottom@test");
+        app.activate_buffer(idx);
         for i in 0..50 {
-            buf.push(format!("msg {i}"));
+            app.buffers.active_mut().push(format!("msg {i}"));
         }
 
-        // Стартуем с самого верха
-        buf.set_scroll(buf.messages.len().saturating_sub(1));
-        let max_scroll = buf.scroll;
-        assert!(max_scroll > 0, "scroll should be > 0 at top");
+        let s = screen_layout(
+            Rect::new(0, 0, 80, 16),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(16),
+        );
+        let h = s.chat_inner.height as usize;
 
-        // Эмулируем PageDown (scroll -= height) пока не достигнем scroll=0
-        let height = 14;
+        // Уходим на самый верх: «достигнуть дна» имеет смысл, только если
+        // откуда падать. Делаем это тем же боевым путём, а не приседанием.
+        scroll_chat_top(&mut app, &s);
+        assert!(
+            app.buffers.active().scroll > 0,
+            "на самом верху ленты scroll обязан быть ненулевым"
+        );
+
+        // Спускаемся боевым `scroll_chat`: вниз — отрицательные строки экрана.
         let mut steps = 0;
-        while buf.scroll > 0 && steps < 100 {
-            let current = buf.scroll as isize;
-            let max_offset = buf.messages.len().saturating_sub(height);
-            let next = (current - height as isize).clamp(0, max_offset as isize);
-            buf.set_scroll(next as usize);
+        while app.buffers.active().scroll > 0 && steps < 200 {
+            scroll_chat(&mut app, &s, -(h as isize));
             steps += 1;
         }
-        assert_eq!(buf.scroll, 0, "PageDown should reach scroll=0 in {} steps", steps);
-        assert!(steps < 50, "should reach bottom in reasonable steps");
 
-        // Проверяем что последнее сообщение в окне
-        let (start, end) = buf.visible_window(height);
-        assert!(start <= 49 && 49 < end, "last msg in window at bottom after PageDown");
+        let buf = app.buffers.active();
+        assert_eq!(
+            buf.scroll,
+            0,
+            "`scroll_chat` не опустил окно ко дну за {steps} шагов (scroll={}, cut={})",
+            buf.scroll,
+            buf.cut
+        );
+        assert_eq!(
+            buf.cut, 0,
+            "у дна нижняя строка окна не должна быть обрезана: cut={}",
+            buf.cut
+        );
+        assert!(steps < 200, "спуск не сошёлся за разумное число шагов: {steps}");
+
+        // На дне панель обязана показывать самое свежее сообщение.
+        let (start, end) = buf.visible_window(h);
+        assert!(
+            start <= 49 && 49 < end,
+            "последнее сообщение вне окна на дне: ({start}, {end})"
+        );
     }
 
     /// Проверка: scroll_to_top достигает начала буфера.
