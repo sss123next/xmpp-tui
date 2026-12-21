@@ -903,8 +903,15 @@ impl App {
                 target,
                 rsm_after,
                 rsm_first,
+                stable,
             } => {
                 if let Some(ref target) = target {
+                    // XEP-0313 §4.2: сервер сам сказал, что результаты могут
+                    // ещё измениться. Отмечаем ДО `on_finished` — он снимает
+                    // сессию, и предупреждение стало бы некому учесть.
+                    if !stable {
+                        self.mam_engine.mark_unstable(target);
+                    }
                     let key = target.to_bare().to_string();
                     let buf_msg_count = self
                         .buffers

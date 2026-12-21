@@ -21,6 +21,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: Some("cursor-1".into()),
             rsm_first: None,
+            stable: true,
         });
         // Команда отправилась через cmd_tx (но его нет в тесте — проверяем, что не упало)
     }
@@ -57,6 +58,7 @@ use tempfile::TempDir;
             target: None,
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         // Сессия expand всё ещё активна
@@ -498,6 +500,7 @@ use tempfile::TempDir;
             target: bob_jid,
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(
             !app.mam_engine.is_filling("bob@example.org"),
@@ -592,6 +595,7 @@ use tempfile::TempDir;
             target: target.clone(),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         // oldest_stamp = самый старый Latest
@@ -645,6 +649,7 @@ use tempfile::TempDir;
                 target: target.clone(),
                 rsm_after: None,
                 rsm_first: None,
+                stable: true,
             });
         }
 
@@ -713,6 +718,7 @@ use tempfile::TempDir;
             target: target.clone(),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         app.buffers.buffers[buf_idx].oldest_stamp = Some(oldest_latest);
 
@@ -736,6 +742,7 @@ use tempfile::TempDir;
                 target: target.clone(),
                 rsm_after: None,
                 rsm_first: None,
+                stable: true,
             });
         }
 
@@ -759,6 +766,7 @@ use tempfile::TempDir;
                 target: target.clone(),
                 rsm_after: None,
                 rsm_first: None,
+                stable: true,
             });
         }
 
@@ -1361,6 +1369,7 @@ use tempfile::TempDir;
             target: Some(target.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         // Дамп
@@ -2010,6 +2019,7 @@ use tempfile::TempDir;
             target: Some(target.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         // Пачка 2: MAM с timestamps 50-99 (старше первой пачки)
@@ -2028,6 +2038,7 @@ use tempfile::TempDir;
             target: Some(target.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         let b = &app.buffers.buffers[buf_idx];
@@ -4149,6 +4160,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(app.mam_engine.is_exhausted(room));
 
@@ -4180,6 +4192,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(app.mam_engine.is_exhausted(room));
 
@@ -4288,6 +4301,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(app.mam_engine.is_exhausted(room));
 
@@ -4337,6 +4351,7 @@ use tempfile::TempDir;
             target: Some(alice.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("alice@test"));
         assert!(app.mam_engine.has_session("bob@test"));
@@ -4348,6 +4363,7 @@ use tempfile::TempDir;
             target: Some(bob),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("bob@test"));
         assert!(app.mam_engine.is_exhausted("bob@test"));
@@ -4374,12 +4390,14 @@ use tempfile::TempDir;
             target: Some(alice),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         app.handle_xmpp_event(XmppEvent::MamFinished {
             complete: true,
             target: Some(bob),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(app.mam_engine.is_exhausted("alice@test"));
         assert!(app.mam_engine.is_exhausted("bob@test"));
@@ -4417,6 +4435,7 @@ use tempfile::TempDir;
             target: Some(jid),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("friend@test"));
         // Older не входит в список exhaust-режимов
@@ -4438,6 +4457,7 @@ use tempfile::TempDir;
             target: Some(jid),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("friend@test"));
         assert!(!app.mam_engine.is_exhausted("friend@test"));
@@ -4460,6 +4480,7 @@ use tempfile::TempDir;
             target: None,
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(app.mam_engine.has_session("room@conference.test"));
 
@@ -4469,6 +4490,7 @@ use tempfile::TempDir;
             target: Some(jid),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("room@conference.test"));
         // SyncAll: complete=true → exhaust, но тут complete=false → не exhaust
@@ -4494,6 +4516,7 @@ use tempfile::TempDir;
             target: Some(jid),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("friend@test"));
         assert!(app.mam_engine.is_exhausted("friend@test"));
@@ -4634,6 +4657,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert!(app.mam_engine.is_exhausted("friend@test"));
 
@@ -4701,6 +4725,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: Some("cursor".into()),
             rsm_first: None,
+            stable: true,
         });
         assert!(!app.mam_engine.has_session("friend@test"));
         assert!(app.mam_engine.is_exhausted("friend@test"));

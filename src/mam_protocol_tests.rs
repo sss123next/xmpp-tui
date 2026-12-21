@@ -1130,3 +1130,79 @@ fn t_exhausted_flag_lives_until_the_conversation_is_reopened() {
     );
     assert!(!eng.has_session("alice@example.org"));
 }
+
+// ---------------------------------------------------------------------------
+// Нестабильная выкладка (XEP-0313 §4.2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t_fin_page_reports_an_unstable_result_set() {
+    let page = mam_fin_page(&fin(
+        r#"<fin xmlns='urn:xmpp:mam:2' complete='true' stable='false'/>"#,
+    ))
+    .expect("это <fin/> архива");
+    assert!(page.complete, "`complete` и `stable` — независимые атрибуты");
+    assert!(
+        !page.stable,
+        "`stable='false'` — сервер предупреждает, что результаты могут измениться"
+    );
+
+    // §4.2: стабильные данные сервер обязан пометить `stable='true'` либо не
+    // пометить вовсе. Отсутствие атрибута — не «нестабильно».
+    for xml in [
+        r#"<fin xmlns='urn:xmpp:mam:2' complete='true' stable='true'/>"#,
+        r#"<fin xmlns='urn:xmpp:mam:2' complete='true'/>"#,
+    ] {
+        let p = mam_fin_page(&fin(xml)).expect("разобрано");
+        assert!(p.stable, "стабильность по умолчанию не ломается: {xml}");
+    }
+}
+
+#[test]
+fn t_unstable_replay_is_not_reported_as_a_walked_archive() {
+    let mut eng = engine();
+    let room = jid("room@conference.test");
+    eng.handle_command(MamUserCmd::SyncAll {
+        jid: room.clone(),
+        groupchat: true,
+    });
+    eng.mark_unstable(&room);
+    let done = eng.on_finished(&room, true, None, None, 0);
+
+    assert!(is_session_done(&done), "сервер ответил — сессия кончается");
+    assert!(
+        statuses(&done)
+            .iter()
+            .any(|s| s.to_lowercase().contains("нестабильн")),
+        "предупреждение обязано дойти до пользователя: {:?}",
+        statuses(&done)
+    );
+    assert!(
+        !eng.is_exhausted("room@conference.test"),
+        "XEP-0313 §4.2: «A client SHOULD NOT cache unstable results long-term \
+         without later confirming» — а `exhausted` запретил бы переспрос до \
+         самого перезапуска"
+    );
+}
+
+#[test]
+fn t_unstable_page_does_not_stop_the_paging() {
+    let mut eng = engine();
+    let alice = jid("alice@example.org");
+    eng.handle_command(MamUserCmd::SyncAll {
+        jid: alice.clone(),
+        groupchat: false,
+    });
+    eng.mark_unstable(&alice);
+    // backward-курсор приезжает в `<first/>`, а не в `<after/>` — им и уходит
+    // следующая страница назад (XEP-0313 §4.3.2).
+    let next = eng.on_finished(&alice, false, None, Some("uid-100".into()), 0);
+    let p = page(&next);
+    assert_eq!(
+        p.before.as_deref(),
+        Some("uid-100"),
+        "нестабильность — не отказ: страницу за курсором просить всё равно надо, \
+         иначе предупреждение превратилось бы в потерянный архив"
+    );
+    assert!(!is_session_done(&next));
+}

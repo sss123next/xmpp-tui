@@ -3153,6 +3153,7 @@ fn test_mam_render_finished_complete_exhausts() {
         target: Some(jid.clone()),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     assert!(app.mam_engine.is_exhausted("bob@test"), "exhausted after complete");
@@ -3175,6 +3176,7 @@ fn test_mam_render_finished_incomplete_latest_exhausts() {
         target: Some(jid.clone()),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     assert!(app.mam_engine.is_exhausted("bob@test"), "exhausted after incomplete Latest");
@@ -3202,6 +3204,7 @@ fn test_mam_render_exhausted_no_latest_on_reactivate() {
         target: Some(jid.clone()),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     let _ = drain_commands(&mut cmd_rx);
@@ -3246,6 +3249,7 @@ fn test_mam_render_finished_target_none_noop() {
         target: None,
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     assert!(!app.mam_engine.is_exhausted("bob@test"), "still active after None target");
@@ -3256,6 +3260,7 @@ fn test_mam_render_finished_target_none_noop() {
         target: Some(jid),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
     assert!(app.mam_engine.is_exhausted("bob@test"));
 }
@@ -3276,6 +3281,7 @@ fn test_mam_render_finished_progress_msg_at_end() {
         target: Some(jid),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     let rows = render(&app, 60, 20);
@@ -3306,6 +3312,7 @@ fn test_mam_render_finished_twice_noop() {
         target: Some(jid.clone()),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
     assert_eq!(count_progress(&app), 1, "one progress msg after first");
 
@@ -3315,6 +3322,7 @@ fn test_mam_render_finished_twice_noop() {
         target: Some(jid),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
     assert_eq!(count_progress(&app), 1, "still one after second finish");
 }
@@ -3338,6 +3346,7 @@ fn test_mam_render_finished_one_buffer() {
         target: Some(jid_a),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     assert!(app.mam_engine.is_exhausted("alice@test"), "alice exhausted");
@@ -3362,6 +3371,7 @@ fn test_mam_render_finished_with_rsm_after() {
         target: Some(jid.clone()),
         rsm_after: Some("abc123".into()),
         rsm_first: None,
+        stable: true,
     });
 
     assert!(app.mam_engine.is_exhausted("bob@test"), "Latest exhausted with rsm_after");
@@ -3387,6 +3397,7 @@ fn test_mam_render_finished_without_session() {
         target: Some(jid),
         rsm_after: None,
         rsm_first: None,
+        stable: true,
     });
 
     // Без сессии exhausted не ставится

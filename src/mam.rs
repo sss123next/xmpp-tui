@@ -251,6 +251,9 @@ struct MamSession {
     /// оборвать пагинацию, когда сервер отвечает тем же значением: без этого
     /// одна и та же страница вызывалась бы бесконечно.
     last_cursor: Option<String>,
+    /// Сервер помечал эту выкладку нестабильной (`<fin stable='false'/>`,
+    /// XEP-0313 §4.2). Пройденным такой архив не считается: см. `finish_session`.
+    unstable: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -300,6 +303,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     last_cursor: None,
+                    unstable: false,
                 };
                 let cmd = RsmState::next_cmd(
                     sess.rsm.as_ref().unwrap(),
@@ -325,6 +329,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     last_cursor: None,
+                    unstable: false,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
@@ -347,6 +352,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     last_cursor: None,
+                    unstable: false,
                 };
                 let cmd = XmppCommand::RequestMam {
                     to: jid.clone(),
@@ -400,6 +406,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     last_cursor: None,
+                    unstable: false,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
                 MamResult::event_and_cmd(
@@ -427,6 +434,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     last_cursor: None,
+                    unstable: false,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
@@ -465,6 +473,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     last_cursor: None,
+                    unstable: false,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
                 MamResult::event_and_cmd(
@@ -505,6 +514,7 @@ impl MamEngine {
                                     fill_got_msgs: false,
                                     exhausted: false,
                                     last_cursor: None,
+                                    unstable: false,
                                 });
                         sess.expand_rounds += 1;
                         sess.pending_segments.extend(remaining);
@@ -694,6 +704,20 @@ impl MamEngine {
         result
     }
 
+    /// Сервер пометил выкладку нестабильной (`<fin stable='false'/>`,
+    /// XEP-0313 §4.2). Отдельное событие, а не аргумент `on_finished`: флаг
+    /// относится ко всей сессии, а `<fin/>` в ней бывает несколько (каждый
+    /// сегмент и каждая страница), и достаточно одного нестабильного.
+    ///
+    /// Молча: решение «не считать архив пройденным» принимает
+    /// [`Self::finish_session`], а пользователь видит это в итоговой строке —
+    /// предупреждение на каждый сегмент только шумело бы в ленте.
+    pub fn mark_unstable(&mut self, target: &Jid) {
+        if let Some(sess) = self.sessions.get_mut(&target.to_bare().to_string()) {
+            sess.unstable = true;
+        }
+    }
+
     /// Пришло сообщение для JID — отметить (нужно для fill_got_msgs).
     pub fn note_message_arrived(&mut self, jid: &str) {
         if let Some(sess) = self.sessions.get_mut(jid) {
@@ -776,7 +800,7 @@ impl MamEngine {
     fn finish_session(&mut self, key: &str, ending: Ending) -> MamResult {
         let mut result = MamResult::default();
 
-        let msg = match ending {
+        let base = match ending {
             Ending::Complete | Ending::PageEnough | Ending::NoCursor => {
                 "✓ Архив загружен.".to_string()
             }
@@ -784,6 +808,15 @@ impl MamEngine {
         };
 
         if let Some(sess) = self.sessions.remove(key) {
+            let msg = if sess.unstable {
+                // Не «галочка», а предупреждение: сервер сам сказал, что
+                // результаты могут измениться (XEP-0313 §4.2).
+                "⚠ Архив загружен, но сервер помечает результаты нестабильными — \
+                 при следующем открытии сверим заново."
+                    .to_string()
+            } else {
+                base
+            };
             let walked = match sess.mode {
                 // `Older` — одна страница до `end`: страница полна не значит
                 // «архив кончился», он мог кончиться только на границе окна.
@@ -799,7 +832,9 @@ impl MamEngine {
                 // команде либо когда сервер сам сказал, что данных больше нет.
                 _ => true,
             };
-            if walked {
+            // Нестабильную выкладку надо переспросить (§4.2), а `exhausted`
+            // ровно это и запрещает — до `/mam reset` или перезапуска.
+            if walked && !sess.unstable {
                 self.exhausted_jids.insert(key.to_string());
             }
 

@@ -158,8 +158,10 @@ pub enum XmppEvent {
     },
     /// MAM-выгрузка завершена (финишный IQ).
     /// `complete` — полный ли архив отдан; `target` — JID, для которого
-    /// запрашивалась история (если известен).
-    MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String>, rsm_first: Option<String> },
+    /// запрашивалась история (если известен); `stable` — `false`, если сервер
+    /// предупредил, что результаты могут измениться (`<fin stable='false'/>`,
+    /// XEP-0313 §4.2).
+    MamFinished { complete: bool, target: Option<Jid>, rsm_after: Option<String>, rsm_first: Option<String>, stable: bool },
     /// Сервер отверг MAM-запрос (XEP-0313 §7): `reason` — условие ошибки
     /// (`service-unavailable`, `item-not-found`, …) или `<text/>` от сервера.
     /// Отличается от [`Self::MamFinished`] тем, что архив не отдавался вовсе:
@@ -1793,6 +1795,7 @@ async fn handle_event(
                                         target,
                                         rsm_after: page.rsm_after,
                                         rsm_first: page.rsm_first,
+                                        stable: page.stable,
                                     });
                                 }
                             }

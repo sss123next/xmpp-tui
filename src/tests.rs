@@ -1596,6 +1596,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: Some("cursor-p1".into()),
+            stable: true,
         });
         let cont = drain_commands(&mut cmd_rx);
         assert!(
@@ -1613,6 +1614,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         assert_eq!(
@@ -1714,6 +1716,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         // Загружаем SQLite — dedup должен сработать
@@ -1945,6 +1948,7 @@ use tempfile::TempDir;
             target: None,
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         assert!(
@@ -1975,6 +1979,7 @@ use tempfile::TempDir;
             target: Some(other),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         assert!(
@@ -2035,6 +2040,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: Some("cursor-p1".into()),
+            stable: true,
         });
         let cont1 = drain_commands(&mut cmd_rx);
         assert!(
@@ -2052,6 +2058,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: Some("cursor-p2".into()),
+            stable: true,
         });
         let cont2 = drain_commands(&mut cmd_rx);
         assert!(!cont2.is_empty(), "должна быть ещё одна RSM-продолжение");
@@ -2063,6 +2070,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
 
         let b = &app.buffers.buffers[buf_idx];
@@ -2099,6 +2107,7 @@ use tempfile::TempDir;
             target: Some(room.clone()),
             rsm_after: Some("cursor-p1".into()),
             rsm_first: None,
+            stable: true,
         });
 
         let status = app.buffers.buffers[0].messages.join("\n");
@@ -2118,6 +2127,7 @@ use tempfile::TempDir;
             target: Some(room.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         assert_eq!(
             app.buffers.buffers[0].messages.len(),
@@ -2148,6 +2158,7 @@ use tempfile::TempDir;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: Some("cursor-p1".into()),
+            stable: true,
         });
 
         assert!(

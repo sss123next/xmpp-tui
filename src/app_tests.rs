@@ -5168,6 +5168,7 @@ use crate::test_harness::*;
             target: Some(jid.clone()),
             rsm_after: None,
             rsm_first: None,
+            stable: true,
         });
         // Сессия должна быть завершена (finish_session удаляет сессию)
         assert!(

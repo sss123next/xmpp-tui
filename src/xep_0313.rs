@@ -31,6 +31,17 @@ fn fin_is_complete(payload: &minidom::Element) -> bool {
     payload.attr("complete").map_or(true, |v| v == "true")
 }
 
+/// Отдал ли сервер выкладку стабильной (XEP-0313 §4.2).
+///
+/// Асимметрия с [`fin_is_complete`] сознательная и предписана спецификацией:
+/// нестабильные данные сервер MUST помечать `stable='false'`, стабильные —
+/// `stable='true'` «или no such attribute». Значит отсутствие атрибута здесь
+/// означает стабильность, а всё, что не равно `'false'`, стабильностью и
+/// остаётся: значение `'FALSE'` или мусор атрибутом нестабильности не является.
+fn fin_is_stable(payload: &minidom::Element) -> bool {
+    payload.attr("stable").map_or(true, |v| v != "false")
+}
+
 /// Статус выгрузки архива по `<fin/>` (XEP-0313 §4); `None`, если станция к
 /// MAM отношения не имеет.
 pub fn mam_fin_status(payload: &minidom::Element) -> Option<&'static str> {
@@ -52,6 +63,11 @@ pub struct MamFinPage {
     /// Готовая строка статуса; согласована с [`Self::complete`] — расхождение
     /// «пользователю одно, движку другое» и было ошибкой.
     pub status: &'static str,
+    /// `<fin stable='false'/>` — сервер предупредил, что результаты могут
+    /// измениться (кластерное хранилище не сошлось, временный сбой). Такую
+    /// выкладку нельзя считать окончательной: XEP-0313 §4.2 велит клиенту
+    /// позднее переспросить, а не кэшировать её надолго.
+    pub stable: bool,
     /// `<after/>` — курсор forward-пагинации.
     pub rsm_after: Option<String>,
     /// `<first/>` — самый старый UID страницы; им и уходят ещё раньше через
@@ -82,6 +98,7 @@ pub fn mam_fin_page(payload: &minidom::Element) -> Option<MamFinPage> {
     Some(MamFinPage {
         complete: fin_is_complete(payload),
         status,
+        stable: fin_is_stable(payload),
         rsm_after: rsm("after"),
         rsm_first: rsm("first"),
     })

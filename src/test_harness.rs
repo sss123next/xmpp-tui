@@ -319,6 +319,7 @@ pub(crate) fn sim_mam_finished(
         target: Some(jid.clone()),
         rsm_after: rsm_after.map(|s| s.to_string()),
         rsm_first: None,
+        stable: true,
     });
 }
 
