@@ -4904,6 +4904,15 @@ fn test_mouse_click_on_occupants_selects() {
 
     handle_mouse(click, &mut app, area);
     assert_eq!(app.occupants_selected, 0, "первый occupant выбран");
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("room@conf.test/alice"),
+        "клик открыл личный разговор с выбранным участником"
+    );
+
+    // Список участников живёт на активной комнате, а активной стал приватный
+    // чат — возвращаемся на комнату, как это делает клик по её вкладке.
+    app.activate_buffer(muc_idx);
 
     // Клик по второму участнику (bob = index 1, строка inner.top()+1)
     let click2 = crossterm::event::MouseEvent {
@@ -4916,6 +4925,187 @@ fn test_mouse_click_on_occupants_selects() {
 
     // occupants_offset = 0, click at row = inner.top()+1 → index = 0 + 1 = 1
     assert_eq!(app.occupants_selected, 1, "второй occupant выбран");
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("room@conf.test/bob"),
+        "второй клик открыл разговор уже с bob'ом"
+    );
+}
+
+/// Клик по участнику с раскрытым JID продолжает уже открытый разговор, а не
+/// заводит второй буфер с тем же человеком: `room@conf/ник` и `alice@example.org`
+/// — один и тот же собеседник, когда сервер не прячет `<item/jid>`.
+#[test]
+fn t_click_on_occupant_with_visible_jid_continues_existing_chat() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.ui.mouse.enabled = true;
+
+    app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+    app.handle_xmpp_event(XmppEvent::RoomPresence {
+        room: "room@conf.test".into(),
+        nick: "alice".into(),
+        available: true,
+        jid: Some("alice@example.org/cell".into()),
+        affiliation: None,
+        role: None,
+        show: None,
+    });
+
+    // Разговор с alice уже был — клик обязан вернуться в него со всей историей.
+    let chat_idx = app.buffers.get_or_create_chat("alice@example.org");
+    app.buffers
+        .push_message(chat_idx, "[10:00] <alice@example.org> прежний разговор".into());
+
+    let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(muc_idx);
+    let bufs_before = app.buffers.buffers.len();
+
+    let area = Rect::new(0, 0, 80, 24);
+    let inner = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    )
+    .roster_inner;
+    handle_mouse(
+        crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: inner.x + 1,
+            row: inner.top(),
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut app,
+        area,
+    );
+
+    assert_eq!(
+        app.buffers.buffers.len(),
+        bufs_before,
+        "вторая вкладка с alice не заводилась"
+    );
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("alice@example.org"),
+        "открылся прежний разговор, а не копия по комнатному адресу"
+    );
+    assert_eq!(
+        app.current_target.as_deref(),
+        Some("alice@example.org"),
+        "ресурс в адрес не уехал — доставка на голый JID"
+    );
+    assert!(
+        app.buffers.active().messages.iter().any(|m| m.contains("прежний разговор")),
+        "история прежнего разговора на месте"
+    );
+    let _ = muc_idx;
+}
+
+/// В анонимной комнате `<item/jid>` скрыт — остаётся адресат `room/nick`:
+/// служба сама ретранслирует личное сообщение оккупанту (XEP-0045 §7.5), а
+/// `conversation_key` вернёт по ответу тот же полный JID.
+#[test]
+fn t_click_on_anonymous_occupant_uses_relay_address() {
+    use crate::test_harness::*;
+    let mut app = make_app();
+    app.ui.tab_bar.enabled = false;
+    app.ui.mouse.enabled = true;
+
+    app.handle_xmpp_event(room_join_event("room@conf.test", "ghost", None));
+    let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(muc_idx);
+
+    let area = Rect::new(0, 0, 80, 24);
+    let inner = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    )
+    .roster_inner;
+    handle_mouse(
+        crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: inner.x + 1,
+            row: inner.top(),
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut app,
+        area,
+    );
+
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("room@conf.test/ghost"),
+        "скрытый JID — ретрансляция через комнату"
+    );
+    assert_eq!(app.buffers.active().kind, BufferKind::Chat);
+    assert!(
+        app.buffers
+            .active()
+            .messages
+            .iter()
+            .any(|m| m.contains("Target set to room@conf.test/ghost")),
+        "открытый чат отрапортовал адрес"
+    );
+    let _ = muc_idx;
+}
+
+/// Клик по собственной строке списка участников не должен заводить разговор
+/// с самим собой — ответила бы всё равно своя же лента.
+#[test]
+fn t_click_on_self_occupant_refused() {
+    use crate::test_harness::*;
+    let mut app = make_app(); // jid = test@example.org
+    app.ui.tab_bar.enabled = false;
+    app.ui.mouse.enabled = true;
+
+    app.handle_xmpp_event(room_join_event("room@conf.test", "me", None));
+    app.handle_xmpp_event(XmppEvent::RoomPresence {
+        room: "room@conf.test".into(),
+        nick: "me".into(),
+        available: true,
+        jid: Some("test@example.org/laptop".into()),
+        affiliation: None,
+        role: None,
+        show: None,
+    });
+    let muc_idx = app.buffers.find_by_jid("room@conf.test").unwrap();
+    app.activate_buffer(muc_idx);
+    let bufs_before = app.buffers.buffers.len();
+
+    let area = Rect::new(0, 0, 80, 24);
+    let inner = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    )
+    .roster_inner;
+    handle_mouse(
+        crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: inner.x + 1,
+            row: inner.top(),
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut app,
+        area,
+    );
+
+    assert_eq!(app.buffers.buffers.len(), bufs_before, "буфер не завёлся");
+    assert_eq!(
+        app.buffers.active().jid.as_deref(),
+        Some("room@conf.test"),
+        "комната осталась активной"
+    );
+    assert!(
+        app.buffers.active().messages.iter().any(|m| m.contains("yourself")),
+        "в комнате есть объяснение отказа:\n{}",
+        app.buffers.active().messages.join("\n")
+    );
 }
 
 // ===================================================================

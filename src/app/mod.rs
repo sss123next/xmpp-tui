@@ -1676,6 +1676,36 @@ impl App {
         }
     }
 
+    /// Начать (или вызвать) личный разговор с участником комнаты: клик по
+    /// строке участников и Enter идут одной дорогой.
+    ///
+    /// Адрес диктует то, что раскрыл сервер: видимый `<item/jid>` — голая
+    /// половина, доставка придёт даже оффлайн, а разговор продолжит уже
+    /// открытую переписку с этим человеком (история ключуется голым JID);
+    /// JID скрыт — `room/nick`: служба ретранслирует личное сообщение
+    /// оккупанту (XEP-0045 §7.5), а `conversation_key` вернёт по ответу ровно
+    /// тот же полный JID, то есть в этот же буфер.
+    pub fn open_occupant_chat(&mut self, room: &str, occ: &Occupant) {
+        let addr = match occ.jid.as_deref() {
+            Some(jid) => {
+                let bare = crate::xmpp::bare_key(jid);
+                if bare.is_empty() {
+                    format!("{room}/{}", occ.nick)
+                } else {
+                    bare
+                }
+            }
+            None => format!("{room}/{}", occ.nick),
+        };
+        if addr == crate::xmpp::bare_key(&self.jid) {
+            active_chat_log_mut(self).push(format!("→ {} is yourself", occ.nick));
+            return;
+        }
+        let buf_idx = self.buffers.get_or_create_chat(&addr);
+        self.activate_buffer(buf_idx);
+        active_chat_log_mut(self).push(format!("→ Target set to {addr}"));
+    }
+
     /// Загрузить историю из SQLite в буфер, если он пуст (новая беседа).
     pub fn load_history_if_empty(&mut self, buf_idx: usize) {
         if self.buffers.buffers[buf_idx].messages.is_empty() {
@@ -3435,16 +3465,16 @@ async fn run_loop(
                                     app.occupants_offset = total.saturating_sub(vis);
                                 }
                                 KeyCode::Enter => {
-                                    let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
-                                    if let Some(occ) = app.room_occupants
-                                        .get(room_jid)
+                                    // Личный разговор — та же дорога, что у
+                                    // клика по строке участников.
+                                    let room_jid =
+                                        app.buffers.active().jid.clone().unwrap_or_default();
+                                    let occ = app.room_occupants
+                                        .get(&room_jid)
                                         .and_then(|v| v.get(app.occupants_selected))
-                                    {
-                                        let msg = match &occ.jid {
-                                            Some(j) => format!("→ {} ({})", occ.nick, j),
-                                            None => format!("→ {} (anonymous)", occ.nick),
-                                        };
-                                        active_chat_log_mut(app).push(msg);
+                                        .cloned();
+                                    if let Some(occ) = occ {
+                                        app.open_occupant_chat(&room_jid, &occ);
                                     }
                                     app.focus = FocusTarget::Input;
                                 }

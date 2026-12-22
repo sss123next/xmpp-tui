@@ -204,15 +204,21 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
                 let inner = screen.roster_inner;
                 if contains(inner, m.column, m.row) {
                     if is_muc {
-                        // Участники комнаты: выбираем участника
-                        let room_jid = app.buffers.active().jid.as_deref().unwrap_or("");
-                        let occupants: Vec<&Occupant> = app.room_occupants
-                            .get(room_jid)
-                            .map(|v| v.iter().collect())
-                            .unwrap_or_default();
+                        // Участники комнаты: клик по строке, как клик по
+                        // ростеру, открывает личный разговор; строка при этом
+                        // и выбирается — вернуться сюда кареткой после
+                        // переключения на вкладку комнаты.
+                        let room_jid =
+                            app.buffers.active().jid.clone().unwrap_or_default();
                         let idx = app.occupants_offset + usize::from(m.row - inner.top());
-                        if idx < occupants.len() {
+                        let occ = app
+                            .room_occupants
+                            .get(&room_jid)
+                            .and_then(|v| v.get(idx))
+                            .cloned();
+                        if let Some(occ) = occ {
                             app.occupants_selected = idx;
+                            app.open_occupant_chat(&room_jid, &occ);
                         }
                     } else {
                         // Ростер: контакт открывает разговор, заголовок сворачивает
