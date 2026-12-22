@@ -241,6 +241,78 @@ const MEASURED_WIDER_RANGES: &[(char, char, usize)] = &[
     ('\u{4DC0}', '\u{4DFF}', 2), // гексаграммы И-цзин: tmux платит 2 за каждую
 ];
 
+// Тот же приём, что с MEASURED_NARROWER: таблицы ищутся на каждый единственный
+// скаляр (то есть на каждый символ текста), поэтому копия с ключом-кодпоинтом
+// сортируется на стадии компиляции, а промах мимо диапазона обеих таблиц
+// (весь ASCII) выходит до поиска. Стабильная сортировка вставками на дублях
+// сохраняет порядок объявления — семантику прежнего линейного find.
+const WIDER_SORTED: [(u32, usize); MEASURED_WIDER.len()] = {
+    let mut t = [(0u32, 0usize); MEASURED_WIDER.len()];
+    let mut i = 0;
+    while i < t.len() {
+        t[i] = (MEASURED_WIDER[i].0 as u32, MEASURED_WIDER[i].1);
+        i += 1;
+    }
+    let mut i = 1;
+    while i < t.len() {
+        let mut j = i;
+        while j > 0 && t[j - 1].0 > t[j].0 {
+            let x = t[j];
+            t[j] = t[j - 1];
+            t[j - 1] = x;
+            j -= 1;
+        }
+        i += 1;
+    }
+    t
+};
+
+const WIDER_LO: u32 = {
+    let mut m = u32::MAX;
+    let mut i = 0;
+    while i < MEASURED_WIDER.len() {
+        let v = MEASURED_WIDER[i].0 as u32;
+        if v < m {
+            m = v;
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < MEASURED_WIDER_RANGES.len() {
+        let v = MEASURED_WIDER_RANGES[i].0 as u32;
+        if v < m {
+            m = v;
+        }
+        i += 1;
+    }
+    if m == u32::MAX {
+        0
+    } else {
+        m
+    }
+};
+
+const WIDER_HI: u32 = {
+    let mut m = 0u32;
+    let mut i = 0;
+    while i < MEASURED_WIDER.len() {
+        let v = MEASURED_WIDER[i].0 as u32;
+        if v > m {
+            m = v;
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < MEASURED_WIDER_RANGES.len() {
+        let v = MEASURED_WIDER_RANGES[i].1 as u32;
+        if v > m {
+            m = v;
+        }
+        i += 1;
+    }
+    m
+};
+
 /// Сколько ячеек сверх нашей модели стоит кластер в худшем из измеренных
 /// терминалов. Ноль — обычному тексту запас не нужен вообще.
 ///
@@ -249,55 +321,83 @@ const MEASURED_WIDER_RANGES: &[(char, char, usize)] = &[
 /// текст влево и за правый край не выносит, а запасом её не вылечить.
 pub fn extra(cluster: &str) -> usize {
     let ours = cluster.cell_width() as usize;
-    let scalars: Vec<char> = cluster.chars().collect();
     let mut worst = ours;
+    // Всё считается одним проходом по скалярам без вектора на кластер:
+    // `extra` бежит по каждому кластеру каждой измеряемой строки, а два
+    // `Vec<char>` на кластер съедали шестую часть процессорного времени
+    // клиента (`research/perf-plan.md`).
+    let mut scalars = 0usize;
+    let mut selectors = 0usize;
+    let mut has_vs16 = false;
+    let mut has_vs15 = false;
+    let mut base_count = 0usize;
+    let mut base: Option<char> = None;
+    for c in cluster.chars() {
+        scalars += 1;
+        match c {
+            '\u{FE0F}' => {
+                has_vs16 = true;
+                selectors += 1;
+            }
+            '\u{FE0E}' => {
+                has_vs15 = true;
+                selectors += 1;
+            }
+            _ => {
+                base_count += 1;
+                if base_count == 1 {
+                    base = Some(c);
+                }
+            }
+        }
+    }
 
-    if !scalars.is_empty() && scalars.iter().all(|c| matches!(c, '\u{FE0E}' | '\u{FE0F}')) {
+    if scalars > 0 && selectors == scalars {
         // Осиротевший селектор: у нас 0 ячеек, tmux ставит в каждый по одной.
-        worst = worst.max(scalars.len());
-    } else if scalars.contains(&'\u{FE0F}') {
+        worst = worst.max(scalars);
+    } else if has_vs16 {
         // VS16 на узкой базе: `A️` — мы 1 ячейка, tmux 2.
         worst = worst.max(2);
-    } else if scalars.contains(&'\u{FE0E}') {
+    } else if has_vs15 {
         // VS15 снимает ширину у нас, а tmux оставляет базе её эмодзи-ширину:
         // `⚡︎` — мы 1, tmux 2; `❤︎` — 1 у всех троих, отсюда разбор по базе.
         worst = worst.max(
-            scalars
-                .iter()
-                .filter(|c| **c != '\u{FE0E}')
+            scalars_except_vs15(cluster)
                 .map(|c| c.width().unwrap_or(0))
                 .max()
                 .unwrap_or(0),
         );
     }
-    let base: Vec<char> = scalars
-        .iter()
-        .copied()
-        .filter(|c| !matches!(c, '\u{FE0E}' | '\u{FE0F}'))
-        .collect();
-    if base.len() == 1 {
+    if let Some(scalar) = base.filter(|_| base_count == 1) {
         // Замеренная ширина относится к базе: VS15 терминал не уважает (`✌︎` —
         // те же 2 ячейки, что и без селектора), так что таблица смотрится и для
         // кластеров с селектором. Осиротевший селектор (base пуст) — не скаляр.
-        let scalar = base[0];
         // Одиночные индикаторы региона (половина флага): kitty платит 2.
         if matches!(scalar, '\u{1F1E6}'..='\u{1F1FF}') {
             worst = worst.max(2);
         }
-        worst = worst.max(
-            MEASURED_WIDER
-                .iter()
-                .find(|(c, _)| *c == scalar)
-                .map_or(0, |(_, w)| *w),
-        );
-        worst = worst.max(
-            MEASURED_WIDER_RANGES
-                .iter()
-                .find(|(lo, hi, _)| *lo <= scalar && scalar <= *hi)
-                .map_or(0, |(_, _, w)| *w),
-        );
+        let cp = scalar as u32;
+        if (WIDER_LO..=WIDER_HI).contains(&cp) {
+            if let Ok(i) = WIDER_SORTED.binary_search_by_key(&cp, |entry| entry.0) {
+                let mut first = i;
+                while first > 0 && WIDER_SORTED[first - 1].0 == cp {
+                    first -= 1;
+                }
+                worst = worst.max(WIDER_SORTED[first].1);
+            }
+            for &(lo, hi, w) in MEASURED_WIDER_RANGES {
+                if lo <= scalar && scalar <= hi {
+                    worst = worst.max(w);
+                }
+            }
+        }
     }
     worst.saturating_sub(ours)
+}
+
+/// Скаляры кластера без VS15 — ширина базы под `⚡︎` считается по остальным.
+fn scalars_except_vs15(cluster: &str) -> impl Iterator<Item = char> + '_ {
+    cluster.chars().filter(|c| *c != '\u{FE0E}')
 }
 
 /// Написание кластера, ширину которого все измеренные терминалы видят как мы.
@@ -310,6 +410,13 @@ pub fn extra(cluster: &str) -> usize {
 /// по написанию убирает сам угон; теряется стиль написания (эмодзи/текст), а не
 /// символ — в отличие от съеденного хвоста.
 pub fn agreed_symbol(cluster: &str) -> Cow<'_, str> {
+    agreed_from_extra(cluster, extra(cluster))
+}
+
+/// То же, что [`agreed_symbol`], но для вызывающего, который цену кластера
+/// уже посчитал: `term_advance` спрашивает `extra` на каждом кластере, и
+/// второй вызов внутри удваивал всю стоимость согласия.
+fn agreed_from_extra(cluster: &str, extra_cost: usize) -> Cow<'_, str> {
     // Висячий связующий (U+200D) в конце кластера не соединяет уже ничего: за
     // ним идёт другая клетка. Терминал его молча проглотить не может — tmux
     // после связующего продолжает набирать составную клетку и следующую
@@ -320,7 +427,7 @@ pub fn agreed_symbol(cluster: &str) -> Cow<'_, str> {
     if cluster.ends_with('\u{200D}') {
         return Cow::Owned(agreed_symbol(cluster.trim_end_matches('\u{200D}')).into_owned());
     }
-    if extra(cluster) == 0 {
+    if extra_cost == 0 {
         return Cow::Borrowed(cluster);
     }
     let bare: String = cluster
@@ -661,9 +768,17 @@ fn coeng_debt(cluster: &str) -> usize {
 /// цену кластера со всех сторон, на ней должны сидеть и перенос, и расстановка
 /// клеток.
 pub fn term_advance(cluster: &str) -> usize {
-    let agreed = agreed_symbol(cluster);
+    let extra_cost = extra(cluster);
+    let agreed = agreed_from_extra(cluster, extra_cost);
+    // Если кластер переписан, цену берём уже с новой написанной формы;
+    // совпало с исходной — extra для неё известен заранее.
+    let extra_cost = if &*agreed == cluster {
+        extra_cost
+    } else {
+        extra(&agreed)
+    };
     let ours = agreed.cell_width() as usize;
-    ours + extra(&agreed) + coeng_debt(&agreed) - narrowing(&agreed)
+    ours + extra_cost + coeng_debt(&agreed) - narrowing(&agreed)
 }
 
 /// Сколько колонок терминала стоит строка — та же мера, которой её набивает
@@ -1956,6 +2071,27 @@ mod tests {
             "сортированная копия потеряла или придумала записи"
         );
         assert!(NARROWER_SORTED.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    /// Копия `MEASURED_WIDER` — та же перестановка без дублей, иначе
+    /// бинарный поиск в `extra` врёт про запас справа.
+    #[test]
+    fn t_measured_wider_copy_is_a_sorted_permutation() {
+        let mut cps: Vec<u32> = MEASURED_WIDER.iter().map(|e| e.0 as u32).collect();
+        cps.sort_unstable();
+        assert!(
+            cps.windows(2).all(|w| w[0] != w[1]),
+            "в таблице дублирующиеся символы"
+        );
+        let mut copy: Vec<(u32, usize)> = WIDER_SORTED.to_vec();
+        copy.sort_unstable();
+        assert_eq!(copy.len(), MEASURED_WIDER.len());
+        assert_eq!(
+            copy.iter().map(|e| e.0).collect::<Vec<_>>(),
+            cps,
+            "сортированная копия потеряла или придумала записи"
+        );
+        assert!(WIDER_SORTED.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     /// Бинарный поиск обязан давать ровно то же, что эталонный линейный
