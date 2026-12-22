@@ -1,0 +1,22 @@
+# П.4, прогон C: целевой сервер ejabberd 26.09 (port 5322).
+#
+# На Prosody комнатный архив пуст (нет бэкенда), поэтому вторая дорога —
+# выкладка XEP-0313 из архива комнаты — там не проверялась. Здесь включены
+# `mod_mam` (`assume_mam_usage`, `default: always`) и `mod_muc` с
+# `default_room_options: {mam: true}`, так что архив комнаты обязан вернуть и
+# мою станцию. Проверяем: после `/mam fillgaps` на фразу остаётся ОДНА строка
+# истории, а к ней привязаны и наш `origin`-id, и серверный id комнаты.
+#
+#ejabberd 26.09, conference.localhost; комната p4dup создаётся этим прогоном
+#(наследует mam: true), база перед прогоном снесена.
+wait-socket:30
+pause:6
+cap:старт
+cmd:/join p4dup@conference.localhost tester
+pause:10
+key:архивная дорога на ejabberd
+pause:15
+cap:отправлено
+cmd:/mam fillgaps
+pause:15
+cap:докачан
