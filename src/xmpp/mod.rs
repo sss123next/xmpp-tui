@@ -815,6 +815,7 @@ async fn run(
                                         &mut client,
                                         &account,
                                         &mut ft_state,
+                                        event_tx,
                                     ).await;
                                 }
                             }
@@ -2080,8 +2081,9 @@ async fn handle_event(
                                 }
                             }
 
-                            // HTTP Upload (XEP-0363): slot request, disco#info.
-                            if iq_id.starts_with("upload-") || iq_id.starts_with("disco-upload-") {
+                            // HTTP Upload (XEP-0363): слот разбираем здесь, а
+                            // поиск сервиса — целиком машина `upload_route`.
+                            if iq_id.starts_with("upload-") {
                                 let handled = handle_ft_iq(
                                     &other, &iq_id, event_tx, ft_state,
                                 ).await;
@@ -2090,57 +2092,43 @@ async fn handle_event(
                                 }
                             }
 
-                            // Disco#items: поиск upload-компонента на сервере (требует client).
-                            if iq_id.starts_with("disco-items-") {
-                                if let Iq::Result { payload: Some(el), .. } = &other {
-                                    if el.is("query", xep_0363::NS_DISCO_ITEMS) {
-                                        ft_state.discovery_in_flight = false;
-                                        ft_state.disco_items_id = None;
-
-                                        // Ищем первый store/file компонент
-                                        let upload_item = el.children()
-                                            .find(|c| xep_0363::is_store_file_component(c));
-
-                                        if let Some(item) = upload_item {
-                                            if let Some(jid) = xep_0363::item_jid(item) {
-                                                ft_state.upload_service = Some(jid.to_string());
-                                                // Запрашиваем disco#info для max-file-size
-                                                let info_id = format!("disco-upload-{}",
-                                                    PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                                                let query_el: minidom::Element = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO)
-                                                    .build();
-                                                let header = IqHeader {
-                                                    from: None,
-                                                    to: Some(jid.clone()),
-                                                    id: info_id,
-                                                };
-                                                let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
-                                                if let Err(e) = client.send_stanza(disco_iq.into()).await {
-                                                    tracing::warn!("disco#info for upload service {jid} failed: {e}");
-                                                }
-                                                return true;
+                            if iq_id.starts_with("disco-items-")
+                                || iq_id.starts_with("disco-upload-")
+                            {
+                                let server = upload_server(local_jid);
+                                if let Some(step) = upload_route(&other, ft_state, &server) {
+                                    for ev in step.events {
+                                        let _ = event_tx.send(XmppEvent::FileTransfer(ev));
+                                    }
+                                    for probe in step.out {
+                                        let sent = send_disco_get(
+                                            client,
+                                            probe.to.clone(),
+                                            probe.id.clone(),
+                                            xep_0363::NS_DISCO_INFO,
+                                        )
+                                        .await;
+                                        if let Err(e) = sent {
+                                            tracing::warn!(
+                                                "disco#info upload probe for {} failed: {e}",
+                                                probe.to
+                                            );
+                                            // Непосланный зонд мёртв: без него
+                                            // поиск может считаться законченным.
+                                            ft_state.upload_probes.remove(&probe.id);
+                                            if ft_state.upload_probes.is_empty() {
+                                                ft_state.discovery_in_flight = false;
+                                                let _ = event_tx.send(XmppEvent::FileTransfer(
+                                                    FtEvent::UploadServiceDiscoveryFailed {
+                                                        error: format!(
+                                                            "Failed to ask {} about HTTP Upload: {e}",
+                                                            probe.to
+                                                        ),
+                                                    },
+                                                ));
                                             }
                                         }
-
-                                        // Не нашли — сообщаем
-                                        let _ = event_tx.send(XmppEvent::FileTransfer(
-                                            FtEvent::UploadServiceDiscoveryFailed {
-                                                error: "No HTTP Upload (store/file) component found on server. Set [account.upload].service explicitly.".into(),
-                                            },
-                                        ));
-                                        return true;
                                     }
-                                }
-                                // Ошибка disco#items
-                                if let Iq::Error { .. } = &other {
-                                    ft_state.discovery_in_flight = false;
-                                    ft_state.disco_items_id = None;
-                                    let error_text = extract_iq_error_text(&other);
-                                    let _ = event_tx.send(XmppEvent::FileTransfer(
-                                        FtEvent::UploadServiceDiscoveryFailed {
-                                            error: format!("Server discovery failed: {error_text}"),
-                                        },
-                                    ));
                                     return true;
                                 }
                             }
@@ -3633,33 +3621,6 @@ async fn handle_ft_iq(
                 return false;
             }
 
-            // --- Disco#info результат (max-file-size для upload-сервиса) ---
-            if el.is("query", xep_0363::NS_DISCO_INFO) && id.starts_with("disco-upload-") {
-                if xep_0363::is_http_upload_service(el) {
-                    ft_state.max_file_size = el.children()
-                        .find(|c| c.is("x", "jabber:x:data"))
-                        .and_then(|x| xep_0363::parse_max_file_size(x));
-                    let service = ft_state.upload_service.clone().unwrap_or_default();
-                    let _ = event_tx.send(XmppEvent::FileTransfer(
-                        FtEvent::UploadServiceDiscovered {
-                            service,
-                            max_file_size: ft_state.max_file_size,
-                        },
-                    ));
-                } else {
-                    // Сервис не поддерживает HTTP Upload — сбрасываем
-                    let bad = ft_state.upload_service.take();
-                    ft_state.max_file_size = None;
-                    let svc_name = bad.as_deref().unwrap_or("unknown");
-                    let _ = event_tx.send(XmppEvent::FileTransfer(
-                        FtEvent::UploadServiceDiscoveryFailed {
-                            error: format!("{svc_name} does not support HTTP Upload (missing feature urn:xmpp:http:upload:0)"),
-                        },
-                    ));
-                }
-                return true;
-            }
-
             false
         }
         Iq::Error { id, payload: Some(el), .. } if id == iq_id => {
@@ -3674,16 +3635,6 @@ async fn handle_ft_iq(
                     ));
                     return true;
                 }
-            }
-            if id.starts_with("disco-upload-") {
-                ft_state.discovery_in_flight = false;
-                let error_text = extract_iq_error_text(iq);
-                let _ = event_tx.send(XmppEvent::FileTransfer(
-                    FtEvent::UploadServiceDiscoveryFailed {
-                        error: format!("disco#info failed: {error_text}"),
-                    },
-                ));
-                return true;
             }
             false
         }
@@ -3728,44 +3679,36 @@ async fn handle_ft_command(
                     } else {
                         "No upload service discovered. Reconnect to trigger discovery, or set [account.upload].service explicitly."
                     };
-                    // Если discovery не идёт и есть явный сервис в конфиге — пробуем disco#info сейчас
-                    if !ft_state.discovery_in_flight && upload_config.service.is_some() {
-                        // Запускаем discovery: disco#info на явно заданном сервисе
-                        let svc = upload_config.service.as_ref().unwrap().clone();
-                        ft_state.upload_service = Some(svc.clone());
-                        if let Ok(jid) = svc.parse::<Jid>() {
-                            let info_id = format!("disco-upload-{}",
-                                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO).build();
-                            let header = IqHeader {
-                                from: None,
-                                to: Some(jid),
-                                id: info_id,
-                            };
-                            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
-                            if let Err(e) = client.send_stanza(disco_iq.into()).await {
-                                tracing::warn!("disco#info for configured upload service triggered from /upload failed: {e}");
-                            }
-                        }
-                    } else if !ft_state.discovery_in_flight && upload_config.service.is_none() {
-                        // Нет ни сервиса, ни discovery — пробуем найти через disco#items
-                        if let Ok(jid) = local_jid.parse::<Jid>() {
-                            ft_state.discovery_in_flight = true;
-                            let items_id = format!("disco-items-{}",
-                                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                            ft_state.disco_items_id = Some(items_id.clone());
-                            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_ITEMS).build();
-                            let header = IqHeader {
-                                from: None,
-                                to: Some(jid),
-                                id: items_id,
-                            };
-                            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
-                            if let Err(e) = client.send_stanza(disco_iq.into()).await {
-                                ft_state.discovery_in_flight = false;
-                                ft_state.disco_items_id = None;
-                                tracing::warn!("disco#items for upload service triggered from /upload failed: {e}");
-                            }
+                    // Discovery ещё не шло — начинаем его прямо сейчас, по
+                    // той же машине: явный сервис из конфига зондируется один
+                    // (feature всё равно проверяется, XEP-0363 §3), иначе —
+                    // спрашиваем disco#items у домена сервера.
+                    if !ft_state.discovery_in_flight {
+                        match upload_config.service.as_ref() {
+                            Some(svc) => match svc.parse::<Jid>() {
+                                Ok(jid) => {
+                                    probe_upload_candidate(client, ft_state, event_tx, jid).await
+                                }
+                                Err(e) => tracing::warn!(
+                                    "Ignoring [account.upload].service '{svc}': {e}"
+                                ),
+                            },
+                            None => match upload_server_jid(local_jid) {
+                                Some(target) => {
+                                    ft_state.discovery_in_flight = true;
+                                    let items_id = format!("disco-items-{}",
+                                        PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                                    ft_state.disco_items_id = Some(items_id.clone());
+                                    if let Err(e) = send_disco_get(client, target, items_id, xep_0363::NS_DISCO_ITEMS).await {
+                                        ft_state.discovery_in_flight = false;
+                                        ft_state.disco_items_id = None;
+                                        tracing::warn!("disco#items for upload service triggered from /upload failed: {e}");
+                                    }
+                                }
+                                None => tracing::warn!(
+                                    "Cannot derive server domain from '{local_jid}' for upload discovery"
+                                ),
+                            },
                         }
                     }
                     let _ = event_tx.send(XmppEvent::FileTransfer(
@@ -4171,59 +4114,238 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
     None
 }
 
+/// Исходящий disco#info-зонд: проверить кандидата на feature XEP-0363.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UploadProbe {
+    pub to: Jid,
+    pub id: String,
+}
+
+/// Реакция машины discovery: кого зондировать и что показать пользователю.
+#[derive(Debug, Default)]
+pub(crate) struct UploadStep {
+    pub out: Vec<UploadProbe>,
+    pub events: Vec<FtEvent>,
+}
+
+/// Домен собственного JID'а. disco#items в поисках upload-компонента шлётся
+/// именно ему (XEP-0363 §3: от `romeo@montague.tld/garden` на `montague.tld`);
+/// на bare JID аккаунта сервер вернул бы пользовательские items.
+pub(crate) fn upload_server(local_jid: &str) -> String {
+    local_jid
+        .parse::<Jid>()
+        .map(|j| j.domain().to_string())
+        .unwrap_or_default()
+}
+
+/// Тот же домен, но уже Stanza-JID'ом: в него и шлётся disco#items.
+fn upload_server_jid(local_jid: &str) -> Option<Jid> {
+    let server = upload_server(local_jid);
+    if server.is_empty() {
+        return None;
+    }
+    server.parse::<Jid>().ok()
+}
+
+/// Машина поиска HTTP Upload-сервиса (XEP-0363 §3): disco#items → зонды
+/// disco#info → решение. Чистая: станции возвращаются наружу, транспорт их не
+/// видит — так же, как [`ibb_route`].
+pub(crate) fn upload_route(
+    iq: &Iq,
+    ft: &mut xep_0363::FtState,
+    server: &str,
+) -> Option<UploadStep> {
+    let (id, refusal) = match iq {
+        Iq::Result { id, .. } => (id.clone(), None),
+        Iq::Error { id, .. } => (id.clone(), Some(extract_iq_error_text(iq))),
+        _ => return None,
+    };
+
+    if id.starts_with("disco-items-") {
+        let mut step = UploadStep::default();
+        ft.discovery_in_flight = false;
+        ft.disco_items_id = None;
+        ft.upload_probes.clear();
+        ft.upload_last_error = None;
+        if let Some(reason) = refusal {
+            step.events.push(FtEvent::UploadServiceDiscoveryFailed {
+                error: format!("Server discovery failed: {reason}"),
+            });
+            return Some(step);
+        }
+        let query = match iq {
+            Iq::Result { payload: Some(el), .. } if el.is("query", xep_0363::NS_DISCO_ITEMS) => el,
+            _ => {
+                step.events.push(FtEvent::UploadServiceDiscoveryFailed {
+                    error: "Server answered disco#items with something unexpected.".into(),
+                });
+                return Some(step);
+            }
+        };
+        let cands = xep_0363::upload_candidates(query, server);
+        if cands.is_empty() {
+            step.events.push(FtEvent::UploadServiceDiscoveryFailed {
+                error: format!(
+                    "No plausible HTTP Upload component on {server} \
+                     (also tried upload.{server} and file.upload.{server}). \
+                     Set [account.upload].service explicitly."
+                ),
+            });
+            return Some(step);
+        }
+        // Кандидатов может быть несколько, и отказ одного — не неудача поиска,
+        // поэтому поиск остаётся «в полёте», пока не ответят всем.
+        ft.discovery_in_flight = true;
+        for jid in cands {
+            let probe_id = ft.next_probe_id();
+            ft.upload_probes.insert(probe_id.clone(), jid.clone());
+            step.out.push(UploadProbe { to: jid, id: probe_id });
+        }
+        return Some(step);
+    }
+
+    if id.starts_with("disco-upload-") {
+        let peer = ft.upload_probes.remove(&id)?;
+        let mut step = UploadStep::default();
+        match refusal {
+            Some(reason) => ft.upload_last_error = Some(format!("{peer}: {reason}")),
+            None => {
+                if let Iq::Result { payload: Some(query), .. } = iq {
+                    if query.is("query", xep_0363::NS_DISCO_INFO) {
+                        if xep_0363::is_http_upload_service(query) {
+                            ft.max_file_size = query
+                                .children()
+                                .find(|c| c.is("x", "jabber:x:data"))
+                                .and_then(|x| xep_0363::parse_max_file_size(x));
+                            ft.upload_service = Some(peer.to_string());
+                            ft.upload_probes.clear();
+                            ft.upload_last_error = None;
+                            ft.discovery_in_flight = false;
+                            step.events.push(FtEvent::UploadServiceDiscovered {
+                                service: peer.to_string(),
+                                max_file_size: ft.max_file_size,
+                            });
+                            return Some(step);
+                        }
+                        ft.upload_last_error = Some(format!(
+                            "{peer} does not advertise urn:xmpp:http:upload:0"
+                        ));
+                    }
+                }
+            }
+        }
+        // Кандидат отклонён. Неудачей это становится только когда спрашивать
+        // больше некого — прежняя машина объявляла неудачу на первом же
+        // неподходящем ответе.
+        if ft.upload_probes.is_empty() {
+            ft.discovery_in_flight = false;
+            let detail = ft.upload_last_error
+                .take()
+                .unwrap_or_else(|| "no usable answer".to_string());
+            step.events.push(FtEvent::UploadServiceDiscoveryFailed {
+                error: format!(
+                    "No HTTP Upload service among the candidates we asked — {detail}. \
+                     Set [account.upload].service explicitly."
+                ),
+            });
+        }
+        return Some(step);
+    }
+
+    None
+}
+
+/// Однотипный disco#get (`disco#info`/`disco#items`): станция собирается,
+/// уходит, а ошибка возвращается текстом — дальше её только логируют.
+async fn send_disco_get(
+    client: &mut Client,
+    to: Jid,
+    id: String,
+    ns: &str,
+) -> Result<(), String> {
+    let query_el = minidom::Element::builder("query", ns).build();
+    let header = IqHeader {
+        from: None,
+        to: Some(to),
+        id,
+    };
+    client
+        .send_stanza(Iq::assemble(header, IqPayload::Get(query_el)).into())
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Зонд disco#info одному кандидату (XEP-0363 §3). Зонд регистрируется в
+/// машине, чтобы та узнала ответ; не отправился — снимается, иначе поиск
+/// навсегда останется «в полёте».
+async fn probe_upload_candidate(
+    client: &mut Client,
+    ft_state: &mut xep_0363::FtState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    jid: Jid,
+) {
+    let probe_id = ft_state.next_probe_id();
+    ft_state.upload_probes.insert(probe_id.clone(), jid.clone());
+    ft_state.discovery_in_flight = true;
+    let sent =
+        send_disco_get(client, jid.clone(), probe_id.clone(), xep_0363::NS_DISCO_INFO).await;
+    if let Err(e) = sent {
+        tracing::warn!("disco#info upload probe for {jid} failed: {e}");
+        ft_state.upload_probes.remove(&probe_id);
+        if ft_state.upload_probes.is_empty() {
+            ft_state.discovery_in_flight = false;
+            let _ = event_tx.send(XmppEvent::FileTransfer(
+                FtEvent::UploadServiceDiscoveryFailed {
+                    error: format!("Failed to ask {jid} about HTTP Upload: {e}"),
+                },
+            ));
+        }
+    }
+}
+
+///
 /// Авто-discovery HTTP Upload сервиса при Online (resumed: false).
 ///
-/// Если сервис явно задан в конфиге — сразу запрашиваем disco#info для лимитов.
-/// Иначе — ищем через disco#items на сервере компонент store/file.
+/// Сервис явно задан в конфиге — зондируем его disco#info: пользовательская
+/// рука не гарантирует, что по указанному JID'е живёт upload (XEP-0363 §3).
+/// Иначе — disco#items у домена сервера (у bare JID'а аккаунта сервер вернул бы
+/// пользовательские items), а дальше рулит машина [`upload_route`].
 async fn discover_upload_service(
     client: &mut Client,
     account: &crate::config::AccountConfig,
     ft_state: &mut xep_0363::FtState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
 ) {
     if let Some(ref service) = account.upload.service {
-        // Явно заданный сервис — сразу узнаём лимиты
-        ft_state.upload_service = Some(service.clone());
-        if let Ok(jid) = service.parse::<Jid>() {
-            let info_id = format!("disco-upload-{}",
-                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO).build();
-            let header = IqHeader {
-                from: None,
-                to: Some(jid),
-                id: info_id,
-            };
-            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
-            if let Err(e) = client.send_stanza(disco_iq.into()).await {
-                tracing::warn!("disco#info for configured upload service failed: {e}");
-            }
+        match service.parse::<Jid>() {
+            Ok(jid) => probe_upload_candidate(client, ft_state, event_tx, jid).await,
+            Err(e) => tracing::warn!("Ignoring [account.upload].service '{service}': {e}"),
         }
-    } else {
-        // Нет явного сервиса — ищем через disco#items на сервере
-        let server_jid = match account.jid.parse::<Jid>() {
-            Ok(j) => j,
-            Err(_) => {
-                tracing::warn!("Cannot parse own JID '{}' for upload service discovery", account.jid);
-                return;
-            }
-        };
-        if !ft_state.discovery_in_flight && ft_state.upload_service.is_none() {
-            ft_state.discovery_in_flight = true;
-            let items_id = format!("disco-items-{}",
-                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            ft_state.disco_items_id = Some(items_id.clone());
-            let query_el = minidom::Element::builder("query", xep_0363::NS_DISCO_ITEMS).build();
-            let header = IqHeader {
-                from: None,
-                to: Some(server_jid),
-                id: items_id,
-            };
-            let disco_iq = Iq::assemble(header, IqPayload::Get(query_el));
-            if let Err(e) = client.send_stanza(disco_iq.into()).await {
-                ft_state.discovery_in_flight = false;
-                ft_state.disco_items_id = None;
-                tracing::warn!("disco#items for upload service failed: {e}");
-            }
+        return;
+    }
+
+    let target = match upload_server_jid(&account.jid) {
+        Some(j) => j,
+        None => {
+            tracing::warn!(
+                "Cannot derive server domain from '{}' for upload discovery",
+                account.jid
+            );
+            return;
         }
+    };
+    if ft_state.discovery_in_flight || ft_state.upload_service.is_some() {
+        return;
+    }
+    ft_state.discovery_in_flight = true;
+    let items_id = format!("disco-items-{}",
+        PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    ft_state.disco_items_id = Some(items_id.clone());
+    if let Err(e) = send_disco_get(client, target, items_id, xep_0363::NS_DISCO_ITEMS).await {
+        ft_state.discovery_in_flight = false;
+        ft_state.disco_items_id = None;
+        tracing::warn!("disco#items for upload service failed: {e}");
     }
 }
 

@@ -235,6 +235,14 @@ pub struct FtState {
     pub pending_ibb_opens: HashMap<String, PendingIbbOpen>,
     /// Активные исходящие IBB-сессии (sid → OutgoingIbb).
     pub outgoing_ibb: HashMap<String, OutgoingIbb>,
+    /// disco#info-зонды в поисках компонента: iq id → JID кандидата.
+    pub upload_probes: HashMap<String, Jid>,
+    /// Последняя причина отказа кандидата — ею и объясняем неудачу, когда
+    /// кандидаты кончились, а не молчим.
+    pub upload_last_error: Option<String>,
+    /// Счётчик id зондов. Машина discovery обязана быть чистой — общего
+    /// атомарного `PING_COUNTER` и времени в ней быть не должно.
+    pub probe_seq: u64,
 }
 
 impl FtState {
@@ -248,7 +256,19 @@ impl FtState {
             disco_items_id: None,
             pending_ibb_opens: HashMap::new(),
             outgoing_ibb: HashMap::new(),
+            upload_probes: HashMap::new(),
+            upload_last_error: None,
+            probe_seq: 0,
         }
+    }
+
+    /// Выдать id для следующего disco#info-зонда. Все зонды живут под одним
+    /// префиксом и одним счётчиком, чтобы два разных источника id не могли
+    /// столкнуться.
+    pub fn next_probe_id(&mut self) -> String {
+        let n = self.probe_seq;
+        self.probe_seq += 1;
+        format!("disco-upload-{n}")
     }
 
     /// Есть ли известный upload-сервис (готов к запросу слота)?

@@ -425,3 +425,251 @@ fn t_the_number_of_probes_stays_within_the_xep_0030_budget() {
         strs(&cands)
     );
 }
+
+// --- Машина discovery: disco#items → зонды → подтверждённый сервис ---------
+
+use crate::xmpp::{upload_route, upload_server};
+
+const SERVER: &str = "montague.tld";
+
+/// iq-result с произвольной нагрузкой.
+fn answer(id: &str, payload: &str) -> Iq {
+    iq(&format!(
+        "<iq type='result' id='{id}' to='me@example.org/tui' xmlns='jabber:client'>{payload}</iq>"
+    ))
+}
+
+/// Ответ на наш disco#items.
+fn items_answer(id: &str, inner: &str) -> Iq {
+    answer(
+        id,
+        &format!("<query xmlns='http://jabber.org/protocol/disco#items'>{inner}</query>"),
+    )
+}
+
+/// Ответ на наш disco#info.
+fn info_answer(id: &str, inner: &str) -> Iq {
+    answer(
+        id,
+        &format!("<query xmlns='http://jabber.org/protocol/disco#info'>{inner}</query>"),
+    )
+}
+
+/// XEP-0363 §3, пример «Upload service replies to service discovery request
+/// and reports a maximum file size of 5MiB» — дословно, включая XEP-0128-форму.
+const UPLOAD_INFO: &str = "<identity category='store' type='file' name='HTTP File Upload'/>\
+     <feature var='urn:xmpp:http:upload:0'/>\
+     <x type='result' xmlns='jabber:x:data'>\
+     <field var='FORM_TYPE' type='hidden'><value>urn:xmpp:http:upload:0</value></field>\
+     <field var='max-file-size'><value>5242880</value></field></x>";
+
+/// Список из XEP-0363 §3 (пример «Server replies to service discovery
+/// request») — два кандидата без identity.
+const TWO_CANDIDATES: &str = "<item jid='upload.montague.tld' name='HTTP File Upload'/>\
+      <item jid='file.upload.montague.tld'/>";
+
+#[test]
+fn t_a_listing_without_identity_is_still_probed() {
+    let mut ft = FtState::new();
+
+    let step = upload_route(&items_answer("disco-items-1", TWO_CANDIDATES), &mut ft, SERVER)
+        .expect("disco#items — дело машины discovery");
+
+    assert!(
+        !step.out.is_empty(),
+        "сервер перечислил кандидатов — их надо зондировать, а не объявлять, \
+         что компонента нет"
+    );
+    assert_eq!(step.out[0].to, jid("upload.montague.tld"));
+    assert!(
+        step.events.is_empty(),
+        "пока нечем хвастаться: {:?}",
+        step.events
+    );
+    assert!(
+        ft.upload_probes.contains_key(&step.out[0].id),
+        "ответ на зонд обязан узнаваться: {:?}",
+        step.out
+    );
+    assert!(
+        ft.upload_service.is_none(),
+        "список — ещё не сервис: спрашивать слот у неподтверждённого jid рано"
+    );
+}
+
+#[test]
+fn t_the_service_is_adopted_when_it_advertises_the_feature() {
+    // XEP-0363 §3: «An entity advertises support for this protocol by
+    // including the "urn:xmpp:http:upload:0" in its service discovery
+    // information features». Это единственное нормативное место, где
+    // определяется, что такое upload-сервис.
+    let mut ft = FtState::new();
+    let probe = upload_route(&items_answer("disco-items-1", TWO_CANDIDATES), &mut ft, SERVER)
+        .unwrap()
+        .out
+        .remove(0);
+
+    let step = upload_route(&info_answer(&probe.id, UPLOAD_INFO), &mut ft, SERVER)
+        .expect("disco#info — дело машины");
+
+    let [FtEvent::UploadServiceDiscovered { service, max_file_size }] = &step.events[..] else {
+        panic!("успех надо назвать словами: {:?}", step.events);
+    };
+    assert_eq!(service, "upload.montague.tld", "называть надо именно подтверждённый jid");
+    assert_eq!(*max_file_size, Some(5_242_880), "лимит из XEP-0128-формы");
+    assert_eq!(ft.upload_service.as_deref(), Some("upload.montague.tld"));
+    assert!(!ft.discovery_in_flight, "поиск завершён");
+    assert!(ft.upload_probes.is_empty(), "оставшиеся зонды не нужны");
+}
+
+#[test]
+fn t_a_candidate_without_the_feature_is_dropped_without_a_fuss() {
+    let mut ft = FtState::new();
+    let probes = upload_route(&items_answer("disco-items-1", TWO_CANDIDATES), &mut ft, SERVER)
+        .unwrap()
+        .out;
+    assert!(probes.len() >= 2, "нужно куда отступать, а тест вернул {probes:?}");
+
+    let step = upload_route(
+        &info_answer(&probes[0].id, "<identity category='conference' type='text'/>"),
+        &mut ft,
+        SERVER,
+    )
+    .expect("disco#info — дело машины");
+
+    assert!(
+        step.events.is_empty(),
+        "один неподходящий кандидат — не повод сообщать о неудаче: {:?}",
+        step.events
+    );
+    assert!(ft.upload_service.is_none(), "не подтверждён — не принят");
+    assert!(ft.discovery_in_flight, "поиск продолжается");
+    assert!(!ft.upload_probes.is_empty(), "остальные кандидаты живы");
+}
+
+#[test]
+fn t_exhausting_the_candidates_says_who_was_asked() {
+    let mut ft = FtState::new();
+    let probes = upload_route(&items_answer("disco-items-1", TWO_CANDIDATES), &mut ft, SERVER)
+        .unwrap()
+        .out;
+
+    let mut last = Vec::new();
+    for probe in probes {
+        last = upload_route(
+            &info_answer(&probe.id, "<identity category='conference' type='text'/>"),
+            &mut ft,
+            SERVER,
+        )
+        .unwrap()
+        .events;
+    }
+
+    let [FtEvent::UploadServiceDiscoveryFailed { error }] = &last[..] else {
+        panic!("когда кандидаты кончились, пользователь обязан узнать почему: {last:?}");
+    };
+    assert!(
+        error.contains("upload.montague.tld"),
+        "надо перечислить, у кого спрашивали: {error}"
+    );
+    assert!(
+        error.contains("[account.upload].service"),
+        "исчерпав кандидатов, надо подсказать выход: {error}"
+    );
+    assert!(!ft.discovery_in_flight, "поиск завершён");
+}
+
+#[test]
+fn t_an_error_from_one_candidate_does_not_end_the_search() {
+    // Отказ одного кандидата (незарегистрированный хост, отказ в доступе) —
+    // не неудача поиска: прежняя машина на этом молча всё и обрывала.
+    let mut ft = FtState::new();
+    let probes = upload_route(&items_answer("disco-items-1", TWO_CANDIDATES), &mut ft, SERVER)
+        .unwrap()
+        .out;
+
+    let step = upload_route(&error(&probes[0].id, "service-unavailable"), &mut ft, SERVER)
+        .expect("отказ на зонд — дело машины");
+
+    assert!(step.events.is_empty(), "рано отчаиваться: {:?}", step.events);
+    assert!(ft.discovery_in_flight, "остальные кандидаты ещё не спросили");
+    assert!(!ft.upload_probes.is_empty(), "оставшиеся зонды живы");
+}
+
+#[test]
+fn t_a_refused_listing_names_the_reason() {
+    let mut ft = FtState::new();
+
+    let step = upload_route(&error("disco-items-1", "service-unavailable"), &mut ft, SERVER)
+        .expect("отказ на disco#items — дело машины");
+
+    let [FtEvent::UploadServiceDiscoveryFailed { error }] = &step.events[..] else {
+        panic!("отказ сервера надо назвать: {:?}", step.events);
+    };
+    assert!(error.contains("service-unavailable"), "{error}");
+    assert!(!ft.discovery_in_flight, "запрос закрыт, повтор возможен");
+}
+
+#[test]
+fn t_an_empty_listing_still_asks_the_conventional_names() {
+    // Metronome (mod_http_upload.lua) компонент в disco#items не перечисляет
+    // вовсе, ejabberd (mod_disco.erl) отдаёт sub-host одним jid'ом без name.
+    // Значит пустой список — не приговор, а повод спросить дефолтные имена.
+    let mut ft = FtState::new();
+
+    let step = upload_route(&items_answer("disco-items-1", ""), &mut ft, SERVER)
+        .expect("пустой список — всё ещё ответ машины");
+
+    assert!(
+        step.events.is_empty(),
+        "на пустом списке сетовать рановато: {:?}",
+        step.events
+    );
+    assert_eq!(
+        step.out.iter().map(|p| p.to.to_string()).collect::<Vec<String>>(),
+        ["upload.montague.tld", "file.upload.montague.tld"],
+        "сервер ничего не перечислил — так хоть по конвенции спросим"
+    );
+    assert!(ft.discovery_in_flight, "зонды ещё в полёте");
+}
+
+#[test]
+fn t_a_foreign_iq_id_is_left_to_the_general_upload_code() {
+    let mut ft = FtState::new();
+    for id in ["upload-1", "mam-2", "bookmarks-3", "ibb-open-ibb-3"] {
+        assert!(
+            upload_route(&result(id), &mut ft, SERVER).is_none(),
+            "{id} — не discovery, машину это не касается"
+        );
+    }
+}
+
+#[test]
+fn t_the_receive_loop_asks_the_machine_rather_than_judging_items_itself() {
+    // Прежний цикл приёма сам выискивал в disco#items элемент со
+    // store/file — а у `<item/>` их не бывает (XEP-0363 §3), отсюда и
+    // «upload service discovery failed» на полностью исправном сервере.
+    let mod_src = std::fs::read_to_string("src/xmpp/mod.rs").expect("источник читается");
+    assert!(
+        !mod_src.contains("is_store_file_component"),
+        "о компоненте по `<item/>` судить нечем — пусть решает машина discovery"
+    );
+    let (before_machine, _) = mod_src
+        .split_once("pub(crate) fn upload_route")
+        .expect("машина на месте");
+    assert!(
+        before_machine.contains("upload_route(&other"),
+        "цикл приёма обязан отдавать ответы discovery машине"
+    );
+}
+
+#[test]
+fn t_the_component_is_asked_of_the_domain_not_the_account_jid() {
+    // XEP-0363 §3, пример «Client sends service discovery request to
+    // server»: от romeo@montague.tld/garden запрос идёт на montague.tld.
+    // На bare JID аккаунта сервер ответил бы своими пользовательскими
+    // items, и компонента мы бы никогда не увидели.
+    assert_eq!(upload_server("romeo@montague.tld/garden"), "montague.tld");
+    assert_eq!(upload_server("romeo@montague.tld"), "montague.tld");
+    assert_eq!(upload_server(""), "", "пока аккаунт не связан — спрашивать не у кого");
+}
