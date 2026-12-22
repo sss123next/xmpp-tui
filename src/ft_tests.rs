@@ -428,7 +428,7 @@ fn t_the_number_of_probes_stays_within_the_xep_0030_budget() {
 
 // --- Машина discovery: disco#items → зонды → подтверждённый сервис ---------
 
-use crate::xmpp::{upload_route, upload_server};
+use crate::xmpp::{iq_route, upload_route, upload_server, IqRoute};
 
 const SERVER: &str = "montague.tld";
 
@@ -746,5 +746,84 @@ fn t_the_ibb_branch_asks_the_config_rather_than_its_caller() {
     assert!(
         !branch.contains("4096"),
         "цифра из прошлой жизни снова стала истиной в последней инстанции"
+    );
+}
+
+// --- Роутер ответов: iq-error обязан доходить до машины ---------------------
+//
+// Prosody 13 на disco#items к домену отвечает `<iq type='error'>` с
+// service-unavailable (items домена у неё отдаёт отдельный модуль). Цикл
+// приёма брал id только у `Iq::Result`, поэтому отказ не попадал ни в одну
+// ветку: поиск сервиса навечно оставался «в полёте», а `/upload` — висеть на
+// «Requesting upload slot…» без единой строки в панели.
+
+#[test]
+fn отказ_сервера_на_disco_items_маршрутизируется_в_поиск_сервиса() {
+    let station = error("disco-items-3", "service-unavailable");
+    match iq_route(&station) {
+        IqRoute::UploadDiscovery { id } => assert_eq!(id, "disco-items-3"),
+        other => panic!(
+            "отказ на disco#items обязан дойти до машины поиска, получено {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn отказ_сервера_на_запрос_слота_маршрутизируется_в_обработчик_слота() {
+    let station = error("upload-0", "not-acceptable");
+    match iq_route(&station) {
+        IqRoute::UploadSlot { id } => assert_eq!(id, "upload-0"),
+        other => panic!(
+            "отказ по id upload-0 обязан дойти до обработчика слота, получено {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn отказ_кандидата_маршрутизируется_в_зонд() {
+    let station = error("disco-upload-1", "service-unavailable");
+    match iq_route(&station) {
+        IqRoute::UploadProbe { id } => assert_eq!(id, "disco-upload-1"),
+        other => panic!("отказ зонда обязан дойти до машины поиска, получено {other:?}"),
+    }
+}
+
+#[test]
+fn подтверждение_по_прежнему_маршрутизируется_как_ответ() {
+    assert!(
+        matches!(iq_route(&result("upload-0")), IqRoute::UploadSlot { .. }),
+        "iq-result по id upload-0 — ответ на запрос слота"
+    );
+    assert!(
+        matches!(
+            iq_route(&items_answer("disco-items-1", TWO_CANDIDATES)),
+            IqRoute::UploadDiscovery { .. }
+        ),
+        "iq-result на disco#items — ответ поиска"
+    );
+    assert!(
+        matches!(
+            iq_route(&info_answer("disco-upload-2", UPLOAD_INFO)),
+            IqRoute::UploadProbe { .. }
+        ),
+        "iq-result на disco#info — ответ зонда"
+    );
+}
+
+#[test]
+fn чужие_id_и_исходящий_get_не_уходят_в_ветки_загрузки() {
+    for id in ["bookmarks-1", "mam-prefs-2", "caps-3", ""] {
+        assert!(
+            matches!(iq_route(&error(id, "item-not-found")), IqRoute::Other),
+            "чужой id {id:?} не должен попадать в ветки загрузки"
+        );
+    }
+    let outgoing = iq(
+        "<iq type='get' id='upload-9' to='upload.example.org' xmlns='jabber:client'>\
+         <request xmlns='urn:xmpp:http:upload:0'/></iq>",
+    );
+    assert!(
+        matches!(iq_route(&outgoing), IqRoute::Other),
+        "исходящий iq-get — не ответ: роутер обязан его пропустить"
     );
 }

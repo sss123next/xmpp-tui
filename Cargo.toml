@@ -78,8 +78,13 @@ time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 # Spell checking (Hunspell-compatible)
 zspell = { version = "0.5", features = ["unstable-suggestions"] }
 
-# File Transfer (XEP-0363 HTTP Upload)
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# File Transfer (XEP-0363 HTTP Upload). Системные корни — не украшение: само
+# XMPP-соединение (tokio-xmpp) строит хранилище доверия на них, а `rustls-tls`
+# в одиночку знает только пакет Mozilla. Без системных корней аплоад на
+# собственный сервер с собственным CA падал, хотя соединение к тому же хосту
+# стояло. Веб-пакет оставляем: reqwest складывает оба набора, и на системе с
+# вывернутым хранилищем аплоад не умирает от отсутствия Let's Encrypt.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
 mime_guess = "2"
 
 # OpenPGP for XMPP (XEP-0373) — rpgp backend

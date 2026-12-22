@@ -2136,18 +2136,26 @@ async fn handle_event(
 
                             // HTTP Upload (XEP-0363): слот разбираем здесь, а
                             // поиск сервиса — целиком машина `upload_route`.
-                            if iq_id.starts_with("upload-") {
+                            // Маршрут берём из `iq_route`, а не из `iq_id`:
+                            // отказ приходит с тем же id, что и запрос (RFC
+                            // 6120 §8.3.1), а `iq_id` читается только у
+                            // результата — отказ сервера не попадал бы ни в
+                            // одну ветку и загрузка висла навечно.
+                            let ft_route = iq_route(&other);
+                            if let IqRoute::UploadSlot { ref id } = ft_route {
                                 let handled = handle_ft_iq(
-                                    &other, &iq_id, event_tx, ft_state,
+                                    &other, id, event_tx, ft_state,
                                 ).await;
                                 if handled {
                                     return true;
                                 }
                             }
 
-                            if iq_id.starts_with("disco-items-")
-                                || iq_id.starts_with("disco-upload-")
-                            {
+                            let ft_search = matches!(
+                                ft_route,
+                                IqRoute::UploadDiscovery { .. } | IqRoute::UploadProbe { .. }
+                            );
+                            if ft_search {
                                 let server = upload_server(local_jid);
                                 if let Some(step) = upload_route(&other, ft_state, &server) {
                                     for ev in step.events {
@@ -3658,11 +3666,18 @@ async fn handle_ft_iq(
                                     ));
                                 }
                                 Err(e) => {
-                                    tracing::error!("HTTP Upload PUT failed: {e}");
+                                    // Причина берётся из всей цепочки: Display
+                                    // reqwest говорит «error sending request»,
+                                    // а виновник — в source(). Имя файла тоже
+                                    // здесь: id слота человеку ни о чём не
+                                    // говорит, а загрузок за сессию бывает
+                                    // несколько.
+                                    let reason = xep_0363::http_error_text(&slot.put_url, &*e);
+                                    tracing::error!("HTTP Upload PUT failed: {reason}");
                                     let _ = tx.send(XmppEvent::FileTransfer(
                                         FtEvent::UploadFailed {
                                             id,
-                                            error: format!("HTTP PUT failed: {e}"),
+                                            error: format!("{} — {reason}", pending.filename),
                                         },
                                     ));
                                 }
@@ -3676,10 +3691,21 @@ async fn handle_ft_iq(
 
             false
         }
-        Iq::Error { id, payload: Some(el), .. } if id == iq_id => {
+        Iq::Error { id, .. } if id == iq_id => {
             if id.starts_with("upload-") {
                 if let Some(_pending) = ft_state.pending_slots.remove(id) {
-                    let slot_err = xep_0363::parse_slot_error(el);
+                    // Причина берётся из разобранного `StanzaError`: `payload`
+                    // с провода — эхо запроса либо ничего, требовать его
+                    // означало молча потерять любой отказ сервера.
+                    let slot_err = match iq {
+                        Iq::Error { error, .. } => {
+                            xep_0363::slot_error_from_stanza(error)
+                        }
+                        _ => xep_0363::UploadSlotError::Other {
+                            condition: "unknown".into(),
+                            text: String::new(),
+                        },
+                    };
                     let _ = event_tx.send(XmppEvent::FileTransfer(
                         FtEvent::UploadSlotFailed {
                             id: id.clone(),
@@ -3990,21 +4016,23 @@ async fn perform_http_put(
     data: &[u8],
     mime_type: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = reqwest::Client::builder()
-        .build()?;
+    let client = reqwest::Client::builder().build()?;
 
-    let mut req = client.put(&slot.put_url)
+    let mut req = client
+        .put(&slot.put_url)
         .body(data.to_vec())
         .header(reqwest::header::CONTENT_TYPE, mime_type);
 
-    // Добавляем заголовки из ответа сервера (Authorization, Cookie, Expires)
-    for (name, value) in &slot.headers {
-        if name.is_empty() || value.is_empty() {
+    // Заголовки из ответа сервера. Берутся не все подряд, а разрешённые §4, и
+    // без переводов строк (§8): сервис, которому мы доверяем слот, не должен
+    // получать возможность дописать в PUT что угодно или разорвать заголовок.
+    for (name, value) in xep_0363::put_headers(&slot.headers) {
+        if value.is_empty() {
             continue;
         }
         if let (Ok(h_name), Ok(h_value)) = (
             reqwest::header::HeaderName::from_bytes(name.as_bytes()),
-            reqwest::header::HeaderValue::from_str(value),
+            reqwest::header::HeaderValue::from_str(&value),
         ) {
             req = req.header(h_name, h_value);
         } else {
@@ -4014,10 +4042,21 @@ async fn perform_http_put(
 
     let resp = req.send().await?;
     let status = resp.status();
-    if status.is_success() || status.as_u16() == 201 {
+    if status.is_success() {
         Ok(())
     } else {
-        let body = resp.text().await.unwrap_or_default();
+        // Тело ответа — страница сервиса, а не объяснение: режем до одной
+        // строки, иначе в буфер статуса прилетают километры HTML.
+        let body: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect();
         Err(format!("HTTP {status}: {body}").into())
     }
 }
@@ -4214,6 +4253,48 @@ fn upload_server_jid(local_jid: &str) -> Option<Jid> {
         return None;
     }
     server.parse::<Jid>().ok()
+}
+
+/// Куда отнести ответ на IQ загрузки.
+///
+/// Три prefixed-id (disco#items → зонды disco#info → слот) живут в одном
+/// [`xep_0363::FtState`], а обрабатываются тремя разными местами. Раньше
+/// транспорт решал это на месте, читая id только у `Iq::Result` — и отказ
+/// сервера не попадал ни в одну ветку (см. [`iq_route`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IqRoute {
+    /// Ответ или отказ на запрос списка сервисов домена.
+    UploadDiscovery { id: String },
+    /// Ответ или отказ на зонд disco#info кандидата.
+    UploadProbe { id: String },
+    /// Ответ или отказ на запрос слота (XEP-0363 §5).
+    UploadSlot { id: String },
+    /// Не наша загрузка.
+    Other,
+}
+
+/// Маршрут IQ-станции загрузки — чистая и полная: id читается и у результата,
+/// и у отказа.
+///
+/// `Iq::Error` приходит с тем же id, что и запрос (RFC 6120 §8.3.1), поэтому
+/// отказ — обычный ответ на тот же id. Прежний транспорт брал id только у
+/// `Iq::Result`, и `<iq type='error' id='disco-items-3'>` не доходил ни до
+/// [`upload_route`], ни до [`handle_ft_iq`]: поиск сервиса оставался «в полёте»
+/// навсегда, а `/upload` висел на «Requesting upload slot…» без единой причины.
+pub(crate) fn iq_route(iq: &Iq) -> IqRoute {
+    let id = match iq {
+        Iq::Result { id, .. } | Iq::Error { id, .. } => id.as_str(),
+        _ => return IqRoute::Other,
+    };
+    if id.starts_with("disco-items-") {
+        IqRoute::UploadDiscovery { id: id.to_string() }
+    } else if id.starts_with("disco-upload-") {
+        IqRoute::UploadProbe { id: id.to_string() }
+    } else if id.starts_with("upload-") {
+        IqRoute::UploadSlot { id: id.to_string() }
+    } else {
+        IqRoute::Other
+    }
 }
 
 /// Машина поиска HTTP Upload-сервиса (XEP-0363 §3): disco#items → зонды
@@ -7287,6 +7368,54 @@ line 3</body>
         assert!(
             xml.ends_with("/>") || xml.ends_with("</message>"),
             "станция обязана быть напечатана целиком: {xml}"
+        );
+    }
+
+    /// `<iq type='error'/>` с провода не имеет `payload`: причина живёт в
+    /// разобранном `StanzaError` (см. `util::extract_iq_error_text`). Прежняя
+    /// ветка требовала `payload: Some(..)` и не срабатывала никогда — отказ
+    /// сервера не снимал ожидающий слот, и `/upload` вечно висел на
+    /// «Requesting upload slot…».
+    #[tokio::test]
+    async fn отказ_сервера_без_полезной_нагрузки_снимает_ожидающий_слот() {
+        let station: xmpp_parsers::iq::Iq = "<iq type='error' id='upload-0' \
+             to='me@example.org/tui' xmlns='jabber:client'>\
+             <error type='cancel'><service-unavailable \
+             xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>"
+            .parse::<minidom::Element>()
+            .expect("станция корректна")
+            .try_into()
+            .expect("Iq разбирается");
+
+        let mut ft = xep_0363::FtState::new();
+        ft.pending_slots.insert(
+            "upload-0".to_string(),
+            xep_0363::PendingSlot {
+                filename: "снимок.png".into(),
+                file_size: 70,
+                mime_type: "image/png".into(),
+                data: std::sync::Arc::new(vec![0u8; 70]),
+                peer: None,
+            },
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
+
+        let handled = handle_ft_iq(&station, "upload-0", &tx, &mut ft).await;
+
+        assert!(handled, "отказ по id upload-0 обязан быть обработан, а не проглочен");
+        assert!(
+            !ft.pending_slots.contains_key("upload-0"),
+            "ожидающий слот обязан быть снят, иначе загрузка зависнет навсегда"
+        );
+        let reason = match rx.try_recv() {
+            Ok(XmppEvent::FileTransfer(xep_0363::FtEvent::UploadSlotFailed { error, .. })) => {
+                error.to_string()
+            }
+            other => panic!("ожидался UploadSlotFailed, получено {other:?}"),
+        };
+        assert!(
+            reason.contains("service-unavailable"),
+            "в причине обязан звучать отказ сервера: {reason}"
         );
     }
 }

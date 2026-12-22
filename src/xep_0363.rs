@@ -281,17 +281,21 @@ impl FtState {
 // HTTP Upload helpers
 // ---------------------------------------------------------------------------
 
-/// RFC 3986 percent-encoding для filename (XEP-0363 требует percent-encode).
-fn urlencoding(s: &str) -> String {
+/// Экранирование XML-атрибута, взятого из чужой файловой системы.
+///
+/// Имя файла уходит в станзу как есть (см. `build_slot_request`), а приходит из
+/// FS, где законен и `&`, и `<`, и кавычка. Атрибут ограничен одинарными
+/// кавычками, поэтому экранируется и `'` — иначе станза перестаёт собираться.
+fn xml_escape_attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for byte in s.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => {
-                out.push_str(&format!("%{:02X}", byte));
-            }
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
         }
     }
     out
@@ -299,21 +303,112 @@ fn urlencoding(s: &str) -> String {
 
 /// Построить XML slot-запроса (XEP-0363 §4).
 ///
-/// Все не-ASCII символы filename percent-encoding — сервер HTTP Upload
-/// их декодирует сам. Размер — точный в байтах, content-type — MIME.
+/// Имя файла — сырое, каким его видит человек: XEP показывает запрос с
+/// `filename='très cool.jpg'` буквально, а percent-encoding §4 требует от
+/// URL-адреса, то есть от сервера, который эти URL строит. Прежний
+/// percent-encode на этом месте возвращал серверу другое имя (и просил положить
+/// в архив файл с именем вида `tr%C3%A8s%20cool.jpg`), а сервер, который всё же
+/// вставил имя в URL сырым, кодировал его второй раз. Экранируется только
+/// синтаксис XML. Размер — точный в байтах, content-type — MIME.
 pub fn build_slot_request(filename: &str, file_size: u64, mime_type: &str) -> String {
-    let encoded = urlencoding(filename);
+    let escaped = xml_escape_attr(filename);
     format!(
         r#"<request xmlns='{ns}'
-    filename='{enc}'
+    filename='{escaped}'
     size='{size}'
     content-type='{mime}'/>"#,
         ns = NS_HTTP_UPLOAD,
-        enc = encoded,
+        escaped = escaped,
         size = file_size,
         mime = mime_type,
     )
 }
+
+/// Имена заголовков, которым XEP-0363 §4 разрешает попасть в PUT.
+const ALLOWED_PUT_HEADERS: [&str; 3] = ["authorization", "cookie", "expires"];
+
+/// Заголовки PUT из ответа слота.
+///
+/// Сервер вправе прислать что угодно, а §4 требует взять из ответа ровно
+/// Authorization, Cookie и Expires («Other header names MUST be ignored by the
+/// requesting entity and MUST NOT be included in the HTTP request») и вырезать
+/// переводы строк из имён и значений (§8). Порядок: сначала вырезание переводов
+/// (§8), потом сверка с списком (§4) — иначе имя, испорченное переводом строки,
+/// не будет распознано вообще. Наружу имя отдаётся подстриженным: `HeaderName` с
+/// обрамляющим пробелом невалиден, и `reqwest` такой заголовок молча выбрасывает.
+/// Регистр имени не значим, порядок нескольких значений одного имени сохраняется,
+/// дубликаты не сливаются. Пустое имя — заголовка не бывает, такой выбрасываем.
+pub fn put_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            let name: String = name.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+            let name = name.trim();
+            if name.is_empty() || !ALLOWED_PUT_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+            {
+                return None;
+            }
+            let value: String = value.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+            Some((name.to_string(), value))
+        })
+        .collect()
+}
+
+/// Строка ошибки HTTP-запроса загрузки: URL и вся цепочка причин.
+///
+/// `Display` у `reqwest::Error` односложен — «error sending request for url
+/// (…)»; настоящий виновник (отвергнутый сертификат, не разрешился DNS, сервер
+/// сбросил соединение) живёт в `source()`. Без цепочки пользователь получает
+/// ровно ту строку, с которой пришёл в тикет.
+///
+/// Два порядка, которые легко перепутать. Элемент, повторяющий URL, сворачивается
+/// в `url (…)`: адрес слота длиннее самого сообщения, а в строке он уже напечатан
+/// в префиксе (прогон на ejabberd 2026-12-22 оставил после усечения только адрес —
+/// причина не влезла). Обрезается голова, а не хвост: корневая причина — последний
+/// элемент цепочки, обрезать её с той стороны, что не даёт ничего, кроме тишины.
+pub fn http_error_text(
+    url: &str,
+    err: &(dyn std::error::Error + Send + Sync + 'static),
+) -> String {
+    const LIMIT: usize = 200;
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        let text = collapse_url(&e.to_string(), url);
+        if !text.trim().is_empty() && !parts.iter().any(|p| *p == text) {
+            parts.push(text);
+        }
+        cur = e.source();
+    }
+    if parts.is_empty() {
+        parts.push("причина не названа".to_string());
+    }
+    let mut body = parts.join(" ← ");
+    let len = body.chars().count();
+    if len > LIMIT {
+        body = format!("…{}", body.chars().skip(len - LIMIT).collect::<String>());
+    }
+    format!("PUT {url}: {body}")
+}
+
+/// Заменяет URL, вписанный внутрь сообщения об ошибке, на `…`.
+///
+/// `reqwest` пересказывает адрес сам, причём в своей нормализации (кириллица
+/// уже процентно-закодирована), так что сравнение со строкой слота не работает:
+/// режем по скобке, в которую адрес упакован.
+fn collapse_url(message: &str, url: &str) -> String {
+    if message.contains(url) {
+        return message.replace(url, "…");
+    }
+    match message.split_once("url (") {
+        Some((head, tail)) => match tail.rfind(')') {
+            Some(close) => format!("{}url (…){}", head, &tail[close + 1..]),
+            None => format!("{head}url (…)"),
+        },
+        None => message.to_string(),
+    }
+}
+
 
 /// Разобрать `<slot>` ответ от upload-сервиса (XEP-0363 §4).
 pub fn parse_slot_response(el: &minidom::Element) -> Option<UploadSlot> {
@@ -339,46 +434,50 @@ pub fn parse_slot_response(el: &minidom::Element) -> Option<UploadSlot> {
     })
 }
 
-/// Разобрать ошибку слота (XEP-0363 §6).
+/// Ошибка слота (XEP-0363 §6) из разобранного `<error/>` пришедшей станции.
 ///
 /// Сервер возвращает `<not-acceptable/>` с `<file-too-large
 /// xmlns='urn:xmpp:http:upload:0'/>` и `<max-file-size>`, либо
-/// `<resource-constraint/>` с `<retry stamp='…'/>`, либо
-/// `<forbidden/>` / `<not-allowed/>`.
-pub fn parse_slot_error(el: &minidom::Element) -> UploadSlotError {
-    // Проверяем file-too-large
-    for child in el.children() {
-        if child.is("file-too-large", NS_HTTP_UPLOAD) {
-            let max_size = child
+/// `<resource-constraint/>` с `<retry stamp='…'/>`, либо `<forbidden/>` /
+/// `<not-allowed/>`. Разбирается `StanzaError`, а не элемент: с провода
+/// `Iq::Error.payload` — эхо нашего запроса либо ничего (RFC 6120 §8.3.1:
+/// сервер «MAY include» запрос, получатель «MUST NOT rely on this»), поэтому
+/// сырого `<error/>` у транспорта нет и быть не может. Прикладное условие
+/// XEP-0363 парсер складывает в `StanzaError::other`.
+pub fn slot_error_from_stanza(
+    error: &xmpp_parsers::stanza_error::StanzaError,
+) -> UploadSlotError {
+    if let Some(el) = &error.other {
+        if el.is("file-too-large", NS_HTTP_UPLOAD) {
+            let max_size = el
                 .children()
                 .find(|c| c.is("max-file-size", NS_HTTP_UPLOAD))
                 .and_then(|m| m.text().trim().parse::<u64>().ok())
                 .unwrap_or(0);
             return UploadSlotError::FileTooLarge { max_size };
         }
-        if child.is("retry", NS_HTTP_UPLOAD) {
-            let stamp = child.attr("stamp").map(|s| s.to_string());
-            return UploadSlotError::Retry { stamp };
+        if el.is("retry", NS_HTTP_UPLOAD) {
+            return UploadSlotError::Retry {
+                stamp: el.attr("stamp").map(str::to_string),
+            };
         }
     }
 
-    // Определяем condition по stanzas-defined error element
-    let condition = el
-        .children()
-        .find(|c| c.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && c.name() != "text")
-        .map(|c| c.name().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
-
-    // Текст ошибки
-    let text = el
-        .children()
-        .find(|c| c.is("text", "urn:ietf:params:xml:ns:xmpp-stanzas"))
-        .map(|t| t.text().trim().to_string())
+    // Тот же порядок, что у `util::stanza_error_reason`: сначала станза без
+    // языка, потом любой — чужой язык честнее голого имени условия.
+    let text = error
+        .texts
+        .get("")
+        .or_else(|| error.texts.values().next())
+        .map(|t| t.trim().to_string())
         .unwrap_or_default();
 
-    match condition.as_str() {
+    match crate::xmpp::util::condition_name(&error.defined_condition) {
         "forbidden" | "not-allowed" => UploadSlotError::NotAllowed,
-        _ => UploadSlotError::Other { condition, text },
+        condition => UploadSlotError::Other {
+            condition: condition.to_string(),
+            text,
+        },
     }
 }
 
@@ -617,23 +716,6 @@ pub struct PendingIbbOpen {
 mod tests {
     use super::*;
 
-    // --- URL encoding ---
-
-    #[test]
-    fn test_urlencoding_ascii_only() {
-        assert_eq!(urlencoding("hello.txt"), "hello.txt");
-    }
-
-    #[test]
-    fn test_urlencoding_spaces() {
-        assert_eq!(urlencoding("my file.jpg"), "my%20file.jpg");
-    }
-
-    #[test]
-    fn test_urlencoding_unicode() {
-        assert_eq!(urlencoding("très cool.jpg"), "tr%C3%A8s%20cool.jpg");
-    }
-
     // --- Slot request ---
 
     #[test]
@@ -649,10 +731,206 @@ mod tests {
 
     #[test]
     fn test_build_slot_request_unicode() {
+        // XEP-0363 §4 показывает запрос буквально с сырым именем:
+        // `filename='très cool.jpg'`. Percent-encoding здесь обязанностью
+        // сервера, который строит PUT/GET-URL (§4: «Non ASCII characters MUST
+        // be percent-encoded» — про URL, не про атрибут).
         let xml = build_slot_request("très cool.jpg", 23456, "image/jpeg");
-        assert!(xml.contains("filename='tr%C3%A8s%20cool.jpg'"));
+        assert!(xml.contains("filename='très cool.jpg'"));
         let elem: Result<minidom::Element, _> = xml.parse();
         assert!(elem.is_ok());
+    }
+
+    #[test]
+    fn test_сырое_имя_файла_возвращается_из_xml_без_искажений() {
+        // Имя уходит как есть, значит XML-атрибут обязан быть экранирован:
+        // «&» в имени ломала бы станзу, а percent-encoding возвращал бы
+        // серверу другое имя вместо того, что видит человек.
+        for name in [
+            "très cool.jpg",
+            "a&b.png",
+            "отчёт <2026>.pdf",
+            "quote\"apos'.txt",
+        ] {
+            let xml = build_slot_request(name, 10, "application/octet-stream");
+            let elem: minidom::Element = xml
+                .parse()
+                .unwrap_or_else(|e| panic!("станза с именем {name:?} не разобранна: {e}"));
+            let got = elem
+                .attr("filename")
+                .unwrap_or_else(|| panic!("атрибута filename нет в {xml}"));
+            assert_eq!(got, name, "имя файла исказилось в слот-запросе");
+        }
+    }
+
+    #[test]
+    fn test_размер_и_тип_уходят_числом_и_mime_без_экранирования() {
+        let xml = build_slot_request("файл.bin", 4_294_967_296, "application/octet-stream");
+        let elem: minidom::Element = xml.parse().expect("станза разбирается");
+        assert_eq!(elem.attr("size"), Some("4294967296"));
+        assert_eq!(elem.attr("content-type"), Some("application/octet-stream"));
+    }
+
+    #[test]
+    fn test_сырой_url_сервера_нормализует_парсер_а_не_мы() {
+        // Сняв percent-encoding с имени, мы полагаемся на то, что ленивый
+        // сервис, вставивший имя в URL сырым, не ломает запрос: PUT идёт через
+        // `Url`, который кодирует путь сам. Это ровно тот парсер, что стоит за
+        // `client.put(&slot.put_url)`.
+        let url = reqwest::Url::parse("https://h/upload/tok/моё имя.png").expect("URL разбирается");
+        let path = url.path();
+        assert!(path.starts_with("/upload/tok/"), "путь поехал: {path}");
+        assert!(path.ends_with(".png"), "расширение потеряно: {path}");
+        assert!(!path.contains(' '), "пробел не закодирован: {path}");
+        assert!(
+            !path.chars().any(|c| !c.is_ascii()),
+            "не-ASCII в пути не закодирован: {path}"
+        );
+    }
+
+    #[test]
+    fn test_http_upload_доверяет_тем_же_корням_что_и_xmpp_соединение() {
+        // Доверие собирает не код, а набор фич reqwest: с одним только
+        // `rustls-tls` клиент знает веб-пакет Mozilla и не знает ни одного
+        // системного корня. Итог: аплоад на собственный сервер с собственным CA
+        // падает, хотя XMPP-соединение к этому же серверу поднимается — его
+        // `tokio-xmpp` строит хранилище на системных корнях.
+        let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+            .expect("манифест читается");
+        let line = manifest
+            .lines()
+            .find(|l| l.trim_start().starts_with("reqwest "))
+            .expect("reqwest объявлен в манифесте");
+        assert!(
+            line.contains("rustls-tls-native-roots"),
+            "reqwest собран без системных корней, аплоад не увидит CA системы: {line}"
+        );
+    }
+
+    // --- Заголовки PUT (XEP-0363 §4, §8) ---
+
+    #[test]
+    fn test_в_put_уходят_только_разрешённые_заголовки() {
+        // §4: «Other header names MUST be ignored by the requesting entity and
+        // MUST NOT be included in the HTTP request». Разрешены ровно три,
+        // регистр имени не важен.
+        let got = put_headers(&[
+            ("Content-Type".into(), "image/png".into()),
+            ("Authorization".into(), "Basic abc".into()),
+            ("expires".into(), "Wed, 21 Oct 2026 07:28:00 GMT".into()),
+            ("X-Custom".into(), "leak".into()),
+            ("".into(), "пустое имя".into()),
+            ("Cookie".into(), "sid=1".into()),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                ("Authorization".into(), "Basic abc".into()),
+                ("expires".into(), "Wed, 21 Oct 2026 07:28:00 GMT".into()),
+                ("Cookie".into(), "sid=1".into()),
+            ],
+            "в PUT уехали чужие заголовки либо потерялся разрешённый"
+        );
+    }
+
+    #[test]
+    fn test_переводы_строк_из_заголовков_вырезаются_а_порядок_дублей_остаётся() {
+        // §8: «Requesting entities MUST strip any newline characters from the
+        // HTTP header names and values». §4: порядок нескольких значений одного
+        // имени обязан сохраниться.
+        let got = put_headers(&[
+            ("Cookie".into(), "a=1\r\nInjected: yes".into()),
+            ("Cook\nie".into(), "b=2".into()),
+            ("Cookie".into(), "c=3".into()),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                ("Cookie".into(), "a=1Injected: yes".into()),
+                ("Cookie".into(), "b=2".into()),
+                ("Cookie".into(), "c=3".into()),
+            ],
+            "переводы строк не вырезаны или перепутан порядок значений"
+        );
+    }
+
+    // --- Текст ошибки загрузки ---
+
+    #[test]
+    fn test_текст_ошибки_put_доезжает_до_настоящей_причины() {
+        // Display у reqwest::Error односложен («error sending request for
+        // url …»): без source() пользователь видит именно то, что и в тикете,
+        // — «HTTP PUT failed: error sending request», где нет ни отвергнутого
+        // сертификата, ни DNS, ни отказа в соединении.
+        let cause = Chain("rustls: invalid peer certificate [UntrustedCert]".into(), None);
+        let top = Chain(
+            "error sending request for url (https://upload.example.org:5280/upload/ab/cd.png)".into(),
+            Some(Box::new(cause)),
+        );
+        let text = http_error_text(
+            "https://upload.example.org:5280/upload/ab/cd.png",
+            &top,
+        );
+        assert!(
+            text.contains("UntrustedCert"),
+            "причина осталась в source(): {text}"
+        );
+        assert!(text.contains(":5280/upload/ab/cd.png"), "URL потерян: {text}");
+        // reqwest пересказывает адрес внутри своего сообщения; во всей строке
+        // он обязан остаться ровно один раз, иначе на адресе слота об него
+        // разбивается лимит длины.
+        assert_eq!(
+            text.matches("upload.example.org").count(),
+            1,
+            "URL продублирован, лимит съеден адресом: {text}"
+        );
+    }
+
+    #[test]
+    fn test_текст_ошибки_put_без_причины_остаётся_читаемым() {
+        let top = Chain("error sending request".into(), None);
+        let text = http_error_text("https://h/x", &top);
+        assert_eq!(text, "PUT https://h/x: error sending request");
+    }
+
+    #[test]
+    fn test_длинная_цепочка_не_съедает_корневую_причину() {
+        // Обрезать голову, а не хвост: корневая причина — последний элемент.
+        // Прежнее усечение оставляло в статусе «error sending request for url
+        // (https://…/» — то есть ровно то, с чем пользователь и пришёл.
+        let root = Chain("invalid peer certificate: UnknownIssuer".into(), None);
+        let middle = Chain("y".repeat(5_000), Some(Box::new(root)));
+        let top = Chain("error sending request".into(), Some(Box::new(middle)));
+        let text = http_error_text("https://h/x", &top);
+        assert!(
+            text.contains("UnknownIssuer"),
+            "обрезка съела корневую причину: {text}"
+        );
+        assert!(
+            text.chars().count() <= "https://h/x".chars().count() + 220,
+            "строка не обрезана: {} символов",
+            text.chars().count()
+        );
+        assert!(
+            text.starts_with("PUT https://h/x: …"),
+            "усечение головы не помечено: {text}"
+        );
+    }
+
+    /// Узел цепочки ошибок — тем же механизмом `source()` пользуется reqwest.
+    #[derive(Debug)]
+    struct Chain(String, Option<Box<dyn std::error::Error + Send + Sync>>);
+
+    impl std::fmt::Display for Chain {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for Chain {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_ref().map(|e| &**e as &(dyn std::error::Error + 'static))
+        }
     }
 
     // --- Slot response ---
@@ -694,75 +972,111 @@ mod tests {
         assert!(parse_slot_response(&elem).is_none());
     }
 
-    // --- Slot error parsing ---
+    // --- Ошибка слота из пришедшей станции ---
 
-    #[test]
-    fn test_parse_slot_error_file_too_large() {
-        let xml = r#"<error xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' type='modify'>
-  <not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
-  <file-too-large xmlns='urn:xmpp:http:upload:0'>
-    <max-file-size>5242880</max-file-size>
-  </file-too-large>
-</error>"#;
-        let elem: minidom::Element = xml.parse().unwrap();
-        match parse_slot_error(&elem) {
-            UploadSlotError::FileTooLarge { max_size } => assert_eq!(max_size, 5242880),
-            other => panic!("expected FileTooLarge, got {other:?}"),
+    /// Разбирает отказ так, как его видит транспорт: станцией `Iq`, а не
+    /// отдельным элементом. Именно так он приходит с провода.
+    fn iq_error(xml: &str) -> xmpp_parsers::stanza_error::StanzaError {
+        let iq: xmpp_parsers::iq::Iq = xml
+            .parse::<minidom::Element>()
+            .expect("станция корректна")
+            .try_into()
+            .expect("Iq разбирается");
+        match iq {
+            xmpp_parsers::iq::Iq::Error { error, payload, .. } => {
+                assert!(
+                    payload.is_none(),
+                    "с провода `payload` обязан быть пуст — иначе тест не про тот путь"
+                );
+                error
+            }
+            other => panic!("ожидался Iq::Error, получено {other:?}"),
         }
     }
 
     #[test]
-    fn test_parse_slot_error_retry() {
-        let xml = r#"<error xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' type='wait'>
-  <resource-constraint xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
-  <retry xmlns='urn:xmpp:http:upload:0' stamp='2025-06-17T12:00:00Z'/>
-</error>"#;
-        let elem: minidom::Element = xml.parse().unwrap();
-        match parse_slot_error(&elem) {
+    fn отказ_из_станции_несёт_file_too_large_с_лимитом() {
+        let error = iq_error(
+            r#"<iq type='error' id='upload-1' xmlns='jabber:client'>
+  <error type='modify'>
+    <not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+    <file-too-large xmlns='urn:xmpp:http:upload:0'>
+      <max-file-size>5242880</max-file-size>
+    </file-too-large>
+  </error>
+</iq>"#,
+        );
+        match slot_error_from_stanza(&error) {
+            UploadSlotError::FileTooLarge { max_size } => {
+                assert_eq!(max_size, 5242880, "лимит обязан дойти до пользователя")
+            }
+            other => panic!("ожидался FileTooLarge, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn отказ_из_станции_несёт_retry_со_временем() {
+        let error = iq_error(
+            r#"<iq type='error' id='upload-2' xmlns='jabber:client'>
+  <error type='wait'>
+    <resource-constraint xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+    <retry xmlns='urn:xmpp:http:upload:0' stamp='2026-12-22T12:00:00Z'/>
+  </error>
+</iq>"#,
+        );
+        match slot_error_from_stanza(&error) {
             UploadSlotError::Retry { stamp } => {
-                assert_eq!(stamp, Some("2025-06-17T12:00:00Z".into()))
+                assert_eq!(stamp.as_deref(), Some("2026-12-22T12:00:00Z"))
             }
-            other => panic!("expected Retry, got {other:?}"),
+            other => panic!("ожидался Retry, получено {other:?}"),
         }
     }
 
     #[test]
-    fn test_parse_slot_error_forbidden() {
-        let xml = r#"<error xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' type='auth'>
-  <forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
-  <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>Upload quota exceeded</text>
-</error>"#;
-        let elem: minidom::Element = xml.parse().unwrap();
-        match parse_slot_error(&elem) {
-            UploadSlotError::NotAllowed => {}
-            other => panic!("expected NotAllowed, got {other:?}"),
-        }
+    fn отказ_из_станции_без_нагрузки_называет_условие() {
+        let error = iq_error(
+            r#"<iq type='error' id='upload-3' xmlns='jabber:client'>
+  <error type='cancel'>
+    <service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+  </error>
+</iq>"#,
+        );
+        let reason = slot_error_from_stanza(&error).to_string();
+        assert_eq!(reason, "service-unavailable", "условие — единственное, что сказал сервер");
     }
 
     #[test]
-    fn test_parse_slot_error_not_allowed() {
-        let xml = r#"<error xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' type='cancel'>
-  <not-allowed xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
-</error>"#;
-        let elem: minidom::Element = xml.parse().unwrap();
-        match parse_slot_error(&elem) {
-            UploadSlotError::NotAllowed => {}
-            other => panic!("expected NotAllowed, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_parse_slot_error_other() {
-        let xml = r#"<error xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' type='cancel'>
-  <service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
-</error>"#;
-        let elem: minidom::Element = xml.parse().unwrap();
-        match parse_slot_error(&elem) {
-            UploadSlotError::Other { condition, .. } => {
-                assert_eq!(condition, "service-unavailable")
+    fn отказ_из_станции_не_теряет_человеческий_текст() {
+        let error = iq_error(
+            r#"<iq type='error' id='upload-4' xmlns='jabber:client'>
+  <error type='cancel'>
+    <gone xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+    <text xml:lang='en' xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>slot expired</text>
+  </error>
+</iq>"#,
+        );
+        match slot_error_from_stanza(&error) {
+            UploadSlotError::Other { condition, text } => {
+                assert_eq!(condition, "gone");
+                assert_eq!(text, "slot expired", "сервер объяснил причину — её и показываем");
             }
-            other => panic!("expected Other, got {other:?}"),
+            other => panic!("ожидался Other, получено {other:?}"),
         }
+    }
+
+    #[test]
+    fn отказ_из_станции_узнаёт_запрет() {
+        let error = iq_error(
+            r#"<iq type='error' id='upload-5' xmlns='jabber:client'>
+  <error type='auth'>
+    <forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+  </error>
+</iq>"#,
+        );
+        assert!(matches!(
+            slot_error_from_stanza(&error),
+            UploadSlotError::NotAllowed
+        ));
     }
 
     // --- Max file size parsing ---

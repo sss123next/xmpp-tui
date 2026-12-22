@@ -4,6 +4,10 @@
 #
 #   drive.sh <конфиг-клиента> [каталог-артефактов] [сценарий]
 #
+# Окружение клиента урезано (env -i): прокси и системные TLS-корни наружу не
+# текут. Что нужно конкретному прогону — передаётся строкой SIM_CLIENT_ENV
+# ("SSL_CERT_FILE=… NO_PROXY=localhost,127.0.0.1"), значения без пробелов.
+#
 # Сценарий — текстовый файл, по одной инструкции в строке:
 #   key:<текст>      отправить строку в TUI и Enter
 #   raw:<текст>      отправить строку в TUI без Enter
@@ -39,7 +43,7 @@ $TM kill-server 2>/dev/null
 $TM new-session -d -s sim -x 140 -y 40 \
   "env -i PATH=/run/current-system/sw/bin:/usr/bin:/bin HOME=$E \
      XDG_CONFIG_HOME=$E/cfg XDG_DATA_HOME=$E/data XDG_STATE_HOME=$E/state \
-     XDG_CACHE_HOME=$E/cache TMPDIR=/tmp \
+     XDG_CACHE_HOME=$E/cache TMPDIR=/tmp ${SIM_CLIENT_ENV:-} \
      $BIN --config $CFG; echo '--- клиент завершился, код '\$?' ---'; sleep 90"
 
 pane() { $TM capture-pane -pt sim -S -80 > "$R/pane-$1.txt"; }

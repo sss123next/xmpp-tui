@@ -1,0 +1,22 @@
+# П.3 на втором сервере: Prosody 13. Имя файла уходит СЫРЫМ, PUT идёт по TLS на
+# системных корнях. XEP-0363 здесь обслуживает mod_http_file_share (модуля
+# http_upload в билете нет) — он вставляет filename в путь URL сам, поэтому с
+# percent-encoded именем от клиента кодирование складывалось второй раз и на
+# диске оставалось %25D0%25…. Здесь это видно по имени файла в
+# data/http_file_share/upload.localhost/.
+#
+# Второй подарок: слот у этого модуля нового формата —
+# <put url><header name="Authorization">Bearer …</header></put>. Значит PUT без
+# разрешённого заголовка получает 403 вместо 201, и allowlist из
+# xep_0363::put_headers проверяется по-настоящему, а не на юнит-мокапе.
+wait-socket:
+pause:6
+cap:старт
+cmd:/join muc-mam@muc.localhost tester
+pause:6
+cmd:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+pause:14
+cap:загрузка
+cmd:/echo шаг после загрузки
+pause:3
+cap:после

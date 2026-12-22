@@ -118,7 +118,7 @@ pub fn format_rfc3339(ts: i64) -> Option<String> {
 /// текстом для пользователя. Match намеренно без `_`: пусть сборка упадёт, когда
 /// апстрим добавит условие, чем молча соврёт «unknown error» там, где сервер
 /// объяснил причину.
-fn condition_name(
+pub(crate) fn condition_name(
     condition: &xmpp_parsers::stanza_error::DefinedCondition,
 ) -> &'static str {
     use xmpp_parsers::stanza_error::DefinedCondition as C;

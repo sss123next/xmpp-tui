@@ -1,0 +1,22 @@
+# П.3: XEP-0363 — имя файла уходит сырым, PUT ходит по TLS на системных
+# корнях, а текст ошибки называет настоящую причину.
+#
+# Красный прогон (CA стенда не в доверии): соединение стоит — c2s стенда
+# незашифрован (tls = "disabled"), а PUT на https://localhost:5380 обязан
+# упасть. Текст падения обязан назвать причину ('invalid peer certificate:
+# UnknownIssuer'), а не голое 'error sending request for url'.
+#
+# Зелёный прогон (SIM_CLIENT_ENV="SSL_CERT_FILE=ca.pem"): в логе сервера
+# <request> с СЫРЫМ filename (никакого %D0%BD...), PUT получает 201, в буфере
+# появляется ссылка, на диске — файл под своим именем.
+wait-socket:
+pause:6
+cap:старт
+cmd:/join muc-mam@conference.localhost tester
+pause:6
+cmd:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+pause:14
+cap:загрузка
+cmd:/echo шаг после загрузки
+pause:3
+cap:после
