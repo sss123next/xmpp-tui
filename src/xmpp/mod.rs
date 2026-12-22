@@ -618,7 +618,7 @@ async fn run(
     warn_about_tls(&account.network.tls, event_tx);
 
     // OX (XEP-0373) — инициализация
-    let mut ox_state = OxState::from_config(account.openpgp.enabled);
+    let mut ox_state = OxState::from_config(bare_jid.as_str(), account.openpgp.enabled);
 
     // Основной reconnect-цикл
     #[allow(unused_assignments)]

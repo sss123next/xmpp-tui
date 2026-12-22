@@ -20,10 +20,12 @@ pub struct OxState {
 }
 
 impl OxState {
-    /// Открыть OX-состояние по конфигу аккаунта.
-    pub fn from_config(ox_enabled: bool) -> Self {
+    /// Открыть OX-состояние по конфигу аккаунта. `jid` — bare JID: ключи
+    /// живут в каталоге аккаунта, иначе два аккаунта подписывались бы одним
+    /// профилем.
+    pub fn from_config(jid: &str, ox_enabled: bool) -> Self {
         let manager = if ox_enabled {
-            match OxManager::open() {
+            match OxManager::open_for(jid) {
                 Ok(mut mgr) => {
                     if let Err(e) = mgr.ensure_key() {
                         tracing::warn!("OX key setup failed: {e}");

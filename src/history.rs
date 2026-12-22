@@ -13,7 +13,7 @@
 //! ключа всё это умножается в строках (`test_replay_is_idempotent`).
 
 use rusqlite::{params, Connection};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Фильтры для поиска, извлекаемые из строки запроса.
 #[derive(Debug, Clone, Default)]
@@ -331,12 +331,34 @@ pub struct History {
 }
 
 impl History {
-    /// Открыть или создать БД истории в стандартной директории.
-    pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir =
-            config_dir().ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — истории негде жить")?;
-        std::fs::create_dir_all(&dir)?;
-        Self::open_at(&dir)
+    /// Открыть или создать БД истории **этого аккаунта** —
+    /// `<XDG_CONFIG_HOME>/xmpp-tui/<jid>/history.db`.
+    ///
+    /// Раздельные базы на аккаунт нужны потому, что выборки фильтруются по
+    /// `jid_remote`: контакт или комната у двух аккаунтов общие, и в общей
+    /// базе второй клиент показывал бы переписку первого, включая исходящие.
+    ///
+    /// Прежняя общая база не переносится и не удаляется: если она есть, а
+    /// своей ещё нет, в журнал ложится `WARN` с обоими путями — история
+    /// «начинается с нуля» не должна выглядеть как её потеря.
+    pub fn open_for(jid: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = crate::paths::history_dir(jid)
+            .ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — истории негде жить")?;
+        let fresh = !dir.join("history.db").exists();
+        let history = Self::open_at(&dir)?;
+        if fresh {
+            if let Some(legacy) = crate::paths::legacy_history_db() {
+                if legacy.exists() {
+                    tracing::warn!(
+                        "История аккаунта {jid} начинается с нуля: новая база в {:?}, \
+                         прежняя общая база {:?} осталась нетронутой и больше не открывается",
+                        dir.join("history.db"),
+                        legacy
+                    );
+                }
+            }
+        }
+        Ok(history)
     }
 
     /// Открыть или создать БД истории в указанной директории.
@@ -1551,18 +1573,6 @@ fn migrate_dedup(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 // ---------------------------------------------------------------------------
-// Пути
-// ---------------------------------------------------------------------------
-
-/// Директория конфига xmpp-tui (~/.config/xmpp-tui).
-///
-/// `None` — когда не задано ни `XDG_CONFIG_HOME` (пустое значение считается
-/// отсутствующим, XDG Base Directory), ни `HOME`: история тогда обязана
-/// отказаться открываться, а не завести базу в директории запуска.
-fn config_dir() -> Option<PathBuf> {
-    crate::xdg_dir("XDG_CONFIG_HOME", ".config").map(|base| base.join("xmpp-tui"))
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -2229,10 +2239,10 @@ mod tests {
     }
 
     /// Пустой `XDG_CONFIG_HOME` = отсутствующий (XDG Base Directory). Иначе
-    /// `History::open` делал `create_dir_all("xmpp-tui")`: база истории
-    /// молча заводилась в директории запуска, а прежняя история «исчезала».
+    /// путь истории делал `create_dir_all("xmpp-tui")`: база молча заводилась
+    /// в директории запуска, а прежняя история «исчезала».
     #[test]
-    fn test_history_config_dir_ignores_an_empty_xdg_config_home() {
+    fn test_history_root_ignores_an_empty_xdg_config_home() {
         let _env = crate::EnvGuard::lock();
         let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
         let saved_home = std::env::var("HOME").ok();
@@ -2240,7 +2250,7 @@ mod tests {
         std::env::set_var("HOME", "/home/tester");
 
         assert_eq!(
-            config_dir().unwrap(),
+            crate::paths::shared_config_root().unwrap(),
             std::path::PathBuf::from("/home/tester/.config/xmpp-tui"),
             "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
         );

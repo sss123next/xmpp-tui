@@ -3,7 +3,7 @@
 //! Позволяет отправлять команды XMPP-клиенту из внешних скриптов:
 //!
 //! ```sh
-//! echo '/say user@example.org Привет из скрипта!' | socat - ~/.local/share/xmpp-tui/socket
+//! echo '/say user@example.org Привет из скрипта!' | socat - ~/.local/share/xmpp-tui/user@example.org/socket
 //! ```
 //!
 //! Формат: plain text, одна команда на строку.
@@ -38,7 +38,10 @@ impl ControlServer {
     /// что замечает запуск второй копии поверх уже работающей.
     /// `cmd_tx` — канал для отправки команд в XMPP-цикл.
     ///
-    /// Если `socket_path` — директория, вычисляется `$XDG_DATA_HOME/xmpp-tui/socket`.
+    /// Путь строит вызывающая сторона: [`default_socket_path_for`] даёт
+    /// `$XDG_DATA_HOME/xmpp-tui/<jid>/socket`, явный `socket_path` из конфига
+    /// важнее. Директория на входе специально не распознаётся — `bind` в неё
+    /// ошибётся, и это честнее, чем молча дописать к ней `socket`.
     pub async fn listen<P: AsRef<Path>>(
         socket_path: P,
         cmd_tx: mpsc::UnboundedSender<XmppCommand>,
@@ -242,14 +245,19 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Вычислить путь к сокету по умолчанию (`XDG_DATA_HOME`, иначе `$HOME`).
+/// Вычислить путь к сокету **этого аккаунта** (`XDG_DATA_HOME`, иначе `$HOME`).
 ///
 /// `None` — когда не задано ни переменной (пустая = не задана, XDG Base
 /// Directory), ни `HOME`. Строить `xmpp-tui/socket` относительно текущей
 /// директории нельзя: сокет, которого «нет», лучше сокета, который возник там,
 /// где его не ждали.
-pub fn default_socket_path() -> Option<PathBuf> {
-    crate::xdg_dir("XDG_DATA_HOME", ".local/share").map(|base| base.join("xmpp-tui").join("socket"))
+///
+/// Подкаталог по имени аккаунта — не косметика. С общим путём второй клиент
+/// (с другим аккаунтом) находил живой сокет первого и отказывался поднять
+/// свой: управляющий канал был доступен ровно одному процессу из двух, и оба
+/// отказа выглядели как «занят другим запущенным клиентом».
+pub fn default_socket_path_for(jid: &str) -> Option<PathBuf> {
+    crate::paths::socket_path(jid)
 }
 
 // ---------------------------------------------------------------------------
@@ -419,7 +427,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // default_socket_path
+    // default_socket_path_for
     // -----------------------------------------------------------------------
 
     #[test]
@@ -428,8 +436,12 @@ mod tests {
         let saved = std::env::var("XDG_DATA_HOME").ok();
         std::env::set_var("XDG_DATA_HOME", "/tmp/xdg-data");
 
-        let p = default_socket_path().expect("база есть — путь обязан построиться");
-        assert_eq!(p, std::path::PathBuf::from("/tmp/xdg-data/xmpp-tui/socket"));
+        let p = default_socket_path_for("sss@example.org")
+            .expect("база есть — путь обязан построиться");
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/tmp/xdg-data/xmpp-tui/sss@example.org/socket")
+        );
 
         if let Some(v) = saved {
             std::env::set_var("XDG_DATA_HOME", v);
@@ -446,10 +458,11 @@ mod tests {
         std::env::remove_var("XDG_DATA_HOME");
         std::env::set_var("HOME", "/home/testuser");
 
-        let p = default_socket_path().expect("база есть — путь обязан построиться");
+        let p = default_socket_path_for("sss@example.org")
+            .expect("база есть — путь обязан построиться");
         assert_eq!(
             p,
-            std::path::PathBuf::from("/home/testuser/.local/share/xmpp-tui/socket")
+            std::path::PathBuf::from("/home/testuser/.local/share/xmpp-tui/sss@example.org/socket")
         );
 
         if let Some(v) = saved_data {
@@ -478,7 +491,7 @@ mod tests {
         std::env::remove_var("HOME");
 
         assert_eq!(
-            default_socket_path(),
+            default_socket_path_for("sss@example.org"),
             None,
             "без базы путь обязан не строиться"
         );
@@ -493,6 +506,21 @@ mod tests {
         } else {
             std::env::remove_var("HOME");
         }
+    }
+
+    /// Раньше сокет был один на все клиенты: второй (с другим аккаунтом)
+    /// находил живой сокет первого и отказывался его поднимать — управляющий
+    /// канал не работал ни у кого, кроме первого.
+    #[test]
+    fn test_сокеты_двух_аккаунтов_не_пересекаются() {
+        let base = std::path::Path::new("/tmp/xdg-data");
+        let first = crate::paths::socket_path_in(base, "sss@example.org").expect("база передана");
+        let second = crate::paths::socket_path_in(base, "boss@example.org").expect("база передана");
+        assert_ne!(first, second, "у каждого аккаунта свой сокет");
+        assert!(
+            !first.starts_with(&second),
+            "путь одного сокета не имеет права быть каталогом другого"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -589,10 +617,11 @@ mod tests {
         std::env::set_var("XDG_DATA_HOME", "");
         std::env::set_var("HOME", "/home/tester");
 
-        let p = default_socket_path().expect("база есть — путь обязан построиться");
+        let p = default_socket_path_for("sss@example.org")
+            .expect("база есть — путь обязан построиться");
         assert_eq!(
             p,
-            std::path::PathBuf::from("/home/tester/.local/share/xmpp-tui/socket"),
+            std::path::PathBuf::from("/home/tester/.local/share/xmpp-tui/sss@example.org/socket"),
             "пустой XDG_DATA_HOME обязан означать «используй HOME»"
         );
 

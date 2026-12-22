@@ -304,7 +304,9 @@ pub struct ControlConfig {
     /// Включить управляющий сокет.
     #[serde(default = "default_control_enabled")]
     pub enabled: bool,
-    /// Путь к Unix-сокету (POSIX). Если не задан — `$XDG_DATA_HOME/xmpp-tui/socket`.
+    /// Путь к Unix-сокету (POSIX). Если не задан —
+    /// `$XDG_DATA_HOME/xmpp-tui/<jid>/socket`, то есть сокет свой на каждый
+    /// аккаунт (`control::default_socket_path_for`).
     #[serde(default)]
     pub socket_path: Option<String>,
 }

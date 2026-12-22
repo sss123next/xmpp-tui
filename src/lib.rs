@@ -13,6 +13,8 @@ pub mod fuzzy;
 pub mod help;
 pub mod history;
 pub mod mam;
+/// Пути хранения по аккаунтам: своя поддиректория на каждый bare JID.
+pub mod paths;
 pub mod screen_check;
 pub mod secret;
 pub mod spell;

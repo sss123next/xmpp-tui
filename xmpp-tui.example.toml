@@ -206,7 +206,10 @@ history_gap_fill_step_days = 1
 # Enable the Unix-domain control socket for external commands.
 # Disabled by default for security; enable only when you need it.
 enabled = false
-# Explicit socket path.  Default: $XDG_DATA_HOME/xmpp-tui/socket
+# Explicit socket path.  Default: $XDG_DATA_HOME/xmpp-tui/<jid>/socket,
+# where <jid> is the account's bare JID — each account gets its own socket,
+# so a second client with another account no longer finds the first one's
+# live socket and refuses to listen.
 # socket_path = "/run/user/1000/xmpp-tui.sock"
 
 # ── Secrets ─────────────────────────────────────────────────────────────────

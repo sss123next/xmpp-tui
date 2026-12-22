@@ -478,10 +478,14 @@ tail -f ~/.local/state/xmpp-tui/xmpp-tui.log | grep -E 'mam-|MAM |extract_mam|Re
 
 | Файл | Назначение |
 |---|---|
-| `~/.config/xmpp-tui/config.toml` | Конфигурация |
-| `~/.config/xmpp-tui/history.db` | SQLite-история (FTS5, WAL) |
-| `~/.local/state/xmpp-tui/xmpp-tui.log` | Лог-файл (дописывается) |
-| `~/.local/state/xmpp-tui/socket` | Управляющий сокет (если включён) |
+| `~/.config/xmpp-tui/config.toml` | Конфигурация (одна на все аккаунты) |
+| `~/.config/xmpp-tui/<jid>/history.db` | SQLite-история **аккаунта** (FTS5, WAL). `<jid>` — bare JID, например `sss@example.org`; у каждого аккаунта своя база |
+| `~/.config/xmpp-tui/<jid>/openpgp/` | Ключи OpenPGP аккаунта: `secret.key`, `public.key` |
+| `~/.local/share/xmpp-tui/<jid>/socket` | Управляющий сокет аккаунта (если включён) |
+| `~/.local/share/xmpp-tui/secrets.enc` | Builtin-хранилище секретов — общее, хранит пароли хостов |
+| `~/.local/share/xmpp-tui/dictionary.aff` | Личный словарь spell-чекера — общий |
+| `~/.local/state/xmpp-tui/xmpp-tui.log` | Лог-файл (дописывается) — общий |
+| `~/.config/xmpp-tui/history.db` (без `<jid>`) | Прежняя общая база: с 2026-12-22 клиент её не открывает и не удаляет. При первом запуске аккаунта, у которого своей базы ещё нет, о ней напоминает `WARN` в журнал; перенести можно вручную (`sqlite3` + `ATTACH`) |
 
 ---
 

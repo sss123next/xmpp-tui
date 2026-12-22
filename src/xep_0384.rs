@@ -7,7 +7,7 @@
 //! - Bundle — публикуемый набор ключей
 //!
 //! ## Формат хранения
-//! `~/.config/xmpp-tui/omemo/`:
+//! `~/.config/xmpp-tui/<jid>/omemo/`:
 //! - identity.key / identity.pub
 //! - signed_prekey.key / signed_prekey.pub / signed_prekey.sig
 //! - prekeys/{id}.key
@@ -64,9 +64,15 @@ pub struct OmemoManager {
 }
 
 impl OmemoManager {
-    /// Открыть (или создать) OMEMO key store в стандартной директории.
-    pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        Self::open_at(&omemo_dir())
+    /// Открыть (или создать) OMEMO key store **этого аккаунта** —
+    /// `<XDG_CONFIG_HOME>/xmpp-tui/<jid>/omemo`.
+    ///
+    /// Прежняя версия молча строила путь относительно текущей директории,
+    /// когда не задано ни `XDG_CONFIG_HOME`, ни `HOME`; теперь это отказ.
+    pub fn open_for(jid: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = crate::paths::omemo_dir(jid)
+            .ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — ключам OMEMO негде жить")?;
+        Self::open_at(&dir)
     }
 
     /// Открыть (или создать) OMEMO key store в указанной директории.
@@ -301,20 +307,6 @@ impl OmemoManager {
             }
         }
         Ok(keys)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Пути
-// ---------------------------------------------------------------------------
-
-fn omemo_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        PathBuf::from(dir).join("xmpp-tui/omemo")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config/xmpp-tui/omemo")
-    } else {
-        PathBuf::from(".config/xmpp-tui/omemo")
     }
 }
 

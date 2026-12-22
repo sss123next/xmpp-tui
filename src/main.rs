@@ -282,11 +282,14 @@ async fn main_async() -> color_eyre::Result<()> {
 
     let jid = account.jid.clone();
 
-    // Инициализация хранилища истории (SQLite + FTS5)
-    let history =
-        Arc::new(Mutex::new(history::History::open().map_err(|e| {
-            color_eyre::eyre::eyre!("Failed to open history store: {e}")
-        })?));
+    // Инициализация хранилища истории (SQLite + FTS5) — своя база на каждый
+    // аккаунт (`<конфиг>/xmpp-tui/<jid>/history.db`): выборки фильтруются по
+    // `jid_remote`, поэтому в общей базе второй клиент показал бы переписку
+    // первого, включая его исходящие сообщения.
+    let history = Arc::new(Mutex::new(
+        history::History::open_for(&jid)
+            .map_err(|e| color_eyre::eyre::eyre!("Failed to open history store: {e}"))?,
+    ));
     tracing::info!("History store opened");
 
     // Инициализация Secret Store и разрешение пароля
@@ -398,16 +401,16 @@ async fn main_async() -> color_eyre::Result<()> {
 
     // Управляющий сокет (если включён в конфиге)
     if cfg.control.enabled {
-        // `or_else`: явный путь из конфига, иначе XDG-путь. Последний может не
-        // построиться (нет ни `$XDG_DATA_HOME`, ни `$HOME`) — сокет в текущей
-        // директории создавать нельзя, поэтому в этом случае он просто не
-        // поднимается.
+        // `or_else`: явный путь из конфига, иначе XDG-путь каталога аккаунта.
+        // Последний может не построиться (нет ни `$XDG_DATA_HOME`, ни `$HOME`)
+        // — сокет в текущей директории создавать нельзя, поэтому в этом случае
+        // он просто не поднимается.
         let socket_path = cfg
             .control
             .socket_path
             .as_deref()
             .map(std::path::PathBuf::from)
-            .or_else(xmpp_tui::control::default_socket_path);
+            .or_else(|| xmpp_tui::control::default_socket_path_for(&jid));
         match socket_path {
             Some(socket_path) => {
                 tracing::info!("Control socket enabled at {}", socket_path.display());

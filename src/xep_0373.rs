@@ -9,7 +9,7 @@
 //! - Построение `<openpgp>` payload (XEP-0373)
 //!
 //! ## Хранение
-//! `~/.config/xmpp-tui/openpgp/`:
+//! `~/.config/xmpp-tui/<jid>/openpgp/` (каталог имени аккаунта, `paths::openpgp_dir`):
 //! - `secret.key` — Transferable Secret Key (ASCII-armor), права 0600: ключ
 //!   без пароля, а `secret::write_private`/`secret::tighten_private` не дают
 //!   ему ни создаться 0644, ни пережить обновление клиента в таком виде
@@ -26,19 +26,6 @@ use rand::rngs::OsRng;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
-// Дирректория хранения
-// ---------------------------------------------------------------------------
-
-/// Директория ключей OpenPGP (`XDG_CONFIG_HOME/xmpp-tui/openpgp`).
-///
-/// `None` — нет ни переменной (пустая = не задана), ни `HOME`. Иначе ключи OX
-/// генерировались в `xmpp-tui/openpgp` рядом с директорией запуска, и
-/// идентичность начиналась заново при каждом запуске из нового каталога.
-fn openpgp_dir() -> Option<PathBuf> {
-    crate::xdg_dir("XDG_CONFIG_HOME", ".config").map(|base| base.join("xmpp-tui/openpgp"))
-}
-
-// ---------------------------------------------------------------------------
 // Менеджер OpenPGP-ключей
 // ---------------------------------------------------------------------------
 
@@ -51,9 +38,14 @@ pub struct OxManager {
 }
 
 impl OxManager {
-    /// Открыть (или создать) OX key store в стандартной директории.
-    pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = openpgp_dir()
+    /// Открыть (или создать) OX key store **этого аккаунта** —
+    /// `<XDG_CONFIG_HOME>/xmpp-tui/<jid>/openpgp`.
+    ///
+    /// Общая папка на все аккаунты означала бы, что сообщения от имени
+    /// второго подписывает профиль первого: идентичность OX привязана к
+    /// аккаунту, а не к машине.
+    pub fn open_for(jid: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = crate::paths::openpgp_dir(jid)
             .ok_or("ни $XDG_CONFIG_HOME, ни $HOME не заданы — ключам OpenPGP негде жить")?;
         Self::open_at(&dir)
     }
@@ -597,8 +589,8 @@ mod tests {
         std::env::set_var("HOME", "/home/tester");
 
         assert_eq!(
-            openpgp_dir().unwrap(),
-            std::path::PathBuf::from("/home/tester/.config/xmpp-tui/openpgp"),
+            crate::paths::openpgp_dir("sss@example.org").unwrap(),
+            std::path::PathBuf::from("/home/tester/.config/xmpp-tui/sss@example.org/openpgp"),
             "пустой XDG_CONFIG_HOME не обязан делать путь относительным"
         );
 
@@ -611,6 +603,40 @@ mod tests {
             std::env::set_var("HOME", v);
         } else {
             std::env::remove_var("HOME");
+        }
+    }
+
+    /// Ключевые пары двух аккаунтов не имеют права лежать в одной папке:
+    /// подпись сообщения чужим профилем — это не «общий keyring», а чужая
+    /// идентичность, которую второй клиент выдал бы за свою.
+    #[test]
+    fn test_ключи_openpgp_двух_аккаунтов_лежат_раздельно() {
+        let _env = crate::EnvGuard::lock();
+        let base = TempDir::with_prefix("xmpp-tui-ox-accounts-").expect("tempdir");
+        let saved_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", base.path());
+
+        let first = OxManager::open_for("sss@example.org").expect("key store первого");
+        let second = OxManager::open_for("boss@example.org").expect("key store второго");
+
+        assert_eq!(
+            first.dir,
+            base.path()
+                .join("xmpp-tui")
+                .join("sss@example.org")
+                .join("openpgp"),
+            "папка ключей обязана зваться JID'ом аккаунта: {:?}",
+            first.dir
+        );
+        assert_ne!(
+            first.dir, second.dir,
+            "папки ключей обязаны различаться: {:?} vs {:?}",
+            first.dir, second.dir
+        );
+
+        match saved_xdg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
         }
     }
 
