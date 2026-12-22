@@ -927,17 +927,58 @@ const MEASURED_NARROWER: &[(u32, usize)] = &[
 
 /// На сколько ячеек наша модель дороже терминальной сетки.
 fn narrowing(cluster: &str) -> usize {
-    cluster
-        .chars()
-        .map(|c| {
-            MEASURED_NARROWER
-                .iter()
-                .find(|(measured, _)| *measured == c as u32)
-                .map_or(0, |(_, width)| {
-                    c.width().unwrap_or(0).saturating_sub(*width)
-                })
-        })
-        .sum()
+    cluster.chars().map(narrowing_delta).sum()
+}
+
+// Исходная таблица сгруппирована по скриптам — для чтения человеком.
+// Бинарный поиск требует порядка, а правка вручную порядка не гарантирует,
+// поэтому копия сортируется на стадии компиляции. Сортировка вставками
+// стабильна: при дублях сохраняется порядок объявления — тот же, что
+// выбирал прежний линейный `.find()`.
+const NARROWER_SORTED: [(u32, usize); MEASURED_NARROWER.len()] = {
+    let mut t = [(0u32, 0usize); MEASURED_NARROWER.len()];
+    let mut i = 0;
+    while i < t.len() {
+        t[i] = MEASURED_NARROWER[i];
+        i += 1;
+    }
+    let mut i = 1;
+    while i < t.len() {
+        let mut j = i;
+        while j > 0 && t[j - 1].0 > t[j].0 {
+            let x = t[j];
+            t[j] = t[j - 1];
+            t[j - 1] = x;
+            j -= 1;
+        }
+        i += 1;
+    }
+    t
+};
+
+// Границы таблицы: промах мимо диапазона (весь ASCII, кириллица, эмодзи)
+// обязан заканчиваться до поиска.
+const NARROWER_FIRST: u32 = NARROWER_SORTED[0].0;
+const NARROWER_LAST: u32 = NARROWER_SORTED[NARROWER_SORTED.len() - 1].0;
+
+/// Дельта на один символ. `narrowing` зовётся на каждый кластер каждой
+/// измеряемой строки, поэтому таблица ищется логарифмически, а не линейным
+/// сканом: прежний `.find()` на каждом символе съедал ~15 % CPU клиента
+/// (`research/perf-plan.md`).
+fn narrowing_delta(c: char) -> usize {
+    let cp = c as u32;
+    if !(NARROWER_FIRST..=NARROWER_LAST).contains(&cp) {
+        return 0;
+    }
+    let mut i = match NARROWER_SORTED.binary_search_by_key(&cp, |entry| entry.0) {
+        Ok(i) => i,
+        Err(_) => return 0,
+    };
+    // На дублях линейный скан брал первое вхождение — берём и мы.
+    while i > 0 && NARROWER_SORTED[i - 1].0 == cp {
+        i -= 1;
+    }
+    c.width().unwrap_or(0).saturating_sub(NARROWER_SORTED[i].1)
 }
 
 #[cfg(test)]
@@ -1893,5 +1934,66 @@ mod tests {
         }
         // Ноль строк входа — ноль строк экрана.
         assert_eq!(wrapped_height(&[], 10), 0);
+    }
+
+    /// Таблица ведётся вручную группами по скриптам, поэтому кодпоинты в ней
+    /// идут как автору угодно — но дублей быть не должно (компилят копейку
+    /// двояко), а сортированная копия обязана быть перестановкой оригинала.
+    #[test]
+    fn t_measured_narrower_copy_is_a_sorted_permutation() {
+        let mut cps: Vec<u32> = MEASURED_NARROWER.iter().map(|e| e.0).collect();
+        cps.sort_unstable();
+        assert!(
+            cps.windows(2).all(|w| w[0] != w[1]),
+            "в таблице дублирующиеся кодпоинты"
+        );
+        let mut copy: Vec<(u32, usize)> = NARROWER_SORTED.to_vec();
+        copy.sort_unstable();
+        assert_eq!(copy.len(), MEASURED_NARROWER.len());
+        assert_eq!(
+            copy.iter().map(|e| e.0).collect::<Vec<_>>(),
+            cps,
+            "сортированная копия потеряла или придумала записи"
+        );
+        assert!(NARROWER_SORTED.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    /// Бинарный поиск обязан давать ровно то же, что эталонный линейный
+    /// скан, — на каждой записи таблицы ±2 и на контрольных кодпоинтах.
+    #[test]
+    fn t_narrowing_matches_the_linear_reference() {
+        let reference = |cluster: &str| -> usize {
+            cluster
+                .chars()
+                .map(|c| {
+                    MEASURED_NARROWER
+                        .iter()
+                        .find(|(measured, _)| *measured == c as u32)
+                        .map_or(0, |(_, width)| {
+                            c.width().unwrap_or(0).saturating_sub(*width)
+                        })
+                })
+                .sum()
+        };
+        let mut cps: Vec<u32> = Vec::new();
+        for &(m, _) in MEASURED_NARROWER {
+            cps.extend(m.saturating_sub(2)..=(m + 2));
+        }
+        cps.extend([0, 0x20, 0x41, 0x7E, 0x100, 0x410, 0x1F600, 0x10FFFF]);
+        for cp in cps {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            let mut buf = [0u8; 4];
+            let cluster = c.encode_utf8(&mut buf);
+            assert_eq!(
+                narrowing(cluster),
+                reference(cluster),
+                "U+{cp:04X} ({c:?})"
+            );
+        }
+        // Кластер из нескольких символов — сумма дельт по символам.
+        let multi = "\u{0903}\u{093E}a\u{1F600}";
+        assert_eq!(narrowing(multi), reference(multi));
     }
 }
