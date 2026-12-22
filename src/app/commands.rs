@@ -302,7 +302,7 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "ibb",
-        usage: "/ibb <jid> <file>",
+        usage: "/ibb <file> [--jid JID]",
         about: "send a file inline over In-Band Bytestreams (XEP-0047)",
         requires_args: true,
     },
@@ -1178,24 +1178,62 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             active_chat_log_mut(app).push("→ Querying file transfer status…".into());
         }
         "/ibb" => {
-            // /ibb <jid> <file>
+            // /ibb <file> [--jid JID]. Адресат по умолчанию — открытый
+            // разговор; историческая форма `/ibb <jid> <file>` цела.
             let tokens: Vec<&str> = args.split_whitespace().collect();
-            if tokens.len() < 2 {
-                active_chat_log_mut(app).push("Usage: /ibb <jid> <file>".into());
-                return;
+            let mut jid_override: Option<String> = None;
+            let mut positional: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < tokens.len() {
+                match tokens[i] {
+                    "--jid" | "-j" => {
+                        i += 1;
+                        if i < tokens.len() {
+                            jid_override = Some(tokens[i].to_string());
+                        }
+                    }
+                    token => positional.push(token.to_string()),
+                }
+                i += 1;
             }
-            let target_jid = tokens[0];
-            let filepath = tokens[1];
 
-            let jid = match target_jid.parse::<xmpp_parsers::jid::Jid>() {
-                Ok(j) => j,
-                Err(e) => {
-                    active_chat_log_mut(app).push(format!("⚠ Invalid JID '{target_jid}': {e}"));
+            let n = positional.len();
+            let (target, filepath) = match (jid_override, n) {
+                (j, 1) => (j, positional.remove(0)),
+                // Два слова исторически значили `<jid> <file>`.
+                (None, 2) => (positional.first().cloned(), positional.remove(1)),
+                _ => {
+                    active_chat_log_mut(app)
+                        .push("Usage: /ibb <file> [--jid JID] (or /ibb <jid> <file>)".into());
                     return;
                 }
             };
 
-            let path = std::path::Path::new(filepath);
+            let jid = match target {
+                Some(raw) => match raw.parse::<xmpp_parsers::jid::Jid>() {
+                    Ok(j) => j,
+                    Err(e) => {
+                        active_chat_log_mut(app).push(format!("⚠ Invalid JID '{raw}': {e}"));
+                        return;
+                    }
+                },
+                None => match app
+                    .current_target
+                    .as_ref()
+                    .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
+                {
+                    Some(j) => j,
+                    None => {
+                        active_chat_log_mut(app).push(
+                            "⚠ No conversation is open — pass a JID: /ibb <jid> <file> or /ibb <file> --jid JID"
+                                .into(),
+                        );
+                        return;
+                    }
+                },
+            };
+
+            let path = std::path::Path::new(&filepath);
             if !path.exists() {
                 active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
                 return;
@@ -1220,6 +1258,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 .to_string();
 
             let block_size = 4096;
+            // `jid` уходит в команду, а в журнал строку готовим заранее.
+            let peer_label = jid.to_string();
 
             if data.len() > 10 * 1024 * 1024 {
                 active_chat_log_mut(app).push(
@@ -1235,7 +1275,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 block_size,
             });
             let _ = cmd_tx.send(cmd);
-            active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {target_jid}…"));
+            active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {peer_label}…"));
         }
         "/mood" => {
             if args.is_empty() {

@@ -715,7 +715,10 @@ See also: /ibb, /ft-status, file-transfer",
         title: "/ibb — send a file through the server",
         summary: "ibb     file over XEP-0047, no public URL, slow but always works",
         body: "\
-Usage: /ibb <jid> <file>
+Usage: /ibb <file> [--jid JID]
+
+The recipient defaults to the conversation that is open on screen. Pass --jid
+(or use the older `/ibb <jid> <file>` order) to send somewhere else.
 
 What it does
    Sends a file to one contact by chopping it into small chunks wrapped in
@@ -730,6 +733,8 @@ Where it goes on the wire
    round-tripped stanzas.
 
 Examples
+   /ibb ~/notes/diff.txt
+   /ibb ~/notes/diff.txt --jid alice@example.org
    /ibb alice@example.org ~/notes/diff.txt
 
 Gotchas
@@ -1188,10 +1193,11 @@ See also: /mam, /search, /remove, search-syntax",
         title: "File transfer — three routes, and how to choose",
         summary: "file-transfer  how a file gets there: /upload, /ibb, offers, /ft-status",
         body: "\
-Usage: /upload <file> | /ibb <jid> <file>
+Usage: /upload <file> [--jid JID] | /ibb <file> [--jid JID]
 
 What it does
-   Two working routes, chosen by what the server offers:
+   Two working routes, chosen by what the server offers. Both take the
+   recipient from the conversation that is open, or from --jid:
      /upload   the file goes to an HTTP upload service and comes back as a
                short URL; with --jid the URL is also offered to that contact
      /ibb      the file is chopped into 4 KiB base64 chunks and sent through
@@ -1205,7 +1211,8 @@ Where it goes on the wire
 
 Examples
    /upload ~/shots/plot.png --jid alice@example.org
-   /ibb alice@example.org ~/notes/diff.txt
+   /ibb ~/notes/diff.txt                -- to whoever is on screen
+   /ibb ~/notes/diff.txt --jid alice@example.org
    /ft-status                 what is in flight, and how far
 
 Gotchas

@@ -7534,3 +7534,104 @@ fn test_an_unhandled_iq_set_is_refused_not_ignored() {
         );
     }
 }
+
+// --- /ibb: адресат берётся из открытого разговора, jid необязателен ---------
+
+/// Временный файл, который команда способна прочитать.
+fn ibb_fixture(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, b"payload").expect("фикстуру пишем");
+    path
+}
+
+/// Кому уехал IBB из слитых команд.
+fn ibb_peer(cmds: Vec<crate::xmpp::XmppCommand>) -> Option<String> {
+    cmds.into_iter().find_map(|c| match c {
+        crate::xmpp::XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSend {
+            peer,
+            ..
+        }) => Some(peer.to_string()),
+        _ => None,
+    })
+}
+
+#[test]
+fn test_ibb_sends_to_the_open_conversation() {
+    // Открыт контакт — выстукивать его JID ещё раз незачем.
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-ibb-").unwrap();
+    let file = ibb_fixture(dir.path(), "diff.txt");
+    let mut app = make_app();
+    app.current_target = Some("alice@example.org".into());
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(&format!("/ibb {}", file.display()), &mut app, &cmd_tx);
+
+    assert_eq!(
+        ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
+        Some("alice@example.org"),
+        "открытый контакт и есть адресат: {}",
+        app.buffers.active().messages.join("\n")
+    );
+}
+
+#[test]
+fn test_ibb_still_accepts_the_jid_first_form() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-ibb-").unwrap();
+    let file = ibb_fixture(dir.path(), "notes.txt");
+    let mut app = make_app();
+    app.current_target = Some("alice@example.org".into());
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(
+        &format!("/ibb bob@example.org {}", file.display()),
+        &mut app,
+        &cmd_tx,
+    );
+
+    assert_eq!(
+        ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
+        Some("bob@example.org"),
+        "прежняя форма `/ibb <jid> <file>` обязана продолжать работать"
+    );
+}
+
+#[test]
+fn test_ibb_accepts_an_explicit_jid_flag() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-ibb-").unwrap();
+    let file = ibb_fixture(dir.path(), "patch.bin");
+    let mut app = make_app();
+    app.current_target = Some("alice@example.org".into());
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(
+        &format!("/ibb {} --jid carol@example.org", file.display()),
+        &mut app,
+        &cmd_tx,
+    );
+
+    assert_eq!(
+        ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
+        Some("carol@example.org"),
+        "`--jid` перебивает открытый разговор, как у /upload"
+    );
+}
+
+#[test]
+fn test_ibb_without_a_target_and_without_a_jid_says_so() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-ibb-").unwrap();
+    let file = ibb_fixture(dir.path(), "quiet.bin");
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(&format!("/ibb {}", file.display()), &mut app, &cmd_tx);
+
+    assert!(
+        drain_commands(&mut cmd_rx).is_empty(),
+        "некому — нечего и отправлять"
+    );
+    let log = app.buffers.active().messages.join("\n");
+    assert!(
+        log.contains("No conversation is open"),
+        "надо назвать причину, а не молчать: {log}"
+    );
+}
