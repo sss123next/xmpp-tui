@@ -1585,18 +1585,53 @@ impl App {
         if let Some(ref jid) = jid {
             self.load_history_for_buffer(jid, idx, 50);
         }
-        // Всегда пытаемся загрузить свежие сообщения из MAM-архива,
-        // если нет активной сессии и JID не исчерпан.
-        // Это нужно в двух случаях:
-        //   а) буфер пуст  — первая загрузка;
-        //   б) буфер непуст — после рестарта в SQLite есть старые сообщения,
-        //      но новые (из MAM) ещё не догружены.
+        // Всегда пытаемся обновить ленту из MAM-архива. Запросы двух родов
+        // и они исключают друг друга:
+        //   * если внутри загруженного окна осталась пустота (локальная
+        //     история старше, чем страница, сервер спрашивал про неё ровно
+        //     столько, сколько доказано ответами) — `FillGaps` по этой
+        //     пустоте;
+        //   * иначе — `Latest`: свежая страница архива.
+        // Раньше `FillGaps` жил этажом ниже `Latest` под guard'ом
+        // `!has_session`, но `Latest` несколькими строками выше уже открыл
+        // сессию, а после любого финиша вход закрывал `is_exhausted`: ветка
+        // была мертва, и про локальную пустоту сервер не спрашивал никто.
         if let Some(ref jid) = jid {
             if let Ok(to) = jid.parse::<Jid>() {
                 let jid_key = to.to_bare().to_string();
-                if !self.mam_engine.has_session(&jid_key) && !self.mam_engine.is_exhausted(&jid_key)
-                {
-                    let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                let session_free = !self.mam_engine.has_session(&jid_key)
+                    && !self.mam_engine.is_exhausted(&jid_key);
+                let mut hole = None;
+                let gap_days = self.mam_engine.config().gap_fill_days;
+                if session_free && gap_days > 0 {
+                    let threshold = (gap_days as i64) * 86_400;
+                    hole = self.buffers.buffers[idx]
+                        .window_hole(threshold)
+                        .filter(|(bottom, top)| {
+                            !self.mam_engine.is_covered(&jid_key, *bottom, *top)
+                        });
+                }
+                if let Some((bottom, _top)) = hole {
+                    // Обход пустоты сегментами от текущего момента до её
+                    // нижней границы: первый сегмент догоняет ленту до `now`,
+                    // то есть заменяет собой `Latest`.
+                    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                    let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
+                        jid: to,
+                        oldest: bottom,
+                        now,
+                        groupchat,
+                    });
+                    self.send_commands(result.commands);
+                    for event in &result.events {
+                        if let MamEvent::Progress { message, .. }
+                        | MamEvent::Complete { message, .. } = event
+                        {
+                            active_chat_log_mut(self).push(message.clone().into());
+                        }
+                    }
+                } else if session_free {
                     let result = self.mam_engine.handle_command(MamUserCmd::Latest {
                         jid: to,
                         until: None,
@@ -1610,46 +1645,6 @@ impl App {
         if self.ui.history_auto_load_minutes > 0 {
             if let Some(ref jid) = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone()) {
                 self.load_history_since(idx, &jid, self.ui.history_auto_load_minutes);
-            }
-        }
-        // Forward-fill: догрузка пробела через MamEngine.
-        if self.mam_engine.config().gap_fill_days > 0 {
-            let (oldest, groupchat, jid_str) = {
-                let buf = &self.buffers.buffers[idx];
-                (
-                    buf.oldest_stamp,
-                    buf.kind == BufferKind::Muc,
-                    buf.jid.clone(),
-                )
-            };
-            if let (Some(oldest), Some(ref jid)) = (oldest, jid_str) {
-                let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                let threshold = (self.mam_engine.config().gap_fill_days as i64) * 86400;
-                if now - oldest > threshold
-                    && !self.mam_engine.has_session(jid)
-                    && !self.mam_engine.is_exhausted(jid)
-                {
-                    if let Ok(to) = jid.parse::<Jid>() {
-                        // FillGaps тянет сегменты от now до oldest. Чтобы
-                        // gap_fill_days был лимитом, а не триггером, обрезаем
-                        // нижнюю границу до now - gap_fill_days.
-                        let fill_oldest = oldest.max(now - threshold);
-                        let result = self.mam_engine.handle_command(MamUserCmd::FillGaps {
-                            jid: to,
-                            oldest: fill_oldest,
-                            now,
-                            groupchat,
-                        });
-                        self.send_commands(result.commands);
-                        for event in &result.events {
-                            if let MamEvent::Progress { message, .. }
-                            | MamEvent::Complete { message, .. } = event
-                            {
-                                active_chat_log_mut(self).push(message.clone().into());
-                            }
-                        }
-                    }
-                }
             }
         }
     }

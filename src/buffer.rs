@@ -164,6 +164,32 @@ impl Buffer {
         self.stamps.iter().rev().find_map(|s| *s)
     }
 
+    /// Границы самой большой пустоты между соседними датированными строками
+    /// загруженного окна: `(нижняя, верхняя)` — то есть сообщения могли бы
+    /// стоять строго между ними. `None`, если пустоты длиннее `threshold`
+    /// секунд нет или датированных строк меньше двух.
+    ///
+    /// Строки без метки (живые, служебные) в разборе не участвуют: они
+    /// приезжают в реальном времени и пустоту над архивом не образуют.
+    pub fn window_hole(&self, threshold: i64) -> Option<(i64, i64)> {
+        let mut prev: Option<i64> = None;
+        let mut best: Option<(i64, i64)> = None; // (низ пустоты, верх пустоты)
+        let mut best_gap = threshold.max(0);
+        for ts in self.stamps.iter().flatten().copied() {
+            if let Some(p) = prev {
+                // Метки хронологичны; нулевые дельты (несколько сообщений
+                // в одну секунду) пустотой не считаются.
+                let delta = ts.saturating_sub(p);
+                if delta > best_gap {
+                    best = Some((p, ts));
+                    best_gap = delta;
+                }
+            }
+            prev = Some(ts);
+        }
+        best
+    }
+
     /// Изменить лимит строк. Если текущее число строк больше нового лимита,
     /// самые старые сообщения отрезаются.
     pub fn set_max_lines(&mut self, n: usize) {

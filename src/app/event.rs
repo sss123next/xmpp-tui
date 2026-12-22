@@ -146,8 +146,10 @@ impl App {
                             return;
                         }
                     }
-                    // Отмечаем получение сообщения для forward-fill (если активно)
-                    self.mam_engine.note_message_arrived(&key);
+                    // Отмечаем получение сообщения для forward-fill (если
+                    // активно) и заводим штамп страницы: по нему движок
+                    // докажет пустоту интервала над страницей.
+                    self.mam_engine.note_message_arrived(&key, Some(ts_i));
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
                     // Обновляем oldest_stamp до вставки — find_insert_pos
                     // опирается на stamps соседних сообщений, а oldest_stamp
@@ -234,8 +236,11 @@ impl App {
                             return;
                         }
                     }
-                    // Отмечаем получение сообщения для forward-fill (если активно)
-                    self.mam_engine.note_message_arrived(&key);
+                    // Отмечаем получение сообщения для forward-fill (если
+                    // активно). Штамп не передаём: carbon-реплика своей
+                    // строки — не строка MAM-страницы, доказательством
+                    // пустоты интервала она не является.
+                    self.mam_engine.note_message_arrived(&key, None);
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
                     // Carbon пришёл сейчас (а не в момент stamp), но
                     // хронологический порядок важнее — иначе MAM-сообщения

@@ -269,6 +269,16 @@ pub struct MamEngine {
     /// Хранится отдельно от сессий, потому что сессия удаляется при финише,
     /// а флаг exhausted должен жить до получения нового сообщения для этого JID.
     exhausted_jids: HashSet<String>,
+    /// Штампы `(min, max)` станций доигравшейся страницы MAM по JID.
+    /// Страница, вернувшая строки, доказывает пустоту интервала над своей
+    /// самой свежей строкой вплоть до потолка запроса; на `on_finished`
+    /// это превращается в запись реестра `query`.
+    page_spans: HashMap<String, (i64, i64)>,
+    /// Интервалы, о которых сервер уже спросили и он ответил: объединённые
+    /// `(старт, конец]`. Активационное заполнение пустот обязано спрашивать
+    /// только то, что ещё не спрашивали, иначе мёртвая дыра переопрашивается
+    /// при каждой смене вкладки.
+    query: HashMap<String, Vec<(i64, i64)>>,
 }
 
 impl MamEngine {
@@ -277,6 +287,8 @@ impl MamEngine {
             config,
             sessions: HashMap::new(),
             exhausted_jids: HashSet::new(),
+            page_spans: HashMap::new(),
+            query: HashMap::new(),
         }
     }
 
@@ -285,6 +297,9 @@ impl MamEngine {
     /// Обработать пользовательскую команду.
     pub fn handle_command(&mut self, cmd: MamUserCmd) -> MamResult {
         let jid_key = cmd.jid().to_bare().to_string();
+        // Новый запрос — новая страница: собранные под старую сессию штампы
+        // не должны переезжать в доказательство следующей.
+        self.page_spans.remove(&jid_key);
 
         match cmd {
             MamUserCmd::Latest {
@@ -551,6 +566,35 @@ impl MamEngine {
         buf_msg_count: usize,
     ) -> MamResult {
         let key = target.to_bare().to_string();
+
+        // Пришедшая страница — ответ сервера про интервал над её самой свежей
+        // строкой: там больше нет сообщений (выдача идёт от новых к старым,
+        // потолок задан запросом). Пустая страница сегмента доказывает пустоту
+        // самого сегмента. Доказательство заносится в реестр `query` ДО
+        // разбора курсоров: ветки ниже возвращаются на середине, а доказано
+        // уже всё, что страница видела.
+        let info = self
+            .sessions
+            .get(&key)
+            .filter(|sess| !sess.unstable)
+            .map(|sess| (sess.mode.clone(), sess.current_segment.clone()));
+        let span = self.page_spans.remove(&key);
+        let claim = match (info, span) {
+            (Some((MamMode::Latest { until: Some(u) }, _)), Some((_, mx))) => Some((mx, u)),
+            (Some((MamMode::Latest { until: None }, _)), Some((_, mx))) => Some((mx, now_ts())),
+            (Some((MamMode::Older { from }, _)), Some((_, mx))) => Some((mx, from)),
+            (Some((MamMode::FillGaps { .. }, Some(sg))), span)
+            | (Some((MamMode::Expanding, Some(sg))), span) => match span {
+                Some((_, mx)) => Some((mx, sg.end)),
+                None if complete => Some((sg.start, sg.end)),
+                None => None,
+            },
+            _ => None,
+        };
+        if let Some(iv) = claim {
+            self.record_queried(&key, iv);
+        }
+
         let Some(sess) = self.sessions.get_mut(&key) else {
             return MamResult::default();
         };
@@ -693,6 +737,7 @@ impl MamEngine {
     /// «✓ Архив загружен» там, где не пришло ни одной станции.
     pub fn fail_session(&mut self, target: &Jid, reason: &str) -> MamResult {
         let key = target.to_bare().to_string();
+        self.page_spans.remove(&key);
         if self.sessions.remove(&key).is_none() {
             return MamResult::default();
         }
@@ -720,12 +765,52 @@ impl MamEngine {
     }
 
     /// Пришло сообщение для JID — отметить (нужно для fill_got_msgs).
-    pub fn note_message_arrived(&mut self, jid: &str) {
+    /// `ts` — штамп станции архива (для строк, приехавших не из MAM-страницы,
+    /// — `None`): по нему собирается доказательство пустоты интервала,
+    /// которое `on_finished` заносит в реестр `query`.
+    pub fn note_message_arrived(&mut self, jid: &str, ts: Option<i64>) {
+        if let Some(ts) = ts {
+            self.page_spans
+                .entry(jid.to_string())
+                .and_modify(|(mn, mx)| {
+                    *mn = (*mn).min(ts);
+                    *mx = (*mx).max(ts);
+                })
+                .or_insert((ts, ts));
+        }
         if let Some(sess) = self.sessions.get_mut(jid) {
             if matches!(sess.mode, MamMode::FillGaps { .. } | MamMode::FillGapsAll) {
                 sess.fill_got_msgs = true;
             }
         }
+    }
+
+    /// Спрошен ли уже у сервера интервал `(from, to]` целиком: по нему
+    /// приходил ответ и пустота подтверждена.
+    pub fn is_covered(&self, jid: &str, from: i64, to: i64) -> bool {
+        self.query
+            .get(jid)
+            .is_some_and(|ivs| ivs.iter().any(|(s, e)| *s <= from && *e >= to))
+    }
+
+    /// Занести доказанный интервал в реестр, склеивая пересекающиеся и
+    /// смежные: `(a, b]` и `(b, c]` — это один пройденный `(a, c]`.
+    fn record_queried(&mut self, jid: &str, iv: (i64, i64)) {
+        if iv.0 >= iv.1 {
+            return;
+        }
+        let list = self.query.entry(jid.to_string()).or_default();
+        list.push(iv);
+        list.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::with_capacity(list.len());
+        for cur in list.drain(..) {
+            match merged.last_mut() {
+                // `(a, b]` + `(b, c]`: касание границ — это непрерывный путь.
+                Some(last) if cur.0 <= last.1 => last.1 = last.1.max(cur.1),
+                _ => merged.push(cur),
+            }
+        }
+        *list = merged;
     }
 
     /// Есть ли активная сессия для JID?
@@ -956,6 +1041,11 @@ fn initial_backward(to: &Jid, max: u32, groupchat: bool, no_with_filter: bool) -
         rsm_before: Some(String::new()),
         rsm_after: None,
     }
+}
+
+/// Текущий unix-таймстамп — потолок запроса, когда пользователь его не назвал.
+fn now_ts() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 /// Полное форматирование unix-таймстампа для прогресс-сообщения.

@@ -525,3 +525,110 @@ fn t_reader_ceiling_pauses_the_walk_without_mam_spam() {
         "End обязан привести к самому свежему сообщению"
     );
 }
+
+// ---------------------------------------------------------------------------
+// T6. Открытие разговора с дырой в уже загруженной истории
+// ---------------------------------------------------------------------------
+
+/// SQLite выгружен в ленту целиком, но между её строками — месяц пустоты,
+/// и на сервере в этой пустоте есть сообщения. Жест вверх такую дыру не
+/// увидит: страница пересекла её одним прыжком, курсор уже под ней. Единственный,
+/// кто видит картину штампов целиком, — активация: она обязана дождаться
+/// свою Latest-сессию и затем один раз спросить сервер именно про интервал
+/// пустоты (не про «последние N дней», которые подходят любому живому
+/// разговору).
+#[test]
+fn t_opening_history_with_an_internal_hole_fills_it() {
+    let base = now_ts();
+    let up = block(base, 2 * DAY, 6, 3600, "up");
+    let down = block(base, 40 * DAY, 5, 3600, "down");
+    let sink = block(base, 25 * DAY, 4, 7200, "sink");
+    let srv = FakeServer::new(corpus(vec![up.clone(), sink.clone(), down.clone()]));
+    let (mut app, mut rx, hist, _dir) = sim_app();
+    seed(&hist, &[up.clone(), down.clone()].concat());
+    let idx = app.buffers.get_or_create_chat(PEER);
+    app.buffers.buffers[idx].set_max_lines(500);
+
+    let mut total = 0usize;
+    app.activate_buffer(idx);
+    let log = pump(&mut app, &mut rx, &srv, &mut total);
+
+    assert!(
+        visible(&app, idx, &sink),
+        "открыли буфер — локальную пустоту так и не заполнили \
+         ({} запросов: {:?})",
+        log.len(),
+        log
+    );
+    assert!(
+        log.len() <= 45,
+        "заполнение пустоты сегментами, а не полным обходом архива: {}",
+        log.len()
+    );
+    assert!(visible(&app, idx, &up) && visible(&app, idx, &down));
+}
+
+// ---------------------------------------------------------------------------
+// T7. Плотная история: активация не имеет права на сегментный допрос
+// ---------------------------------------------------------------------------
+
+/// Замок против возврата к триггеру «now − oldest_stamp > порог»: под него
+/// подходит любой живой разговор, и каждая смена буфера выливалась бы в
+/// каскад сегментных запросов. Ровной истории соответствует ровно одна
+/// страница Latest.
+#[test]
+fn t_opening_dense_history_asks_nothing_but_latest() {
+    let base = now_ts();
+    let dense = block(base, 2 * DAY, 20, 3600, "dense");
+    let srv = FakeServer::new(corpus(vec![dense.clone()]));
+    let (mut app, mut rx, hist, _dir) = sim_app();
+    seed(&hist, &dense);
+    let idx = app.buffers.get_or_create_chat(PEER);
+    app.buffers.buffers[idx].set_max_lines(500);
+
+    let mut total = 0usize;
+    app.activate_buffer(idx);
+    let log = pump(&mut app, &mut rx, &srv, &mut total);
+
+    assert_eq!(
+        log.len(),
+        1,
+        "одна страница Latest, никаких заполняющих сегментов: {log:?}"
+    );
+    assert!(visible(&app, idx, &dense));
+}
+
+// ---------------------------------------------------------------------------
+// T8. Мёртвая дыра не переопрашивается при повторной активации
+// ---------------------------------------------------------------------------
+
+/// Если сервер про пустоту промолчал, пустота от этого не стала живой:
+/// первая активация израсходовала на неё сегменты, повторная не имеет
+/// права тратить их снова.
+#[test]
+fn t_dead_hole_is_not_requestioned_on_reactivation() {
+    let base = now_ts();
+    let up = block(base, 2 * DAY, 4, 3600, "up");
+    let down = block(base, 40 * DAY, 3, 3600, "down");
+    let srv = FakeServer::new(corpus(vec![up.clone(), down.clone()]));
+    let (mut app, mut rx, hist, _dir) = sim_app();
+    seed(&hist, &[up.clone(), down.clone()].concat());
+    let idx = app.buffers.get_or_create_chat(PEER);
+    app.buffers.buffers[idx].set_max_lines(500);
+
+    let mut total = 0usize;
+    app.activate_buffer(idx);
+    pump(&mut app, &mut rx, &srv, &mut total);
+    let after_first = total;
+    assert!(
+        after_first > 1,
+        "первая активация обязана хотя бы спросить про пустоту: {after_first}"
+    );
+
+    app.activate_buffer(idx);
+    let log2 = pump(&mut app, &mut rx, &srv, &mut total);
+    assert!(
+        log2.is_empty(),
+        "повторная активация переопрашивает мёртвую дыру: {log2:?}"
+    );
+}
