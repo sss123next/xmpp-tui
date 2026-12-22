@@ -5104,3 +5104,97 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
         app.buffers.push_message(idx, "fresh after clear".into());
         check(&app, 1, "после clear_lines");
     }
+
+    #[test]
+    fn t_roster_cache_matches_uncached_reference() {
+        use crate::app::{RosterCache, RosterEntry, RosterPresence};
+        use crate::ui::{
+            build_grouped_roster, build_grouped_roster_uncached, roster_fingerprint,
+        };
+
+        fn entry(
+            jid: &str,
+            display: &str,
+            presence: RosterPresence,
+            groups: &[&str],
+        ) -> RosterEntry {
+            RosterEntry {
+                jid: jid.to_string(),
+                display: display.to_string(),
+                presence,
+                groups: groups.iter().map(|g| g.to_string()).collect(),
+                roster_name: None,
+            }
+        }
+
+        // Кэшированный вывод обязан совпадать с пересчитанным построчно —
+        // вместе со стилями (presence меняет только стиль, текст остаётся).
+        fn check(app: &crate::app::App) {
+            let (items, keys) = build_grouped_roster(app);
+            let (want, want_keys) = build_grouped_roster_uncached(app);
+            assert_eq!(items, want, "кэшированный ростер разошёлся с пересчитанным");
+            assert_eq!(keys, want_keys);
+        }
+
+        let mut app = make_app();
+        app.roster.insert(
+            "alice@example.org".into(),
+            entry("alice@example.org", "Alice", RosterPresence::Online, &["Friends"]),
+        );
+        app.roster.insert(
+            "bob@example.org".into(),
+            entry("bob@example.org", "Bob", RosterPresence::Offline, &[]),
+        );
+        app.roster.insert(
+            "carol@work.example".into(),
+            entry("carol@work.example", "Carol", RosterPresence::Away, &["Work", "Friends"]),
+        );
+
+        check(&app); // холодный прогон: заполняет кэш
+        check(&app); // тёплый прогон: отдаёт из кэша
+
+        // Кэш с совпавшим отпечатком обязан отдаваться как есть, без
+        // перестройки: отравленный пустым содержимым, он приходит пустым.
+        *app.roster_cache.borrow_mut() = Some(RosterCache {
+            fingerprint: roster_fingerprint(&app),
+            items: Vec::new(),
+            keys: Vec::new(),
+        });
+        let (poisoned, poisoned_keys) = build_grouped_roster(&app);
+        assert!(
+            poisoned.is_empty() && poisoned_keys.is_empty(),
+            "совпавший отпечаток должен попадать в кэш, а не в перестройку"
+        );
+        *app.roster_cache.borrow_mut() = None;
+        check(&app);
+
+        // Каждый изменённый вход обязан попадать в отпечаток.
+        let fp0 = roster_fingerprint(&app);
+        app.roster.get_mut("bob@example.org").unwrap().presence = RosterPresence::Dnd;
+        assert_ne!(fp0, roster_fingerprint(&app), "presence не в отпечатке");
+        check(&app);
+        app.roster.get_mut("bob@example.org").unwrap().presence = RosterPresence::Offline;
+        assert_eq!(fp0, roster_fingerprint(&app), "откат должен вернуть отпечаток");
+
+        app.roster_hide_offline = true;
+        check(&app);
+        app.roster_collapsed.insert("Work".into());
+        check(&app);
+        app.contact_moods
+            .insert("alice@example.org".into(), "задумался".into());
+        check(&app);
+        app.current_target = Some("carol@work.example".into());
+        check(&app);
+        app.theme = Theme::edge();
+        check(&app);
+
+        let fp1 = roster_fingerprint(&app);
+        app.roster.get_mut("alice@example.org").unwrap().display = "Alicia".into();
+        assert_ne!(fp1, roster_fingerprint(&app), "отображаемое имя не в отпечатке");
+        check(&app);
+        app.roster
+            .get_mut("carol@work.example")
+            .unwrap()
+            .groups = vec!["Work".into()];
+        check(&app);
+    }

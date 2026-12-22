@@ -272,7 +272,7 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
                         app.occupants_offset = usize::min(app.occupants_offset + scroll_lines, max_offset);
                     }
                 } else {
-                    let total = build_grouped_roster(app).0.len();
+                    let total = with_grouped_roster(app, |items, _| items.len());
                     let vis = screen.roster_inner.height.saturating_sub(3).max(1) as usize;
                     let max_offset = total.saturating_sub(vis);
                     if app.roster_offset < max_offset {
@@ -2197,7 +2197,77 @@ fn roster_sections(app: &App) -> Vec<RosterSection<'_>> {
 /// Возвращает (виджеты, ключи): второй вектор — нормализованный JID для каждого
 /// элемента (`None` — заголовок группы, `Some(key)` — контакт). Ключом можно
 /// достать запись из `app.roster`.
+/// Отпечаток ростерного состояния рисования: всё, от чего зависит вывод
+/// `build_grouped_roster`. Пересчитывается на каждый вызов — O(ростер),
+/// но без аллокаций, и на хэшировании строк это на порядок дешевле
+/// постройки виджетов.
+pub(crate) fn roster_fingerprint(app: &App) -> u64 {
+    // FNV-1a: стабильность стандартного хэшера между релизами не
+    // гарантирована, а здесь нужно лишь сравнение значений внутри одного
+    // процесса.
+    fn feed(h: u64, bytes: &[u8]) -> u64 {
+        let mut h = h;
+        for &b in bytes {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+    fn field(h: u64, s: &str) -> u64 {
+        feed(feed(h, s.as_bytes()), b"\xff")
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    h = field(h, app.theme.name.as_str());
+    h = feed(h, &[app.roster_hide_offline as u8]);
+    match &app.current_target {
+        Some(t) => h = field(h, t),
+        None => h = feed(h, b"\x00"),
+    }
+    for key in &app.roster_collapsed {
+        h = field(h, key);
+    }
+    h = feed(h, b"\x1e");
+    for (jid, mood) in &app.contact_moods {
+        h = field(h, jid);
+        h = field(h, mood);
+    }
+    h = feed(h, b"\x1e");
+    for (key, entry) in &app.roster {
+        h = field(h, key);
+        h = field(h, &entry.jid);
+        h = field(h, &entry.display);
+        match &entry.roster_name {
+            Some(n) => h = field(h, n),
+            None => h = feed(h, b"\x00"),
+        }
+        for group in &entry.groups {
+            h = field(h, group);
+        }
+        h = feed(h, &[entry.presence as u8]);
+    }
+    h
+}
+
 pub fn build_grouped_roster(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<String>>) {
+    with_grouped_roster(app, |items, keys| (items.to_vec(), keys.to_vec()))
+}
+
+/// Тот же ростер, но без копирования всего списка: `f` видит срезы внутри
+/// кэша. Рендеру нужно именно это — из списка берётся только видимое окно.
+pub(crate) fn with_grouped_roster<R>(
+    app: &App,
+    f: impl FnOnce(&[ListItem<'static>], &[Option<String>]) -> R,
+) -> R {
+    let fingerprint = roster_fingerprint(app);
+    let mut cache = app.roster_cache.borrow_mut();
+    if !cache.as_ref().is_some_and(|c| c.fingerprint == fingerprint) {
+        let (items, keys) = build_grouped_roster_uncached(app);
+        *cache = Some(crate::app::RosterCache { fingerprint, items, keys });
+    }
+    let cache = cache.as_ref().expect("ветка выше гарантировала Some");
+    f(&cache.items, &cache.keys)
+}
+
+pub(crate) fn build_grouped_roster_uncached(app: &App) -> (Vec<ListItem<'static>>, Vec<Option<String>>) {
     let mut items: Vec<ListItem<'static>> = Vec::new();
     let mut roster_idx: Vec<Option<String>> = Vec::new();
 
@@ -2377,13 +2447,20 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         frame.render_stateful_widget(occ_list_widget, screen.roster, &mut occ_state);
     } else {
         // ── Ростер ──
-        let (grouped, _roster_idx) = build_grouped_roster(app);
-        let roster_total = grouped.len();
-        let roster_from = app.roster_offset.min(roster_total.saturating_sub(1));
-        let roster_to = (roster_from + roster_height).min(roster_total);
-        let roster_below = roster_total.saturating_sub(roster_to);
-
-        let roster_items: Vec<ListItem> = grouped[roster_from..roster_to].to_vec();
+        // Окно берётся из кэша списком наружу не копируя: перестройка —
+        // только когда изменился отпечаток состояния.
+        let (roster_from, roster_to, roster_below, roster_items) =
+            with_grouped_roster(app, |items, _| {
+                let total = items.len();
+                let from = app.roster_offset.min(total.saturating_sub(1));
+                let to = (from + roster_height).min(total);
+                (
+                    from,
+                    to,
+                    total.saturating_sub(to),
+                    items[from..to].to_vec(),
+                )
+            });
 
         let roster_title = match (app.roster_offset, roster_below) {
             (0, 0) => " Roster ".into(),

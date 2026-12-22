@@ -219,6 +219,16 @@ fn stanza_error_text(payloads: &[minidom::Element]) -> String {
 }
 
 /// Запись в ростере: отображаемое имя + JID для отправки.
+/// Снимок сгруппированного ростера для переиспользования между кадрами
+/// (см. `ui::build_grouped_roster`).
+#[derive(Debug)]
+pub struct RosterCache {
+    /// Отпечаток входного состояния на момент постройки.
+    pub fingerprint: u64,
+    pub items: Vec<ratatui::widgets::ListItem<'static>>,
+    pub keys: Vec<Option<String>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RosterEntry {
     pub jid: String,
@@ -505,6 +515,13 @@ pub struct App {
     /// (`search_result_items`) ходит мимо кэша: там высота зависит от набора
     /// совпадений. Сбрасывается при смене темы (`/theme`).
     pub height_cache: std::cell::RefCell<std::collections::HashMap<(usize, u64, usize, usize), u16>>,
+    /// Кэш сгруппированного ростера: `ui::build_grouped_roster` на каждый
+    /// кадр перестраивал все группы и все виджеты (~1,1 мс,
+    /// `research/perf-plan.md`). Ключ — отпечаток входного состояния
+    /// (ростер, присутствие, фильтры, свёрнутые группы, настроения, цель,
+    /// тема): изменилось что угодно — отпечаток другой, инвалидационных
+    /// хуков нет.
+    pub roster_cache: std::cell::RefCell<Option<RosterCache>>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
     /// MUC-кандидаты для `/join` (букмарки + MUC-буферы).
@@ -728,6 +745,7 @@ impl App {
             search_last_edit: None,
             search_result_items: HashMap::new(),
             height_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            roster_cache: std::cell::RefCell::new(None),
             copy_mode: false,
             copy_selection: HashSet::new(),
             history,
