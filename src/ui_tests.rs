@@ -216,8 +216,12 @@ use crate::test_harness::*;
     }
 
 
+    /// Собственное присутствие и статусное сообщение — в строке состояния.
+    /// Человек смотрит в нижнюю строку, чтобы проверить «а что я сам сейчас
+    /// транслирую»; без этого остаётся только гадать или звать `/status`.
+    /// Настроение (`own_mood`) по-прежнему не здесь: для него есть `/mood`.
     #[test]
-    fn test_ui_status_bar_shows_own_show_without_status_text() {
+    fn test_ui_status_bar_shows_own_show_and_status_message() {
         let mut app = make_app();
         app.connected = true;
         app.own_status_show = Some("dnd".into());
@@ -239,8 +243,8 @@ use crate::test_harness::*;
         let row = status_row(&terminal);
         assert!(row.contains("dnd"), "own <show> must be in the bar, got: {row:?}");
         assert!(
-            !row.contains("не беспокоить"),
-            "status message must stay out of the bar, got: {row:?}"
+            row.contains("не беспокоить"),
+            "own status message must be in the bar, got: {row:?}"
         );
         assert!(
             !row.contains("grumpy") && !row.contains('🎭'),
@@ -252,6 +256,39 @@ use crate::test_harness::*;
         terminal.draw(|f| ui(f, &app)).unwrap();
         let row = status_row(&terminal);
         assert!(row.contains("online"), "empty <show> is online, got: {row:?}");
+    }
+
+    /// Присутствие идёт ПЕРЕД адресом: в старом порядке (`jid → адресат, потом
+    /// show`) на узком экране длинный JID съедал слово присутствия целиком —
+    /// зелёный кружок был, а что именно за статус — нет.
+    #[test]
+    fn test_the_own_presence_survives_a_long_address_on_a_narrow_screen() {
+        let mut app = App {
+            jid: "a-very-long-xmpp-login@example-service.example.org".into(),
+            current_target: Some("somebody-in-a-room@conf.example.org/nick".into()),
+            ..make_app()
+        };
+        app.connected = true;
+        app.own_status_show = Some("dnd".into());
+        app.own_status_text = Some("обед".into());
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let row = {
+            let buf = terminal.backend().buffer();
+            let w = buf.area().width as usize;
+            let h = buf.area().height as usize;
+            buf.content()[(h - 1) * w..h * w]
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        assert!(row.contains("dnd"), "присутствие обязано дожить до конца строки: {row:?}");
+        assert!(row.contains("обед"), "и статусное сообщение тоже: {row:?}");
+        assert!(
+            row.find("dnd") < row.find("example-service"),
+            "своё состояние важнее длинного адреса: {row:?}"
+        );
     }
 
 

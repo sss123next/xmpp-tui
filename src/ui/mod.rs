@@ -3240,23 +3240,28 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         String::new()
     };
-    // Соединение — один знак: зелёный ● / красный ○, без слова. Собственное
-    // присутствие показывается значением `<show>` (пустое — online);
-    // статусное сообщение (`own_status_text`) и настроение в строку не
-    // печатаются — для них есть `/status` и `/mood`.
+    // Соединение — один знак: зелёный ● / красный ○, без слова. Своё состояние
+    // идёт СРАЗУ ЗА кружком и левее адреса: `Paragraph` обрывает строку с правого
+    // края, и в старом порядке («jid → адресат, потом show») присутствие
+    // исчезало первым — кружок был, а какой статус, прочитать нечем. Статусное
+    // сообщение ограничено сверху: длинный текст похоронил бы адрес целиком.
     let status_conn = format!(" {} ", if app.connected { "●" } else { "○" });
     let show_str = match app.own_status_show.as_deref() {
         Some(s) if !s.is_empty() => s,
         _ => "online",
     };
+    let own_str = match app.own_status_text.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => format!("{show_str} «{}» ", truncate_chars(text, 32)),
+        _ => format!("{show_str} "),
+    };
     let status_rest = format!(
-        " |  {}  {} {}{}{}{}{}",
+        "{}|  {}  {} {}{}{}{}",
+        own_str,
         app.jid,
         app.current_target
             .as_ref()
             .map(|t| format!("→ {t}"))
             .unwrap_or_default(),
-        show_str,
         sm_str,
         ox_str,
         copy_str,
