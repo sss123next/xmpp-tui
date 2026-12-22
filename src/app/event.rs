@@ -539,8 +539,13 @@ impl App {
                 // режиму `muc = "mentions"`: без него не отличить обращение к
                 // нам от обращения к соседям.
                 if nick.is_empty() {
+                    // Пустой ник шлёт только `LeaveRoom` — это намеренный
+                    // выход, и его эхо обязано уйти в Status, а не в воскрешённую
+                    // вкладку комнаты (см. `XmppEvent::RoomPresence`).
                     self.room_nicks.remove(&room);
+                    self.self_left_rooms.insert(room);
                 } else {
+                    self.self_left_rooms.remove(&room);
                     self.room_nicks.insert(room, nick);
                 }
             }
@@ -597,9 +602,28 @@ impl App {
                 role,
                 show,
             } => {
+                // Свой уход опознаётся по метке намеренного `LeaveRoom`: к этому
+                // моменту `room_nicks` уже пуст, так что по нику не отличить.
+                let own = !available && self.self_left_rooms.remove(&room);
+                // Комната, из которой вышли сами и ещё ждёшь эхо, — её вкладку
+                // человек закрыл сознательно.
+                let left_on_purpose = self.self_left_rooms.contains(&room);
                 let ts = self.now_formatted();
                 let status = if available { "joined" } else { "left" };
                 let line = format!("[{ts}] [{room}] {nick} {status}");
+                if own || left_on_purpose {
+                    // Ни строки в комнату, ни новой вкладки: эхо нашего же
+                    // `unavailable` иначе воскрешало бы закрытую минуту назад
+                    // вкладку и тянуло для неё историю из MAM.
+                    self.buffers.push_message(status_idx, line);
+                    if own {
+                        // Состав аннулируем целиком: с нового входа сервер
+                        // пришлёт его заново, а держать карточки комнаты, где
+                        // нас уже нет, не за чем.
+                        self.room_occupants.remove(&room);
+                    }
+                    return;
+                }
                 let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);
@@ -647,7 +671,7 @@ impl App {
                         self.occupants_offset = max_off;
                     }
                 }
-                // Обновляем заголовок буфера с occupant count
+                // Обновляем заголовок буфера с occupant count.
                 let current = occupants.len();
                 let title = self.buffers.buffers[buf_idx]
                     .title

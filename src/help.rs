@@ -170,9 +170,10 @@ Usage: /close
 
 What it does
    Closes the current buffer and moves you to its neighbour. If the buffer was
-   a room, you leave it (others see you go). Also clears what MAM remembered
-   about paging for that peer, so a later /mam history starts from scratch
-   rather than continuing a stale cursor.
+   a room, you leave it (others see you go) and the occupant list is dropped —
+   a later /join gets a fresh one. Also clears what MAM remembered about paging
+   for that peer, so a later /mam history starts from scratch rather than
+   continuing a stale cursor.
 
 Examples
    /close            while a chat or room tab is focused
@@ -180,9 +181,12 @@ Examples
 Gotchas
    Nothing is deleted: the conversation stays in local history and the contact
    stays in your roster — this is a window being shut, not a relationship
-   ending. System tabs (Status, Hotlist, Debug) cannot be closed. If you want
-   the conversation gone, use /remove — and read what it really deletes
-   before you do.
+   ending. System tabs (Status, Hotlist, Debug) cannot be closed. The farewell
+   is written to Status, not to the tab you just shut: the server echoes your
+   own exit back, and following it blindly would reopen the tab and pull its
+   history from MAM. Until that echo lands, room events go to Status too. If
+   you want the conversation gone, use /remove — and read what it really
+   deletes before you do.
 
 See also: /remove, /leave, /mam",
         see_also: &["remove", "leave", "mam"],
@@ -419,7 +423,10 @@ What it does
 Where it goes on the wire
    `<presence to='room@service/nick' type='unavailable'/>` (XEP-0045 §7.14);
    other participants see you leave. The local occupant list for that room is
-   dropped, since it stops being updated the moment you are out.
+   dropped, since it stops being updated the moment you are out. The server
+   echoes the station back, and that echo is reported in Status rather than
+   into the room: your own farewell does not belong to a transcript you are
+   about to close.
 
 Examples
    /leave                       the room in the current tab

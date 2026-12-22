@@ -845,13 +845,29 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             }
 
             if app.close_buffer(idx) {
-                // Для MUC — шлём LeaveRoom на сервер
+                // Для MUC — шлём LeaveRoom на сервер. Карточки участников
+                // снимаем здесь же: `/leave` их выбрасывает, а `/close` — нет,
+                // и список переживал выход, чтобы при новом входе доползтись
+                // старым.
                 if is_muc {
                     if let Some(room) = room_jid {
+                        app.room_occupants.remove(&room);
                         let _ = cmd_tx.send(XmppCommand::LeaveRoom { room });
                     }
                 }
-                active_chat_log_mut(app).push("← Buffer closed.".into());
+                // Отчёт — в Status. В «активный» буфер его писать нельзя: закрыт
+                // как раз он, и активным стал сосед — ему бы и достался чужой
+                // отчёт. Статус ищется по виду, а не по нулевому индексу:
+                // `/close` сдвигает индексы всех вкладок правее себя.
+                if let Some(status) = app
+                    .buffers
+                    .buffers
+                    .iter()
+                    .position(|b| b.kind == BufferKind::Status)
+                {
+                    app.buffers
+                        .push_message(status, "← Buffer closed.".to_string());
+                }
             } else {
                 active_chat_log_mut(app).push("ℹ Cannot close this buffer (system buffer).".into());
             }

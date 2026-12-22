@@ -3107,6 +3107,208 @@ use crate::test_harness::*;
     }
 
 
+    /// `/close` в комнате закрывал вкладку и тут же открывал её заново: эхо
+    /// нашего же `unavailable` приходило в `RoomPresence`, а тот звал
+    /// `get_or_create_muc` — и закрытая комната всплывала с нашей же строкой
+    /// выхода и вытянутой из MAM историей. Свой `leave` читается в Status.
+    #[test]
+    fn test_our_own_leave_is_written_to_status_and_not_to_the_room() {
+        let mut app = make_app();
+        let room = app.buffers.get_or_create_muc("room@conf.test");
+        app.handle_xmpp_event(room_join_event("room@conf.test", "me", None));
+        let status = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Status)
+            .expect("Status-буфер есть всегда");
+
+        // Так это выглядит вживую: воркер снимает наш ник и шлёт станцию,
+        // сервер отвечает эхом на тот же ник.
+        app.handle_xmpp_event(XmppEvent::RoomNick {
+            room: "room@conf.test".into(),
+            nick: String::new(),
+        });
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "me".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+            show: None,
+        });
+
+        let room_lines = app.buffers.buffers[room].messages.join("\n");
+        assert!(
+            !room_lines.contains("me left"),
+            "комната не обязана хранить наш собственный уход: {room_lines}"
+        );
+        let status_lines = app.buffers.buffers[status].messages.join("\n");
+        assert!(
+            status_lines.contains("[room@conf.test] me left"),
+            "свой leave обязан читаться в Status: {status_lines}"
+        );
+    }
+
+    /// Присутствие не имеет права воскрешать вкладку комнаты, из которой мы
+    /// вышли сами, — ни нашим эхом, ни чужим входом, приехавшим вразнобой с
+    /// ним. Строка уходит в Status, а молчание означало бы, что о комнате мы
+    /// забыли раньше, чем сервер.
+    #[test]
+    fn test_a_room_presence_never_reopens_a_closed_room_tab() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_muc("room@conf.test");
+        assert!(app.close_buffer(idx), "вкладка комнаты обязана закрываться");
+        // Так выглядит выход: воркер уже снял ник — отсюда метка «вышли сами»,
+        // а эхо ещё в дороге.
+        app.handle_xmpp_event(XmppEvent::RoomNick {
+            room: "room@conf.test".into(),
+            nick: String::new(),
+        });
+
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+
+        assert!(
+            app.buffers.find_by_jid("room@conf.test").is_none(),
+            "присутствие открыло вкладку, которую человек закрыл сам"
+        );
+        let status = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Status)
+            .expect("Status-буфер есть всегда");
+        let status_lines = app.buffers.buffers[status].messages.join("\n");
+        assert!(
+            status_lines.contains("[room@conf.test] alice joined"),
+            "событие комнаты при закрытой вкладке — в Status: {status_lines}"
+        );
+    }
+
+    /// Отчёт о закрытии писался в «активный» буфер — которым сразу после
+    /// закрытия становится сосед: он и получал чужую строку.
+    #[test]
+    fn test_closing_a_tab_reports_in_status_not_in_the_next_tab() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let room = app.buffers.get_or_create_muc("room@conf.test");
+        let neighbour = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(room);
+        assert_ne!(app.buffers.active, neighbour, "видима вкладка комнаты");
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/close", &mut app, &cmd_tx);
+
+        assert_eq!(
+            app.buffers.active().jid.as_deref(),
+            Some("alice@example.org"),
+            "сосед должен остаться видимым"
+        );
+        let neighbour_lines = app.buffers.buffers[app.buffers.active].messages.join("\n");
+        assert!(
+            !neighbour_lines.contains("Buffer closed"),
+            "отчёт уехал в соседнюю вкладку: {neighbour_lines}"
+        );
+        let status = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Status)
+            .expect("Status-буфер есть всегда");
+        let status_lines = app.buffers.buffers[status].messages.join("\n");
+        assert!(
+            status_lines.contains("Buffer closed"),
+            "отчёт о закрытии — в Status: {status_lines}"
+        );
+        let got = drain_commands(&mut cmd_rx);
+        assert!(
+            got.iter().any(|cmd| matches!(
+                cmd,
+                XmppCommand::LeaveRoom { room } if room.as_str() == "room@conf.test"
+            )),
+            "закрыть вкладку комнаты — значит выйти из неё: {got:?}"
+        );
+    }
+
+    /// `/leave` карточки участников выбрасывает, `/close` — нет: список
+    /// переживал выход и при новом входе доползался старым составом.
+    #[test]
+    fn test_the_occupant_list_is_forgotten_with_the_room_tab() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let room = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(room);
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", None));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        assert_eq!(app.room_occupants["room@conf.test"].len(), 2);
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/close", &mut app, &cmd_tx);
+
+        assert!(
+            !app.room_occupants.contains_key("room@conf.test"),
+            "комната закрыта, а её состав помнится: {:?}",
+            app.room_occupants.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// `/leave` таб не закрывает, поэтому без разрешения на собственный уход
+    /// отчёт уехал бы в комнату, которая только что опустела.
+    #[test]
+    fn test_leaving_a_room_by_command_reports_in_status_too() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let room = app.buffers.get_or_create_muc("room@conf.test");
+        app.buffers.activate(room);
+        let status = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Status)
+            .expect("Status-буфер есть всегда");
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/leave", &mut app, &cmd_tx);
+        // Ответ воркера и эхо сервера — именно в таком порядке.
+        app.handle_xmpp_event(XmppEvent::RoomNick {
+            room: "room@conf.test".into(),
+            nick: String::new(),
+        });
+        app.handle_xmpp_event(XmppEvent::RoomPresence {
+            room: "room@conf.test".into(),
+            nick: "me".into(),
+            available: false,
+            jid: None,
+            affiliation: None,
+            role: None,
+            show: None,
+        });
+
+        let got = drain_commands(&mut cmd_rx);
+        assert!(
+            got.iter().any(|cmd| matches!(
+                cmd,
+                XmppCommand::LeaveRoom { room } if room.as_str() == "room@conf.test"
+            )),
+            "`/leave` обязан послать LeaveRoom: {got:?}"
+        );
+        assert!(
+            app.buffers.find_by_jid("room@conf.test").is_some(),
+            "`/leave` не закрывает вкладку — это делает `/close`"
+        );
+        let room_lines = app.buffers.buffers[room].messages.join("\n");
+        assert!(
+            !room_lines.contains("me left"),
+            "собственный уход не должен остаться в комнате: {room_lines}"
+        );
+        let status_lines = app.buffers.buffers[status].messages.join("\n");
+        assert!(
+            status_lines.contains("[room@conf.test] me left"),
+            "свой выход надо видеть в Status: {status_lines}"
+        );
+    }
+
     #[test]
     fn test_a_room_chat_state_is_queued_as_groupchat() {
         let mut app = make_app();

@@ -570,6 +570,12 @@ pub struct App {
     /// только он знает, какой ник подставил в `JoinRoom`. Пустая запись — не
     /// ошибка, а комната, вход в которую ещё не подтверждён.
     pub room_nicks: std::collections::HashMap<String, String>,
+    /// Комнаты, из которых мы вышли **сами** и чьё `unavailable`-эхо ещё не
+    /// приехало. По `room_nicks` такой уход не опознать: `LeaveRoom` снимает ник
+    /// в момент отправки, а эхо приходит позже, и пустая запись не отличает
+    /// собственный выход от чужого. Запись живёт до первого `unavailable` из
+    /// комнаты и снимается новым входом.
+    pub self_left_rooms: std::collections::HashSet<String>,
     /// Текущая цветовая тема.
     pub theme: Theme,
     /// История отправленных сообщений (ring buffer).
@@ -785,6 +791,7 @@ impl App {
             focused: true,
             room_occupants: std::collections::HashMap::new(),
             room_nicks: std::collections::HashMap::new(),
+            self_left_rooms: std::collections::HashSet::new(),
             theme,
             input_history: Vec::new(),
             history_pos: None,
