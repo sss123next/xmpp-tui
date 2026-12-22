@@ -750,6 +750,35 @@ See also: /upload, /ft-status, file-transfer",
         see_also: &["upload", "ft-status", "file-transfer"],
     },
     HelpTopic {
+        key: "ft",
+        title: "/ft — file transfer commands under one prefix",
+        summary: "ft      file transfers as a prefix: /ft upload, /ft ibb, /ft status",
+        body: "\
+Usage: /ft <upload|ibb|status>
+
+What it does
+   A prefix, not a feature. Each subcommand runs the same code as the bare
+   command, so /ft ibb and /ibb behave identically — recipient included, which
+   means it still defaults to the conversation on screen. The bare commands
+   stay the shorter way to say the same thing.
+
+   Which of the routes to pick, and what a server has to offer for each, is
+   the subject of /help file-transfer.
+
+Examples
+   /ft upload ~/shots/plot.png          HTTP Upload, then the link to the chat
+   /ft ibb ~/notes/diff.txt             inline, to whoever is on screen
+   /ft status                           what is in flight, and how far
+
+Gotchas
+   An unknown subcommand is refused with the list of real ones. The standalone
+   command is /ft-status; as a subcommand it answers to `status`, because
+   `/ft ft-status` reads like a slip of the finger.
+
+See also: /upload, /ibb, /ft-status, file-transfer",
+        see_also: &["upload", "ibb", "ft-status", "file-transfer"],
+    },
+    HelpTopic {
         key: "ft-status",
         title: "/ft-status — what is transferring right now",
         summary: "ft-status  file transfers in flight, progress, failures",
@@ -764,6 +793,7 @@ What it does
 
 Examples
    /ft-status
+   /ft status                   the same report behind the section prefix
 
 Gotchas
    The list lives in the application, not on the server: after a restart the
@@ -771,8 +801,8 @@ Gotchas
    died with the connection may still be shown as in progress. Nothing here
    cancels a transfer — the commands stop at reporting.
 
-See also: /upload, /ibb, file-transfer",
-        see_also: &["upload", "ibb", "file-transfer"],
+See also: /ft, /upload, /ibb, file-transfer",
+        see_also: &["ft", "upload", "ibb", "file-transfer"],
     },
     HelpTopic {
         key: "ox",

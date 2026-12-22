@@ -78,7 +78,7 @@ const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "he
 /// Подкоманды `/muc` — не свой список, а тот же, что у ветки диспатчера и у
 /// отказа «Unknown MUC subcommand»: два списка расходятся, и расхождение видно
 /// пользователю (Tab обещает то, что диспатчер отказывается выполнять).
-use crate::app::commands::MUC_SUBCOMMANDS;
+use crate::app::commands::{FT_SUBCOMMANDS, MUC_SUBCOMMANDS};
 
 /// Допустимые show-значения для `/status`.
 const STATUS_SHOWS: &[&str] = &["chat", "away", "dnd", "xa"];
@@ -141,6 +141,9 @@ pub fn find_candidates(
             if prefix.ends_with("/muc ") || prefix.ends_with("/muc\t") {
                 return Some(MUC_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
             }
+            if prefix.ends_with("/ft ") || prefix.ends_with("/ft\t") {
+                return Some(FT_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
+            }
             // `/join` — только MUC-комнаты (букмарки + открытые MUC). `/muc join`
             // — та же команда за префиксом раздела, значит и список тот же.
             if prefix.ends_with("/join ")
@@ -186,6 +189,20 @@ pub fn find_candidates(
     if let Some(prefix) = prefix {
         if prefix.ends_with("/muc ") || prefix.ends_with("/muc\t") {
             let sub_matches: Vec<String> = MUC_SUBCOMMANDS
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !sub_matches.is_empty() {
+                return Some(sub_matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/ft ` дополняем подкоманды раздела
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/ft ") || prefix.ends_with("/ft\t") {
+            let sub_matches: Vec<String> = FT_SUBCOMMANDS
                 .iter()
                 .filter(|c| c.starts_with(word))
                 .map(|c| c.to_string())

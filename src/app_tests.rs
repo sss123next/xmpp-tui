@@ -7674,3 +7674,139 @@ fn test_an_ibb_refusal_before_the_session_says_nothing_about_a_sid() {
         "до открытия сессии sid неоткуда взяться: {line}"
     );
 }
+
+// --- Категория `/ft` (по образцу `/muc`) -----------------------------------
+
+fn ft_slot_filename(cmds: Vec<crate::xmpp::XmppCommand>) -> Option<String> {
+    cmds.into_iter().find_map(|cmd| {
+        match cmd {
+            crate::xmpp::XmppCommand::FileTransfer(
+                crate::xep_0363::FtCommand::RequestSlot { filename, .. },
+            ) => Some(filename),
+            _ => None,
+        }
+    })
+}
+
+fn ft_queried_status(cmds: Vec<crate::xmpp::XmppCommand>) -> bool {
+    cmds.iter().any(|cmd| {
+        matches!(
+            cmd,
+            crate::xmpp::XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus)
+        )
+    })
+}
+
+#[test]
+fn test_ft_upload_is_just_upload() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-ft-").unwrap();
+    let file = ibb_fixture(dir.path(), "plot.png");
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(&format!("/ft upload {}", file.display()), &mut app, &cmd_tx);
+
+    assert_eq!(
+        ft_slot_filename(drain_commands(&mut cmd_rx)).as_deref(),
+        Some("plot.png"),
+        "`/ft upload` обязан делать ровно то, что делает `/upload`"
+    );
+}
+
+#[test]
+fn test_ft_ibb_is_just_ibb() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-ft-").unwrap();
+    let file = ibb_fixture(dir.path(), "diff.txt");
+    let mut app = make_app();
+    app.current_target = Some("alice@example.org".into());
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(&format!("/ft ibb {}", file.display()), &mut app, &cmd_tx);
+
+    assert_eq!(
+        ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
+        Some("alice@example.org"),
+        "`/ft ibb` обязан делать ровно то, что делает `/ibb`"
+    );
+}
+
+#[test]
+fn test_ft_status_is_just_ft_status() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/ft status", &mut app, &cmd_tx);
+
+    assert!(
+        ft_queried_status(drain_commands(&mut cmd_rx)),
+        "`/ft status` обязан спрашивать состояние передач"
+    );
+}
+
+#[test]
+fn test_a_bare_ft_lists_its_subcommands() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/ft", &mut app, &cmd_tx);
+
+    assert!(
+        drain_commands(&mut cmd_rx).is_empty(),
+        "голая команда ничего не отправляет"
+    );
+    let log = app.buffers.active().messages.join("\n");
+    for sub in ["upload", "ibb", "status"] {
+        assert!(log.contains(sub), "`/ft` обязан перечислить `{sub}`: {log}");
+    }
+}
+
+#[test]
+fn test_an_unknown_ft_subcommand_is_named_and_refused() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/ft download /etc/passwd", &mut app, &cmd_tx);
+
+    assert!(
+        drain_commands(&mut cmd_rx).is_empty(),
+        "неизвестной подкоманде нечего отправлять"
+    );
+    let log = app.buffers.active().messages.join("\n");
+    assert!(
+        log.contains("Unknown file transfer subcommand 'download'"),
+        "отказ обязан назвать подкоманду, как это делает `/muc`: {log}"
+    );
+    assert!(log.contains("status"), "и перечислить настоящие: {log}");
+}
+
+/// Сторож: то, что обещано в `/help`, диспатчится. Список берётся из
+/// справочника, а не из диспатчера — иначе сверка тавтологична.
+#[test]
+fn test_every_subcommand_named_in_the_ft_usage_is_dispatched() {
+    let entry = crate::app::commands::COMMAND_HELP
+        .iter()
+        .find(|c| c.name == "ft")
+        .expect("раздел `/ft` в справочнике");
+    let list = entry
+        .usage
+        .split_once('<')
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .map(|(inner, _)| inner)
+        .unwrap_or_default();
+    assert!(
+        !list.is_empty(),
+        "usage `/ft` обязан перечислять подкоманды: {}",
+        entry.usage
+    );
+    for sub in list.split('|') {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command(&format!("/ft {sub}"), &mut app, &cmd_tx);
+        drain_commands(&mut cmd_rx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            !log.contains("Unknown file transfer subcommand"),
+            "`/help` обещает `/ft {sub}`, а диспатчер её не принимает: {log}"
+        );
+    }
+}

@@ -313,6 +313,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: false,
     },
     CommandHelp {
+        name: "ft",
+        usage: "/ft <upload|ibb|status>",
+        about: "file transfers; upload, ibb and ft-status also work bare",
+        requires_args: true,
+    },
+    CommandHelp {
         name: "occupants",
         usage: "/occupants [room]",
         about: "show room occupants (another room by JID)",
@@ -370,7 +376,6 @@ pub const COMMAND_ALIASES: &[(&str, &str)] = &[
     ("q", "quit"),
     ("o", "open"),
     ("who", "occupants"),
-    ("ft", "ft-status"),
 ];
 
 /// Подкоманды `/muc`. Один список и для ветки, и для отказа с перечнем, и для
@@ -387,6 +392,10 @@ pub const MUC_SUBCOMMANDS: &[&str] = &[
     "bookmark",
     "bookmarks",
 ];
+
+/// Подкоманды `/ft` — тот же порядок, что у `/muc`: один список для ветки,
+/// отказа с перечнем и Tab-дополнения (`src/completion.rs`).
+pub const FT_SUBCOMMANDS: &[&str] = &["upload", "ibb", "status"];
 
 /// Команда из справочника, которую вызвали без обязательных аргументов: её
 /// ветка отфильтрована guard'ом, так что в `_` она попала не потому, что её не
@@ -1172,10 +1181,38 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             let _ = cmd_tx.send(cmd);
             active_chat_log_mut(app).push(format!("→ Requesting upload slot (id={id})…"));
         }
-        "/ft-status" | "/ft" => {
+        "/ft-status" => {
             let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus);
             let _ = cmd_tx.send(cmd);
             active_chat_log_mut(app).push("→ Querying file transfer status…".into());
+        }
+        "/ft" => {
+            // Раздел файлообмена по образцу `/muc`: своей реализации у
+            // подкоманд здесь нет и быть не должно — префикс делегирует тем же
+            // веткам, что и голое написание, иначе `/ft ibb` и `/ibb` разошлись
+            // бы по поведению.
+            let sub = args.trim();
+            if sub.is_empty() {
+                let cmd = command_without_args("/ft");
+                let usage = cmd.map_or("/ft <subcommand>", |c| c.usage);
+                active_chat_log_mut(app).push(format!("ℹ Usage: {usage}"));
+                return;
+            }
+            let (sub_cmd, sub_args) = match sub.split_once(' ') {
+                Some((c, rest)) => (c, rest.trim()),
+                None => (sub, ""),
+            };
+            if FT_SUBCOMMANDS.contains(&sub_cmd) {
+                // `status` — человеческое имя подкоманды; команда называется
+                // `/ft-status`, дефис в подкоманде читается как опечатка.
+                let target = if sub_cmd == "status" { "ft-status" } else { sub_cmd };
+                handle_command(&format!("/{target} {sub_args}"), app, cmd_tx);
+            } else {
+                active_chat_log_mut(app).push(format!(
+                    "ℹ Unknown file transfer subcommand '{sub_cmd}'. Use: {}",
+                    FT_SUBCOMMANDS.join(", ")
+                ));
+            }
         }
         "/ibb" => {
             // /ibb <file> [--jid JID]. Адресат по умолчанию — открытый
