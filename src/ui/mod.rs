@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::process::Command as StdCommand;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::{
@@ -1221,6 +1221,15 @@ fn menu_name(app: &App) -> Option<String> {
     }
 }
 
+/// Копирование с слышимым итогом: чем текст ушёл в буфер (или почему не ушёл) —
+/// строкой в лог активного чата. Обещание `/copy` («неудача видна, а не молчит»)
+/// исполняется здесь; молчаливый `let _ =` из старой версии и был причиной жалоб
+/// «копируется, а вставить нечего».
+fn copy_reported(app: &mut App, text: &str) {
+    let result = copy_to_clipboard(text);
+    active_chat_log_mut(app).push(clipboard_report(text, &result));
+}
+
 /// Выполнить действие контекстного меню.
 pub fn execute_menu_action(action: MenuAction, app: &mut App) {
     match action {
@@ -1228,13 +1237,13 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
             // Текст сообщения, а не строка целиком: метка времени и тег
             // отправителя — обрамление отрисовки, в буфере обмена им не место.
             match menu_body(app) {
-                Some(text) => copy_to_clipboard(&strip_markdown(&text)),
+                Some(text) => copy_reported(app, &strip_markdown(&text)),
                 None => active_chat_log_mut(app)
                     .push("ℹ Nothing under the cursor — clipboard untouched".into()),
             }
         }
         MenuAction::CopyRaw => match app.context_menu.line.clone() {
-            Some(text) => copy_to_clipboard(&text),
+            Some(text) => copy_reported(app, &text),
             None => active_chat_log_mut(app)
                 .push("ℹ Nothing under the cursor — clipboard untouched".into()),
         },
@@ -1245,20 +1254,18 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
                 .clone()
                 .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
             match url {
-                Some(url) => copy_to_clipboard(&url),
+                Some(url) => copy_reported(app, &url),
                 None => active_chat_log_mut(app)
                     .push("ℹ No link under the cursor — clipboard untouched".into()),
             }
         }
         MenuAction::CopyJid => match menu_jid(app) {
-            Some(jid) => copy_to_clipboard(&jid),
-            None => active_chat_log_mut(app)
-                .push("ℹ No address here — clipboard untouched".into()),
+            Some(jid) => copy_reported(app, &jid),
+            None => active_chat_log_mut(app).push("ℹ No address here — clipboard untouched".into()),
         },
         MenuAction::CopyName => match menu_name(app) {
-            Some(name) => copy_to_clipboard(&name),
-            None => active_chat_log_mut(app)
-                .push("ℹ No name here — clipboard untouched".into()),
+            Some(name) => copy_reported(app, &name),
+            None => active_chat_log_mut(app).push("ℹ No name here — clipboard untouched".into()),
         },
         MenuAction::Reply => {
             // Адресат — тот, кто написал кликнутую строку (в комнате `room/nick`,
@@ -2098,13 +2105,379 @@ pub fn strip_markdown(text: &str) -> String {
     out
 }
 
-/// Скопировать текст в буфер обмена через OSC 52 (crossterm).
-/// Работает в tmux, screen, SSH, большинстве современных терминалов.
-pub fn copy_to_clipboard(text: &str) {
-    let _ = crossterm::execute!(
+/// Кандидаты в копировальщики. Текст всегда передаётся на stdin: письмо на
+/// килобайты не должно упираться в лимит командной строки, а переводы строк —
+/// переживать аккуратную передачу аргументом.
+const CLIPBOARD_TERMUX: &[&str] = &["termux-clipboard-set"];
+const CLIPBOARD_WL_COPY: &[&str] = &["wl-copy"];
+/// `xsel` впереди `xclip` по замеру в живой X-сессии: `xclip` остаётся serving
+/// процессом внутри цепочки вызвавшего — пока тот жив, буфер отдаётся, стоит
+/// ему выйти, владение CLIPBOARD теряется и текст исчезает (проверено: `xclip`
+/// — буфер пропал, `setsid` не спас; `xsel` пережил выход процесса). `xclip`
+/// держим вторым: в среде без `xsel` текст всё равно жив, пока открыт клиент.
+const CLIPBOARD_XSEL: &[&str] = &["xsel", "--clipboard", "--input"];
+const CLIPBOARD_XCLIP: &[&str] = &["xclip", "-selection", "clipboard"];
+const CLIPBOARD_PBCOPY: &[&str] = &["pbcopy"];
+
+/// Край ожидания утилиты. Хозяин буфера обязан принять текст и уйти (`xclip` и
+/// `wl-copy` форкаются ради владения буфером, родитель возвращается сразу),
+/// поэтому молчащий дольше полсекунды процесс — чужой, и держать ради него
+/// интерфейс смысла нет: убиваем и пробуем следующего кандидата.
+const CLIPBOARD_WAIT: Duration = Duration::from_millis(500);
+
+/// Чем ушло сообщение в буфер.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopiedVia {
+    /// Нативная утилита приняла текст и вышла нулём — буфер обновлён.
+    Tool(String),
+    /// Утилит нет или все провалились, текст отправлен OSC 52. Дойдёт ли он —
+    /// решает терминал и всё, что над ним (tmux, screen): в цепочке kitty+tmux
+    /// escape тонет. Причина отказа утилит сохраняется — её надо видеть, когда
+    /// копирование «не сработало».
+    Osc52(String),
+}
+
+/// Кандидаты по переменным окружения, в порядке предпочтения. Функция чистая:
+/// `var` приходит аргументом, иначе тестам пришлось бы драться за настоящее
+/// окружение машины.
+pub fn clipboard_tools(var: impl Fn(&str) -> Option<String>) -> Vec<&'static [&'static str]> {
+    let given = |key: &str| matches!(var(key), Some(value) if !value.is_empty());
+    let mut tools: Vec<&'static [&'static str]> = Vec::new();
+    if given("TERMUX_VERSION") {
+        tools.push(CLIPBOARD_TERMUX);
+    }
+    if cfg!(target_os = "macos") {
+        tools.push(CLIPBOARD_PBCOPY);
+    }
+    if given("WAYLAND_DISPLAY") {
+        tools.push(CLIPBOARD_WL_COPY);
+    }
+    if given("DISPLAY") {
+        tools.push(CLIPBOARD_XSEL);
+        tools.push(CLIPBOARD_XCLIP);
+    }
+    tools
+}
+
+/// Запустить одного кандидата: текст на stdin, ожидание с краем.
+fn run_clipboard_tool(argv: &[&str], text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let program = match argv.first() {
+        Some(program) => *program,
+        None => return Err("empty clipboard command".to_string()),
+    };
+    let mut child = StdCommand::new(program)
+        .args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    // Записали — закрыли: `xclip` ждёт EOF, прежде чем объявить себя владельцем
+    // буфера. Недописанный хвост был бы хуже отказа — буфер выглядел бы целым.
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(text.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program}: the text did not fit into the pipe"));
+        }
+        let _ = stdin.flush();
+    }
+    let deadline = Instant::now() + CLIPBOARD_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(match status.signal() {
+                        Some(sig) => format!("{program}: died on signal {sig}"),
+                        None => format!("{program}: exit code {}", status.code().unwrap_or(-1)),
+                    })
+                }
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{program}: silent for {} ms",
+                        CLIPBOARD_WAIT.as_millis()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program}: {e}"));
+            }
+        }
+    }
+}
+
+/// Пробовать кандидатов по порядку. `Ok` — имя справившейся программы, `Err` —
+/// сводка причин (старый `let _ =` глотал их все, и это был безмолвный провал).
+fn copy_via_tools<'a>(tools: &[&'a [&'a str]], text: &str) -> Result<String, String> {
+    let mut reasons: Vec<String> = Vec::new();
+    for argv in tools {
+        match run_clipboard_tool(argv, text) {
+            Ok(()) => return Ok(argv[0].to_string()),
+            Err(why) => reasons.push(why),
+        }
+    }
+    Err(if reasons.is_empty() {
+        "no clipboard tool for this environment".to_string()
+    } else {
+        reasons.join("; ")
+    })
+}
+
+/// Отправить текст escape-последовательностью OSC 52. Наружу вынесено потому,
+/// что тестовые обёртки (`tail-eater`, `render-sim`) проверяют реакцию терминала
+/// именно на OSC, а не выбирают копировальщик: подмена их вызова на утилиту
+/// молча обесценила бы эксперимент.
+pub fn copy_via_osc52(text: &str) -> std::io::Result<()> {
+    crossterm::execute!(
         std::io::stdout(),
-        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text.to_string())
-    );
+        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text)
+    )
+}
+
+/// Скопировать текст: сначала нативные утилиты буфера (Wayland/X11/macOS/
+/// Termux), OSC 52 — падение для окружений без них (чистый SSH, голый терминал).
+///
+/// Порядок именно такой потому, что OSC 52 зависит от терминала: `set-clipboard`
+/// в tmux, `clipboard` в kitty, лимит длины — и ни один из них нельзя проверить
+/// изнутри процесса, а утилита либо приняла текст, либо нет.
+pub fn copy_to_clipboard(text: &str) -> Result<CopiedVia, String> {
+    use std::io::IsTerminal;
+    // Без терминала копировать некому: OSC 52 уйдёт в канал и исчезнет, а
+    // запуск `xclip` из тестового бинарника переписал бы настоящий буфер
+    // человека, который просто запустил `cargo test`.
+    if !std::io::stdout().is_terminal() {
+        return Err("no terminal attached".to_string());
+    }
+    let tools = clipboard_tools(|key| std::env::var(key).ok());
+    let why_no_tool = match copy_via_tools(&tools, text) {
+        Ok(tool) => return Ok(CopiedVia::Tool(tool)),
+        Err(why) => why,
+    };
+    match copy_via_osc52(text) {
+        Ok(()) => Ok(CopiedVia::Osc52(why_no_tool)),
+        Err(e) => Err(format!("OSC 52, after {why_no_tool}: {e}")),
+    }
+}
+
+/// Строка в лог по итогу копирования. Отдельная чистая функция — форма
+/// сообщения проверяется тестом, который не трогает живой буфер обмена.
+pub fn clipboard_report(text: &str, result: &Result<CopiedVia, String>) -> String {
+    let chars = text.chars().count();
+    match result {
+        Ok(CopiedVia::Tool(tool)) => format!("✓ Copied {chars} chars via {tool}"),
+        Ok(CopiedVia::Osc52(why)) => {
+            format!("⚠ Sent {chars} chars as OSC 52 — the terminal must accept it ({why})")
+        }
+        Err(why) => format!("⚠ Nothing copied — {why}"),
+    }
+}
+
+/// То же для режима выделения (`c`/`p`), где человек считает сообщения, а не
+/// символы. Канал называется обязательно: галочка «Скопировано» без него
+/// означала бы «мы отправили текст куда-то», а не «текст в буфере».
+pub fn copy_mode_report(messages: usize, kind: &str, result: &Result<CopiedVia, String>) -> String {
+    match result {
+        Ok(CopiedVia::Tool(tool)) => {
+            format!("✓ Скопировано {messages} сообщений ({kind}) через {tool}")
+        }
+        Ok(CopiedVia::Osc52(why)) => format!(
+            "⚠ {messages} сообщений ({kind}) отправлено OSC 52 — терминал должен его принять ({why})"
+        ),
+        Err(why) => format!("⚠ Не скопировано — {why}"),
+    }
+}
+
+#[cfg(test)]
+mod tests_clipboard {
+    use super::*;
+
+    /// Окружение как список пар: тест не читает и не пишет `std::env` — иначе
+    /// параллельные тесты дрались бы за `DISPLAY` всей машины.
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key: &str| {
+            owned
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    /// Кандидаты для X11: сначала `xsel` (он переживает наш выход), `xclip` —
+    /// запасной.
+    #[test]
+    fn an_x11_session_copies_with_xsel_and_keeps_xclip_behind_it() {
+        assert_eq!(
+            clipboard_tools(env(&[("DISPLAY", ":0")])),
+            vec![
+                &["xsel", "--clipboard", "--input"][..],
+                &["xclip", "-selection", "clipboard"][..]
+            ]
+        );
+    }
+
+    /// Wayland не имеет права звать X-утилиты: без X-сервера они падают, и
+    /// человек получает «не копируется» там, где работает `wl-copy`.
+    #[test]
+    fn a_wayland_session_asks_wl_copy_and_not_the_x_tools() {
+        assert_eq!(
+            clipboard_tools(env(&[("WAYLAND_DISPLAY", "wayland-0")])),
+            vec![&["wl-copy"][..]]
+        );
+    }
+
+    ///Termux — мобильный терминал: свои утилиты, и зовём их первыми.
+    #[test]
+    fn termux_copies_before_anything_desktop() {
+        let tools = clipboard_tools(env(&[("TERMUX_VERSION", "0.118"), ("DISPLAY", ":0")]));
+        assert_eq!(tools[0], &["termux-clipboard-set"][..], "{tools:?}");
+    }
+
+    /// Пустая переменная окружения — не сессия. `DISPLAY=` в окружении сервиса
+    /// не должна рождать попытку запустить xclip в никуда.
+    #[test]
+    fn an_empty_variable_is_not_an_environment() {
+        assert!(
+            clipboard_tools(env(&[("DISPLAY", ""), ("WAYLAND_DISPLAY", "")])).is_empty(),
+            "пустые переменные не окружение"
+        );
+    }
+
+    /// Текст уходит утилите на stdin (не аргументом — длинное сообщение не
+    /// должно упираться в лимит командной строки) и доходит целиком.
+    #[test]
+    fn the_text_is_handed_to_the_tool_on_stdin() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("clipboard");
+        let cmdline = format!("cat > {}", file.display());
+        let tools: [&[&str]; 1] = [&["sh", "-c", &cmdline]];
+
+        let via = copy_via_tools(&tools, "привет, мир\nвторая строка").unwrap();
+
+        assert_eq!(via, "sh", "отчёт называет справившуюся программу");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "привет, мир\nвторая строка",
+            "буфер получил ровно текст сообщения, без обрамления"
+        );
+    }
+
+    /// Нет `wl-copy` — должен получиться следующий кандидат, а не отказ.
+    #[test]
+    fn a_tool_that_is_not_installed_yields_to_the_next_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("clipboard");
+        let cmdline = format!("cat > {}", file.display());
+        let tools: [&[&str]; 2] = [
+            &["xmpp-tui-definitely-not-a-real-tool"][..],
+            &["sh", "-c", &cmdline][..],
+        ];
+
+        assert_eq!(copy_via_tools(&tools, "hello").unwrap(), "sh");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+    }
+
+    /// Все кандидаты мертвы — причина должна быть названа, а не проглочена
+    /// (`let _ =` в старом коде и был тот самый безмолвный провал).
+    #[test]
+    fn when_every_tool_fails_the_copy_reports_why() {
+        let tools: [&[&str]; 1] = [&["xmpp-tui-definitely-not-a-real-tool"][..]];
+        let err = copy_via_tools(&tools, "hello").unwrap_err();
+        assert!(
+            err.contains("xmpp-tui-definitely-not-a-real-tool"),
+            "отказ называет, кого именно не удалось запустить: {err}"
+        );
+    }
+
+    /// Утилита, которая не выходит, не имеет права повесить интерфейс: её
+    /// убивают по краю ожидания, и очередь идёт дальше.
+    #[test]
+    fn a_hanging_tool_is_killed_and_the_next_one_gets_a_turn() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("clipboard");
+        let cmdline = format!("cat > {}", file.display());
+        let tools: [&[&str]; 2] = [&["sh", "-c", "sleep 30"][..], &["sh", "-c", &cmdline][..]];
+
+        let started = Instant::now();
+        let via = copy_via_tools(&tools, "hello").unwrap();
+        let took = started.elapsed();
+
+        assert_eq!(via, "sh");
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "зависшая утилита обязана быть убита, а не похоронить интерфейс: {took:?}"
+        );
+    }
+
+    /// Успех называется: человек должен видеть, какой буфер получили, —
+    /// терминал, tmux и X11 здесь три разных хозяина.
+    #[test]
+    fn the_report_names_the_tool_that_took_the_text() {
+        let report = clipboard_report("hello", &Ok(CopiedVia::Tool("xclip".into())));
+        assert_eq!(report, "✓ Copied 5 chars via xclip", "{report}");
+    }
+
+    /// OSC 52 — надежда на терминал, а не гарантия (в tmux + kitty цепочка
+    /// рвётся). Такой итог — предупреждение с причиной, а не галочка.
+    #[test]
+    fn the_osc52_fallback_is_reported_as_a_warning_not_a_success() {
+        let report = clipboard_report(
+            "hello",
+            &Ok(CopiedVia::Osc52("xclip: Cannot open display".into())),
+        );
+        assert!(report.starts_with("⚠"), "это не успех: {report}");
+        assert!(report.contains("OSC 52"), "назван канал: {report}");
+        assert!(report.contains("xclip"), "названа причина: {report}");
+    }
+
+    /// Обещание `/copy`: неудача слышна, а не безмолвна.
+    #[test]
+    fn a_failed_copy_is_audible() {
+        let report = clipboard_report("hello", &Err("no terminal attached".into()));
+        assert!(
+            report.starts_with("⚠"),
+            "пустой буфер обязан быть слышен: {report}"
+        );
+        assert!(
+            report.contains("no terminal attached"),
+            "и назвать причину: {report}"
+        );
+    }
+
+    /// Режим выделения рапортовал «✓ Скопировано N сообщений», не спрашивая,
+    /// дошёл ли текст. Теперь канал и отказ видны и там.
+    #[test]
+    fn the_copy_mode_report_tells_the_truth_too() {
+        assert_eq!(
+            copy_mode_report(
+                3,
+                "с форматированием",
+                &Ok(CopiedVia::Tool("wl-copy".into()))
+            ),
+            "✓ Скопировано 3 сообщений (с форматированием) через wl-copy"
+        );
+        let failure = copy_mode_report(0, "без форматирования", &Err("nothing selected".into()));
+        assert!(
+            failure.starts_with("⚠") && failure.contains("nothing selected"),
+            "пустое выделение не имеет права выглядеть успехом: {failure}"
+        );
+    }
 }
 
 #[cfg(test)]

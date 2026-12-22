@@ -65,7 +65,7 @@ use xmpp_tui::app::App;
 use xmpp_tui::config::UiConfig;
 use xmpp_tui::terminal::{notify_osc777, render_with_sync, TerminalCapabilities};
 use xmpp_tui::theme::Theme;
-use xmpp_tui::ui::{copy_to_clipboard, show_context_menu, ui};
+use xmpp_tui::ui::{copy_via_osc52, show_context_menu, ui};
 
 /// Сколько раз перезахватить панель, прежде чем признать расхождение устойчивым.
 /// Между `write` в pty и разбором этой пачки tmux сервером проходит время; за
@@ -631,7 +631,7 @@ fn main() -> color_eyre::Result<()> {
             // виновник доказан самой последовательностью, а не догадкой.
             if args.osc_every != 0 && frame.is_multiple_of(args.osc_every) {
                 notify_osc777("xmpp-tui", &format!("[bob@test] incoming {frame}"));
-                copy_to_clipboard(&format!("copied text of message {frame}"));
+                let _ = copy_via_osc52(&format!("copied text of message {frame}"));
                 if frame_state == Some(false)
                     && check(&want, "после OSC 777/52", frame, scroll, &mut log) == Some(true)
                 {

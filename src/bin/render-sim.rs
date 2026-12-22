@@ -475,7 +475,7 @@ fn run(args: Args) -> color_eyre::Result<usize> {
         if args.notify_every != 0 && frame % args.notify_every == 0 {
             perturbation = "notify";
             notify_osc777("xmpp-tui", &format!("кадр {frame} \u{65e5}\u{1f600}"));
-            ui::copy_to_clipboard(&format!("буфер кадра {frame} \u{65e5}\u{8a9e}"));
+            let _ = ui::copy_via_osc52(&format!("буфер кадра {frame} \u{65e5}\u{8a9e}"));
         }
         if args.menu_every != 0 && frame % args.menu_every == 0 {
             perturbation = "menu";

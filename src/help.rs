@@ -270,10 +270,16 @@ Examples
 
 Gotchas
    While copy mode is on, the input line shows `Copy mode: use /copy or press
-   Esc` — text you type there is not sent by Enter. The clipboard needs a
-   clipboard: under Wayland or over SSH an unavailable tool shows up as a
-   failed copy rather than a silent one. Scrolling keys in copy mode are j/k;
-   the mouse wheel works too.
+   Esc` — text you type there is not sent by Enter. A copy answers in the log:
+   `✓ Скопировано … через xsel` names the tool that took the text, `⚠` means
+   nothing landed. The tool is picked by the session — `wl-copy` on Wayland,
+   `xsel` (then `xclip`) under X11, `pbcopy` on macOS, `termux-clipboard-set`
+   in Termux; `xsel` leads because it keeps the selection after this client
+   exits, while `xclip` loses ownership once its caller is gone. OSC 52 is only
+   the last resort for a session without any of them, and the terminal (and
+   tmux above it) is free to ignore that escape: such an attempt is reported as
+   a warning, never as a check mark. Scrolling keys in copy mode are j/k; the
+   mouse wheel works too.
 
 See also: /clear, archive",
         see_also: &["clear", "archive"],

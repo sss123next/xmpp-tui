@@ -1400,12 +1400,20 @@ use tempfile::TempDir;
         app.copy_selection.insert(1);
         app.copy_selection.insert(0);
 
-        // copy_selected copies to clipboard — we can't easily test clipboard
-        // output, but we can verify the method doesn't panic and selection works
-        app.copy_selected(false);
-        app.copy_selected(true);
+        // copy_selected возвращает итог, а не пропадает: по нему вызывающий
+        // честно говорит, дошёл ли текст. Сам буфер здесь не проверяем — тест не
+        // имеет права переписывать настоящий буфер машины.
+        let _ = app.copy_selected(false);
+        let _ = app.copy_selected(true);
         // After copy, selection should still be intact
         assert_eq!(app.copy_selection.len(), 2);
+
+        app.copy_selection.clear();
+        assert_eq!(
+            app.copy_selected(false).unwrap_err(),
+            "nothing selected",
+            "пустое выделение — отказ, а не фальшивое «✓ Скопировано 0»"
+        );
     }
 
     // ===================================================================

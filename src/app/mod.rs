@@ -15,9 +15,9 @@ use crate::theme::Theme;
 use crate::ui::ui;
 use crate::ui::{
     build_grouped_roster, canonical_bare_jid, conversation_is_a_room, conversation_key,
-    copy_to_clipboard, execute_menu_action, handle_mouse, jid_rejection, line_text,
-    line_to_message_key, open_context_menu_here, same_conversation, screen_layout, strip_markdown,
-    BACKFILL_MARK,
+    copy_mode_report, copy_to_clipboard, execute_menu_action, handle_mouse, jid_rejection,
+    line_text, line_to_message_key, open_context_menu_here, same_conversation, screen_layout,
+    strip_markdown, CopiedVia, BACKFILL_MARK,
 };
 use crate::xmpp::bare_key;
 use crate::xmpp::{XmppCommand, XmppEvent};
@@ -1671,8 +1671,10 @@ impl App {
 
     /// Скопировать все выбранные сообщения в буфер обмена.
     /// `formatted` — если true, markdown-разметка удаляется (чистый текст);
-    /// если false — копируется как есть.
-    pub fn copy_selected(&self, formatted: bool) {
+    /// если false — копируется как есть. Возвращает итог: вызывающий обязан
+    /// сказать его вслух, «✓ Скопировано» при непонятом терминалом OSC 52 было
+    /// обещанием, а не фактом.
+    pub fn copy_selected(&self, formatted: bool) -> Result<CopiedVia, String> {
         let buf = self.buffers.active();
         let mut parts: Vec<&str> = self
             .copy_selection
@@ -1688,13 +1690,14 @@ impl App {
         });
         let text = parts.join("\n---\n");
         if text.is_empty() {
-            return;
+            return Err("nothing selected".to_string());
         }
-        if formatted {
-            copy_to_clipboard(&strip_markdown(&text));
+        let text = if formatted {
+            strip_markdown(&text)
         } else {
-            copy_to_clipboard(&text);
-        }
+            text
+        };
+        copy_to_clipboard(&text)
     }
 
     /// Закрыть буфер и не оставить состояния, которое относится к прежней
@@ -3509,21 +3512,21 @@ async fn run_loop(
                                     }
                                 }
                                 KeyCode::Char('c') => {
-                                    app.copy_selected(true);
                                     let n = app.copy_selection.len();
+                                    let result = app.copy_selected(true);
                                     app.exit_copy_mode();
                                     app.buffers.push_message(
                                         0,
-                                        format!("✓ Скопировано {n} сообщений (с форматированием)"),
+                                        copy_mode_report(n, "с форматированием", &result),
                                     );
                                 }
                                 KeyCode::Char('p') => {
-                                    app.copy_selected(false);
                                     let n = app.copy_selection.len();
+                                    let result = app.copy_selected(false);
                                     app.exit_copy_mode();
                                     app.buffers.push_message(
                                         0,
-                                        format!("✓ Скопировано {n} сообщений (без форматирования)"),
+                                        copy_mode_report(n, "без форматирования", &result),
                                     );
                                 }
                                 _ => {}
