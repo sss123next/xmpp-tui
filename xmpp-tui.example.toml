@@ -211,9 +211,10 @@ enabled = false
 
 # ── Secrets ─────────────────────────────────────────────────────────────────
 [secrets]
-# Backend for the secrets store: "auto" (default), "file", or "memory".
-# "auto" tries secret-service (D-Bus), falls back to encrypted file.
+# Backend for the secrets store: "auto" (default), "dbus", "builtin", or
+# "none" (external password_command only).  Anything else behaves like "none".
 store = "auto"
-# Command to derive the master encryption key for the file store.
-# When empty, the user is prompted on stdin.
+# Command deriving the master encryption key for the builtin store (prints
+# the password to stdout).  When empty: a missing store is left uncreated,
+# an existing one refuses to open.
 # builtin_master_command = ["secret-tool", "lookup", "xmpp-tui master"]

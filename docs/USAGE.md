@@ -380,7 +380,7 @@ theme = "edge"      # edge | dark | light
 
 ```toml
 [secrets]
-store = "auto"       # auto | file | memory
+store = "auto"       # auto | dbus | builtin | none
 # builtin_master_command = ["secret-tool", "lookup", "xmpp-tui master"]
 ```
 
