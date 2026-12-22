@@ -950,3 +950,38 @@ fn extra(list: &[String], primary: &[String], aliases: &[String], where_: &str) 
         .map(|name| format!("`/{name}` есть {where_}, а такой команды диспатчер не знает"))
         .collect()
 }
+
+/// Команды, чей аргумент — файл, узнаются по `<file>` в справочнике, а пикер
+/// держит свой короткий список. Расхождение обоюдно и оба молчаливы: команда с
+/// `<file>` без пикера предложит под файлом адреса, а пикер без такой команды в
+/// справочнике — предложит файлы там, где их больше не просят.
+#[test]
+fn test_the_picker_covers_every_command_that_takes_a_file() {
+    let picker: Vec<String> = crate::filepick::path_arg_names()
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let declared: Vec<String> = crate::app::commands::COMMAND_HELP
+        .iter()
+        .filter(|c| c.usage.contains("<file>") || c.usage.contains("<path>"))
+        .map(|c| c.name.to_string())
+        .collect();
+
+    let mut wrong: Vec<String> = declared
+        .iter()
+        .filter(|name| !picker.contains(name))
+        .map(|name| format!("`/{name}` берёт файл, а пикер её не знает"))
+        .collect();
+    wrong.extend(
+        picker
+            .iter()
+            .filter(|name| !declared.contains(name))
+            .map(|name| format!("пикер знает `/{name}`, а справочник не обещает файла")),
+    );
+
+    assert!(
+        wrong.is_empty(),
+        "список пикера файлов (`filepick::path_arg_names`) разошёлся со справочником:\n{}",
+        wrong.join("\n")
+    );
+}

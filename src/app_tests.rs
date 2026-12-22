@@ -5219,7 +5219,10 @@ use crate::test_harness::*;
             .completion_popup
             .as_ref()
             .expect("Tab после `/help ` обязан открыть browse-окно");
-        assert!(popup.help.is_some(), "окно не знает, что это справка");
+        assert!(
+            matches!(popup.mode, crate::app::PopupMode::Help(_)),
+            "окно не знает, что это справка"
+        );
         assert_eq!(popup.candidates, crate::help::candidates());
         // Первая колонка — ключ, а не адрес. Искать `@` по всей строке нельзя:
         // на странице темы `jid` адрес напечатан намеренно.
@@ -5290,11 +5293,11 @@ use crate::test_harness::*;
         let popup = app.completion_popup.as_ref().expect("попап открыт");
         assert!(
             matches!(
-                popup.help,
-                Some(crate::help::BrowseSource::Args("theme", _))
+                popup.mode,
+                crate::app::PopupMode::Help(crate::help::BrowseSource::Args("theme", _))
             ),
             "окно не перешло в режим аргументов: {:?}",
-            popup.help
+            popup.mode
         );
         assert_eq!(popup.candidates, vec!["dark", "light", "edge"]);
 
@@ -7874,7 +7877,182 @@ fn test_a_tilde_in_the_ibb_path_means_the_home_directory() {
     );
 }
 
-// --- fzf-поиск в окне дополнения -------------------------------------------
+// --- Выбор файла (Tab над аргументом-путём) --------------------------------
+
+/// Временный каталог с предсказуемым содержимым: файл, файл, каталог с двумя
+/// файлами. Во `sub/` их два нарочно: единственный кандидат подставляется без
+/// окна, и проверка шага внутрь проверяла бы тогда не шаг, а это правило.
+fn filepick_fixture(dir: &std::path::Path) {
+    std::fs::write(dir.join("plot.png"), b"payload").expect("файл пишется");
+    std::fs::write(dir.join("notes.txt"), b"payload").expect("файл пишется");
+    std::fs::write(dir.join(".hidden.cfg"), b"payload").expect("файл пишется");
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).expect("каталог создаётся");
+    std::fs::write(sub.join("deep.txt"), b"payload").expect("файл пишется");
+    std::fs::write(sub.join("deep.md"), b"payload").expect("файл пишется");
+}
+
+/// Позиция кандидата в окне — чтобы тест не зависел от того, в каком порядке
+/// каталог показал себя, и падал с внятным сообщением, а не с `unwrap`.
+fn candidate_at(candidates: &[String], suffix: &str) -> usize {
+    candidates
+        .iter()
+        .position(|c| c.ends_with(suffix))
+        .unwrap_or_else(|| panic!("в окне нет кандидата на {suffix}: {candidates:?}"))
+}
+
+/// Tab над `/upload <каталог>/` обязан показывать содержимое. До пикера слово с
+/// косой чертой читалось как имя команды: `/upload /tmp/` искало команду `tmp`.
+#[test]
+fn test_tab_over_the_file_argument_lists_the_directory() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
+    filepick_fixture(dir.path());
+    let mut app = make_app();
+    let line = format!("/upload {}/", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+
+    app.handle_tab(false);
+
+    let popup = app
+        .completion_popup
+        .as_ref()
+        .expect("Tab над путём обязан открыть пикер, а не молчать");
+    assert_eq!(popup.mode, crate::app::PopupMode::Files, "открылось не пикер");
+    let candidates = popup.filtered();
+    assert!(
+        candidates.iter().any(|c| c.ends_with("plot.png")),
+        "пикер не показал файл каталога: {candidates:?}"
+    );
+    assert!(
+        candidates.iter().any(|c| c.ends_with("sub/")),
+        "каталог обязан быть помечен слэшем и вести в себя: {candidates:?}"
+    );
+    assert!(
+        !candidates.iter().any(|c| c.ends_with(".hidden.cfg")),
+        "скрытый файл показан, хотя его не просили: {candidates:?}"
+    );
+}
+
+/// Enter над каталогом — шаг внутрь, а не готовый ответ: спуск в
+/// `~/Загрузки/2026` не должен стоить «Enter, Tab» на каждый уровень.
+#[test]
+fn test_enter_over_a_directory_goes_deeper() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
+    filepick_fixture(dir.path());
+    let mut app = make_app();
+    let line = format!("/upload {}/", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+    app.handle_tab(false);
+
+    let index = candidate_at(&app.filtered_candidates(), "sub/");
+    app.completion_popup.as_mut().unwrap().selected = index;
+    app.handle_tab(false);
+
+    assert_eq!(
+        app.input.lines().join("\n"),
+        format!("/upload {}/sub/", dir.path().display()),
+        "Enter не подставил путь каталога"
+    );
+    let candidates = app.filtered_candidates();
+    assert!(
+        candidates.iter().any(|c| c.ends_with("deep.txt")),
+        "окно не раскрыло содержимое выбранного каталога: {candidates:?}"
+    );
+}
+
+/// Enter над файлом — аргумент готов, окно закрыто: человек выбрал, что отдавать.
+#[test]
+fn test_enter_over_a_file_fills_the_argument_and_closes_the_window() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
+    filepick_fixture(dir.path());
+    let mut app = make_app();
+    let line = format!("/upload {}/", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+    app.handle_tab(false);
+
+    let index = candidate_at(&app.filtered_candidates(), "plot.png");
+    app.completion_popup.as_mut().unwrap().selected = index;
+    app.handle_tab(false);
+
+    assert_eq!(
+        app.input.lines().join("\n"),
+        format!("/upload {}/plot.png", dir.path().display()),
+        "Enter не подставил выбранный файл"
+    );
+    assert!(
+        app.completion_popup.is_none(),
+        "файл выбран, а окно всё ещё висит над строкой"
+    );
+}
+
+/// Пикер берёт слот файла и больше ничего: за `--jid` по-прежнему живут адреса.
+#[test]
+fn test_the_picker_does_not_hijack_the_flag_value() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
+    filepick_fixture(dir.path());
+    let mut app = make_app();
+    let line = format!("/upload {}/plot.png --jid ", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+
+    app.handle_tab(false);
+
+    if let Some(popup) = app.completion_popup.as_ref() {
+        assert_ne!(
+            popup.mode,
+            crate::app::PopupMode::Files,
+            "пикер полез в значение `--jid`: {:?}",
+            popup.candidates
+        );
+    }
+}
+
+/// Раздел `/ft` делегирует голой команде — и пикер обязан быть тем же самым, а
+/// не ещё одной копией на ветку.
+#[test]
+fn test_the_picker_is_reached_through_the_ft_section() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
+    filepick_fixture(dir.path());
+    let mut app = make_app();
+    let line = format!("/ft ibb {}/", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+
+    app.handle_tab(false);
+
+    let candidates = app.filtered_candidates();
+    assert!(
+        candidates.iter().any(|c| c.ends_with("plot.png")),
+        "за `/ft` пикер не открылся: {candidates:?}"
+    );
+}
+
+/// Выбирать не из чего — подставляем сразу, как в остальном дополнении; каталог
+/// при этом дописывает слэш, потому что на этом слове путь не кончается.
+#[test]
+fn test_a_unique_directory_completes_without_a_window() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
+    std::fs::create_dir(dir.path().join("screenshots")).expect("каталог создаётся");
+    let mut app = make_app();
+    let line = format!("/upload {}/screens", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+
+    app.handle_tab(false);
+
+    assert!(
+        app.completion_popup.is_none(),
+        "окно ради одной строки отнимает лишнее нажатие"
+    );
+    assert_eq!(
+        app.input.lines().join("\n"),
+        format!("/upload {}/screenshots/", dir.path().display()),
+        "выбранный каталог обязан закончиться слэшем — следующий Tab покажет, что внутри"
+    );
+}
 
 /// Фильтр окна называется fzf-подобным, но искал только подстроку: `wd` не
 /// находило `worried`, а `s26` не находило `screenshot_2026.png` — то есть в

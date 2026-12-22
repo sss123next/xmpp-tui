@@ -1671,7 +1671,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             log.push("── Keys ──────────────────────────────────".into());
             const KEYS: &[(&str, &str)] = &[
                 ("Enter", "send message to current target"),
-                ("Tab / Shift+Tab", "complete JID or command"),
+                ("Tab / Shift+Tab", "complete JID, command or file path"),
                 ("Esc", "toggle focus: Input ↔ Roster"),
                 ("Up / Down (Input)", "input history"),
                 ("Up / Down (Roster)", "select contact"),

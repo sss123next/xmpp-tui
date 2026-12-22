@@ -1003,19 +1003,21 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
 /// колонок и 12 строк; browse-окно справки — до 116 колонок и 26 строк.
 /// Публичен, потому что о него проверяет попад колеса [`handle_mouse`].
 ///
-/// Режим («справка это или дополнение») читается из самого окна, а не
+/// Режим окна ([`PopupMode`]) читается из самого окна, а не
 /// пересчитывается из строки ввода: два места, решающих это порознь,
 /// обязательно разъехались бы — колесо листило бы не тот прямоугольник, который
 /// нарисован (ровно та причина, по которой у ростера одна функция на навигацию
 /// и рисунок).
 pub fn completion_popup_rect(app: &App, frame_area: Rect) -> Rect {
-    let browse = app
-        .completion_popup
-        .as_ref()
-        .is_some_and(|p| p.help.is_some());
-    // Страницы справки набраны в ~78 колонок: в 60-колоночном окне предпросмотр
-    // показал бы начала слов вместо страницы.
-    let (want_w, want_h) = if browse { (116u16, 26u16) } else { (60, 12) };
+    // Размер даёт режим окна. Страницы справки набраны в ~78 колонок: в
+    // 60-колоночном окне предпросмотр показал бы начала слов вместо страницы.
+    // Пикеру файлов та же колонка не нужна, зато нужны ширина под длинный путь
+    // и строк побольше — в каталоге девять строк кончались бы на первом `sub/`.
+    let (want_w, want_h) = match app.completion_popup.as_ref().map(|p| p.mode) {
+        Some(PopupMode::Help(_)) => (116u16, 26u16),
+        Some(PopupMode::Files) => (100u16, 18u16),
+        _ => (60u16, 12u16),
+    };
     let max_w = want_w.min(frame_area.width.saturating_sub(4));
     let max_h = want_h.min(frame_area.height.saturating_sub(4));
     let x = (frame_area.width.saturating_sub(max_w)) / 2;
@@ -1074,8 +1076,13 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
     let visible = CompletionPopup::visible_rows(area.height);
     app.popup_visible_rows.set(visible);
     let (start, end) = CompletionPopup::window_bounds(n_filtered, popup.scroll_offset, visible);
-    let browse = popup.help.is_some();
-    let kind = if browse { "Help" } else { "Complete" };
+    // Заголовок называет режим: «Files» над списком путей человек читает иначе,
+    // чем «Complete» над списком адресов, — и то и другое умещается в рамку.
+    let kind = match popup.mode {
+        PopupMode::Help(_) => "Help",
+        PopupMode::Files => "Files",
+        PopupMode::Completion => "Complete",
+    };
     let title = if start > 0 || end < n_filtered {
         // Когда список не влезает, заголовок говорит, какое окно показано:
         // «Complete (100/100)» при девяти видимых строках читается как
@@ -1105,11 +1112,8 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(app.theme.menu_border));
 
-    match &popup.help {
-        None => {
-            frame.render_widget(List::new(popup_items).block(frame_block), area);
-        }
-        Some(source) => {
+    match &popup.mode {
+        PopupMode::Help(source) => {
             // Список слева, страница справки справа — предпросмотр следует за
             // кареткой, потому что каретку двигает состояние, а эту строку
             // списка рисует оно же.
@@ -1136,6 +1140,11 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
                 );
             }
         }
+        // Дополнение и пикер файлов — один список на всю ширину рамки: предпросмотр
+        // нужен странице справки, пути читаются сами по себе.
+        _ => {
+            frame.render_widget(List::new(popup_items).block(frame_block), area);
+        }
     }
 
     // Рисуем строку фильтра внизу попапа
@@ -1145,14 +1154,22 @@ pub fn render_completion_popup(frame: &mut ratatui::Frame, app: &App) {
         area.width.saturating_sub(2),
         1,
     );
-    let filter_display = match (browse, popup.filter.is_empty()) {
+    let filter_display = match (&popup.mode, popup.filter.is_empty()) {
         // В browse-окне Enter ничего не исполняет — он кладёт готовую строчку
         // в поле ввода, и человек запускает её сам. Строка обязана это
         // говорить, а не обещать «Enter — и всё».
-        (true, true) => " Type to filter · Enter puts it in the input ".to_string(),
-        (true, false) => format!(" Filter: {} · Enter completes ", popup.filter),
-        (false, true) => " Start typing to filter… ".to_string(),
-        (false, false) => format!(" Filter: {} ", popup.filter),
+        (PopupMode::Help(_), true) => " Type to filter · Enter puts it in the input ".to_string(),
+        (PopupMode::Help(_), false) => format!(" Filter: {} · Enter completes ", popup.filter),
+        // В пикере Enter над каталогом не закрывает окно, а спускает в него —
+        // об этом надо написано там, где человек держит палец над Enter.
+        (PopupMode::Files, true) => {
+            " Type to filter · Enter picks, a folder goes deeper ".to_string()
+        }
+        (PopupMode::Files, false) => {
+            format!(" Filter: {} · Enter picks, a folder goes deeper ", popup.filter)
+        }
+        (PopupMode::Completion, true) => " Start typing to filter… ".to_string(),
+        (PopupMode::Completion, false) => format!(" Filter: {} ", popup.filter),
     };
     frame.render_widget(
         Paragraph::new(filter_display)

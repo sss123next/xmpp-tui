@@ -1,0 +1,301 @@
+//! Выбор файла и каталога для Tab: список того, что лежит по набираемому пути.
+//!
+//! Окно одно на всё дерево — то же, что показывает `fzf`-дополнение команд и
+//! browse-окно [`crate::help`], и фильтр в нём тот же ([`crate::fuzzy`]). Здесь
+//! только модель: какое слово раскрыть в каталог и что в нём видно.
+//!
+//! Почему список строит отдельный модуль, а не `completion::find_candidates`:
+//! у дополнения путей другая единица — каталог вместо ростера, слэш на конце у
+//! каталога и своя причина молчать (файла нет). Разъезжаются они ровно здесь, в
+//! решении «какое слово дополняем», которое принимает `App::handle_tab`: два
+//! места, выбирающих режим порознь, обязательно разошлись бы — Enter подставлял
+//! бы одно, а рисовальщик показывал другое.
+
+use std::path::PathBuf;
+
+/// Команды, у которых первый positional-аргумент — файл на диске. Список
+/// короткий нарочно: `/open <jid>` дополняется адресами, `/config [example]` —
+/// ключами, и файловый список там только мешал бы под кареткой. Сторож
+/// `test_the_picker_covers_every_command_that_takes_a_file` не даст списку
+/// отстать от справочника.
+const PATH_ARG_COMMANDS: [&str; 2] = ["upload", "ibb"];
+
+/// Что раскрыть в список: каталог на диске, как он набран и что уже набрано
+/// после него.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// Каталог так, как его читает [`std::fs::read_dir`] — с раскрытой `~`.
+    pub dir: PathBuf,
+    /// Как каталог набран в строке, со слэшем на конце. Кандидаты возвращаются
+    /// в этом написании, чтобы в поле ввода не появлялся путь, которого человек
+    /// не набирал: `~` остаётся `~`, а относительный путь остаётся относительным.
+    pub prefix: String,
+    /// Набранное после последнего слэша — он же фильтр окна.
+    pub tail: String,
+}
+
+/// Разбирает дополняемое слово на каталог и хвост.
+///
+/// `~` раскрываем сами ([`crate::expand_tilde`]): шелла между нами нет, и
+/// `/upload ~/plot.png` читает аргументы клиент. Раскрытие живёт только в
+/// [`Target::dir`] — набранное написание остаётся в строке ввода.
+pub fn split(word: &str) -> Target {
+    let (prefix, tail) = match word.rfind('/') {
+        Some(i) => (word[..=i].to_string(), word[i + 1..].to_string()),
+        None => (String::new(), word.to_string()),
+    };
+    // Без слэша в слове каталог — текущий. Берём `"."`, а не `current_dir()`:
+    // `read_dir` раскроет его сам, и тестам не придётся владеть рабочим
+    // каталогом процесса, который делят все тесты сразу.
+    let dir = if prefix.is_empty() {
+        PathBuf::from(".")
+    } else {
+        PathBuf::from(crate::expand_tilde(&prefix))
+    };
+    Target { dir, prefix, tail }
+}
+
+/// Содержимое каталога кандидатами окна: каталоги первыми и со слэшем, файлы
+/// за ними, скрытые — только если их уже начали набирать.
+///
+/// Порядок важнее фильтра: в каталог смотрят сверху вниз и сначала идут внутрь,
+/// поэтому `sub/` стоит перед `notes.txt`, а не там, где её поставила бы
+/// сортировка по имени.
+pub fn listing(target: &Target) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(&target.dir) else {
+        return Vec::new();
+    };
+    // Скрытое показано, только если его уже начали набирать: точка в фильтре —
+    // это явная просьба посмотреть и то, что за ней.
+    let show_hidden = target.tail.starts_with('.');
+    let mut dirs: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        // `is_dir` идёт за ссылкой: симлинк на каталог — тоже вход в него.
+        let is_dir = entry.path().is_dir();
+        let mut candidate = format!("{}{}", target.prefix, name);
+        if is_dir {
+            if !candidate.ends_with('/') {
+                candidate.push('/');
+            }
+            dirs.push(candidate);
+        } else {
+            files.push(candidate);
+        }
+    }
+    dirs.sort();
+    files.sort();
+    dirs.extend(files);
+    if target.tail.is_empty() {
+        dirs
+    } else {
+        crate::fuzzy::rank(&dirs, &target.tail)
+    }
+}
+
+/// Сколько первых токенов строки — имя команды, у которой просят файл:
+/// `/upload` — один токен, `/ft upload` — два (раздел делегирует голой команде,
+/// и список файлов там нужен ровно такой же). `None` — строка не про файл:
+/// `strip_prefix` требует ведущей косой черты, так что сообщение «upload the
+/// file» пикер не ловит.
+fn path_command_len(line: &str) -> Option<usize> {
+    let mut tokens = line.split_whitespace();
+    let head = tokens.next()?.strip_prefix('/')?;
+    if head == "ft" {
+        let sub = tokens.next()?.trim_start_matches('/');
+        PATH_ARG_COMMANDS.contains(&sub).then_some(2)
+    } else {
+        PATH_ARG_COMMANDS.contains(&head).then_some(1)
+    }
+}
+
+/// Слово, над которым надо показать список файлов; `None` — пикеру здесь не
+/// место, и Tab решает `completion::find_candidates`.
+///
+/// `col` — символ в склеенной строке ввода, ровно то, что считает
+/// `App::handle_tab`. Проверяются четыре вещи, и каждая ловит свою беду: команда
+/// берёт файл; каретка в конце слова; слово — не само имя команды; слот файла
+/// ещё свободен и каретка не стоит после флага.
+pub fn word_under_cursor(line: &str, col: usize) -> Option<String> {
+    let consumed = path_command_len(line)?;
+    let (start, end) = crate::completion::word_bounds(line, col);
+    // Каретка в середине слова — человек правит набранное, а не просит список.
+    if end != col {
+        return None;
+    }
+    let head = &line[..start];
+    // Между именем команды и словом обязан быть пробел: `/upload<Tab>` про саму
+    // команду, а не про файлы текущего каталога.
+    if !head.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let tokens: Vec<&str> = head.split_whitespace().collect();
+    // После флага значение набирают не файлом: у `--jid` свой список — адреса,
+    // у `--mime` — тип содержимого.
+    if tokens.last().is_some_and(|token| token.starts_with('-')) {
+        return None;
+    }
+    let positional = tokens
+        .iter()
+        .skip(consumed)
+        .filter(|token| !token.starts_with('-'))
+        .count();
+    (positional == 0).then(|| line[start..end].to_string())
+}
+
+/// Имена команд, чей аргумент — файл (ради сторожа над справочником).
+pub fn path_arg_names() -> &'static [&'static str] {
+    &PATH_ARG_COMMANDS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> tempfile::TempDir {
+        tempfile::TempDir::with_prefix(format!("xmpp-tui-pick-{tag}-")).unwrap()
+    }
+
+    /// Кандидаты с общим префиксом `/tmp/…/` сравнимы только по имени: префикс
+    /// на порядок не влияет, а в ожидании он съел бы каждую строку.
+    fn names(target: &Target) -> Vec<String> {
+        listing(target)
+            .into_iter()
+            .map(|c| c[target.prefix.len()..].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_the_word_splits_into_a_typed_prefix_and_a_tail() {
+        assert_eq!(split("/etc/pa").prefix, "/etc/");
+        assert_eq!(split("/etc/pa").tail, "pa");
+        assert_eq!(split("/etc/").tail, "", "слэш на конце — уже другой случай");
+        assert_eq!(split("plot").prefix, "", "без слэша ищем в текущем");
+        assert_eq!(split("plot").tail, "plot");
+        assert_eq!(split("/").dir, PathBuf::from("/"));
+    }
+
+    /// `~` раскрываем для чтения каталога, но не для строки ввода: человек
+    /// набрал тильду — тильду и обязан увидеть. Если HOME не задан, раскрытия
+    /// нет и сравнение двух одинаковых `~/` ничего не проверяет — но и ломаться
+    /// нечему.
+    #[test]
+    fn test_tilde_opens_the_home_directory_without_rewriting_the_line() {
+        let target = split("~/proj");
+        assert_eq!(target.prefix, "~/", "в строке остаётся то, что набрано");
+        assert_eq!(target.tail, "proj");
+        assert_eq!(
+            target.dir,
+            PathBuf::from(crate::expand_tilde("~/")),
+            "а с диска читается раскрытый путь, а не каталог с тильдой в имени"
+        );
+    }
+
+    #[test]
+    fn test_directories_come_first_and_carry_a_trailing_slash() {
+        let dir = tmp("order");
+        std::fs::write(dir.path().join("aaa.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("zzz")).unwrap();
+        std::fs::write(dir.path().join("mmm.md"), b"x").unwrap();
+
+        let target = split(&format!("{}/", dir.path().display()));
+        assert_eq!(
+            names(&target),
+            ["zzz/", "aaa.txt", "mmm.md"],
+            "каталог — не буква в алфавите, а вход внутрь"
+        );
+    }
+
+    #[test]
+    fn test_hidden_files_show_only_once_asked_for() {
+        let dir = tmp("hidden");
+        std::fs::write(dir.path().join(".netrc"), b"x").unwrap();
+        std::fs::write(dir.path().join("plot.png"), b"x").unwrap();
+
+        let all = split(&format!("{}/", dir.path().display()));
+        assert_eq!(names(&all), ["plot.png"], "файл без точки не прячется");
+
+        let asked = Target { tail: ".".to_string(), ..all.clone() };
+        assert_eq!(
+            names(&asked),
+            [".netrc", "plot.png"],
+            "набрал точку — покажите и то, что за ней"
+        );
+    }
+
+    /// `s26` находят по `screenshot_2026.png`: тот же движок, что у остального
+    /// дополнения, иначе два понимания «что нашлось» в одном клиенте.
+    #[test]
+    fn test_the_tail_filters_the_listing_like_the_rest_of_the_completion() {
+        let dir = tmp("tail");
+        std::fs::write(dir.path().join("screenshot_2026.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+
+        let target = split(&format!("{}/s2", dir.path().display()));
+        assert_eq!(names(&target), ["screenshot_2026.png"]);
+    }
+
+    #[test]
+    fn test_a_missing_directory_is_silence_rather_than_an_error() {
+        let dir = tmp("gone");
+        let target = split(&format!("{}/nope/", dir.path().display()));
+        assert!(listing(&target).is_empty());
+    }
+
+    fn word(line: &str) -> Option<String> {
+        word_under_cursor(line, line.chars().count())
+    }
+
+    #[test]
+    fn test_only_the_free_file_slot_asks_for_a_listing() {
+        assert_eq!(word("/upload "), Some(String::new()));
+        assert_eq!(word("/ibb plot"), Some("plot".to_string()));
+        assert_eq!(
+            word("/ft upload "),
+            Some(String::new()),
+            "раздел `/ft` делегирует голой команде — список тот же"
+        );
+        // Имя команды дополняется списком команд, а не каталогом.
+        assert_eq!(word("/upload"), None);
+        // Слот файла занят — под кареткой уже второй аргумент.
+        assert_eq!(word("/upload plot.png notes"), None);
+        // У флага своё дополнение.
+        assert_eq!(word("/upload plot.png --jid "), None);
+        assert_eq!(word("/upload plot.png --jid alice@ex.org "), None);
+        assert_eq!(word("/upload plot.png --mime "), None);
+    }
+
+    /// Пикер обязан молчать в сообщении: «upload the file» — текст, а не вызов
+    /// команды, и список файлов посреди фразы ничего не просит.
+    #[test]
+    fn test_a_message_about_uploading_is_not_a_command() {
+        assert_eq!(word("upload the file"), None);
+        assert_eq!(word("/msg alice upload the "), None);
+        assert_eq!(word("/help upload "), None, "справка решает окно сама");
+    }
+
+    /// Каретка в середине слова — человек правит путь, список съел бы место и
+    /// ничего не предложил бы по делу.
+    #[test]
+    fn test_a_caret_inside_the_word_completes_nothing() {
+        let typed = "/upload /etc";
+        assert_eq!(word(typed), Some("/etc".to_string()));
+        assert_eq!(word("/upload /et"), Some("/et".to_string()));
+        assert_eq!(
+            word_under_cursor("/upload /etc/hosts", "/upload /et".chars().count()),
+            None,
+            "каретка не в конце слова"
+        );
+    }
+
+    /// Разделители слов не косая черта, а пробел: путь читается одним словом,
+    /// иначе `/upload /etc/hosts` дополнялся бы по кусочкам.
+    #[test]
+    fn test_a_path_is_one_word() {
+        assert_eq!(word("/upload /etc/hos"), Some("/etc/hos".to_string()));
+    }
+}

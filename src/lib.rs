@@ -4,6 +4,8 @@ pub mod completion;
 pub mod config;
 pub mod control;
 pub mod corpus;
+/// Выбор файла и каталога для Tab: содержимое каталога под набираемым путём.
+pub mod filepick;
 /// fzf-подобный поиск по списку — один движок на окно дополнения, browse-окно
 /// справки и выбор файла.
 pub mod fuzzy;

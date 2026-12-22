@@ -5,6 +5,7 @@
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
 use crate::config::{NewlineModifier, UiConfig};
+use crate::filepick;
 use crate::help::{self, BrowseSource};
 use crate::history::{self, History};
 use crate::mam::{MamConfig, MamEngine, MamEvent, MamUserCmd};
@@ -315,6 +316,22 @@ pub(crate) enum FocusTarget {
     Input,
 }
 
+/// Что показывает окно Tab. Режим решается ровно один раз — при открытии окна
+/// в [`App::handle_tab`] — и живёт внутри окна: рисовальщик, Enter и размер
+/// окна разбирали бы строку ввода порознь и разъезжались бы с ней, как ростер
+/// до того, как навигация и рисунок стали одной функцией.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PopupMode {
+    /// Обычное дополнение: команды, адреса, значения аргументов.
+    Completion,
+    /// Browse-окно справки: список тем или значений аргументов слева, страница
+    /// — справа (см. [`App::apply_help_candidate`]).
+    Help(BrowseSource),
+    /// Выбор файла: кандидаты — пути из каталога, Enter у каталога ведёт внутрь
+    /// него, а не закрывает окно (см. [`App::apply_completion_selection`]).
+    Files,
+}
+
 /// fzf-подобный popup для tab-completion.
 ///
 /// Открывается по Tab вместо циклического перебора кандидатов.
@@ -335,14 +352,10 @@ pub struct CompletionPopup {
     pub suffix: String,
     /// Границы исходного слова (байты внутри `prefix..suffix`).
     pub bounds: (usize, usize),
-    /// Browse-окно справки: `Some` — окно показывает темы или значения
-    /// аргументов, и Enter подставляет их по-своему (см.
-    /// [`App::apply_help_candidate`]). `None` — обычное дополнение слова.
-    ///
-    /// Источник живёт в самом окне, а не пересчитывается из строки ввода:
-    /// пока окно открыто, человек может набирать фильтр, и строка под окном
-    /// перестаёт описывать то, что окно показывает.
-    pub help: Option<BrowseSource>,
+    /// Что показывает окно — см. [`PopupMode`]. Хранится в самом окне, а не
+    /// пересчитывается из строки ввода: пока окно открыто, человек набирает
+    /// фильтр, и строка под окном перестаёт описывать то, что окно показывает.
+    pub mode: PopupMode,
 }
 
 impl CompletionPopup {
@@ -2348,46 +2361,62 @@ impl App {
                 prefix: prefix.clone(),
                 suffix: line[bounds.1..].to_string(),
                 bounds,
-                help: Some(source),
+                mode: PopupMode::Help(source),
             });
             return;
         }
 
-        self.update_jid_candidates();
-        let candidates = completion::find_candidates(
-            word,
-            &self.jid_candidates,
-            &self.muc_candidates,
-            Some(&prefix),
-        );
-
-        if let Some(cands) = candidates {
-            if cands.is_empty() {
-                return;
-            }
-            if cands.len() == 1 {
-                // Выбирать не из чего — окно избыточно, сразу подставляем.
-                if cands[0] == word {
-                    // Слово уже дополнено до конца: подстановка ничего не
-                    // меняет, а `clear()` + `insert_str()` перекинули бы
-                    // каретку через хвост строки при Tab в середине слова.
-                    return;
+        // Какое окно показывать и из чего. Файлы решаются раньше ростера:
+        // `/upload /tm<Tab>` обязан вести в `/tmp`, а не искать команду `tmp` и
+        // тем более не предлагать адреса.
+        let (candidates, mode, filter) =
+            match filepick::word_under_cursor(&line, col) {
+                Some(word) => {
+                    let target = filepick::split(&word);
+                    // Набранное после слэша — он же фильтр: `/upload /etc/ho`
+                    // ищет в `/etc/` по «ho».
+                    (filepick::listing(&target), PopupMode::Files, target.tail)
                 }
-                let suffix = line[bounds.1..].to_string();
-                self.apply_candidate(&prefix, &suffix, &cands[0]);
+                None => {
+                    self.update_jid_candidates();
+                    let candidates = completion::find_candidates(
+                        word,
+                        &self.jid_candidates,
+                        &self.muc_candidates,
+                        Some(&prefix),
+                    );
+                    match candidates {
+                        Some(candidates) => (candidates, PopupMode::Completion, String::new()),
+                        None => return,
+                    }
+                }
+            };
+
+        if candidates.is_empty() {
+            return;
+        }
+        if candidates.len() == 1 {
+            // Выбирать не из чего — окно избыточно, сразу подставляем.
+            if candidates[0] == word {
+                // Слово уже дополнено до конца: подстановка ничего не
+                // меняет, а `clear()` + `insert_str()` перекинули бы каретку
+                // через хвост строки при Tab в середине слова.
                 return;
             }
-            self.completion_popup = Some(CompletionPopup {
-                candidates: cands,
-                selected: 0,
-                filter: String::new(),
-                scroll_offset: 0,
-                prefix: prefix.clone(),
-                suffix: line[bounds.1..].to_string(),
-                bounds,
-                help: None,
-            });
+            let suffix = line[bounds.1..].to_string();
+            self.apply_candidate(&prefix, &suffix, &candidates[0]);
+            return;
         }
+        self.completion_popup = Some(CompletionPopup {
+            candidates,
+            selected: 0,
+            filter,
+            scroll_offset: 0,
+            prefix: prefix.clone(),
+            suffix: line[bounds.1..].to_string(),
+            bounds,
+            mode,
+        });
     }
 
     /// Применить выбранный в попапе кандидат и закрыть попап.
@@ -2402,11 +2431,18 @@ impl App {
         }
         let sel = popup.selected.min(filtered.len().saturating_sub(1));
         let candidate = filtered[sel].clone();
-        if let Some(source) = popup.help {
+        if let PopupMode::Help(source) = popup.mode {
             self.apply_help_candidate(source, &candidate, &popup);
             return;
         }
+        // Каталог — не ответ, а шаг внутрь.
+        let drills = popup.mode == PopupMode::Files && candidate.ends_with('/');
         self.apply_candidate(&popup.prefix, &popup.suffix, &candidate);
+        // Выбранный каталог тут же раскрывается: иначе спуск в `~/Загрузки/2026`
+        // стоил бы «Enter, Tab» на каждый уровень, а не один Enter.
+        if drills {
+            self.handle_tab(false);
+        }
     }
 
     /// Подстановка из browse-окна справки.

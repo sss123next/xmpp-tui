@@ -699,6 +699,7 @@ Examples
    /upload ~/shots/plot.png
    /upload ~/shots/plot.png --jid alice@example.org
    /upload report.pdf --mime application/pdf
+   /upload <Tab>              browse for the file instead of typing the path
 
 Gotchas
    No service, no upload: a server that does not advertise one makes the
@@ -737,6 +738,7 @@ Examples
    /ibb ~/notes/diff.txt
    /ibb ~/notes/diff.txt --jid alice@example.org
    /ibb alice@example.org ~/notes/diff.txt
+   /ibb <Tab>                 browse for the file instead of typing the path
 
 Gotchas
    Slow is not an exaggeration — prefer /upload when a service exists. The
@@ -1237,6 +1239,10 @@ What it does
      /ibb      the file is chopped into chunks ([account.upload].ibb_block_size,
                4 KiB by default) and sent through the server as messages —
                slow, but needs nothing from anyone
+   The path is named with the same window as everything else: Tab after the
+   command lists the folder under the cursor, `~` is your home, Enter enters a
+   folder and picks a file, and the filter is a subsequence, so `s26` reaches
+   `screenshot_2026.png`.
 
 Where it goes on the wire
    /upload asks for a slot (XEP-0363 §6) and then PUTs the bytes over plain
