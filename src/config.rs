@@ -427,7 +427,8 @@ pub struct AccountConfig {
     pub resource: Option<String>,
     /// Ник по умолчанию для входа в комнату: `/join room@conf` без
     /// аргумента-ника. Названный в команде ник всегда важнее; когда не задан
-    /// ни там ни там — `xmpp-tui`. Разрешает порядок `resolve_muc_nick`
+    /// ни там ни там — логин аккаунта (локал-часть `jid`), и лишь без него
+    /// `xmpp-tui`. Разрешает порядок `resolve_muc_nick`
     /// (`src/xmpp.rs`) — единственный, кто видит это значение.
     #[serde(default)]
     pub nick: Option<String>,

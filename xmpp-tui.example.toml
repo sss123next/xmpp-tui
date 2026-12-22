@@ -25,7 +25,8 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
 # resource = "laptop"
 
 # Default nickname for MUC rooms (`/join room@conf` without a nick).
-# Falls back to "xmpp-tui" when unset.
+# Falls back to the account login (the local part of `jid`), and only without
+# it to "xmpp-tui".
 # nick = "mynick"
 
   [account.network]

@@ -386,10 +386,28 @@ pub mod mock {
     }
 }
 
-/// Ник по умолчанию, если не назван ни в команде, ни в `[account] nick`.
+/// Аварийный ник комнаты: последний уровень, когда не назван ни ник команды,
+/// ни `[account] nick`, ни вытащить логин аккаунта не из чего.
+///
+/// Раньше это был ник по умолчанию для всех — и в комнате он опознавался как
+/// бот, а не как человек.
 const DEFAULT_MUC_NICK: &str = "xmpp-tui";
 
-/// Разрешить ник для входа в комнату: команда → `[account] nick` → литерал.
+/// Логин аккаунта — локал-часть JID (`sss@host/laptop` → `sss`).
+///
+/// Ни ресурс, ни хост в ник не попадают: `room/sss@host` сервер прочтёт как
+/// ник «sss@host», а это не ник, а половина адреса.
+/// `None` — голый домен или пустая локал-часть: с пустым ником `{room}/` в
+/// JID не разбирается вовсе.
+pub(crate) fn jid_localpart(raw: &str) -> Option<&str> {
+    let bare = raw.split('/').next().unwrap_or(raw);
+    let (local, _domain) = bare.split_once('@')?;
+    let local = local.trim();
+    (!local.is_empty()).then_some(local)
+}
+
+/// Разрешить ник для входа в комнату: команда → `[account] nick` → логин
+/// аккаунта → аварийный литерал.
 ///
 /// Порядок важен: ник — свойство аккаунта, а конфиг аккаунта виден только
 /// здесь, поэтому `/join room@conf` без аргумента-ника обязан прийти сюда
@@ -399,10 +417,15 @@ const DEFAULT_MUC_NICK: &str = "xmpp-tui";
 ///
 /// Пустая строка (или одна whitespace) — то же, что не задано: `{room}/` в
 /// JID не разбирается, а входить в комнату с ником «пробел» нечестно.
-fn resolve_muc_nick<'a>(cmd: Option<&'a str>, account_nick: Option<&'a str>) -> &'a str {
-    cmd.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| account_nick.map(str::trim).filter(|s| !s.is_empty()))
+fn resolve_muc_nick<'a>(
+    cmd: Option<&'a str>,
+    account_nick: Option<&'a str>,
+    jid_local: Option<&'a str>,
+) -> &'a str {
+    let named = |s: Option<&'a str>| s.map(str::trim).filter(|v| !v.is_empty());
+    named(cmd)
+        .or_else(|| named(account_nick))
+        .or_else(|| named(jid_local))
         .unwrap_or(DEFAULT_MUC_NICK)
 }
 
@@ -780,7 +803,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -967,7 +990,11 @@ async fn run(
                         }
                         Some(XmppCommand::JoinRoom { room, nick }) => {
                             // MUC join: presence + muc#user
-                            let nick = resolve_muc_nick(nick.as_deref(), account.nick.as_deref());
+                            let nick = resolve_muc_nick(
+                                nick.as_deref(),
+                                account.nick.as_deref(),
+                                jid_localpart(&account.jid),
+                            );
                             let full_jid = format!("{room}/{nick}");
                             match Jid::from_str(&full_jid) {
                                 Ok(to) => {
@@ -1245,6 +1272,8 @@ async fn handle_bookmark_iq_result(
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
     autojoin_enabled: bool,
     joined_rooms: &mut HashSet<BareJid>,
+    account_nick: Option<&str>,
+    local_jid: &str,
 ) {
     let Iq::Result { payload: Some(payload), .. } = iq else { return };
     let items = match crate::xep_0402::extract_bookmarks_items(payload) {
@@ -1260,9 +1289,10 @@ async fn handle_bookmark_iq_result(
     if autojoin_enabled {
         for cmd in cmds {
             if let XmppCommand::JoinRoom { room, nick } = cmd {
-                let nick = crate::xmpp::resolve_muc_nick(
+                let nick = resolve_muc_nick(
                     nick.as_deref(),
-                    None, // account.nick недоступен; join сам подберёт
+                    account_nick,
+                    jid_localpart(local_jid),
                 );
                 let full_jid = format!("{room}/{nick}");
                 if let Ok(to) = Jid::from_str(&full_jid) {
@@ -1289,6 +1319,8 @@ async fn handle_bookmark_pep_event(
     engine: &mut crate::xep_0402::BookmarkEngine,
     client: &mut Client,
     bookmarks_config: &crate::config::BookmarksConfig,
+    account_nick: Option<&str>,
+    local_jid: &str,
 ) -> bool {
     for payload in &msg.payloads {
         let (items, retracted) = match crate::xep_0402::extract_bookmarks_event(payload) {
@@ -1301,9 +1333,10 @@ async fn handle_bookmark_pep_event(
             if bookmarks_config.autojoin {
                 for cmd in cmds {
                     if let XmppCommand::JoinRoom { room, nick } = cmd {
-                        let nick = crate::xmpp::resolve_muc_nick(
+                        let nick = resolve_muc_nick(
                             nick.as_deref(),
-                            None,
+                            account_nick,
+                            jid_localpart(local_jid),
                         );
                         let full_jid = format!("{room}/{nick}");
                         if let Ok(to) = Jid::from_str(&full_jid) {
@@ -1360,6 +1393,7 @@ async fn handle_event(
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
     history: &Arc<Mutex<History>>,
     local_jid: &str,
+    account_nick: Option<&str>,
     mam_config: &crate::config::MamConfig,
     bookmarks_config: &crate::config::BookmarksConfig,
     ox_state: &mut OxState,
@@ -1729,6 +1763,8 @@ async fn handle_event(
                             bookmark_engine,
                             client,
                             bookmarks_config,
+                            account_nick,
+                            local_jid,
                         ).await {
                             // Отправляем событие в TUI для обновления UI
                             let items = bookmark_engine.all()
@@ -2065,6 +2101,8 @@ async fn handle_event(
                                     event_tx,
                                     bookmarks_config.autojoin,
                                     joined_rooms,
+                                    account_nick,
+                                    local_jid,
                                 ).await;
                                 return true; // Не пробрасывать дальше как Iq-событие
                             }
@@ -4482,17 +4520,67 @@ mod tests {
         assert!(s.contains("room@conference.t"));
     }
 
-    /// Ник комнаты: названный в команде важнее конфига, конфиг важнее литерала,
-    /// а пустой (или из одних пробелов) — всё равно что не названный. Прежний
-    /// порядок был «литерал вместо конфига»: `account.nick` не читал никто.
+    /// Ник комнаты: названный в команде важнее конфига, конфиг важнее логина
+    /// аккаунта, логин важнее аварийного литерала; пустой (или из одних
+    /// пробелов) — всё равно что не названный. Прежний порядок был «литерал
+    /// вместо конфига»: `account.nick` не читал никто.
     #[test]
     fn test_the_join_nick_prefers_the_command_then_the_config() {
-        assert_eq!(resolve_muc_nick(Some("bob"), Some("sss")), "bob");
-        assert_eq!(resolve_muc_nick(None, Some("sss")), "sss");
-        assert_eq!(resolve_muc_nick(None, None), DEFAULT_MUC_NICK);
-        assert_eq!(resolve_muc_nick(Some("   "), Some("sss")), "sss");
-        assert_eq!(resolve_muc_nick(Some(""), Some("")), DEFAULT_MUC_NICK);
+        assert_eq!(resolve_muc_nick(Some("bob"), Some("sss"), None), "bob");
+        assert_eq!(resolve_muc_nick(None, Some("sss"), None), "sss");
+        assert_eq!(resolve_muc_nick(None, None, None), DEFAULT_MUC_NICK);
+        assert_eq!(resolve_muc_nick(Some("   "), Some("sss"), None), "sss");
+        assert_eq!(resolve_muc_nick(Some(""), Some(""), None), DEFAULT_MUC_NICK);
     }
+
+    /// Ни команды, ни `[account] nick` — ником становится логин аккаунта:
+    /// «xmpp-tui» в комнате опознаётся как бот, а логин — то имя, под которым
+    /// человека знают его собственные контакты.
+    #[test]
+    fn test_ник_комнаты_берётся_из_локал_части_когда_ник_не_задан() {
+        assert_eq!(resolve_muc_nick(None, None, Some("sss")), "sss");
+        assert_eq!(
+            resolve_muc_nick(Some("  "), Some("  "), Some("sss")),
+            "sss",
+            "пробельный ник в команде или конфиге — то же, что не задан"
+        );
+        assert_eq!(
+            resolve_muc_nick(None, Some("sss"), Some("bob")),
+            "sss",
+            "явный [account] nick перебивает логин"
+        );
+    }
+
+    /// Голый домен, `@host` и мусор локал-части не дают: с пустым ником
+    /// `{room}/` в JID не разбирается, а вход «ник из ничего» был бы отказом
+    /// сервера без объяснения причины.
+    #[test]
+    fn test_доменный_jid_без_локал_части_не_рождает_пустой_ник() {
+        assert_eq!(jid_localpart("example.org"), None, "голый домен");
+        assert_eq!(jid_localpart("@host"), None, "пустая локал-часть");
+        assert_eq!(jid_localpart("sss@"), Some("sss"), "домен пуст, логин есть");
+        assert_eq!(jid_localpart("   "), None, "пробелы — не логин");
+        assert_eq!(jid_localpart(""), None, "пустая строка — не логин");
+        assert_eq!(
+            resolve_muc_nick(None, None, jid_localpart("example.org")),
+            DEFAULT_MUC_NICK,
+            "без локал-части остаётся аварийный ник"
+        );
+    }
+
+    /// Локал-часть вырезается из адреса: ресурс и хост в ник попадать не
+    /// должны, а пробелы по краям режутся — с ними станция не соберётся.
+    #[test]
+    fn test_локал_часть_срезается_и_не_несёт_ни_ресурса_ни_хоста() {
+        assert_eq!(jid_localpart("sss@dark-alexandr.net"), Some("sss"));
+        assert_eq!(jid_localpart("sss@host/laptop"), Some("sss"));
+        assert_eq!(jid_localpart(" sss @host"), Some("sss"));
+        assert_eq!(
+            jid_localpart("miranda-ng@conference.jabber.ru"),
+            Some("miranda-ng")
+        );
+    }
+
 
     #[test]
     fn test_xmpp_command_leave_debug() {
