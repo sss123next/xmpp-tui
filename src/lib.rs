@@ -162,6 +162,11 @@ mod mam_protocol_tests;
 #[cfg(test)]
 mod history_chain_tests;
 
+// Симуляция «дырявого» MAM-сервера: догрузка при скролле, локальные разрывы
+// и полная синхронизация через пустые интервалы архива.
+#[cfg(test)]
+mod mam_hole_sim_tests;
+
 // Рендер истории: перенос строк и скролл сообщения длиннее экрана.
 #[cfg(test)]
 mod history_render_tests;

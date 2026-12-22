@@ -2007,9 +2007,14 @@ impl App {
             if let (Some(newest), Some(oldest)) = (newest_loaded, pre_load_oldest) {
                 let gap = oldest - newest;
                 if gap > (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400 {
-                    // Guard: не слать MAM, пока активна сессия для этого JID
-                    // или архив исчерпан (сервер подтвердил, что больше нет).
-                    if self.mam_engine.has_session(jid) || self.mam_engine.is_exhausted(jid) {
+                    // Guard: не слать MAM, пока активна сессия для этого JID.
+                    // `is_exhausted` сюда не пускай: флаг описывает последнюю
+                    // страницовую проходку («сервер отдал всё, что просили»),
+                    // а о дыре МЕЖДУ локальными строками не знает ничего.
+                    // Локальный разрыв размером с порог — прямой сигнал, что
+                    // сервер молчал не потому, что пуст, а потому, что его
+                    // не спросили про этот интервал.
+                    if self.mam_engine.has_session(jid) {
                         return;
                     }
                     tracing::debug!(
@@ -2048,24 +2053,27 @@ impl App {
             if self.cmd_tx.is_some() {
                 if let Ok(to) = jid.parse::<Jid>() {
                     let groupchat = kind == BufferKind::Muc;
-                    let result = match oldest_stamp {
-                        Some(os) => {
-                            let window_size =
-                                (self.mam_engine.config().gap_fill_days.max(1) as i64) * 86400;
-                            let from = os.saturating_sub(window_size);
-                            self.mam_engine.handle_command(MamUserCmd::Expand {
-                                jid: to,
-                                newest: from,
-                                oldest: os,
-                                groupchat,
-                            })
-                        }
-                        None => self.mam_engine.handle_command(MamUserCmd::Older {
-                            jid: to,
-                            from: 0,
-                            groupchat,
-                        }),
-                    };
+                    // Локальная история кончилась — просим у сервера страницу
+                    // сообщений строго старше самой старой датированной
+                    // строки. Раньше здесь было окно в `gap_fill_days` шириной:
+                    // за серверную дыру локальный `oldest_stamp` не уезжает
+                    // (вставлять нечего), и то же самое пустое окно
+                    // переопрашивалось на каждом жесте до бесконечности.
+                    // `Older` — одна страница-выборка «до anchor»: граница
+                    // уезжает вниз по фактическим серверным сообщениям и
+                    // перепрыгивает пробел любого размера. Без
+                    // `oldest_stamp` (лента только живая, без меток) якорь —
+                    // «сейчас»: страница «до 1970 года» пуста на любом
+                    // сервере. Движок за Older никогда не помечает архив
+                    // пройденным, так что поход не отравливается вчерашним
+                    // флагом исчерпанности.
+                    let anchor = oldest_stamp
+                        .unwrap_or_else(|| time::OffsetDateTime::now_utc().unix_timestamp());
+                    let result = self.mam_engine.handle_command(MamUserCmd::Older {
+                        jid: to,
+                        from: anchor,
+                        groupchat,
+                    });
                     self.send_commands(result.commands);
                 }
             }

@@ -99,7 +99,7 @@ use tempfile::TempDir;
 
 
     #[test]
-    fn test_try_auto_load_more_starts_expansion() {
+    fn test_try_auto_load_more_requests_older_page() {
         let mut app = make_app();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         app.cmd_tx = Some(cmd_tx);
@@ -107,20 +107,27 @@ use tempfile::TempDir;
         let idx = app.buffers.get_or_create_chat("friend@example.org");
         app.buffers.activate(idx);
         app.buffers.push_message(idx, "only one".into());
-        // oldest_stamp нужен, чтобы Expand, а не Older
+        // oldest_stamp задан — за ним следует страница «старше этой метки».
         app.buffers.buffers[idx].oldest_stamp = Some(1_000_000);
 
         app.try_auto_load_more(Some(30));
 
-        assert!(
-            app.mam_engine.is_expanding("friend@example.org"),
-            "MAM-расширение запущено"
-        );
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
-            "должен отправить MAM-запрос: {cmds:?}"
+            cmds.iter().any(|c| matches!(
+                c,
+                XmppCommand::RequestMam {
+                    start: None,
+                    end: Some(1_000_000),
+                    ..
+                }
+            )),
+            "конец локальной истории = одна страница Older до oldest_stamp; \
+             окно в несколько дней за серверную дыру не перепрыгнет: {cmds:?}"
+        );
+        assert!(
+            !app.mam_engine.is_expanding("friend@example.org"),
+            "Expand-окно на пустом месте не запускается"
         );
     }
 
@@ -616,9 +623,20 @@ use tempfile::TempDir;
             data_msgs.last().unwrap()
         );
 
-        // Шаг 2: Симулируем scroll-top → try_auto_load_more
-        app.buffers.buffers[buf_idx].scroll = 0;
-        app.try_auto_load_more(Some(30));
+        // Шаг 2: Expand запускаем напрямую движком. Жест вверх теперь
+        // просит страницу Older — сегментное разматывание дыр остаётся
+        // работой самого движка (ветка локального разрыва и `/mam`), а не
+        // конца локальной истории.
+        let expand = app.mam_engine.handle_command(MamUserCmd::Expand {
+            jid: target.clone().unwrap(),
+            newest: oldest_latest - 7 * 86_400,
+            oldest: oldest_latest,
+            groupchat: false,
+        });
+        assert!(
+            !expand.commands.is_empty(),
+            "Expand обязан запросить первый сегмент"
+        );
         assert!(
             app.mam_engine.is_expanding(jid),
             "должен запуститься Expand"
@@ -2481,7 +2499,7 @@ use tempfile::TempDir;
 
 
     #[test]
-    fn test_scroll_near_top_sends_expand() {
+    fn test_scroll_near_top_sends_older_page() {
         let (mut app, mut cmd_rx) = make_app_with_cmd();
         let jid_key = "bob@test";
         let jid: Jid = jid_key.parse().unwrap();
@@ -2498,13 +2516,21 @@ use tempfile::TempDir;
 
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
-            "scroll near top должен слать Expand: {cmds:?}"
+            cmds.iter().any(|c| matches!(
+                c,
+                XmppCommand::RequestMam {
+                    start: None,
+                    end: Some(100),
+                    ..
+                }
+            )),
+            "жест вверх на конце локальной истории просит одну страницу \
+             старше oldest_stamp — сервер перепрыгнет свою дыру сам, окно \
+             же на пустом месте встало бы намертво: {cmds:?}"
         );
         assert!(
-            app.mam_engine.is_expanding(jid_key),
-            "должна быть активна expand-сессия"
+            app.mam_engine.has_session(jid_key) && !app.mam_engine.is_expanding(jid_key),
+            "активна Older-сессия, не Expand"
         );
     }
 
@@ -2520,10 +2546,15 @@ use tempfile::TempDir;
         app.try_auto_load_more(Some(5));
 
         let cmds = drain_commands(&mut cmd_rx);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         assert!(
-            cmds.iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { end: Some(0), .. })),
-            "scroll near top без oldest_stamp должен слать Older {{ from: 0 }}: {cmds:?}"
+            cmds.iter().any(|c| matches!(
+                c,
+                XmppCommand::RequestMam { end: Some(e), .. }
+                    if (now - 3600..=now + 3600).contains(e)
+            )),
+            "без oldest_stamp якорь запроса — «сейчас»: страница «до 1970 \
+             года» (end=0) гарантированно пуста на любом сервере: {cmds:?}"
         );
     }
 
