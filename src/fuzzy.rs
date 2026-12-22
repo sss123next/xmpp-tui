@@ -47,21 +47,32 @@ pub fn score(haystack: &str, needle: &str) -> Option<i64> {
     score_lower(haystack, &needle)
 }
 
-/// Кандидаты, набранные из запроса, лучший — первым. Ничьи сохраняют порядок
-/// списка: `sort_by` устойчива, а список каталога и так отсортирован так, как
-/// его показывают.
-pub fn rank(items: &[String], needle: &str) -> Vec<String> {
+/// Кандидаты, набранные из запроса, лучший — первым; оценивается ключ, а не
+/// сам элемент, и возвращаются ссылки на элементы, а не копии.
+///
+/// Ключ отделён от элемента нарочно: список файлов набирается по имени, а
+/// наружу отдаётся путь целиком. Оценивайся путь — и буквы каталога, в котором
+/// лежит файл, искали бы то, чего в фильтре нет (`/tmp/repo/notes.txt`
+/// набиралось из `re` буквами `repo`). Там, где список и есть то, что фильтруют
+/// — команды, адреса, темы справки, — ключом отдают саму строку.
+///
+/// Ничьи сохраняют порядок списка: `sort_by_key` устойчива, а список каталога и
+/// так отсортирован так, как его показывают.
+pub fn rank_by<'a, T, F>(items: &'a [T], needle: &str, mut key: F) -> Vec<&'a T>
+where
+    F: for<'b> FnMut(&'b T) -> &'b str,
+{
     if needle.is_empty() {
-        return items.to_vec();
+        return items.iter().collect();
     }
     let needle: Vec<char> = needle.chars().map(lower).collect();
-    let mut scored: Vec<(i64, &String)> = items
+    let mut scored: Vec<(i64, &T)> = items
         .iter()
-        .filter_map(|item| score_lower(item, &needle).map(|s| (s, item)))
+        .filter_map(|item| score_lower(key(item), &needle).map(|s| (s, item)))
         .collect();
     // `sort_by_key` устойчива, как и `sort_by`: ничьи остаются в порядке списка.
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    scored.into_iter().map(|(_, item)| item.clone()).collect()
+    scored.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Жадный левый проход по `haystack`. Счёт копится по буквам иглы: начало
@@ -106,9 +117,18 @@ fn score_lower(haystack: &str, needle: &[char]) -> Option<i64> {
 mod tests {
     use super::*;
 
+    /// Ключ — сама строка: список команд и адресов фильтруется целиком, там
+    /// делить путь и имя нечего.
+    fn whole(item: &String) -> &str {
+        item
+    }
+
     fn ranks(items: &[&str], needle: &str) -> Vec<String> {
         let owned: Vec<String> = items.iter().map(|s| s.to_string()).collect();
-        rank(&owned, needle)
+        rank_by(&owned, needle, whole)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     #[test]
@@ -190,6 +210,40 @@ mod tests {
         assert_eq!(
             ranks(&["aa", "ab", "ac"], "a").as_slice(),
             ["aa", "ab", "ac"]
+        );
+    }
+
+    /// Оценивают ключ, а отдают элемент целиком: список файлов набирается по
+    /// имени, а показывает путь к файлу.
+    #[test]
+    fn test_rank_by_scores_the_key_and_returns_the_item() {
+        #[derive(Debug, PartialEq)]
+        struct Entry {
+            path: String,
+            name: String,
+        }
+        fn name(entry: &Entry) -> &str {
+            &entry.name
+        }
+        let entries = vec![
+            Entry {
+                path: "/tmp/repo/notes.txt".into(),
+                name: "notes.txt".into(),
+            },
+            Entry {
+                path: "/tmp/repo/report.md".into(),
+                name: "report.md".into(),
+            },
+        ];
+        assert_eq!(
+            rank_by(&entries, "re", name),
+            vec![&entries[1]],
+            "буквы каталога в поиске по имени не участвуют"
+        );
+        assert_eq!(
+            rank_by(&entries, "", name),
+            vec![&entries[0], &entries[1]],
+            "пустой запрос — порядок списка"
         );
     }
 

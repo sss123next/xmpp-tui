@@ -55,12 +55,27 @@ pub fn split(word: &str) -> Target {
     Target { dir, prefix, tail }
 }
 
+impl Target {
+    /// Байт, с которого в кандидате [`listing`] начинается имя файла. Им же
+    /// отмеряется то, что читает фильтр окна: набранный путь — это место, а не
+    /// запрос, и его буквы в поиск не входят.
+    pub fn name_at(&self) -> usize {
+        self.prefix.len()
+    }
+}
+
 /// Содержимое каталога кандидатами окна: каталоги первыми и со слэшем, файлы
 /// за ними, скрытые — только если их уже начали набирать.
 ///
 /// Порядок важнее фильтра: в каталог смотрят сверху вниз и сначала идут внутрь,
 /// поэтому `sub/` стоит перед `notes.txt`, а не там, где её поставила бы
 /// сортировка по имени.
+///
+/// Набранное после слэша фильтрует имя, а не путь: `/upload /tmp/s2probe/s2` —
+/// просьба про файлы на `s2`, а не про всё, что лежит в каталоге, где встречены
+/// `s` и `2`. Окно Tab-дополнения фильтрует тот же список теми же руками
+/// ([`crate::app::CompletionPopup::filtered`]), и там правило читается по
+/// [`Target::name_at`].
 pub fn listing(target: &Target) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(&target.dir) else {
         return Vec::new();
@@ -68,33 +83,51 @@ pub fn listing(target: &Target) -> Vec<String> {
     // Скрытое показано, только если его уже начали набирать: точка в фильтре —
     // это явная просьба посмотреть и то, что за ней.
     let show_hidden = target.tail.starts_with('.');
-    let mut dirs: Vec<String> = Vec::new();
-    let mut files: Vec<String> = Vec::new();
+    let mut dirs: Vec<Entry> = Vec::new();
+    let mut files: Vec<Entry> = Vec::new();
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
+        let mut name = entry.file_name().to_string_lossy().to_string();
         if !show_hidden && name.starts_with('.') {
             continue;
         }
         // `is_dir` идёт за ссылкой: симлинк на каталог — тоже вход в него.
         let is_dir = entry.path().is_dir();
-        let mut candidate = format!("{}{}", target.prefix, name);
+        if is_dir && !name.ends_with('/') {
+            name.push('/');
+        }
+        let item = Entry {
+            path: format!("{}{}", target.prefix, name),
+            name,
+        };
         if is_dir {
-            if !candidate.ends_with('/') {
-                candidate.push('/');
-            }
-            dirs.push(candidate);
+            dirs.push(item);
         } else {
-            files.push(candidate);
+            files.push(item);
         }
     }
-    dirs.sort();
-    files.sort();
+    dirs.sort_by(|a, b| a.name.cmp(&b.name));
+    files.sort_by(|a, b| a.name.cmp(&b.name));
     dirs.extend(files);
     if target.tail.is_empty() {
-        dirs
-    } else {
-        crate::fuzzy::rank(&dirs, &target.tail)
+        return dirs.into_iter().map(|item| item.path).collect();
     }
+    crate::fuzzy::rank_by(&dirs, &target.tail, name_of)
+        .into_iter()
+        .map(|item| item.path.clone())
+        .collect()
+}
+
+/// Одна строка списка: путём целиком она подставляется в строку ввода, а
+/// набирается по имени.
+struct Entry {
+    path: String,
+    name: String,
+}
+
+/// Ключ фильтра — имя, а не путь: каталог, в имени которого набрано то же, что
+/// и в фильтре, не имеет права показать всё своё содержимое.
+fn name_of(item: &Entry) -> &str {
+    &item.name
 }
 
 /// Сколько первых токенов строки — имя команды, у которой просят файл:
@@ -237,6 +270,45 @@ mod tests {
 
         let target = split(&format!("{}/s2", dir.path().display()));
         assert_eq!(names(&target), ["screenshot_2026.png"]);
+    }
+
+    /// Каталог, в имени которого набрано то же, что и в фильтре, не имеет
+    /// права показать своё содержимое: `/upload /tmp/s2probe/s2` — просьба про
+    /// файлы на `s2`, а не про всё, что лежит в каталоге, где встречены `s` и
+    /// `2`. Пока список ранжировался путём целиком, окно зависело от того, в
+    /// какой TMPDIR гоняется тест, — и `notes.txt` попадал в него на ровном месте.
+    #[test]
+    fn test_the_filter_reads_the_name_not_the_directory_it_lives_in() {
+        let dir = tmp("s2");
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.path().join("plot.png"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("s2-archive")).unwrap();
+        let all = split(&format!("{}/", dir.path().display()));
+        assert_eq!(
+            names(&all),
+            ["s2-archive/", "notes.txt", "plot.png"],
+            "содержимое каталога предсказуемо, иначе проверка ничего не стоит"
+        );
+
+        let asked = Target {
+            tail: "s2".to_string(),
+            ..all.clone()
+        };
+        assert_eq!(
+            names(&asked),
+            ["s2-archive/"],
+            "по фильтру идёт имя, а не путь к нему"
+        );
+
+        let missed = Target {
+            tail: "zz".to_string(),
+            ..all
+        };
+        assert!(
+            names(&missed).is_empty(),
+            "нет совпадения по имени — нет строки в окне: {:?}",
+            names(&missed)
+        );
     }
 
     #[test]

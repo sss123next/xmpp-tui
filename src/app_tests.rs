@@ -8030,6 +8030,34 @@ fn test_the_picker_is_reached_through_the_ft_section() {
     );
 }
 
+/// Фильтр окна читает имя, а не путь: в каталоге, чьё имя само набирается из
+/// фильтра (`/tmp/xmpp-tui-pick-s2-…`), фильтр по пути целиком оставлял весь
+/// список — `notes.txt` попадал в окно за буквы каталога, а не файла.
+#[test]
+fn test_the_file_window_filters_the_name_not_the_path_it_lives_in() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-s2-").unwrap();
+    filepick_fixture(dir.path());
+    std::fs::create_dir(dir.path().join("s2-cache")).expect("каталог создаётся");
+    let mut app = make_app();
+    let line = format!("/upload {}/", dir.path().display());
+    app.input
+        .set_lines(vec![line.clone()], (0, line.chars().count()));
+    app.handle_tab(false);
+
+    for c in "s2".chars() {
+        app.completion_filter_push(c);
+    }
+    let candidates = app.filtered_candidates();
+    assert!(
+        candidates.iter().any(|c| c.ends_with("s2-cache/")),
+        "каталог, чьё имя набрано в фильтре, обязан остаться: {candidates:?}"
+    );
+    assert!(
+        !candidates.iter().any(|c| c.ends_with("notes.txt")),
+        "у `notes.txt` имя не набирается из `s2` — в окне его быть не должно: {candidates:?}"
+    );
+}
+
 /// Выбирать не из чего — подставляем сразу, как в остальном дополнении; каталог
 /// при этом дописывает слэш, потому что на этом слове путь не кончается.
 #[test]

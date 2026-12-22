@@ -366,6 +366,12 @@ pub struct CompletionPopup {
     /// пересчитывается из строки ввода: пока окно открыто, человек набирает
     /// фильтр, и строка под окном перестаёт описывать то, что окно показывает.
     pub mode: PopupMode,
+    /// Байт, с которого в кандидате начинается то, что читает фильтр. У окна
+    /// файлов это имя после набранного пути ([`crate::filepick::Target::name_at`]):
+    /// `/upload /tmp/s2probe/s2` ищет файл по «s2», а не по всему пути, —
+    /// иначе буквы каталога находили бы то, чего в фильтре нет. Остальные окна
+    /// фильтруются строкой целиком, там смещение нулевое.
+    pub filter_from: usize,
 }
 
 impl CompletionPopup {
@@ -376,10 +382,11 @@ impl CompletionPopup {
     /// окне оказался список файлов: `s26` не находило `screenshot_2026.png`, и
     /// окно молчало там, где поиск и нужен.
     pub fn filtered(&self) -> Vec<String> {
-        if self.filter.is_empty() {
-            return self.candidates.clone();
-        }
-        crate::fuzzy::rank(&self.candidates, &self.filter)
+        let from = self.filter_from;
+        crate::fuzzy::rank_by(&self.candidates, &self.filter, move |c| &c[from..])
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     /// Сколько строк списка видно в попапе высотой `height` строк: рамка
@@ -2422,6 +2429,7 @@ impl App {
                 suffix: line[bounds.1..].to_string(),
                 bounds,
                 mode: PopupMode::Help(source),
+                filter_from: 0,
             });
             return;
         }
@@ -2429,13 +2437,20 @@ impl App {
         // Какое окно показывать и из чего. Файлы решаются раньше ростера:
         // `/upload /tm<Tab>` обязан вести в `/tmp`, а не искать команду `tmp` и
         // тем более не предлагать адреса.
-        let (candidates, mode, filter) =
+        let (candidates, mode, filter, filter_from) =
             match filepick::word_under_cursor(&line, col) {
                 Some(word) => {
                     let target = filepick::split(&word);
                     // Набранное после слэша — он же фильтр: `/upload /etc/ho`
-                    // ищет в `/etc/` по «ho».
-                    (filepick::listing(&target), PopupMode::Files, target.tail)
+                    // ищет в `/etc/` по «ho». Ищется по имени файла, а не по
+                    // пути: `/tmp/repo/ho` — это про `ho`, а не про `repo`.
+                    let filter_from = target.name_at();
+                    (
+                        filepick::listing(&target),
+                        PopupMode::Files,
+                        target.tail,
+                        filter_from,
+                    )
                 }
                 None => {
                     self.update_jid_candidates();
@@ -2446,7 +2461,7 @@ impl App {
                         Some(&prefix),
                     );
                     match candidates {
-                        Some(candidates) => (candidates, PopupMode::Completion, String::new()),
+                        Some(candidates) => (candidates, PopupMode::Completion, String::new(), 0),
                         None => return,
                     }
                 }
@@ -2476,6 +2491,7 @@ impl App {
             suffix: line[bounds.1..].to_string(),
             bounds,
             mode,
+            filter_from,
         });
     }
 
