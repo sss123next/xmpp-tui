@@ -2722,11 +2722,6 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         String::new()
     };
-    let mood_str = app
-        .own_mood
-        .as_ref()
-        .map(|m| format!(" 🎭{m}"))
-        .unwrap_or_default();
     let sm_str = if app.sm_active { " 📡" } else { "" };
     let ox_str = if app.ox_active { " 🔑" } else { "" };
     let copy_str = if app.copy_mode {
@@ -2738,23 +2733,23 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     } else {
         String::new()
     };
-    let status_conn = format!(
-        " {} {} ",
-        if app.connected { "●" } else { "○" },
-        if app.connected {
-            "Connected"
-        } else {
-            "Disconnected"
-        },
-    );
+    // Соединение — один знак: зелёный ● / красный ○, без слова. Собственное
+    // присутствие показывается значением `<show>` (пустое — online);
+    // статусное сообщение (`own_status_text`) и настроение в строку не
+    // печатаются — для них есть `/status` и `/mood`.
+    let status_conn = format!(" {} ", if app.connected { "●" } else { "○" });
+    let show_str = match app.own_status_show.as_deref() {
+        Some(s) if !s.is_empty() => s,
+        _ => "online",
+    };
     let status_rest = format!(
-        " |  {}  {}{}{}{}{}{}",
+        " |  {}  {} {}{}{}{}{}",
         app.jid,
         app.current_target
             .as_ref()
             .map(|t| format!("→ {t}"))
             .unwrap_or_default(),
-        mood_str,
+        show_str,
         sm_str,
         ox_str,
         copy_str,

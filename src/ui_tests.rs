@@ -183,32 +183,75 @@ use crate::test_harness::*;
         let mut app = make_app();
         let backend = TestBackend::new(60, 20);
         let mut terminal = Terminal::new(backend).unwrap();
+        // Строка статуса — последняя строка экрана (`screen_layout`: rows[3]).
+        // Весь буфер не сканируем: ●/○ живут и в заголовке чата, а слова
+        // лога могут вообще быть где угодно.
+        let status_row = |t: &Terminal<TestBackend>| -> String {
+            let buf = t.backend().buffer();
+            let w = buf.area().width as usize;
+            let h = buf.area().height as usize;
+            buf.content()[(h - 1) * w..h * w]
+                .iter()
+                .map(|c| c.symbol())
+                .collect()
+        };
 
-        // Не подключён — Disconnected
+        // Не подключён — только значок ○, без слова.
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let row = status_row(&terminal);
+        assert!(row.contains('○'), "off-line status must show ○ glyph, got: {row:?}");
         assert!(
-            text.contains("Disconnected"),
-            "status should show Disconnected"
+            !row.contains("Disconnected") && !row.contains("Connected"),
+            "connection is a glyph, not a word, got: {row:?}"
         );
 
-        // Подключаем
         app.connected = true;
         terminal.draw(|f| ui(f, &app)).unwrap();
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
-        assert!(text.contains("Connected"), "status should show Connected");
+        let row = status_row(&terminal);
+        assert!(row.contains('●'), "on-line status must show ● glyph, got: {row:?}");
+        assert!(
+            !row.contains("Connected") && !row.contains("Disconnected"),
+            "connection is a glyph, not a word, got: {row:?}"
+        );
+    }
+
+
+    #[test]
+    fn test_ui_status_bar_shows_own_show_without_status_text() {
+        let mut app = make_app();
+        app.connected = true;
+        app.own_status_show = Some("dnd".into());
+        app.own_status_text = Some("не беспокоить".into());
+        app.own_mood = Some("grumpy (всё плохо)".into());
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let status_row = |t: &Terminal<TestBackend>| -> String {
+            let buf = t.backend().buffer();
+            let w = buf.area().width as usize;
+            let h = buf.area().height as usize;
+            buf.content()[(h - 1) * w..h * w]
+                .iter()
+                .map(|c| c.symbol())
+                .collect()
+        };
+
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let row = status_row(&terminal);
+        assert!(row.contains("dnd"), "own <show> must be in the bar, got: {row:?}");
+        assert!(
+            !row.contains("не беспокоить"),
+            "status message must stay out of the bar, got: {row:?}"
+        );
+        assert!(
+            !row.contains("grumpy") && !row.contains('🎭'),
+            "own mood must stay out of the bar, got: {row:?}"
+        );
+
+        // Нет `<show>` — в XMPP это online.
+        app.own_status_show = None;
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let row = status_row(&terminal);
+        assert!(row.contains("online"), "empty <show> is online, got: {row:?}");
     }
 
 
