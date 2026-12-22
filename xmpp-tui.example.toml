@@ -136,14 +136,16 @@ date_format = "time"
 # Auto-load messages within this many minutes on buffer activation (0 = off).
 history_auto_load_minutes = 0
 
-# Auto-fill time gaps in message history (days; 0 = off).  When the oldest
-# known message is older than this threshold, a forward MAM request is sent to
-# load messages that lie between known date boundaries.
+# Auto-fill time gaps in message history (days; 0 = off).  When two adjacent
+# loaded messages are further apart than this threshold, activating the buffer
+# asks the server about the empty stretch inside the already-loaded window.
 history_gap_fill_days = 7
 
-# Step size for gap-fill chunks (days).  The range between now and the oldest
-# stamp is split into chunks of this size; each chunk is fetched in a separate
-# MAM query.  1 = daily chunks, 7 = weekly chunks.
+# Step size for gap-fill chunks (days).  The queried range is split into
+# chunks of this size; each chunk is fetched in a separate MAM query.  1 =
+# daily chunks, 7 = weekly chunks.  A walk never spans more than 30 chunks:
+# very large ranges widen the step automatically, RSM paging inside a chunk
+# still delivers all its messages.
 history_gap_fill_step_days = 1
 
   [ui.tab_bar]

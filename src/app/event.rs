@@ -504,6 +504,10 @@ impl App {
                     };
                     let buf = &mut self.buffers.buffers[buf_idx];
                     buf.insert_at(pos, line, Some(ts_i));
+                    // Комнатная строка — тоже строка архивной страницы: её
+                    // штамп собирает доказательство пустоты в реестр, как и
+                    // в личных чатах (см. `MamEngine::note_message_arrived`).
+                    self.mam_engine.note_message_arrived(&room, Some(ts_i));
                     // Сервер прислал архив — снимаем флаг исчерпания.
                     self.mam_engine.clear_exhausted(&room);
                 } else {

@@ -611,15 +611,24 @@ impl MamEngine {
             // Выбираем курсор в зависимости от направления:
             //   Backward → <first> из ответа (сервер не шлёт <after>)
             //   Forward  → <after> из ответа
-            //   time-range → <after> (всегда forward внутри сегмента)
+            //   time-range → <after>; но сервер вольнее в времени, чем в
+            //   форме: на range-запрос без RSM он вправе ответить страницей
+            //   «сверху» и выдать только <first/> — тогда остаток сегмента
+            //   лежит НИЖЕ самого старого id страницы, и продолжим
+            //   backward-страницами внутри того же time-range. Иначе
+            //   (историческое поведение) сервер упрётся в «нет курсора»,
+            //   сессия умрёт на середине сегмента, а обход дыры рассыплется.
+            let mut cont_before = false;
             let cursor = if let Some(ref mut rsm) = sess.rsm {
                 match rsm.dir {
                     RsmDir::Backward => rsm_first.clone().or_else(|| rsm_after.clone()),
                     RsmDir::Forward => rsm_after.clone(),
                 }
-            } else {
-                // time-range сегмент (FillGaps, Expand) — только forward RSM
+            } else if rsm_after.is_some() {
                 rsm_after.clone()
+            } else {
+                cont_before = rsm_first.is_some();
+                rsm_first.clone()
             };
 
             if let Some(ref cursor_val) = cursor {
@@ -651,6 +660,11 @@ impl MamEngine {
                 }
                 // B: time-range сегмент (FillGaps, Expand)
                 if let Some(ref seg) = sess.current_segment {
+                    let (rsm_before, rsm_after) = if cont_before {
+                        (Some(cursor_val.clone()), None)
+                    } else {
+                        (None, Some(cursor_val.clone()))
+                    };
                     let cmd = XmppCommand::RequestMam {
                         to: target.clone(),
                         max: self.config.page_size,
@@ -658,8 +672,8 @@ impl MamEngine {
                         end: Some(seg.end),
                         groupchat: sess.groupchat,
                         no_with_filter: seg.no_with_filter,
-                        rsm_before: None,
-                        rsm_after: Some(cursor_val.clone()),
+                        rsm_before,
+                        rsm_after,
                     };
                     return MamResult::with_cmd(cmd);
                 }
@@ -968,6 +982,20 @@ impl MamUserCmd {
     }
 }
 
+/// Потолок числа сегментов одного обхода (`FillGaps`/`Expand`). Суточный шаг
+/// на дыре в год — это 365 последовательных запросов: активация вкладки или
+/// жест прокрутки не должны стоить года переписки с сервером. Когда диапазон
+/// шире `30 × шаг`, шаг расширяется до потолка; содержимое плотных сегментов
+/// от этого не теряется — внутри сегмента продолжает работать RSM-пагинация.
+const MAX_WALK_SEGMENTS: i64 = 30;
+
+/// Реальный шаг сегментации: настроенный, но не мельче потолка сегментов.
+/// `span` — положительная ширина диапазона.
+fn walk_step(step_days: u64, span: i64) -> i64 {
+    let base = (step_days.max(1) as i64) * 86_400;
+    base.max(span.saturating_add(MAX_WALK_SEGMENTS - 1) / MAX_WALK_SEGMENTS)
+}
+
 /// Собрать сегменты от `end` вниз к `start_end` (для forward-fill).
 fn build_segments(
     end: i64,
@@ -978,7 +1006,7 @@ fn build_segments(
     if end <= start_end {
         return (None, vec![]);
     }
-    let step = (step_days.max(1) as i64) * 86400;
+    let step = walk_step(step_days, end - start_end);
     let mut cur = end;
     let mut first = None;
     let mut remaining = vec![];
@@ -1008,7 +1036,7 @@ fn build_segments_desc(
     if start >= end {
         return (None, vec![]);
     }
-    let step = (step_days.max(1) as i64) * 86400;
+    let step = walk_step(step_days, end - start);
     let mut cur = start;
     let mut first = None;
     let mut remaining = vec![];

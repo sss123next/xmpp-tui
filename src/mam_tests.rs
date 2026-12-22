@@ -5140,3 +5140,158 @@ use tempfile::TempDir;
     }
 
 
+
+    // ── Периметр честного обхода (обзор после da6609f) ────────────────────
+
+    #[test]
+    fn t_fill_gaps_over_a_year_hole_stays_bounded() {
+        // Дыра в 400 дней при суточном шаге — это 400 сегментов, то есть
+        // 400 последовательных запросов на одну активацию. Обход обязан
+        // расширить шаг, но не число запросов: потолок сегментов один.
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let oldest = now - 400 * 86_400;
+        let res = eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest,
+            now,
+            groupchat: false,
+        });
+        assert_eq!(res.commands.len(), 1, "первый сегмент уходит сразу");
+        let mut queries = 1usize;
+        loop {
+            let r = eng.on_finished(&jid, true, None, None, 0);
+            if r.commands.is_empty() {
+                break;
+            }
+            queries += r.commands.len();
+            assert!(queries < 1000, "обход обязан заканчиваться, {queries}");
+        }
+        assert!(
+            queries <= 31,
+            "годовая дыра не вправе разориться на {queries} запросов"
+        );
+    }
+
+    #[test]
+    fn t_expand_over_a_year_window_stays_bounded() {
+        // Тот же потолок обязан держать и expand (скролл через локальную
+        // дыру между страницами SQLite): окно в год — не год запросов.
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        // По соглашению вызывающих: `newest` — нижняя граница окна,
+        // `oldest` — верхняя (обход идёт снизу вверх).
+        let res = eng.handle_command(MamUserCmd::Expand {
+            jid: jid.clone(),
+            newest: now - 400 * 86_400,
+            oldest: now,
+            groupchat: false,
+        });
+        assert_eq!(res.commands.len(), 1);
+        let mut queries = 1usize;
+        loop {
+            let r = eng.on_finished(&jid, true, None, None, 0);
+            if r.commands.is_empty() {
+                break;
+            }
+            queries += r.commands.len();
+            assert!(queries < 1000, "expand обязан заканчиваться, {queries}");
+        }
+        assert!(
+            queries <= 31,
+            "годовое expand-окно не вправе разориться на {queries} запросов"
+        );
+    }
+
+    #[test]
+    fn t_room_mam_page_proves_its_interval_to_the_registry() {
+        // Строки комнатной MAM-страницы — тоже строки архива: по ним
+        // реестр обязан узнать, что интервал над самой свежей строкой
+        // пуст. Без этого комнату переспрашивают заново.
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let room: Jid = "room@conference.test".parse().unwrap();
+        let res = app.mam_engine.handle_command(MamUserCmd::Latest {
+            jid: room.clone(),
+            until: None,
+            groupchat: true,
+        });
+        assert!(!res.commands.is_empty());
+        drain_commands(&mut cmd_rx);
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp() - 7200;
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conference.test".into(),
+            nick: "alice".into(),
+            body: "archived line".into(),
+            stamp: Some(stamp),
+        });
+        sim_mam_finished(&mut app, &room, true, None);
+        assert!(
+            app.mam_engine
+                .is_covered("room@conference.test", stamp, stamp + 3600),
+            "комнатная страница обязана доказать пустоту над своей строкой"
+        );
+    }
+
+    #[test]
+    fn t_range_page_with_only_first_continues_backwards() {
+        // Сервер вольнее в времени, чем в форме: на range-запрос без RSM он
+        // вправе ответить страницей «сверху» и выдать только <first/>. Остаток
+        // сегмента лежит ниже самого старого id страницы — продолжение обязано
+        // идти backward-страницами внутри того же time-range, а не хоронить
+        // сессию на «нет курсора» (так умирал обход дыры в симуляции T6).
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 5,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let r = eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest: now - 3 * 86_400,
+            now,
+            groupchat: false,
+        });
+        assert_eq!(r.commands.len(), 1, "первый сегмент уходит сразу");
+        // Первая страница сегмента: верх диапазона, неполная, курсор — только
+        // <first/> (сервер не обязан дублировать его как <after/>).
+        let r = eng.on_finished(&jid, false, None, Some("s009".into()), 5);
+        assert_eq!(r.commands.len(), 1, "first-only страница не вправе ронять сегмент");
+        match r.commands.first() {
+            Some(XmppCommand::RequestMam {
+                start,
+                end,
+                rsm_before,
+                rsm_after,
+                ..
+            }) => {
+                assert_eq!(rsm_before.as_deref(), Some("s009"), "продолжение по <first>");
+                assert_eq!(*rsm_after, None, "forward-курсор нам никто не выдавал");
+                assert_eq!(*start, Some(now - 86_400), "продолжение остаётся в сегменте");
+                assert_eq!(*end, Some(now), "продолжение остаётся в сегменте");
+            }
+            other => panic!("ожидался RequestMam, а пришло {other:?}"),
+        }
+        // Вторая first-only страница: курсор сменился — идём дальше.
+        let r = eng.on_finished(&jid, false, None, Some("s004".into()), 10);
+        assert_eq!(r.commands.len(), 1, "вторая страница тоже продолжена");
+        // Сегмент исчерпан — обход переходит к следующему.
+        let r = eng.on_finished(&jid, true, None, None, 12);
+        assert_eq!(r.commands.len(), 1, "после сегмента — следующий");
+    }
