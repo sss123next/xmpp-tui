@@ -728,8 +728,9 @@ What it does
 
 Where it goes on the wire
    `<data xmlns='http://jabber.org/protocol/ibb' sid='…' seq='…'>` stanzas with
-   base64 chunks of 4 KiB (XEP-0047), each acknowledged before the next goes
-   out. That is roughly a stanza per 4 KiB, so a 10 MiB file is thousands of
+   base64 chunks (XEP-0047), each acknowledged before the next goes out. The
+   chunk size comes from [account.upload].ibb_block_size, 4 KiB by default —
+   that is roughly a stanza per 4 KiB, so a 10 MiB file is thousands of
    round-tripped stanzas.
 
 Examples
@@ -740,8 +741,10 @@ Examples
 Gotchas
    Slow is not an exaggeration — prefer /upload when a service exists. The
    transfer runs in the background and shows in /ft-status; closing the tab
-   does not cancel it. Files above a few megabytes are warned about before
-   starting, and both sides must stay online for the whole transfer.
+   does not cancel it. A file bigger than [account.upload].ibb_max_size (10
+   MiB by default) is refused before anything is sent: raise the limit, set it
+   to 0 for no limit, or use /upload. Both sides must stay online for the
+   whole transfer.
 
 See also: /upload, /ft-status, file-transfer",
         see_also: &["upload", "ft-status", "file-transfer"],
@@ -1200,8 +1203,9 @@ What it does
    recipient from the conversation that is open, or from --jid:
      /upload   the file goes to an HTTP upload service and comes back as a
                short URL; with --jid the URL is also offered to that contact
-     /ibb      the file is chopped into 4 KiB base64 chunks and sent through
-               the server as messages — slow, but needs nothing from anyone
+     /ibb      the file is chopped into chunks ([account.upload].ibb_block_size,
+               4 KiB by default) and sent through the server as messages —
+               slow, but needs nothing from anyone
 
 Where it goes on the wire
    /upload asks for a slot (XEP-0363 §6) and then PUTs the bytes over plain

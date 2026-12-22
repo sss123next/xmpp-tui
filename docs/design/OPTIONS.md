@@ -334,9 +334,9 @@ autojoin = true                     # автоматически входить 
 [account.upload]
 enabled = true                      # HTTP File Upload (XEP-0363)
 service = "upload.example.org"      # JID upload-компонента
-ibb_enabled = false                 # In-Band Bytestreams (XEP-0047)
-ibb_block_size = 4096               # блок IBB (1-65535)
-ibb_max_size = 10485760             # макс. размер файла для IBB (10 MiB)
+ibb_enabled = true                  # In-Band Bytestreams (XEP-0047), по умолчанию включены
+ibb_block_size = 4096               # блок IBB (1-65535; 0 вернёт рекомендованные 4096)
+ibb_max_size = 10485760             # макс. размер файла для IBB (10 MiB; 0 — без лимита)
 ```
 
 Минимум, достаточный для запуска:

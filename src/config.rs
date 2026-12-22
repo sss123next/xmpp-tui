@@ -452,7 +452,7 @@ pub struct UploadConfig {
     #[serde(default = "default_upload_enabled")]
     pub enabled: bool,
     /// In-Band Bytestreams (XEP-0047) включен.
-    #[serde(default)]
+    #[serde(default = "default_ibb_enabled")]
     pub ibb_enabled: bool,
     /// Block-size для IBB (1-65535).
     #[serde(default = "default_ibb_block_size")]
@@ -467,7 +467,7 @@ impl Default for UploadConfig {
         Self {
             service: None,
             enabled: default_upload_enabled(),
-            ibb_enabled: false,
+            ibb_enabled: default_ibb_enabled(),
             ibb_block_size: default_ibb_block_size(),
             ibb_max_size: default_ibb_max_size(),
         }
@@ -475,6 +475,9 @@ impl Default for UploadConfig {
 }
 
 fn default_upload_enabled() -> bool {
+    true
+}
+fn default_ibb_enabled() -> bool {
     true
 }
 fn default_ibb_block_size() -> u16 {
@@ -1350,5 +1353,19 @@ tls = "super-duper"
             extra.is_empty(),
             "в xmpp-tui.example.toml есть ключи вне схемы `Config`: {extra:?}"
         );
+    }
+
+    /// `/ibb` работает из коробки уже сегодня, поэтому и ключ обязан значить
+    /// «включено»: выключенный дефолт при работающей команде врёт и примеру
+    /// конфига, и `/help ibb`, и самому себе при чтении `[account.upload]`.
+    #[test]
+    fn test_ibb_defaults_are_the_way_the_command_already_behaves() {
+        let cfg = UploadConfig::default();
+        assert!(
+            cfg.ibb_enabled,
+            "IBB выключен дефолтом, хотя /ibb работает без всякого конфига"
+        );
+        assert_eq!(cfg.ibb_block_size, 4096, "размер блока по умолчанию");
+        assert_eq!(cfg.ibb_max_size, 10 * 1024 * 1024, "лимит по умолчанию");
     }
 }

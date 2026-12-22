@@ -170,12 +170,12 @@ pub enum FtCommand {
     DiscoverService { server_jid: Jid },
     /// Disco#info на найденном сервисе — узнать max-file-size и подтвердить поддержку.
     DiscoverServiceInfo { service: Jid },
-    /// IBB: отправить файл.
+    /// IBB: отправить файл. Размер блока выбирает `[account.upload]`, а не
+    /// тот, кто команду послал (см. `ibb_start`).
     IbbSend {
         peer: Jid,
         data: Vec<u8>,
         filename: String,
-        block_size: u16,
     },
     /// Запросить статус файлообмена (ответ — FtEvent::StatusReport).
     QueryStatus,
@@ -501,6 +501,47 @@ pub fn build_oob_xml(url: &str) -> String {
 // ---------------------------------------------------------------------------
 // IBB helpers
 // ---------------------------------------------------------------------------
+
+/// XEP-0047 §5 «Usage Guidelines»: «It is RECOMMENDED to use a 'block-size'
+/// of 4096».
+pub const IBB_RECOMMENDED_BLOCK_SIZE: u16 = 4096;
+
+/// С чем выходить в `<open/>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IbbStart {
+    pub block_size: u16,
+}
+
+/// Пускать ли IBB и каким блоком — три решения, и все три принимает
+/// `[account.upload]`: интерфейс про них не знает и угадывать не должен.
+/// Причина отказа называется ключом конфига, чтобы его нашли, а не искали.
+pub fn ibb_start(
+    config: &crate::config::UploadConfig,
+    len: u64,
+) -> Result<IbbStart, String> {
+    if !config.ibb_enabled {
+        return Err(
+            "IBB is disabled in config ([account.upload].ibb_enabled = false)".into(),
+        );
+    }
+    // Ноль в конфиге значит «без лимита» (см. объявление поля).
+    if config.ibb_max_size > 0 && len > config.ibb_max_size {
+        return Err(format!(
+            "File is {len} bytes, over [account.upload].ibb_max_size = {} bytes; \
+             raise the limit or use HTTP Upload",
+            config.ibb_max_size
+        ));
+    }
+    // Нулевой блок — не блок: `chunk_data` зовёт `chunks(0)`, что в Rust
+    // паникует, а 'block-size' по XEP-0047 §2.1 к тому же обязательное число
+    // байт в чанке. Верхнюю границу (65535) гарантирует сам тип `u16`.
+    let block_size = if config.ibb_block_size == 0 {
+        IBB_RECOMMENDED_BLOCK_SIZE
+    } else {
+        config.ibb_block_size
+    };
+    Ok(IbbStart { block_size })
+}
 
 /// Разбить данные на чанки по block_size.
 pub fn chunk_data(data: &[u8], block_size: usize) -> Vec<Vec<u8>> {

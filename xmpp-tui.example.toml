@@ -72,9 +72,16 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # conventional upload.<server> names are probed as well.
   enabled = true
   # service = "upload.example.org"
-  # In-Band Bytestreams (XEP-0047) — disabled by default.
-  ibb_enabled = false
+
+  # In-Band Bytestreams (XEP-0047) — the /ibb route, enabled by default.
+  # It needs no service and no public URL: the file travels through the
+  # server in chunks, which is slow but works when nothing else does.
+  ibb_enabled = true
+  # Bytes per chunk, before base64. XEP-0047 section 2.1 caps it at 65535 and
+  # section 5 recommends 4096; setting 0 falls back to that recommendation.
   # ibb_block_size = 4096
+  # Largest file /ibb will accept, in bytes; 0 means no limit. A bigger file
+  # is refused before anything is sent — raise this, or use HTTP Upload.
   # ibb_max_size = 10485760  # 10 MiB
 
 # ── UI ──────────────────────────────────────────────────────────────────────

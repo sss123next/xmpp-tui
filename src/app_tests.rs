@@ -7635,3 +7635,42 @@ fn test_ibb_without_a_target_and_without_a_jid_says_so() {
         "надо назвать причину, а не молчать: {log}"
     );
 }
+
+/// Размер чанка — параметр транспорта из `[account.upload]`, а не догадка
+/// интерфейса. Цифра в слое команд означает, что конфиг ключ
+/// `ibb_block_size` ничего не значит, а читатель конфига об этом не знает.
+#[test]
+fn test_ibb_does_not_invent_a_block_size() {
+    let src = std::fs::read_to_string("src/app/commands.rs").expect("источник читается");
+    assert!(
+        !src.contains("block_size"),
+        "UI не выбирает размер блока IBB — это решает `[account.upload].ibb_block_size`"
+    );
+}
+
+/// Отказ по конфигу случается до `<open/>`, то есть до всякого sid. Печатать
+/// `(sid=)` — значит показывать пустую скобку вместо объяснения.
+#[test]
+fn test_an_ibb_refusal_before_the_session_says_nothing_about_a_sid() {
+    let mut app = make_app();
+    app.handle_xmpp_event(crate::xmpp::XmppEvent::FileTransfer(
+        crate::xep_0363::FtEvent::IbbSessionFailed {
+            sid: String::new(),
+            error: "IBB is disabled in config ([account.upload].ibb_enabled = false)".into(),
+        },
+    ));
+
+    let line = app.buffers.buffers[0]
+        .messages
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        line.contains("[account.upload].ibb_enabled"),
+        "отказ обязан называть ключ конфига: {line}"
+    );
+    assert!(
+        !line.contains("sid="),
+        "до открытия сессии sid неоткуда взяться: {line}"
+    );
+}

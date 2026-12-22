@@ -9,7 +9,7 @@ use std::str::FromStr;
 use xmpp_parsers::{iq::Iq, jid::Jid};
 
 use crate::xmpp::ibb_route;
-use crate::xep_0363::{FtEvent, FtState};
+use crate::xep_0363::{ibb_start, FtEvent, FtState, IBB_RECOMMENDED_BLOCK_SIZE};
 
 /// Разобрать станцию так, как её разбирает поток.
 fn iq(xml: &str) -> Iq {
@@ -672,4 +672,79 @@ fn t_the_component_is_asked_of_the_domain_not_the_account_jid() {
     assert_eq!(upload_server("romeo@montague.tld/garden"), "montague.tld");
     assert_eq!(upload_server("romeo@montague.tld"), "montague.tld");
     assert_eq!(upload_server(""), "", "пока аккаунт не связан — спрашивать не у кого");
+}
+
+// --- Пуск IBB: решает `[account.upload]`, а не тот, кто послал команду ------
+
+fn ibb_cfg(enabled: bool, block: u16, max: u64) -> crate::config::UploadConfig {
+    crate::config::UploadConfig {
+        ibb_enabled: enabled,
+        ibb_block_size: block,
+        ibb_max_size: max,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn t_the_block_size_comes_from_the_config() {
+    let start = ibb_start(&ibb_cfg(true, 8192, 0), 5).expect("конфиг не мешает");
+    assert_eq!(
+        start.block_size, 8192,
+        "`ibb_block_size` обязан значить ровно то, что написано"
+    );
+}
+
+#[test]
+fn t_a_zero_block_size_falls_back_to_the_recommended_one() {
+    // Нулевой блок — не блок: `chunk_data` зовёт `chunks(0)`, что в Rust
+    // паникует. `ibb_block_size = 0` напишет человек, не поверивший, что
+    // ключ обязателен; падать из-за этого нельзя.
+    let start = ibb_start(&ibb_cfg(true, 0, 0), 5).expect("нулевой блок — не повод отказать");
+    assert_eq!(start.block_size, IBB_RECOMMENDED_BLOCK_SIZE);
+}
+
+#[test]
+fn t_the_size_limit_is_the_configured_one() {
+    let err = ibb_start(&ibb_cfg(true, 4096, 1024), 2048).expect_err("2 KiB поверх 1 KiB");
+    assert!(
+        err.contains("[account.upload].ibb_max_size"),
+        "отказ обязан называть ключ, а не абстрактное «too large»: {err}"
+    );
+    assert!(
+        err.contains("2048") && err.contains("1024"),
+        "без чисел лимит не понять: {err}"
+    );
+    // Граница включительно — ещё не превышение.
+    assert!(ibb_start(&ibb_cfg(true, 4096, 1024), 1024).is_ok());
+    // 0 в конфиге значит «без лимита».
+    assert!(ibb_start(&ibb_cfg(true, 4096, 0), u64::MAX).is_ok());
+}
+
+#[test]
+fn t_a_disabled_ibb_says_which_key_to_open() {
+    let err = ibb_start(&ibb_cfg(false, 4096, 0), 5).expect_err("выключено — отказ");
+    assert!(
+        err.contains("[account.upload].ibb_enabled"),
+        "нужно назвать ключ, который надо включить: {err}"
+    );
+}
+
+#[test]
+fn t_the_ibb_branch_asks_the_config_rather_than_its_caller() {
+    let mod_src = std::fs::read_to_string("src/xmpp/mod.rs").expect("источник читается");
+    let (_, branch) = mod_src
+        .split_once("FtCommand::IbbSend")
+        .expect("ветка IBB на месте");
+    let branch = branch
+        .split_once("FtCommand::QueryStatus")
+        .map(|(b, _)| b)
+        .unwrap_or(branch);
+    assert!(
+        branch.contains("ibb_start(upload_config"),
+        "ветка обязана спрашивать конфиг, а не полученный из UI размер блока"
+    );
+    assert!(
+        !branch.contains("4096"),
+        "цифра из прошлой жизни снова стала истиной в последней инстанции"
+    );
 }

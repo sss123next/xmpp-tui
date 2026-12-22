@@ -3849,8 +3849,24 @@ async fn handle_ft_command(
                 tracing::warn!("disco#info request for upload service failed: {e}");
             }
         }
-        FtCommand::IbbSend { peer, data, filename, block_size } => {
+        FtCommand::IbbSend { peer, data, filename } => {
             // XEP-0047: IQ-set <open> → IQ-result → <data seq=N>... → ... → <close>
+            // Пускать ли передачу и каким блоком решает `[account.upload]`;
+            // отказ наступает до `<open/>`, поэтому sid здесь ещё неоткуда взять.
+            let start = match xep_0363::ibb_start(upload_config, data.len() as u64) {
+                Ok(s) => s,
+                Err(reason) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::IbbSessionFailed {
+                            sid: String::new(),
+                            error: reason,
+                        },
+                    ));
+                    return;
+                }
+            };
+            let block_size = start.block_size;
+
             let sid = xep_0363::new_ibb_sid(&PING_COUNTER);
 
             let open_xml = xep_0363::build_ibb_open_xml(&sid, block_size);

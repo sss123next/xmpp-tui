@@ -1257,22 +1257,16 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 .unwrap_or("file")
                 .to_string();
 
-            let block_size = 4096;
             // `jid` уходит в команду, а в журнал строку готовим заранее.
             let peer_label = jid.to_string();
 
-            if data.len() > 10 * 1024 * 1024 {
-                active_chat_log_mut(app).push(
-                    "⚠ File is larger than 10 MiB; IBB may be slow. Consider HTTP Upload instead."
-                        .into(),
-                );
-            }
-
+            // Размер чанка и лимит файла знает `[account.upload]` — их решает
+            // `ibb_start` на стороне транспорта. Здесь же жили хардкод «4096»
+            // и предупреждение про «10 MiB», расходившиеся с реальным лимитом.
             let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSend {
                 peer: jid,
                 data,
                 filename,
-                block_size,
             });
             let _ = cmd_tx.send(cmd);
             active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {peer_label}…"));

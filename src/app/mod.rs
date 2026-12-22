@@ -1217,10 +1217,15 @@ impl App {
                 );
             }
             crate::xep_0363::FtEvent::IbbSessionFailed { sid, error } => {
-                self.buffers.push_message(
-                    status_idx,
-                    format!("⚠ IBB session failed (sid={sid}): {error}"),
-                );
+                // Отказ по конфигу случается до `<open/>`: пустой sid в
+                // скобках только затмевает причину.
+                let tag = if sid.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (sid={sid})")
+                };
+                self.buffers
+                    .push_message(status_idx, format!("⚠ IBB session failed{tag}: {error}"));
             }
             crate::xep_0363::FtEvent::IbbSent { sid, peer } => {
                 self.buffers.push_message(
