@@ -7873,3 +7873,44 @@ fn test_a_tilde_in_the_ibb_path_means_the_home_directory() {
         "`/ibb ~/diff.txt` обязан увидеть файл в домашнем каталоге"
     );
 }
+
+// --- fzf-поиск в окне дополнения -------------------------------------------
+
+/// Фильтр окна называется fzf-подобным, но искал только подстроку: `wd` не
+/// находило `worried`, а `s26` не находило `screenshot_2026.png` — то есть в
+/// списке файлов окно молчало ровно там, где поиск и нужен.
+#[test]
+fn test_the_popup_filter_matches_a_subsequence_not_only_a_substring() {
+    let mut app = make_app();
+    app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+    app.handle_tab(false);
+    assert!(app.completion_popup.is_some(), "список настроений открыт");
+
+    for c in "wd".chars() {
+        app.completion_filter_push(c);
+    }
+    let filtered = app.filtered_candidates();
+    assert!(
+        filtered.iter().any(|c| c == "worried"),
+        "`wd` обязан найти `worried` — между буквами есть разрыв: {filtered:?}"
+    );
+}
+
+/// Подпоследовательность — это и про порядок: первым должен идти тот, кто
+/// совпадает лучше, а не тот, кто раньше лежит в списке.
+#[test]
+fn test_the_popup_filter_puts_the_best_match_first() {
+    let mut app = make_app();
+    app.input.set_lines(vec!["/mood ".to_string()], (0, 6));
+    app.handle_tab(false);
+
+    for c in "sa".chars() {
+        app.completion_filter_push(c);
+    }
+    let filtered = app.filtered_candidates();
+    assert_eq!(
+        filtered.first().map(String::as_str),
+        Some("sad"),
+        "`sad` совпадает с `sa` лучше, чем `ashamed` или `satisfied`: {filtered:?}"
+    );
+}

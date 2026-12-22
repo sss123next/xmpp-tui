@@ -347,16 +347,16 @@ pub struct CompletionPopup {
 
 impl CompletionPopup {
     /// Отфильтрованный список кандидатов по текущему фильтру.
+    ///
+    /// Ищет [`crate::fuzzy`] — подпоследовательность с оценкой, лучший
+    /// кандидат первым. `contains` оставался ровно до того момента, как в
+    /// окне оказался список файлов: `s26` не находило `screenshot_2026.png`, и
+    /// окно молчало там, где поиск и нужен.
     pub fn filtered(&self) -> Vec<String> {
         if self.filter.is_empty() {
             return self.candidates.clone();
         }
-        let lower = self.filter.to_lowercase();
-        self.candidates
-            .iter()
-            .filter(|c| c.to_lowercase().contains(&lower))
-            .cloned()
-            .collect()
+        crate::fuzzy::rank(&self.candidates, &self.filter)
     }
 
     /// Сколько строк списка видно в попапе высотой `height` строк: рамка

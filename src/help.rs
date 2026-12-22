@@ -31,9 +31,9 @@ pub struct HelpTopic {
     pub key: &'static str,
     /// Заголовок страницы.
     pub title: &'static str,
-    /// Одна строка в списке тем. Список — fzf-подобный, фильтр ищет подстроку
-    /// по всей строке, поэтому сюда попадает то, чем тему называют: «archive»,
-    /// «xep-0313», «groupchat».
+    /// Одна строка в списке тем. Список — fzf-подобный: фильтр ищет
+    /// подпоследовательность по всей строке, поэтому сюда попадает то, чем
+    /// тему называют: «archive», «xep-0313», «groupchat».
     pub summary: &'static str,
     /// Длинная справка. Начинается с `Usage:`, заканчивается `See also:`.
     pub body: &'static str,
@@ -1002,8 +1002,9 @@ Examples
 
 Gotchas
    A topic you cannot find is a filter problem, not a missing page: the filter
-   is a substring match over the whole list line, so `xep-0313`, `archive` and
-   `mam` all reach the same page. Concepts (jid, stanza, presence) are topics
+   is a fuzzy subsequence match over the whole list line (the search of fzf),
+   so `xep-0313`, `archive`, `mam` and even `hlp` all reach the page you meant.
+   Concepts (jid, stanza, presence) are topics
    too, but they are not commands — `/presence` does nothing, while
    `/help presence` explains presence. In a `See also:` line that convention
    continues: a name with a slash is a command you can type, a name without
@@ -1695,10 +1696,10 @@ mod tests {
 
     #[test]
     fn test_candidate_line_carries_the_searchable_summary() {
-        // Фильтр списка — подстрока по всей строке, поэтому в ней живёт и
-        // ключ, и то, чем тему называют. Регистр фильтра не учитывает
-        // (`CompletionPopup::filtered` приводит обе стороны к нижнему), поэтому
-        // и здесь сравнение по нижнему регистру.
+        // Фильтр списка — подпоследовательность по всей строке, поэтому в ней
+        // живёт и ключ, и то, чем тему называют. Регистр фильтра не учитывает
+        // (`crate::fuzzy` приводит обе стороны к нижнему), поэтому и здесь
+        // сравнение по нижнему регистру.
         let lines = candidates();
         let mam = lines.iter().find(|l| l.starts_with("mam ")).expect("mam");
         let lower = mam.to_lowercase();

@@ -4,6 +4,9 @@ pub mod completion;
 pub mod config;
 pub mod control;
 pub mod corpus;
+/// fzf-подобный поиск по списку — один движок на окно дополнения, browse-окно
+/// справки и выбор файла.
+pub mod fuzzy;
 /// Длинные справки: список тем для `/help` + Tab и страницы для `/help <key>`.
 pub mod help;
 pub mod history;
