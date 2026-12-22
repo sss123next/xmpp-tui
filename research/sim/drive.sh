@@ -25,6 +25,13 @@ E=$S/home
 LOGS=${SIM_SERVER_LOG:-$S/ejabberd/logs/ejabberd.log}
 
 mkdir -p "$E"/{cfg,data,state,cache} "$R"
+# Свежесть бинарника: `cargo test` не пересобирает обычный debug/xmpp-tui, и
+# без этой проверки стенд честно прогоняет сценарий на старом коде (именно
+# так и случилось 2026-12-22: фикс был в дереве, а в панели — прежнее
+# поведение).
+if [ -n "${REPO:-}" ] && [ -n "$(find "$REPO/src" -name '*.rs' -newer "$BIN" -print -quit 2>/dev/null)" ]; then
+  echo "ВНИМАНИЕ: $BIN старше, чем часть src/ — сначала cargo build --bins" >&2
+fi
 rm -f "$R"/pane-*.txt "$R"/client.log "$R"/server.log
 # tmux-сервер наследует пространство монтирования создавшей его команды,
 # поэтому всегда поднимаем свой и убиваем прежний.
@@ -42,6 +49,12 @@ if ! wait_socket 30; then
   echo "НЕТ СОКЕТА: клиент не поднялся" >&2
   pane аварийный; $TM kill-server 2>/dev/null; exit 1
 fi
+# Сокет поднимается раньше первого кадра: клавиши, отправленные в эту щель,
+# уходят в никуда (так терялась первая команда сценария).
+for _ in $(seq 1 40); do
+  $TM capture-pane -pt sim | grep -q "Input" && break
+  sleep 0.5
+done
 pane 01-старт
 
 if [ -n "$SC" ]; then

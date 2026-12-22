@@ -24,9 +24,10 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
 # Optional resource identifier.  Server picks one when omitted.
 # resource = "laptop"
 
-# Default nickname for MUC rooms (`/join room@conf` without a nick).
-# Falls back to the account login (the local part of `jid`), and only without
-# it to "xmpp-tui".
+# Default nickname for MUC rooms (`/join room@conf` without a nick).  A
+# bookmark's own nick for that room wins over this key, since it is set room by
+# room; without either, the account login (the local part of `jid`) is used,
+# and only without it "xmpp-tui".
 # nick = "mynick"
 
   [account.network]

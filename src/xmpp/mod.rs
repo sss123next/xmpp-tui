@@ -406,8 +406,8 @@ pub(crate) fn jid_localpart(raw: &str) -> Option<&str> {
     (!local.is_empty()).then_some(local)
 }
 
-/// Разрешить ник для входа в комнату: команда → `[account] nick` → логин
-/// аккаунта → аварийный литерал.
+/// Разрешить ник для входа в комнату: команда → ник закладки этой комнаты →
+/// `[account] nick` → логин аккаунта → аварийный литерал.
 ///
 /// Порядок важен: ник — свойство аккаунта, а конфиг аккаунта виден только
 /// здесь, поэтому `/join room@conf` без аргумента-ника обязан прийти сюда
@@ -415,15 +415,23 @@ pub(crate) fn jid_localpart(raw: &str) -> Option<&str> {
 /// читал никто, и ключ, обещанный в документации, не работал ни в TUI, ни в
 /// управляющем сокете.
 ///
+/// Закладка стоит выше ника аккаунта: она про одну конкретную комнату (её же
+/// и публикуем, приняв ник от сервера — `BookmarkEngine::set_nick`), а
+/// `[account] nick` про все сразу. До 2026-12-22 закладку при входе не
+/// спрашивали вовсе, и комната, где человек закреплён за другим ником,
+/// отвечала на вход чужим именем.
+///
 /// Пустая строка (или одна whitespace) — то же, что не задано: `{room}/` в
 /// JID не разбирается, а входить в комнату с ником «пробел» нечестно.
 fn resolve_muc_nick<'a>(
     cmd: Option<&'a str>,
+    bookmark_nick: Option<&'a str>,
     account_nick: Option<&'a str>,
     jid_local: Option<&'a str>,
 ) -> &'a str {
     let named = |s: Option<&'a str>| s.map(str::trim).filter(|v| !v.is_empty());
     named(cmd)
+        .or_else(|| named(bookmark_nick))
         .or_else(|| named(account_nick))
         .or_else(|| named(jid_local))
         .unwrap_or(DEFAULT_MUC_NICK)
@@ -992,6 +1000,7 @@ async fn run(
                             // MUC join: presence + muc#user
                             let nick = resolve_muc_nick(
                                 nick.as_deref(),
+                                bookmark_engine.nick_for(&room),
                                 account.nick.as_deref(),
                                 jid_localpart(&account.jid),
                             );
@@ -1290,6 +1299,7 @@ async fn handle_bookmark_iq_result(
         for cmd in cmds {
             if let XmppCommand::JoinRoom { room, nick } = cmd {
                 let nick = resolve_muc_nick(
+                    None,
                     nick.as_deref(),
                     account_nick,
                     jid_localpart(local_jid),
@@ -1334,6 +1344,7 @@ async fn handle_bookmark_pep_event(
                 for cmd in cmds {
                     if let XmppCommand::JoinRoom { room, nick } = cmd {
                         let nick = resolve_muc_nick(
+                            None,
                             nick.as_deref(),
                             account_nick,
                             jid_localpart(local_jid),
@@ -4526,11 +4537,11 @@ mod tests {
     /// вместо конфига»: `account.nick` не читал никто.
     #[test]
     fn test_the_join_nick_prefers_the_command_then_the_config() {
-        assert_eq!(resolve_muc_nick(Some("bob"), Some("sss"), None), "bob");
-        assert_eq!(resolve_muc_nick(None, Some("sss"), None), "sss");
-        assert_eq!(resolve_muc_nick(None, None, None), DEFAULT_MUC_NICK);
-        assert_eq!(resolve_muc_nick(Some("   "), Some("sss"), None), "sss");
-        assert_eq!(resolve_muc_nick(Some(""), Some(""), None), DEFAULT_MUC_NICK);
+        assert_eq!(resolve_muc_nick(Some("bob"), None, Some("sss"), None), "bob");
+        assert_eq!(resolve_muc_nick(None, None, Some("sss"), None), "sss");
+        assert_eq!(resolve_muc_nick(None, None, None, None), DEFAULT_MUC_NICK);
+        assert_eq!(resolve_muc_nick(Some("   "), None, Some("sss"), None), "sss");
+        assert_eq!(resolve_muc_nick(Some(""), Some(""), None, None), DEFAULT_MUC_NICK);
     }
 
     /// Ни команды, ни `[account] nick` — ником становится логин аккаунта:
@@ -4538,14 +4549,14 @@ mod tests {
     /// человека знают его собственные контакты.
     #[test]
     fn test_ник_комнаты_берётся_из_локал_части_когда_ник_не_задан() {
-        assert_eq!(resolve_muc_nick(None, None, Some("sss")), "sss");
+        assert_eq!(resolve_muc_nick(None, None, None, Some("sss")), "sss");
         assert_eq!(
-            resolve_muc_nick(Some("  "), Some("  "), Some("sss")),
+            resolve_muc_nick(Some("  "), Some("  "), None, Some("sss")),
             "sss",
             "пробельный ник в команде или конфиге — то же, что не задан"
         );
         assert_eq!(
-            resolve_muc_nick(None, Some("sss"), Some("bob")),
+            resolve_muc_nick(None, None, Some("sss"), Some("bob")),
             "sss",
             "явный [account] nick перебивает логин"
         );
@@ -4562,7 +4573,7 @@ mod tests {
         assert_eq!(jid_localpart("   "), None, "пробелы — не логин");
         assert_eq!(jid_localpart(""), None, "пустая строка — не логин");
         assert_eq!(
-            resolve_muc_nick(None, None, jid_localpart("example.org")),
+            resolve_muc_nick(None, None, None, jid_localpart("example.org")),
             DEFAULT_MUC_NICK,
             "без локал-части остаётся аварийный ник"
         );
@@ -4578,6 +4589,35 @@ mod tests {
         assert_eq!(
             jid_localpart("miranda-ng@conference.jabber.ru"),
             Some("miranda-ng")
+        );
+    }
+
+    /// Ник из закладки важнее ника аккаунта: закладка — намерение про
+    /// конкретную комнату (её же мы и публикуем, приняв ник от сервера), а
+    /// `[account] nick` — намерение про все сразу. Раньше закладку при входе
+    /// не спрашивали вовсе: `/join room@conf` шёл под ником аккаунта, и
+    /// комната, где человек закреплён за другим ником, отбивала вход.
+    #[test]
+    fn test_ник_из_закладки_важнее_ника_аккаунта_но_не_важнее_команды() {
+        assert_eq!(
+            resolve_muc_nick(None, Some("bob"), Some("sss"), Some("sss")),
+            "bob",
+            "закладка комнаты перебивает [account] nick и логин"
+        );
+        assert_eq!(
+            resolve_muc_nick(Some("zed"), Some("bob"), Some("sss"), None),
+            "zed",
+            "названный в команде ник по-прежнему первый"
+        );
+        assert_eq!(
+            resolve_muc_nick(None, None, Some("sss"), Some("bob")),
+            "sss",
+            "закладка без ника не выдумывает его и уступает аккаунту"
+        );
+        assert_eq!(
+            resolve_muc_nick(None, Some("   "), Some("sss"), None),
+            "sss",
+            "пробельный ник закладки — то же, что пустой"
         );
     }
 

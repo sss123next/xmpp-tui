@@ -1,0 +1,12 @@
+# П.1: ник из закладки должен применяться при входе.
+# Сначала заводим закладку с ником, затем смотрим, что знает движок
+# закладок, и только потом входим вручную.
+wait-socket:
+cmd:/bookmark bots@conference.localhost --nick bob --autojoin no
+pause:3
+cmd:/bookmarks
+pause:3
+cap:закладки
+cmd:/join bots@conference.localhost
+pause:8
+cap:ник-из-закладки

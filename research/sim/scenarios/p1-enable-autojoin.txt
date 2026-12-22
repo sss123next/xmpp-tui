@@ -1,0 +1,6 @@
+# П.1, вторая половина: авто-вход по закладке обязан идти под ником закладки.
+# Этим прогоном только включаем autojoin; сам авто-вход проверит следующий
+# запуск клиента (scenarios/p1-autojoin.txt), где мы не набираем ничего.
+wait-socket:
+cmd:/bookmark bots@conference.localhost --nick bob --autojoin yes
+pause:5

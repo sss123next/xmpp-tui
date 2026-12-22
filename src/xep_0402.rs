@@ -133,6 +133,23 @@ impl BookmarkEngine {
         self.bookmarks.get(room)
     }
 
+    /// Ник, с которым надо входить в комнату `room` (адрес из `/join`,
+    /// control socket, hotlist — откуда угодно).
+    ///
+    /// `None` — закладки нет, ник в ней пуст или адрес не разбирается:
+    /// спрашивающий уходит на следующий уровень разрешения ника. Пустой ник
+    /// наружу не отдаём намеренно: `{room}/` в JID не разбирается, и вход
+    /// «ник из ничего» был бы отказом сервера без объяснения причины.
+    pub fn nick_for(&self, room: &str) -> Option<&str> {
+        let bare = BareJid::new(room.trim()).ok()?;
+        self.bookmarks
+            .get(&bare)?
+            .nick
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+    }
+
     /// Вернуть комнаты с autojoin = true.
     pub fn autojoin_rooms(&self) -> Vec<BareJid> {
         self.bookmarks
@@ -639,5 +656,33 @@ mod tests {
             .expect("ника не было — есть что сохранять");
         assert_eq!(updated.nick.as_deref(), Some("boss"));
         assert!(!updated.autojoin, "autojoin остаётся как было");
+    }
+
+    /// Ник закладки отдаётся по комнате и только по своей: `/join` без ника
+    /// обязан спросить именно закладку этой комнаты, а не промахнуться в
+    /// чужую или выдумать ник из отсутствующей. Пустой (или из пробелов) ник
+    /// закладки — то же, что его отсутствие: `{room}/` в JID не разбирается.
+    #[test]
+    fn test_ник_закладки_отдаётся_по_своей_комнате() {
+        let engine = engine_with(FULL);
+
+        assert_eq!(engine.nick_for("room@conf.test").as_deref(), Some("sss"));
+        assert_eq!(
+            engine.nick_for("other@conf.test"),
+            None,
+            "чужая комната не получает чужой ник"
+        );
+        assert_eq!(engine.nick_for("не jid"), None, "неразбираемый адрес — None");
+
+        let empty = engine_with(
+            r#"<conference xmlns='urn:xmpp:bookmarks:1' autojoin='true'>
+                   <nick>   </nick>
+               </conference>"#,
+        );
+        assert_eq!(
+            empty.nick_for("room@conf.test"),
+            None,
+            "ник из пробелов — не ник"
+        );
     }
 }
