@@ -602,9 +602,9 @@ fn cpu_sim_idle_and_traffic() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(6.0);
     pmp_scene!(2);
-    run_scene(&mut stage, "простой: фокус (render каждые 200 мс)", vec![], dur, true).print();
+    run_scene(&mut stage, "простой: фокус (рендер по требованию)", vec![], dur, true).print();
     pmp_scene!(3);
-    run_scene(&mut stage, "простой: без фокуса (render каждые 2000 мс)", vec![], dur, false).print();
+    run_scene(&mut stage, "простой: без фокуса (рендер по требованию)", vec![], dur, false).print();
 
     // ── 3. Периодический трафик ─────────────────────────────────────────
     // ~7.5 станций/с на весь клиент: presence-дрожь, три комнаты, личка,
