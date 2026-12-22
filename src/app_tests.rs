@@ -7810,3 +7810,66 @@ fn test_every_subcommand_named_in_the_ft_usage_is_dispatched() {
         );
     }
 }
+
+// --- Путь к файлу: `~` ------------------------------------------------------
+
+/// Домашний каталог подменяется temp-каталогом: тест не должен читать настоящий
+/// `$HOME` человека, у которого запускается набор.
+fn with_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
+    let _env = crate::EnvGuard::lock();
+    let saved = std::env::var_os("HOME");
+    std::env::set_var("HOME", home);
+    let out = f();
+    match saved {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    out
+}
+
+/// `/upload ~/plot.png` — то, что печатают руками и что выдаёт выбор файла.
+/// Клиент не шелл, `~` за него никто не раскрывает, и клиент отвечал
+/// «File not found», хотя файл лежал в домашнем каталоге.
+#[test]
+fn test_a_tilde_in_the_upload_path_means_the_home_directory() {
+    let home = tempfile::TempDir::with_prefix("xmpp-tui-home-").unwrap();
+    ibb_fixture(home.path(), "plot.png");
+
+    let (slot, log) = with_home(home.path(), || {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/upload ~/plot.png", &mut app, &cmd_tx);
+        (
+            ft_slot_filename(drain_commands(&mut cmd_rx)),
+            app.buffers.active().messages.join("\n"),
+        )
+    });
+
+    assert_eq!(
+        slot.as_deref(),
+        Some("plot.png"),
+        "`~` обязан раскрываться в домашний каталог, лента: {log}"
+    );
+}
+
+/// Та же команда для `/ibb`: у неё тот же аргумент-файл, и разойтись по
+/// пониманию пути две команды передачи не имеют права.
+#[test]
+fn test_a_tilde_in_the_ibb_path_means_the_home_directory() {
+    let home = tempfile::TempDir::with_prefix("xmpp-tui-home-").unwrap();
+    ibb_fixture(home.path(), "diff.txt");
+
+    let peer = with_home(home.path(), || {
+        let mut app = make_app();
+        app.current_target = Some("alice@example.org".into());
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/ibb ~/diff.txt", &mut app, &cmd_tx);
+        ibb_peer(drain_commands(&mut cmd_rx))
+    });
+
+    assert_eq!(
+        peer.as_deref(),
+        Some("alice@example.org"),
+        "`/ibb ~/diff.txt` обязан увидеть файл в домашнем каталоге"
+    );
+}

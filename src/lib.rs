@@ -68,6 +68,54 @@ pub fn xdg_dir_from(
         .map(|home| PathBuf::from(home).join(home_relative))
 }
 
+/// Раскрывает ведущее `~` в путь домашнего каталога.
+///
+/// Клиент читает аргументы сам (`split_whitespace`), шелл между человеком и
+/// нами не стоит: набранное руками `/upload ~/plot.png` и путь, который
+/// выдал пикер файлов, доходили до `Path::new` дословно и клиент отвечал
+/// «File not found» на существующий файл.
+///
+/// Раскрывается только `~` и `~/…`. `~other/x` остаётся как написано:
+/// домашний каталог чужого пользователя нам неизвестен, а подставить в него
+/// свой — значит молча отдать чужие файлы вместо отказа.
+pub fn expand_tilde(input: &str) -> String {
+    expand_tilde_from(input, std::env::var_os("HOME").as_deref())
+}
+
+/// Чистая версия [`expand_tilde`] — `$HOME` передаётся аргументом, окружение
+/// не читается. Так правило проверяется тестом без `set_var` (и без гонок с
+/// параллельными тестами), а [`expand_tilde`] остаётся тонкой обёрткой.
+///
+/// Путь возвращается строкой: полем ввода у нас тоже `String`, и путь,
+/// который в нём не помещается, невозможно ни показать, ни отправить. Такой
+/// ввод остаётся нераскрытым — честный «File not found» лучше пути с
+/// подменёнными байтами.
+pub fn expand_tilde_from(input: &str, home: Option<&std::ffi::OsStr>) -> String {
+    let rest = match input.strip_prefix('~') {
+        Some("") => "",
+        Some(rest) => match rest.strip_prefix('/') {
+            Some(rest) => rest,
+            None => return input.to_string(),
+        },
+        None => return input.to_string(),
+    };
+    let Some(home) = home.filter(|home| !home.is_empty()) else {
+        return input.to_string();
+    };
+    // `join("")` дописал бы разделитель на конце, и голое `~` раскрылось бы в
+    // путь со слэшем — на проверку файла это не влияет, а в журнале читается
+    // как опечатка.
+    let joined = if rest.is_empty() {
+        PathBuf::from(home)
+    } else {
+        PathBuf::from(home).join(rest)
+    };
+    match joined.to_str() {
+        Some(path) => path.to_string(),
+        None => input.to_string(),
+    }
+}
+
 /// Сериализует тесты, мутирующие переменные окружения процесса.
 ///
 /// `cargo test` гоняет `#[test]` в параллельных тредах одного процесса, а
@@ -137,4 +185,59 @@ mod tests;
 // Проверки самого тестового дерева.
 #[cfg(test)]
 mod hygiene_tests;
+
+// Раскрытие `~` — чистая функция, проверяется без окружения и без temp-каталогов.
+#[cfg(test)]
+mod tilde_tests {
+    use super::expand_tilde_from;
+    use std::ffi::OsStr;
+
+    fn home() -> &'static OsStr {
+        OsStr::new("/home/tester")
+    }
+
+    #[test]
+    fn test_a_leading_tilde_becomes_the_home_directory() {
+        assert_eq!(expand_tilde_from("~/plot.png", Some(home())), "/home/tester/plot.png");
+        assert_eq!(
+            expand_tilde_from("~/a/b/../c", Some(home())),
+            "/home/tester/a/b/../c",
+            "`..` — дело `Path`, а не строки: здесь разбор только у ведущей тильды"
+        );
+        assert_eq!(expand_tilde_from("~", Some(home())), "/home/tester");
+        assert_eq!(
+            expand_tilde_from("~/", Some(home())),
+            "/home/tester",
+            "хвостовой слэш — украшение: `read_dir` и `exists` видят тот же каталог"
+        );
+    }
+
+    #[test]
+    fn test_only_a_leading_tilde_is_expanded() {
+        for word in ["~x", "a~b", "./~x", "/tmp/~x", ""] {
+            assert_eq!(
+                expand_tilde_from(word, Some(home())),
+                word,
+                "раскрываем только ведущую тильду своего пользователя"
+            );
+        }
+    }
+
+    /// Домашний каталог чужого пользователя нам неизвестен. Подставить в него
+    /// свой — значит молча отдать чужие файлы вместо честного отказа.
+    #[test]
+    fn test_another_users_home_is_left_as_written() {
+        assert_eq!(
+            expand_tilde_from("~root/.ssh/id_ed25519", Some(home())),
+            "~root/.ssh/id_ed25519"
+        );
+    }
+
+    #[test]
+    fn test_without_a_home_the_word_stays_as_written() {
+        for home in [None, Some(OsStr::new(""))] {
+            assert_eq!(expand_tilde_from("~/plot.png", home), "~/plot.png");
+        }
+    }
+}
 

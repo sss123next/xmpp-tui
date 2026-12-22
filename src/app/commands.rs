@@ -1101,7 +1101,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 return;
             }
 
-            let path = std::path::Path::new(&filepath);
+            // `~` раскрываем до проверки: клиент читает аргументы сам, шелла
+            // между нами нет, а `~/plot.png` — путь и из рук, и из пикера.
+            let expanded = crate::expand_tilde(&filepath);
+            let path = std::path::Path::new(&expanded);
             if !path.exists() {
                 active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
                 return;
@@ -1270,7 +1273,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 },
             };
 
-            let path = std::path::Path::new(&filepath);
+            let expanded = crate::expand_tilde(&filepath);
+            let path = std::path::Path::new(&expanded);
             if !path.exists() {
                 active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
                 return;
