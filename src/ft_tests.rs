@@ -282,3 +282,146 @@ fn t_a_rejected_close_is_reported_too() {
     );
     assert!(started_sessions(&ft).is_empty(), "сессия освобождена");
 }
+
+// --- Поиск HTTP Upload-компонента (XEP-0363 §3) ---------------------------
+
+use crate::xep_0363::upload_candidates;
+
+/// Ответ сервера на disco#items — как он приходит на провод.
+fn items(query: &str) -> minidom::Element {
+    format!(
+        "<query xmlns='http://jabber.org/protocol/disco#items'>{query}</query>"
+    )
+    .parse()
+    .expect("disco#items корректен")
+}
+
+fn strs(js: &[Jid]) -> Vec<String> {
+    js.iter().map(|j| j.to_string()).collect()
+}
+
+#[test]
+fn t_an_upload_item_without_category_is_still_a_candidate() {
+    // Дословная форма из XEP-0363 §3, пример «Server replies to service
+    // discovery request»: `<item jid='upload.montague.tld' name='HTTP File
+    // Upload' />`. category/type там НЕТ — identity 'store'/'file' живёт в
+    // disco#info (пример «Upload service replies...», там же и feature
+    // urn:xmpp:http:upload:0). Требовать identity в элементе disco#items —
+    // значит не увидеть компонент ни у Metronome/Prosody (mod_http_upload
+    // отвечает только на disco#info и в items себя не пишет), ни у ejabberd
+    // (mod_disco отдаёт sub-host одним `jid`). Отсюда и «discovery failed»
+    // там, где другие клиенты молча передают.
+    let q = items(
+        "<item jid='upload.montague.tld' name='HTTP File Upload'/>\
+         <item jid='conference.montague.tld' name='Chatroom Service'/>",
+    );
+
+    let cands = upload_candidates(&q, "montague.tld");
+
+    assert_eq!(
+        cands.first().map(|j| j.to_string()),
+        Some("upload.montague.tld".to_string()),
+        "кандидаты: {:?}",
+        strs(&cands)
+    );
+}
+
+#[test]
+fn t_an_item_with_nothing_but_a_jid_is_a_candidate() {
+    // Форма ejabberd: mod_disco отдаёт sub-hostы как
+    // `#disco_item{jid = jid:make(Domain)}` — ни name, ни category.
+    let q = items("<item jid='upload.example.org'/><item jid='muc.example.org'/>");
+
+    let cands = upload_candidates(&q, "example.org");
+
+    assert_eq!(
+        cands.first().map(|j| j.to_string()),
+        Some("upload.example.org".to_string()),
+        "кандидаты: {:?}",
+        strs(&cands)
+    );
+}
+
+#[test]
+fn t_a_component_the_server_never_lists_is_still_probed_by_convention() {
+    // Metronome/Prosody вообще не добавляют upload-компонент в disco#items
+    // сервера, а XEP-0363 §3 говорит лишь «A user's server SHOULD include any
+    // known entities ... into its service discovery items». Значит список
+    // может быть пуст по существу, и единственный способ найти компонент —
+    // попробовать типовые имена (так же поступает Conversations).
+    let q = items("<item jid='conference.example.org' name='Chatrooms'/>");
+
+    let cands = upload_candidates(&q, "example.org");
+
+    assert!(
+        cands.iter().any(|j| j.to_string() == "upload.example.org"),
+        "типовое имя обязано пробоваться: {:?}",
+        strs(&cands)
+    );
+    assert!(
+        cands.iter().any(|j| j.to_string() == "file.upload.example.org"),
+        "вторая типовая форма тоже: {:?}",
+        strs(&cands)
+    );
+}
+
+#[test]
+fn t_a_declared_store_file_component_wins_the_queue() {
+    // Если сервер всё-таки следует XEP-0363 §3 буквально и помечает item
+    // как store/file, он обязан идти первым — зондировать его выгоднее всего.
+    let q = items(
+        "<item jid='muc.example.org'/>\
+         <item jid='files.example.org' category='store' type='file'/>\
+         <item jid='upload.example.org'/>",
+    );
+
+    let cands = upload_candidates(&q, "example.org");
+
+    assert_eq!(
+        cands.first().map(|j| j.to_string()),
+        Some("files.example.org".to_string()),
+        "кандидаты: {:?}",
+        strs(&cands)
+    );
+}
+
+#[test]
+fn t_our_own_server_is_never_a_candidate() {
+    let q = items("<item jid='example.org'/><item jid='upload.example.org'/>");
+
+    let cands = upload_candidates(&q, "example.org");
+
+    assert!(
+        !strs(&cands).contains(&"example.org".to_string()),
+        "спрашивать disco#info у собственного сервера бессмысленно: {:?}",
+        strs(&cands)
+    );
+}
+
+#[test]
+fn t_the_number_of_probes_stays_within_the_xep_0030_budget() {
+    // XEP-0030 §6.2: «the requesting application SHOULD NOT send follow-up
+    // requests to all items associated with an entity if the list of such
+    // items is long». Сервер может вывалить пару десятков комнат — зонды по
+    // каждой недопустимы, берём ограниченный список правдоподобных.
+    let mut many = String::new();
+    for n in 0..40 {
+        many.push_str(&format!("<item jid='room{n}@conference.example.org'/>"));
+    }
+    many.push_str("<item jid='upload.example.org'/>");
+
+    let cands = upload_candidates(&items(&many), "example.org");
+
+    assert!(
+        cands.len() <= 8,
+        "слишком много disco#info-зондов ({}): {:?}",
+        cands.len(),
+        strs(&cands)
+    );
+    assert_eq!(
+        cands.first().map(|j| j.to_string()),
+        Some("upload.example.org".to_string()),
+        "правдоподобное имя обязано перебить случайные: {:?}",
+        strs(&cands)
+    );
+}

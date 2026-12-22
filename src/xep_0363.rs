@@ -395,6 +395,84 @@ pub fn item_jid(el: &minidom::Element) -> Option<Jid> {
     s.parse::<Jid>().ok()
 }
 
+/// Сколько disco#info-зондов выпускаем на поиски компонента.
+///
+/// Потолок задан XEP-0030 §6.2: «the requesting application SHOULD NOT send
+/// follow-up requests to all items associated with an entity if the list of
+/// such items is long». Сервер вправе вывалить в disco#items пару десятков
+/// комнат — обзванивать их запрещено, берём правдоподобных и немного.
+pub const MAX_UPLOAD_PROBES: usize = 8;
+
+/// Кандидаты в HTTP Upload-компоненты из ответа disco#items, по убыванию
+/// правдоподобия.
+///
+/// Здесь список, а не фильтр, и вот почему. XEP-0363 §3 обязывает сущность
+/// заявлять поддержку только в disco#info (`<feature
+/// var='urn:xmpp:http:upload:0'/>`), а сервер — лишь «SHOULD include any
+/// known entities ... into its service discovery items». Канонический пример
+/// XEP отдаёт в items `<item jid='upload.montague.tld' name='HTTP File
+/// Upload'/>` — без category/type; `category='store' type='file'` в той же
+/// спецификации появляется как `<identity/>` ответа disco#info, то есть
+/// признак относится к другому запросу. На практике: Metronome/Prosody
+/// (mod_http_upload) отвечают только на disco#info и в items себя не пишут
+/// вовсе, ejabberd (mod_disco) отдаёт sub-host одним `jid`. Прежний признак
+/// `category='store' && type='file'`, приложенный к disco#items, не находил
+/// компонент почти ни на одном сервере — отсюда «upload service discovery
+/// failed» там, где другие клиенты молча передают.
+///
+/// Поэтому кандидатов ранжируем, а подтверждает их уже вызывающая сторона —
+/// disco#info по feature из §3.
+pub fn upload_candidates(items: &minidom::Element, server: &str) -> Vec<Jid> {
+    let mut ranked: Vec<(u8, Jid)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+
+    for child in items.children() {
+        let Some(jid) = item_jid(child) else { continue };
+        // Собственный сервер — не кандидат: спрашивать у него про upload
+        // бесполезно, он либо перечислит компонент, либо нет.
+        if jid.to_bare().to_string() == server {
+            continue;
+        }
+        let bare = jid.to_bare().to_string();
+        if seen.contains(&bare) {
+            continue;
+        }
+        seen.push(bare);
+        // `name` сервер даёт по-английски и в любом регистре; jid говорящий
+        // не хуже (`upload.example.org`, `files.example.org`).
+        let hay = format!(
+            "{} {}",
+            jid.to_string(),
+            child.attr("name").unwrap_or_default()
+        )
+        .to_lowercase();
+        let rank = if is_store_file_component(child) {
+            0
+        } else if hay.contains("upload") {
+            1
+        } else if hay.contains("file") {
+            3
+        } else {
+            4
+        };
+        ranked.push((rank, jid));
+    }
+
+    // Компонент, которого сервер в items не показал (Prosody/Metronome), всё
+    // ещё обязан отвечать на disco#info по типовому имени.
+    for name in [format!("upload.{server}"), format!("file.upload.{server}")] {
+        if let Ok(jid) = name.parse::<Jid>() {
+            if !seen.contains(&jid.to_bare().to_string()) {
+                seen.push(jid.to_bare().to_string());
+                ranked.push((2, jid));
+            }
+        }
+    }
+
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, jid)| jid).take(MAX_UPLOAD_PROBES).collect()
+}
+
 /// Построить XML <x xmlns='jabber:x:oob'> для Out-of-Band Data (XEP-0066 §3.1).
 pub fn build_oob_xml(url: &str) -> String {
     format!(r#"<x xmlns='{ns}'><url>{url}</url></x>"#, ns = NS_OOB)
