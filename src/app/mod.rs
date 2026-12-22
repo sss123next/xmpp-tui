@@ -1191,7 +1191,7 @@ impl App {
                 self.buffers.push_message(
                     status_idx,
                     format!(
-                        "📁 IBB session opened (sid={sid}) from {from}, block-size={block_size}"
+                        "📁 IBB session opened with {from} (sid={sid}), block-size={block_size}"
                     ),
                 );
             }

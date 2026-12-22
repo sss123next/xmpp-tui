@@ -3951,16 +3951,12 @@ async fn handle_ft_command(
                         sid,
                     },
                 ));
-                return;
             }
 
-            let _ = event_tx.send(XmppEvent::FileTransfer(
-                FtEvent::IbbSessionOpened {
-                    sid,
-                    from: peer,
-                    block_size,
-                },
-            ));
+            // Об открытии рапортует `ibb_route` — по подтверждению собеседника.
+            // Здесь был `IbbSessionOpened` сразу после отправки `<open/>`, и
+            // первая строка передачи оказывалась правдивой только в удачном
+            // исходе: отказ приходил уже после «session opened».
         }
         FtCommand::QueryStatus => {
             let ibb_sids: Vec<String> = ft_state.ibb_sessions.keys().cloned().collect();
@@ -4112,6 +4108,11 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
                 error: format!("open rejected by {peer}: {reason}"),
             });
         } else if let Some(pending) = pending {
+            step.events.push(FtEvent::IbbSessionOpened {
+                sid: sid.to_string(),
+                from: pending.peer.clone(),
+                block_size: pending.block_size,
+            });
             let chunks = xep_0363::chunk_data(&pending.data, pending.block_size as usize);
             let total_chunks = chunks.len();
             ft.outgoing_ibb.insert(

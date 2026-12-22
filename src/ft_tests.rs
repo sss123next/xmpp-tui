@@ -180,7 +180,48 @@ fn t_every_emitted_id_round_trips_back_through_the_router() {
     assert_eq!(seen, 5, "4 чанка + close");
 }
 
-// --- Ответ об отказе -------------------------------------------------------
+// --- «Открыто» значит «собеседник согласился» ------------------------------
+
+#[test]
+fn t_the_opened_message_waits_for_the_peers_answer() {
+    // Отправленный `<open/>` — ещё не открытая сессия: собеседник может
+    // ответить ошибкой (XEP-0047 §5). Рапортовать об открытии надо по
+    // подтверждению, иначе первая строка передачи — ложь.
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"abcdefghij", 4096);
+
+    let step = ibb_route(&result("ibb-open-ibb-3"), &mut ft).unwrap();
+
+    assert!(
+        matches!(
+            &step.events[..],
+            [FtEvent::IbbSessionOpened { sid, from, block_size }]
+                if sid == "ibb-3" && *from == jid("friend@example.org") && *block_size == 4096
+        ),
+        "открытие подтверждается ровно один раз и по делу: {:?}",
+        step.events
+    );
+}
+
+#[test]
+fn t_opened_is_announced_only_by_the_router() {
+    // «session opened» из места, где ответ собеседника ещё не виден, — это и
+    // была исходная жалоба: весёлая строка, а следом тишина.
+    let mod_src = std::fs::read_to_string("src/xmpp/mod.rs").expect("источник читается");
+    let (before_router, after_router) = mod_src
+        .split_once("pub(crate) fn ibb_route")
+        .expect("машина на месте");
+    assert!(
+        !before_router.contains("FtEvent::IbbSessionOpened {"),
+        "до машины id ещё не подтверждён — возвещать об открытии неоткуда"
+    );
+    assert_eq!(
+        after_router.matches("FtEvent::IbbSessionOpened {").count(),
+        1,
+        "открытие возвещается ровно один раз — по подтверждению"
+    );
+}
+
 
 #[test]
 fn t_a_rejected_open_tells_the_user_why() {

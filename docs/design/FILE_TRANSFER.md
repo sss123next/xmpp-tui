@@ -396,8 +396,11 @@ event-loop в tui.rs) или через буфер статуса:
 - `FileTransfer(FtEvent::UploadSlotReady { id, slot })` → читаем файл,
   делаем HTTP PUT, показываем статус.
 - `FileTransfer(FtEvent::UploadFailed { error })` → "⚠ Upload failed: {error}".
-- `FileTransfer(FtEvent::IbbSessionOpened { sid, from })` → "📁 IBB: сессия
-  {sid} с {from} открыта".
+- `FileTransfer(FtEvent::IbbSessionOpened { sid, from, block_size })` →
+  "📁 IBB: сессия {sid} с {from} открыта". Событие исходящее и эмитится только
+  по IQ-result на наш `<open/>` (XEP-0047 §5): отправленный `<open/>` — ещё не
+  открытая сессия, собеседник вправе ответить `<error/>`, и тогда приходит
+  `IbbSessionFailed` с текстом отказа.
 - `FileTransfer(FtEvent::IbbSessionClosed { sid, data })` → "📁 IBB: сессия
   {sid} завершена, {len(data)} байт получено".
 - `FileTransfer(FtEvent::IbbData { sid, seq, .. })` → только в debug-логе.
@@ -409,7 +412,9 @@ event-loop в tui.rs) или через буфер статуса:
 
 ### 5.5. Приём IBB-файлов
 
-При получении `IbbSessionOpened` — показываем пользователю уведомление в
+О приёме сообщает не `IbbSessionOpened` (он принадлежит исходящей стороне):
+входящий `<open/>` виден по первому `IbbData`, а завершенная передача — по
+`IbbSessionClosed` с накопленными данными. Показываем пользователю уведомление в
 статус-буфере: "📁 Входящий файл от {from} (sid={sid})".
 После `IbbSessionClosed` — предлагаем сохранить. Сохраняем в
 `$XDG_DOWNLOADS/xmpp-tui/{filename}`, без диалога (первая версия).

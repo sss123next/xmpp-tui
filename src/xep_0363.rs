@@ -113,7 +113,7 @@ pub enum FtEvent {
     },
     /// HTTP PUT завершился ошибкой.
     UploadFailed { id: String, error: String },
-    /// IBB: сессия открыта (входящая).
+    /// IBB: собеседник подтвердил `<open/>` (XEP-0047 §5) — сессия открыта.
     IbbSessionOpened {
         sid: String,
         from: Jid,
