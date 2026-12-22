@@ -167,6 +167,11 @@ mod history_chain_tests;
 #[cfg(test)]
 mod mam_hole_sim_tests;
 
+// Стенд профилирования CPU: ростер 1000 контактов, комнаты, трафик. Долгий,
+// потому #[ignore]; как его гонять — в шапке модуля.
+#[cfg(test)]
+mod cpu_sim_tests;
+
 // Рендер истории: перенос строк и скролл сообщения длиннее экрана.
 #[cfg(test)]
 mod history_render_tests;
