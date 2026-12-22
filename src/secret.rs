@@ -971,4 +971,145 @@ mod tests {
             "текст ошибки: {err}"
         );
     }
+
+    // ── контейнер как файл: что видно снаружи ─────────────────────────────
+
+    /// Права 0600 — это доступ. Здесь — содержание: ни значение, ни имя
+    /// ключа не должны читаться в файле глазами.
+    #[test]
+    fn test_the_file_does_not_keep_the_secret_in_clear() {
+        let dir = test_dir("cleartext");
+        let master = ["echo".to_string(), "pw".to_string()];
+        let mut store = open_ready(dir.path(), &master);
+        store.store("xmpp/password", "hunter2").unwrap();
+
+        let raw = std::fs::read(dir.path().join("secrets.enc")).unwrap();
+        assert_eq!(&raw[..MAGIC.len()], MAGIC, "магическое число на месте");
+        let needle = |hay: &[u8], n: &str| hay.windows(n.len()).any(|w| w == n.as_bytes());
+        assert!(!needle(&raw, "hunter2"), "пароль лежит в файле открытым текстом");
+        assert!(!needle(&raw, "xmpp/password"), "имя ключа — тоже секрет");
+    }
+
+    /// flush() перевыводит соль и всякий раз берёт новый nonce. Повтор nonce
+    /// под одним ключом — не «менее безопасно», а сломанная схема GCM.
+    #[test]
+    fn test_each_rewrite_gets_its_own_salt_and_nonce() {
+        let dir = test_dir("rotate");
+        let master = ["echo".to_string(), "pw".to_string()];
+        let mut store = open_ready(dir.path(), &master);
+        store.store("a", "1").unwrap();
+        let first = std::fs::read(dir.path().join("secrets.enc")).unwrap();
+        store.store("a", "2").unwrap(); // та же длина карты — сравнимо побайтово
+        let second = std::fs::read(dir.path().join("secrets.enc")).unwrap();
+
+        assert_eq!(first.len(), second.len(), "одинаковая карта — одинаковый размер");
+        assert_ne!(&first[MAGIC.len()..MAGIC.len() + SALT_LEN],
+                   &second[MAGIC.len()..MAGIC.len() + SALT_LEN],
+                   "соль не переродилась");
+        let nonce_a = MAGIC.len() + SALT_LEN..HEADER_LEN;
+        assert_ne!(&first[nonce_a.clone()], &second[nonce_a], "nonce повторился — GCM сломан");
+        // И записи честные: после перезаписи читается новое значение.
+        assert_eq!(
+            open_ready(dir.path(), &master).retrieve("a").unwrap().unwrap().as_str(),
+            "2"
+        );
+    }
+
+    #[test]
+    fn test_a_short_file_is_not_a_container() {
+        let dir = test_dir("trunc");
+        std::fs::write(dir.path().join("secrets.enc"), b"obrezano").unwrap();
+        let err = BuiltinStore::open_at(dir.path(), &["echo".to_string(), "pw".to_string()])
+            .expect_err("огрызок — не контейнер");
+        assert!(err.to_string().contains("Truncated"), "{err}");
+    }
+
+    /// Чужой файл длиной с контейнер — отказ по магическому числу, а не
+    /// паника на разборе байтов.
+    #[test]
+    fn test_a_foreign_file_is_not_our_container() {
+        let dir = test_dir("magic");
+        std::fs::write(dir.path().join("secrets.enc"), [0xA5u8; HEADER_LEN + 16]).unwrap();
+        let err = BuiltinStore::open_at(dir.path(), &["echo".to_string(), "pw".to_string()])
+            .expect_err("чужие байты — не наш формат");
+        assert!(err.to_string().contains("Invalid magic"), "{err}");
+    }
+
+    /// GCM аутентифицирован: изменённый байт шифртекста — ошибка открытия,
+    /// а не испорченный пароль.
+    #[test]
+    fn test_one_bitten_byte_is_refused_not_panicking() {
+        let dir = test_dir("bite");
+        let master = ["echo".to_string(), "pw".to_string()];
+        let mut store = open_ready(dir.path(), &master);
+        store.store("xmpp/password", "hunter2").unwrap();
+
+        let path = dir.path().join("secrets.enc");
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x01;
+        std::fs::write(&path, &raw).unwrap();
+
+        let err = BuiltinStore::open_at(dir.path(), &master[..])
+            .expect_err("битый шифртекст обязан отвергаться");
+        assert!(err.to_string().contains("Decryption failed"), "{err}");
+    }
+
+    // ── фасад: то, как хранилище видит клиент ─────────────────────────────
+
+    /// Полный путь запуска: `secret set` (builtin_set) → выход из подкоманды
+    /// → старт клиента → `password_command = ["@builtin:…"]` → resolve.
+    #[tokio::test]
+    async fn test_the_facade_resolves_a_builtin_secret() {
+        let dir = test_dir("facade");
+        let master = ["echo".to_string(), "pw".to_string()];
+
+        let mut first = Secrets::open_at("builtin", &master, Some(dir.path()))
+            .await
+            .expect("первый запуск подкоманды");
+        first.builtin_set("xmpp/password", "hunter2").unwrap();
+        drop(first); // запись уходит с дропом, как при выходе из подкоманды
+
+        let second = Secrets::open_at("builtin", &master, Some(dir.path()))
+            .await
+            .expect("перезапуск клиента");
+        let href = SecretRef::parse("@builtin:xmpp/password").unwrap();
+        assert_eq!(
+            second.resolve(&href).await.unwrap().unwrap().as_str(),
+            "hunter2"
+        );
+        // Ключа нет — None, а не ошибка: командный путь остаётся запасным.
+        let absent = SecretRef::parse("@builtin:net/nope").unwrap();
+        assert!(second.resolve(&absent).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn test_a_deleted_key_is_gone_forever() {
+        let dir = test_dir("gone");
+        let master = ["echo".to_string(), "pw".to_string()];
+        let mut store = open_ready(dir.path(), &master);
+        store.store("xmpp/password", "hunter2").unwrap();
+        let mut store = open_ready(dir.path(), &master);
+        store.delete("xmpp/password").unwrap();
+        drop(store);
+        assert!(
+            open_ready(dir.path(), &master).retrieve("xmpp/password").unwrap().is_none(),
+            "удаление не пережило перезапись файла"
+        );
+    }
+
+    /// Кириллица и эмодзи в ключе и значении: serde JSON экранирует, GCM всё
+    /// равно — но обрезок на границе юникода был бы виден именно здесь.
+    #[test]
+    fn test_unicode_survives_the_container() {
+        let dir = test_dir("unicode");
+        let master = ["echo".to_string(), "pw".to_string()];
+        let mut store = open_ready(dir.path(), &master);
+        store.store("ключ/🔑", "пароль 2026 ☃").unwrap();
+        let back = open_ready(dir.path(), &master)
+            .retrieve("ключ/🔑")
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.as_str(), "пароль 2026 ☃");
+    }
 }
