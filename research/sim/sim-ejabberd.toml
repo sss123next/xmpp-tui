@@ -1,0 +1,35 @@
+# Симуляция №2: клиент против целевого ejabberd 26.09 (127.0.0.1:5322).
+#
+# Запуск через tmux (драйвер TUI):
+#   tmux new-session -d -s sim -x 140 -y 40 \
+#     "env HOME=/tmp/xmpp-srv/home XDG_CONFIG_HOME=/tmp/xmpp-srv/ej/cfg \
+#          XDG_DATA_HOME=/tmp/xmpp-srv/ej/data XDG_STATE_HOME=/tmp/xmpp-srv/ej/state \
+#          XDG_CACHE_HOME=/tmp/xmpp-srv/ej/cache \
+#          /tmp/xmpp-tui-target/debug/xmpp-tui --config /tmp/xmpp-srv/sim-2.toml"
+# Клавиши: tmux send-keys -t sim "/join room@conference.localhost" Enter
+# Экран:    tmux capture-pane -pt sim
+
+[[account]]
+jid = "tester@localhost"
+password_command = ["/run/current-system/sw/bin/echo", "секрет123"]
+
+  [account.network]
+  server = "127.0.0.1"
+  port = 5322
+  tls = "disabled"
+
+  [account.mam]
+  enabled = true
+  max_stanzas = 50
+  overlap_minutes = 0
+  log_muc = true
+
+  [account.upload]
+  enabled = true
+  ibb_enabled = true
+
+[ui]
+roster_width = 24
+
+[control]
+enabled = true

@@ -1,0 +1,33 @@
+# Конфиг симуляции №1: клиент против локального Prosody (127.0.0.1:5222,
+# plaintext). Проверяет П.2 — ник по умолчанию обязан быть логином аккаунта.
+#
+# Запуск (XDG_CONFIG_HOME задаёт и каталог аккаунта, и путь сокета):
+#   XDG_CONFIG_HOME=/tmp/xmpp-srv/cfg script -qec \
+#     "/tmp/xmpp-tui-target/debug/xmpp-tui --config /tmp/xmpp-srv/sim-1.toml" /dev/null
+# Команды подаются через управляющий сокет:
+#   printf '/join nicktest@muc.localhost\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/cfg/xmpp-tui/tester@localhost/socket
+
+[[account]]
+jid = "tester@localhost"
+password_command = ["/run/current-system/sw/bin/echo", "секрет123"]
+
+  [account.network]
+  server = "127.0.0.1"
+  port = 5222
+  tls = "disabled"
+
+  [account.mam]
+  enabled = true
+  max_stanzas = 50
+  overlap_minutes = 0
+  log_muc = true
+
+  [account.upload]
+  enabled = true
+  ibb_enabled = true
+
+[ui]
+roster_width = 24
+
+[control]
+enabled = true
