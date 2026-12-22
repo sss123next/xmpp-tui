@@ -15,15 +15,13 @@ use crate::theme::Theme;
 use crate::ui::ui;
 use crate::ui::{
     build_grouped_roster, canonical_bare_jid, conversation_is_a_room, conversation_key,
-    copy_to_clipboard, execute_menu_action, handle_context_menu_click, handle_mouse, jid_rejection,
-    line_text, line_to_message_key, menu_rect, same_conversation, screen_layout, show_context_menu,
-    strip_markdown, BACKFILL_MARK,
+    copy_to_clipboard, execute_menu_action, handle_mouse, jid_rejection, line_text,
+    line_to_message_key, open_context_menu_here, same_conversation, screen_layout, strip_markdown,
+    BACKFILL_MARK,
 };
 use crate::xmpp::bare_key;
 use crate::xmpp::{XmppCommand, XmppEvent};
-use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
-};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
@@ -263,23 +261,96 @@ pub struct Occupant {
     pub show: Option<String>,
 }
 
-/// Элемент контекстного меню.
+/// Элемент контекстного меню. Подпись — `String`, а не `&'static str`: пункт
+/// обязан называть, с кем именно он собрался работать («Reply to @nick»,
+/// «Open github.com»), а это известно только в момент открытия меню. Подпись
+/// «Reply», за которой следует отказ, врёт не меньше, чем «Open in Browser»
+/// над строкой без ссылки, — просто громче.
 #[derive(Debug, Clone)]
 pub struct MenuItem {
-    pub label: &'static str,
+    pub label: String,
     pub action: MenuAction,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, action: MenuAction) -> Self {
+        Self {
+            label: label.into(),
+            action,
+        }
+    }
 }
 
 /// Действие контекстного меню.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
+    /// Текст сообщения без markdown-разметки.
     CopyFormatted,
+    /// Строка журнала целиком, как напечатана (с меткой времени и тегами).
     CopyRaw,
+    /// Ссылка под курсором.
+    CopyLink,
+    /// Адрес: JID контакта, `jid` участника или адрес под курсором.
+    CopyJid,
+    /// Читаемое имя: имя из ростера, ник участника либо отправитель строки.
+    CopyName,
+    /// Сделать адресатом того, кто написал кликнутую строку.
     Reply,
+    /// Вставить `@ник` в строку ввода — публичный ответ в комнате.
+    Mention,
     Quote,
     OpenUrl,
+    /// Открыть (или показать) вкладку разговора.
+    OpenChat,
+    /// Закрыть вкладку разговора.
+    CloseChat,
+    /// Подставить `/remove <jid>` в пустую строку ввода. Удаление из ростера
+    /// необратимо и уносит историю, поэтому одноимённый пункт не имеет права
+    /// совершать его по клику: Enter человека подтвердит.
+    RemoveContact,
+    /// Свернуть/развернуть группу ростера.
+    ToggleGroup,
+    /// Искать по открытому буферу нику либо адресу, выбранному в меню.
+    SearchSender,
     AddWord,
     SuggestWords,
+}
+
+/// На что смотрит открытое меню. Отдельное поле, а не догадки по непустоте
+/// `target`/`line`: адресат, ссылка и опечатка уживаются в одной строке и
+/// различаются природой, а не длиной, — вывести из «target непустой» пункт
+/// «Reply» означало бы сделать адресатом ссылку (так и было до 2026-12-22).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuSubject {
+    /// Ничего, к чему применим хоть один пункт: пустое место ленты, поле
+    /// ввода, рамка. Меню над таким показывать нечем.
+    Empty,
+    /// Строка журнала чата, комнаты или служебного буфера.
+    Message {
+        /// Отправитель, как напечатан в угловых скобках (`alice@example.org`,
+        /// `nick`, `me`); `None` — строка без тега (тема конференции, строка
+        /// статуса, предпросмотр Hotlist).
+        sender: Option<String>,
+        /// Текст: тело реплики, а тега нет — вся строка без метки времени.
+        body: Option<String>,
+        /// Строку написали мы.
+        own: bool,
+        /// Активный буфер — комната (XEP-0045).
+        room: bool,
+        /// Кому уйдёт ответ: `room/nick` в комнате, адрес в 1-на-1. `None` —
+        /// отвечать некому (служебный буфер, Hotlist, Search): пункта «Reply»
+        /// тогда просто нет.
+        reply_to: Option<String>,
+    },
+    /// Контакт ростера — ключ `app.roster`, а не нарисованный текст.
+    Contact { key: String },
+    /// Заголовок группы ростера.
+    Group { name: String, collapsed: bool },
+    /// Участник комнаты — снимок из `app.room_occupants` на момент открытия
+    /// меню. Искать его по нику в момент выбора пункта значило бы дать отказ
+    /// под подписью, которая обещала JID, если человек вышел из комнаты, пока
+    /// меню висело открытым.
+    Occupant { room: String, occupant: Occupant },
 }
 
 /// Контекстное меню (правый клик).
@@ -290,11 +361,16 @@ pub struct ContextMenu {
     pub selected: usize,
     pub x: u16,
     pub y: u16,
+    /// На что открыто меню: источник всех пунктов. `target` и `line` держат
+    /// значения (ссылку под курсором, текст строки), а «что это было» — контакт
+    /// ли это, участник или строка журнала — знает только это поле.
+    pub subject: MenuSubject,
     /// JID/URL под курсором, если есть.
     pub target: Option<String>,
-    /// Текст кликнутой строки лога без метки времени. Нужен для «Quote»: без
-    /// него цитировалось только то, что под курсором (JID/URL), а на обычном
-    /// сообщении — то есть почти всегда — поле ввода оставалось пустым.
+    /// Кликнутая строка журнала целиком, как напечатана — с меткой времени и
+    /// тегами. «Copy raw» обязана отдавать ровно то, что человек видел, а
+    /// «Copy text» и «Quote» вычитают из неё тело через [`crate::ui::chat_line`].
+    /// `None` — меню открыто не над строкой журнала (ростер, участники).
     pub line: Option<String>,
     /// Слово под курсором, которого словарь не знает. Отдельное поле, а не
     /// `target`: тот занят адресом и ссылкой, а добавляемое написание — не
@@ -311,6 +387,7 @@ impl ContextMenu {
             selected: 0,
             x: 0,
             y: 0,
+            subject: MenuSubject::Empty,
             target: None,
             line: None,
             spell_word: None,
@@ -1329,37 +1406,43 @@ impl App {
         }
     }
 
+    /// Начать поиск по активному буферу с готовым запросом. Тот же путь, что у
+    /// Ctrl+F, только запрос известен заранее: пункт меню ищет по нику, а не по
+    /// тому, что человек наберёт с клавиатуры. Пустая строка — обычное окно
+    /// поиска, как по Ctrl+F.
+    pub fn begin_search(&mut self, query: &str) {
+        self.search_active = true;
+        self.search_query = query.to_string();
+        self.search_matches.clear();
+        self.search_match_pos = None;
+        self.rebuild_search_matches();
+    }
+
     /// Процитировать последнее сообщение в активном буфере: вставить
-    /// `> @sender: body` в поле ввода.
+    /// `> @sender: body` в поле ввода — той же дорогой, что и пункт «Quote»
+    /// контекстного меню (две дороги к одной цитате разъехались бы: одна
+    /// вставляла цитату в середину набора, другая с новой строки).
     pub fn quote_last_message(&mut self) {
         let msgs = &self.buffers.active().messages;
         // Ищем последнее сообщение вида «[чч:мм] <sender> body»
-        let last_chat = msgs.iter().rev().find(|line| {
-            line.len() > 8
-                && line.as_bytes().starts_with(b"[")
-                && line.as_bytes()[6] == b']'
-                && line.as_bytes()[7] == b' '
-                && line.as_bytes().get(8) == Some(&b'<')
-        });
+        let last_chat = msgs
+            .iter()
+            .rev()
+            .find(|line| {
+                line.len() > 8
+                    && line.as_bytes().starts_with(b"[")
+                    && line.as_bytes()[6] == b']'
+                    && line.as_bytes()[7] == b' '
+                    && line.as_bytes().get(8) == Some(&b'<')
+            })
+            .cloned();
         match last_chat {
-            Some(line) => {
-                // Снимаем метку времени: line_text даёт «<sender> body»
-                let content = line_text(line);
-                if let Some(rest) = content.strip_prefix('<') {
-                    if let Some((sender, body)) = rest.split_once('>') {
-                        let body = body.trim();
-                        let quoted = if body.is_empty() {
-                            format!("> @{sender}")
-                        } else {
-                            format!("> @{sender}: {body}")
-                        };
-                        self.input.insert_str(&quoted);
-                        return;
-                    }
-                }
-                // Не смогли разобрать — цитируем весь текст без метки
-                self.input.insert_str(&format!("> {content}"));
-            }
+            // Разбирает строка — цитируем отправителя и тело; не разбирается
+            // («[12:34] тема конференции») — цитируем весь текст без метки.
+            Some(line) => match crate::ui::chat_line(&line) {
+                Some(parts) => self.quote_message(Some(parts.sender), parts.body),
+                None => self.quote_message(None, line_text(&line)),
+            },
             None => {
                 let status_idx = 0;
                 self.buffers.push_message(
@@ -1368,6 +1451,42 @@ impl App {
                 );
             }
         }
+    }
+
+    /// Вставить цитату, начав с новой строки и оставив каретку на пустой строке
+    /// после неё: до 2026-12-22 цитата вставлялась в середину того, что уже
+    /// напечатано, и отвечать на неё пришлось бы руками перенося каретку.
+    fn quote_into_input(&mut self, quoted: String) {
+        self.input.move_cursor(CursorMove::Bottom);
+        if !self.input.is_empty() {
+            self.input.insert_str("\n");
+        }
+        self.input.insert_str(&quoted);
+        self.input.insert_str("\n");
+    }
+
+    /// Процитировать сообщение: `> @отправитель: тело`, `> @отправитель`, если
+    /// тела нет, и `> тело`, когда отправитель не подписан (служебная строка).
+    pub fn quote_message(&mut self, sender: Option<&str>, body: &str) {
+        let body = body.trim();
+        let quoted = match sender {
+            Some(sender) if !sender.is_empty() && !body.is_empty() => {
+                format!("> @{sender}: {body}")
+            }
+            Some(sender) if !sender.is_empty() => format!("> @{sender}"),
+            _ => format!("> {body}"),
+        };
+        self.quote_into_input(quoted);
+    }
+
+    /// Вставить упоминание в конец строки ввода — публичный ответ в комнате там,
+    /// где личного адреса участника сервер не раскрыл.
+    pub fn insert_mention(&mut self, nick: &str) {
+        self.input.move_cursor(CursorMove::Bottom);
+        if !self.input.is_empty() {
+            self.input.insert_str(" ");
+        }
+        self.input.insert_str(format!("@{nick} "));
     }
 
     /// Перестроить список совпадений по `search_query` в активном буфере.
@@ -1711,6 +1830,26 @@ impl App {
         let buf_idx = self.buffers.get_or_create_chat(&addr);
         self.activate_buffer(buf_idx);
         active_chat_log_mut(self).push(format!("→ Target set to {addr}"));
+    }
+
+    /// Открыть разговор с контактом ростера по его ключу — одна дорога для
+    /// клика мышью, Enter в ростере и пункта контекстного меню. До 2026-12-22
+    /// клик и Enter открывали разговор каждым своим копипастом, и разошлись бы
+    /// они на первом же отличии (клик не трогал фокус, Enter трогал — здесь
+    /// фокус не трогает никто, это решение вызывающей стороны).
+    ///
+    /// `false` — контакта больше нет: его успели удалить, пока меню висело
+    /// открытым. Врать под пунктом «Open chat» отказом не будем — пункт при
+    /// исчезновении контакта просто теряет смысл, а вызывающая сторона обязана
+    /// сказать об этом вслух.
+    pub fn open_roster_contact(&mut self, key: &str) -> bool {
+        let Some(jid) = self.roster.get(key).map(|entry| entry.jid.clone()) else {
+            return false;
+        };
+        let buf_idx = self.buffers.get_or_create_chat(&jid);
+        self.activate_buffer(buf_idx);
+        active_chat_log_mut(self).push(format!("→ Target set to {jid}"));
+        true
     }
 
     /// Загрузить историю из SQLite в буфер, если он пуст (новая беседа).
@@ -3412,12 +3551,10 @@ async fn run_loop(
                                 KeyCode::Enter => {
                                     let (_, idx) = build_grouped_roster(app);
                                     if let Some(Some(key)) = idx.get(app.roster_selected) {
-                                        if let Some(entry) = app.roster.get(key.as_str()) {
-                                            let jid = entry.jid.clone();
-                                            let buf_idx = app.buffers.get_or_create_chat(&jid);
-                                            app.activate_buffer(buf_idx);
-                                            active_chat_log_mut(app)
-                                                .push(format!("→ Target set to {jid}"));
+                                        if !app.open_roster_contact(key) {
+                                            active_chat_log_mut(app).push(
+                                                "ℹ Contact is gone — nothing to open".into(),
+                                            );
                                         }
                                     }
                                     app.focus = FocusTarget::Input;
@@ -3754,23 +3891,16 @@ async fn run_loop(
                                 }
                             }
                             // Menu / Shift+F10 — контекстное меню с клавиатуры
-                            // на первом видимом сообщении чата.
+                            // над тем, на чём стоит каретка: контактом ростера,
+                            // участником комнаты, а при фокусе на вводе — самым
+                            // свежим сообщением. Прежний вариант якорил меню в
+                            // правый верхний угол ленты, то есть открывал его над
+                            // первым попавшимся сообщением, и предлагал одни и те
+                            // же пять пунктов над всем подряд.
                             KeyCode::Menu | KeyCode::F(10) => {
                                 if let Ok(size) = terminal.size() {
                                     let area = Rect::new(0, 0, size.width, size.height);
-                                    let screen = screen_layout(
-                                        area,
-                                        app.tab_visible(),
-                                        app.roster_width(),
-                                        app.input_height(area.height),
-                                    );
-                                    // Открываем меню в правом верхнем углу
-                                    // области сообщений: первое видимое
-                                    // сообщение — самое логичное, над ним
-                                    // обычно и хотим Copy/Reply/Quote.
-                                    let x = screen.chat_inner.right().saturating_sub(2);
-                                    let y = screen.chat_inner.top();
-                                    show_context_menu(x, y, app, area);
+                                    open_context_menu_here(app, area);
                                 }
                             }
                             // Ctrl+F — поиск по буферу
@@ -3778,11 +3908,7 @@ async fn run_loop(
                                 if key.modifiers.contains(KeyModifiers::CONTROL)
                                     && !app.search_active =>
                             {
-                                app.search_active = true;
-                                app.search_query.clear();
-                                app.search_matches.clear();
-                                app.search_match_pos = None;
-                                app.rebuild_search_matches();
+                                app.begin_search("");
                             }
                             // Alt+Q — процитировать последнее сообщение
                             KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::ALT) => {

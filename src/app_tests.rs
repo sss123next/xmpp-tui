@@ -1252,10 +1252,14 @@ use crate::test_harness::*;
         );
         let last = active_chat_log(&app)
             .last()
-            .expect("отказ обязан быть в логе");
+            .expect("адресат обязан быть назван в логе");
         assert!(
-            last.contains("Not a JID"),
-            "отказ должен называть причину, а не «таргета нет»: {last:?}"
+            last.contains("friend@example.org"),
+            "адресат берётся из собеседника буфера, а не из-под курсора: {last:?}"
+        );
+        assert!(
+            !last.contains("example.org/docs"),
+            "ссылка не обязана была стать адресатом: {last:?}"
         );
     }
 

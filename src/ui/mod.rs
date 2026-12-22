@@ -201,49 +201,46 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
         match m.kind {
             // Левый клик по ростеру/участникам
             MouseEventKind::Down(MouseButton::Left) if in_roster => {
-                let inner = screen.roster_inner;
-                if contains(inner, m.column, m.row) {
-                    if is_muc {
-                        // Участники комнаты: клик по строке, как клик по
-                        // ростеру, открывает личный разговор; строка при этом
-                        // и выбирается — вернуться сюда кареткой после
-                        // переключения на вкладку комнаты.
-                        let room_jid =
-                            app.buffers.active().jid.clone().unwrap_or_default();
-                        let idx = app.occupants_offset + usize::from(m.row - inner.top());
-                        let occ = app
+                if is_muc {
+                    // Участники комнаты: клик по строке, как клик по
+                    // ростеру, открывает личный разговор; строка при этом
+                    // и выбирается — вернуться сюда кареткой после
+                    // переключения на вкладку комнаты.
+                    let room_jid = app.buffers.active().jid.clone().unwrap_or_default();
+                    if let Some(idx) = occupant_index_at(app, &screen, m.column, m.row) {
+                        if let Some(occ) = app
                             .room_occupants
                             .get(&room_jid)
                             .and_then(|v| v.get(idx))
-                            .cloned();
-                        if let Some(occ) = occ {
+                            .cloned()
+                        {
                             app.occupants_selected = idx;
                             app.open_occupant_chat(&room_jid, &occ);
                         }
-                    } else {
-                        // Ростер: контакт открывает разговор, заголовок сворачивает
-                        // группу. Строки те же, что рисуются и по которым ходят
-                        // стрелки, — иначе заголовок был бы доступен только
-                        // клавиатуре.
-                        let idx = app.roster_offset + usize::from(m.row - inner.top());
-                        match roster_rows(app).into_iter().nth(idx) {
-                            Some(RosterRow::Header(group)) => {
-                                // Каретку ставит сам `toggle_roster_group`:
-                                // сворачивание — на заголовок, разворачивание —
-                                // на первый контакт группы.
-                                app.toggle_roster_group(&group);
-                            }
-                            Some(RosterRow::Contact(key)) => {
-                                if let Some(entry) = app.roster.get(key.as_str()) {
-                                    let jid = entry.jid.clone();
-                                    let buf_idx = app.buffers.get_or_create_chat(&jid);
-                                    app.activate_buffer(buf_idx);
-                                    active_chat_log_mut(app).push(format!("→ Target set to {jid}"));
-                                    app.roster_selected = idx;
-                                }
-                            }
-                            None => {}
+                    }
+                } else {
+                    // Ростер: контакт открывает разговор, заголовок сворачивает
+                    // группу. Строку отдаёт [`roster_row_at`] — та же функция
+                    // меряет её меню, рисованию и стрелкам клавиатуры; раньше
+                    // клик сам считал индекс по сырому `roster_offset` и после
+                    // прокрутки за край попадал на контакт ниже нарисованного.
+                    match roster_row_at(app, &screen, m.column, m.row) {
+                        Some((_, RosterRow::Header(group))) => {
+                            // Каретку ставит сам `toggle_roster_group`:
+                            // сворачивание — на заголовок, разворачивание —
+                            // на первый контакт группы.
+                            app.toggle_roster_group(&group);
                         }
+                        Some((idx, RosterRow::Contact(key))) => {
+                            // Контакт мог исчезнуть между отрисовкой и кликом
+                            // (unsubscribed, /remove в другой вкладке) — тогда
+                            // каретку ставить не на что.
+                            let opened = app.open_roster_contact(&key);
+                            if opened {
+                                app.roster_selected = idx;
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -664,107 +661,498 @@ pub fn open_url(url: &str, cmd: &[String]) -> Result<(), String> {
         .map_err(|e| format!("Cannot open {url} with `{program}`: {e}"))
 }
 
-/// Ширина контекстного меню. Одна константа на рендер и хит-тест: рендер рисовал
-/// 22 колонки, хит-тест принимал 20, и клик по правому краю закрывал меню вместо
-/// выбора пункта.
+/// Ширина контекстного меню по умолчанию — нижняя граница. Одна константа на
+/// рендер и хит-тест: рендер рисовал 22 колонки, хит-тест принимал 20, и клик
+/// по правому краю закрывал меню вместо выбора пункта.
 pub const MENU_WIDTH: u16 = 22;
+
+/// Потолок ширины. Пункты «Remove from roster…» и «Reply to alice@example.org»
+/// в дефолтные 22 колонки не влезают, а меню, разросшееся на пол-экрана,
+/// закрыло бы то, над чем человек работал: подпись длиннее потолка обрезается
+/// [`truncate_chars`].
+pub const MENU_MAX_WIDTH: u16 = 30;
+
+/// Ширина меню по его пунктам: рамка с двух сторон (2 колонки) плюс отметка
+/// выбора «▸ » (2) плюс самый длинный пункт. Меряет в колонках, а не в символах
+/// — кириллический ник в подписи стоит двух колонок.
+pub fn menu_width(items: &[MenuItem]) -> u16 {
+    let longest = items
+        .iter()
+        .map(|it| Span::raw(it.label.as_str()).width())
+        .max()
+        .unwrap_or(0);
+    (longest + 4).clamp(usize::from(MENU_WIDTH), usize::from(MENU_MAX_WIDTH)) as u16
+}
 
 /// Прямоугольник меню в экранных координатах: его рисует `render_context_menu`
 /// и по нему же попадает хит-тест. Прижат к краю экрана, а не улетает за него.
 pub fn menu_rect(menu: &ContextMenu, screen: Rect) -> Rect {
+    let width = menu_width(&menu.items);
     let height = menu.items.len() as u16 + 2; // рамка сверху и снизу
     Rect {
-        x: menu.x.min(screen.width.saturating_sub(MENU_WIDTH)),
+        x: menu.x.min(screen.width.saturating_sub(width)),
         y: menu.y.min(screen.height.saturating_sub(height)),
-        width: MENU_WIDTH,
+        width,
         height,
+    }
+}
+
+/// Части строки журнала — кто сказал и что. Единственный разбор формата
+/// «[чч:мм] [комната] <отправитель> тело»: его спрашивают и дедуп архива
+/// ([`line_to_message_key`]), и контекстное меню (кому отвечать, кого цитировать,
+/// чей ник копировать). Два разборщика разъехались бы на первом же маркере —
+/// `🕰️`, `✓`, метке OpenPGP, — и меню стало бы врать про отправителя ровно там,
+/// где дедуп ещё работает.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatLine<'a> {
+    /// Отправитель, как напечатан в угловых скобках: bare-адрес в 1-на-1, ник в
+    /// комнате, `me` в своих строках.
+    pub sender: &'a str,
+    /// Текст после «> ».
+    pub body: &'a str,
+}
+
+/// Разобрать строку журнала; `None` — строка не реплика (тема конференции,
+/// служебная пометка клиента, строка статуса).
+pub fn chat_line(line: &str) -> Option<ChatLine<'_>> {
+    let line = line.trim_start();
+    let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
+    // Галочка XEP-0184 прилетает в начало той же строки. Если её не снять,
+    // подтверждённое сообщение перестанет узнавать собственную копию из
+    // архива и MAM-backfill выложит его вторым экземпляром.
+    let line = line.strip_prefix("✓ ").unwrap_or(line);
+    let after_bracket = line.strip_prefix('[').and_then(|rest| {
+        rest.find(']')
+            .map(|close| (close, &rest[close + 1..]))
+    })?;
+    let (close_bracket, after_bracket) = after_bracket;
+    // Префикс до первой `]` обязан выглядеть как метка времени: строки,
+    // которые пишет клиент сам («[MAM] …», «[!] …»), не сообщения и дедупить
+    // ими архив нельзя.
+    if !timestamp_prefix_ok(&line[..close_bracket + 1]) {
+        return None;
+    }
+    let open_angle = after_bracket.find('<')?;
+    // Между меткой и тегом отправителя не может быть произвольного текста: там
+    // стоит маркер архивной выкладки (`🕰️`), метка OpenPGP и — для комнаты —
+    // тег `[room@conference]`. Всё прочее (например, тема конференции, где
+    // кто-то написал «<me> ok») сообщением не является, а разборщить такой
+    // текст в пару (sender, body) — значит молча подавить настоящую реплику.
+    if !sender_tag_prefix_ok(&after_bracket[..open_angle]) {
+        return None;
+    }
+    let close_angle = after_bracket[open_angle..].find('>')? + open_angle;
+    // Тело — после «> » (`format_chat_line`). Строка может обрываться сразу за
+    // скобкой, поэтому `get`, а не срез: срез за границей — panic, а текст
+    // строк частично приходит с сервера.
+    let body = after_bracket.get(close_angle + 2..)?;
+    let raw_sender = &after_bracket[open_angle + 1..close_angle];
+    // Пустой отправитель — не сообщение (тема конференции пишется как
+    // «[..] <...>» без никнейма); ключ с пустым отправителем склеил бы
+    // несвязанные строки в одну.
+    if raw_sender.is_empty() {
+        return None;
+    }
+    Some(ChatLine { sender: raw_sender, body })
+}
+
+/// Строка списка (ростер, участники) под курсором: окно рисования —
+/// `[offset.min(total-1), offset.min(total-1) + высота панели)`, ровно то, что
+/// рисует панель. Сырой `offset` брал хит-тест клика раньше, и после прокрутки
+/// за нижний край он попадал на строку на несколько контактов ниже той, по
+/// которой человек кликнул.
+fn list_row_index(total: usize, offset: usize, inner: Rect, y: u16) -> Option<usize> {
+    let from = offset.min(total.saturating_sub(1));
+    let idx = from.checked_add(usize::from(y - inner.top()))?;
+    (idx < total).then_some(idx)
+}
+
+/// Строка ростера под точкой вместе с её индексом: рисование, стрелки клавиатуры
+/// и клик обязаны смотреть на одну и ту же строку.
+pub fn roster_row_at(app: &App, screen: &Screen, x: u16, y: u16) -> Option<(usize, RosterRow)> {
+    let inner = screen.roster_inner;
+    if !contains(inner, x, y) {
+        return None;
+    }
+    let rows = roster_rows(app);
+    let idx = list_row_index(rows.len(), app.roster_offset, inner, y)?;
+    Some((idx, rows.into_iter().nth(idx)?))
+}
+
+/// Индекс участника комнаты под точкой — та же дорога, что у ростера.
+pub fn occupant_index_at(app: &App, screen: &Screen, x: u16, y: u16) -> Option<usize> {
+    let inner = screen.roster_inner;
+    if !contains(inner, x, y) {
+        return None;
+    }
+    let room = app.buffers.active().jid.as_deref().unwrap_or("");
+    let total = app.room_occupants.get(room).map_or(0, |v| v.len());
+    list_row_index(total, app.occupants_offset, inner, y)
+}
+
+/// Что стоит под курсором в кликнутой строке: ссылка, адрес и слово, которого
+/// словарь не знает. Считается один раз при открытии меню по колонке клика —
+/// executing пункт позже по той же колонке значило бы зависеть от того, успел ли
+/// лог сдвинуться.
+#[derive(Debug, Default)]
+struct LineHit {
+    url: Option<String>,
+    jid: Option<String>,
+    misspelled: Option<String>,
+    fixes: Vec<String>,
+}
+
+fn line_hit(app: &App, raw: &str, col: usize) -> LineHit {
+    let misspelled = app
+        .spell_checker
+        .as_ref()
+        .and_then(|checker| misspelled_word_in_line(raw, col, checker));
+    // Исправления — только если словарь правда что-то знает. Разница с «Add to
+    // dictionary» не косметика: неизвестное слово словарь часто не может поправить
+    // вовсе (опечатка дальше редакционного расстояния до любого варианта), и пункт
+    // обещал бы список, которого нет.
+    let fixes = match (app.spell_checker.as_ref(), misspelled.as_deref()) {
+        (Some(checker), Some(word)) => checker.suggestions(word),
+        _ => Vec::new(),
+    };
+    LineHit {
+        url: find_url_in_line(raw, col),
+        jid: find_jid_in_line(raw, col),
+        misspelled,
+        fixes,
+    }
+}
+
+/// Хост ссылки — для подписи пункта «Open …». Человек выбирает глазами, а не
+/// верит на слово пункту «Open in Browser», который над строкой без ссылки
+/// отказывал молча.
+fn link_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .trim_end_matches(':');
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// На что указывает точка `(x, y)`. Единый хит-тест правого клика и клавиши
+/// меню: два места, решающих это порознь, обязательно разъехались бы — меню по
+/// клавише уже открывалось в другом углу, чем то, на что смотрел человек.
+fn menu_subject(
+    app: &App,
+    screen: &Screen,
+    x: u16,
+    y: u16,
+    msg: Option<usize>,
+    hit: &LineHit,
+) -> MenuSubject {
+    if contains(screen.roster_inner, x, y) {
+        let room = app.buffers.active().jid.as_deref().unwrap_or("").to_string();
+        if app.buffers.active().kind == BufferKind::Muc {
+            return match occupant_index_at(app, screen, x, y) {
+                Some(i) => match app.room_occupants.get(&room).and_then(|v| v.get(i)) {
+                    Some(occ) => MenuSubject::Occupant {
+                        room,
+                        occupant: occ.clone(),
+                    },
+                    None => MenuSubject::Empty,
+                },
+                None => MenuSubject::Empty,
+            };
+        }
+        return match roster_row_at(app, screen, x, y) {
+            Some((_, RosterRow::Contact(key))) => MenuSubject::Contact { key },
+            Some((_, RosterRow::Header(name))) => MenuSubject::Group {
+                collapsed: app.roster_collapsed.contains(name.as_str()),
+                name,
+            },
+            None => MenuSubject::Empty,
+        };
+    }
+    match msg.and_then(|idx| active_chat_log(app).get(idx).cloned()) {
+        Some(raw) => message_subject(app, &raw, hit),
+        None => MenuSubject::Empty,
+    }
+}
+
+/// Меню над строкой журнала: кто её написал, что на неё ответить.
+fn message_subject(app: &App, raw: &str, hit: &LineHit) -> MenuSubject {
+    let buf = app.buffers.active();
+    let room = buf.kind == BufferKind::Muc;
+    // Отвечать можно только туда, где есть кому: в Hotlist, Search, Status и
+    // Debug строки — текст о разговорах, а не сам разговор.
+    let conversation = matches!(buf.kind, BufferKind::Chat | BufferKind::Muc);
+    let peer = buf.jid.clone();
+    let parts = chat_line(raw);
+    let sender = parts.as_ref().map(|p| p.sender.to_string());
+    // Тега нет — цитируем и копируем весь текст строки без метки времени.
+    let body = Some(match parts.as_ref() {
+        Some(p) => p.body.to_string(),
+        None => line_text(raw).to_string(),
+    });
+    // Своя строка комнаты — та, где ник совпал с нашим: участник с ником `me`
+    // своей строкой не был бы, а `<me>` в 1-на-1 — это мы.
+    let own = match sender.as_deref() {
+        Some("me") => true,
+        Some(nick) => room
+            && peer
+                .as_deref()
+                .and_then(|room_jid| app.room_nicks.get(room_jid))
+                .is_some_and(|mine| mine == nick),
+        None => false,
+    };
+    let reply_to = if !conversation {
+        None
+    } else if room {
+        let room_jid = peer.clone().unwrap_or_default();
+        match sender.as_deref().filter(|_| !own) {
+            Some(nick) => {
+                let addr = format!("{room_jid}/{nick}");
+                if is_addressable(&addr) { Some(addr) } else { Some(room_jid) }
+            }
+            None => Some(room_jid),
+        }
+    } else {
+        // В 1-на-1 адрес под курсором важнее отправителя: в тексте стоит чужой
+        // JID, человек кликает по нему именно затем, чтобы написать ему.
+        hit.jid
+            .clone()
+            .filter(|jid| is_addressable(jid))
+            // Тег без «@» — это ник, а не адрес: «alice» парсится доменом, и
+            // станза ушла бы на домен с именем `alice`.
+            .or_else(|| sender.clone().filter(|s| s.contains('@') && is_addressable(s)))
+            .or(peer)
+    };
+    MenuSubject::Message {
+        sender,
+        body,
+        own,
+        room,
+        reply_to,
+    }
+}
+
+/// Пункты меню над [`MenuSubject`] — только те, что применимы к нему. Пункт, за
+/// которым следует отказ, хуже отсутствующего: он учит человека, что отказ —
+/// это нормально, и он перестаёт верить любому пункту.
+fn menu_items(app: &App, subject: &MenuSubject, hit: &LineHit) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    match subject {
+        MenuSubject::Empty => {}
+        MenuSubject::Message { sender, own, room, reply_to, .. } => {
+            items.push(MenuItem::new("Copy text", MenuAction::CopyFormatted));
+            items.push(MenuItem::new("Copy raw", MenuAction::CopyRaw));
+            if let Some(url) = hit.url.as_deref() {
+                items.push(MenuItem::new("Copy link", MenuAction::CopyLink));
+                let label = match link_host(url) {
+                    Some(host) => format!("Open {host}"),
+                    None => "Open in browser".to_string(),
+                };
+                items.push(MenuItem::new(label, MenuAction::OpenUrl));
+            } else if hit.jid.is_some() {
+                items.push(MenuItem::new("Copy JID", MenuAction::CopyJid));
+            }
+            if let Some(addr) = reply_to.as_deref() {
+                items.push(MenuItem::new(
+                    format!("Reply to {}", reply_label(app, addr, *room, sender.as_deref())),
+                    MenuAction::Reply,
+                ));
+            }
+            if *room {
+                if let Some(nick) = sender.as_deref().filter(|_| !own) {
+                    items.push(MenuItem::new(
+                        format!("Mention @{}", truncate_chars(nick, 12)),
+                        MenuAction::Mention,
+                    ));
+                    items.push(MenuItem::new("Search in room", MenuAction::SearchSender));
+                    items.push(MenuItem::new("Copy nick", MenuAction::CopyName));
+                }
+            }
+            items.push(MenuItem::new("Quote", MenuAction::Quote));
+        }
+        MenuSubject::Contact { key } => {
+            let Some(entry) = app.roster.get(key) else {
+                return items;
+            };
+            items.push(MenuItem::new("Open chat", MenuAction::OpenChat));
+            if entry.display != entry.jid {
+                items.push(MenuItem::new("Copy name", MenuAction::CopyName));
+            }
+            items.push(MenuItem::new("Copy JID", MenuAction::CopyJid));
+            if app.buffers.find_by_jid(&entry.jid).is_some() {
+                items.push(MenuItem::new("Close tab", MenuAction::CloseChat));
+            }
+            items.push(MenuItem::new("Remove from roster…", MenuAction::RemoveContact));
+        }
+        MenuSubject::Group { collapsed, name: _ } => items.push(MenuItem::new(
+            if *collapsed { "Expand group" } else { "Collapse group" },
+            MenuAction::ToggleGroup,
+        )),
+        MenuSubject::Occupant { occupant, .. } => {
+            let nick = truncate_chars(&occupant.nick, 12);
+            items.push(MenuItem::new("Open chat", MenuAction::OpenChat));
+            items.push(MenuItem::new(
+                format!("Mention @{nick}"),
+                MenuAction::Mention,
+            ));
+            items.push(MenuItem::new("Search in room", MenuAction::SearchSender));
+            items.push(MenuItem::new("Copy nick", MenuAction::CopyName));
+            if occupant.jid.is_some() {
+                items.push(MenuItem::new("Copy JID", MenuAction::CopyJid));
+            }
+        }
+    }
+    if !hit.fixes.is_empty() {
+        items.push(MenuItem::new("Suggest fixes", MenuAction::SuggestWords));
+    }
+    if hit.misspelled.is_some() {
+        items.push(MenuItem::new("Add to dictionary", MenuAction::AddWord));
+    }
+    items
+}
+
+/// Краткая, но честная подпись адресата в пункте «Reply to …»: ник в комнате,
+/// адрес — в 1-на-1; комната без ника остаётся комнатой.
+fn reply_label(app: &App, addr: &str, room: bool, sender: Option<&str>) -> String {
+    let _ = app;
+    if !room {
+        return addr.to_string();
+    }
+    match sender {
+        // Комнатный адрес — это `room/nick`: если ник в конце совпал, в подписи
+        // показываем его, а не адрес целиком.
+        Some(nick) if addr.ends_with(&format!("/{nick}")) => format!("@{}", truncate_chars(nick, 12)),
+        _ => "the room".to_string(),
     }
 }
 
 /// Показать контекстное меню в позиции (x, y) — координаты терминала. Границу
 /// экрана накладывается [`menu_rect`], а не здесь: иначе рендер и хит-тест
 /// разошлись бы по x (здесь сидела константа 58 вместо реальной ширины).
+///
+/// Меню показывается только когда нашёлся пункт: над пустым местом ленты,
+/// полем ввода или рамкой их нет вовсе, и меню из одних отказов учило бы
+/// человека промахиваться.
 pub fn show_context_menu(x: u16, y: u16, app: &mut App, screen: Rect) {
-    app.context_menu.visible = true;
-    app.context_menu.x = x;
-    app.context_menu.y = y;
-    app.context_menu.selected = 0;
-    app.context_menu.items = vec![
-        MenuItem {
-            label: "Copy text",
-            action: MenuAction::CopyFormatted,
-        },
-        MenuItem {
-            label: "Copy raw",
-            action: MenuAction::CopyRaw,
-        },
-        MenuItem {
-            label: "Reply",
-            action: MenuAction::Reply,
-        },
-        MenuItem {
-            label: "Quote",
-            action: MenuAction::Quote,
-        },
-        MenuItem {
-            label: "Open in Browser",
-            action: MenuAction::OpenUrl,
-        },
-    ];
-    // Таргет («Copy»/«Reply»/«Open in Browser») — только то, что под курсором
-    // сейчас: иначе адрес кочевал из открытого меню в открытое.
-    app.context_menu.target = None;
-    app.context_menu.line = None;
+    let menu = &mut app.context_menu;
+    // Сброс до разбора: открытое ранее меню не имеет права оставить адресат,
+    // ссылку или слово, которые кликнутой строкой не подтвердились.
+    menu.visible = false;
+    menu.items.clear();
+    menu.selected = 0;
+    menu.subject = MenuSubject::Empty;
+    menu.target = None;
+    menu.line = None;
+    menu.spell_word = None;
+    menu.x = x;
+    menu.y = y;
+
     let layout = screen_layout(
         screen,
         app.tab_visible(),
         app.roster_width(),
         app.input_height(screen.height),
     );
-    let Some(idx) = message_at_point(app, &layout, x, y) else {
-        return;
-    };
+    let msg = message_at_point(app, &layout, x, y);
     let col = usize::from(x.saturating_sub(layout.chat_inner.x));
-    let Some(line) = active_chat_log(app).get(idx).cloned() else {
+    let raw = msg.and_then(|idx| active_chat_log(app).get(idx).cloned());
+    let hit = raw.as_deref().map(|line| line_hit(app, line, col)).unwrap_or_default();
+    let subject = menu_subject(app, &layout, x, y, msg, &hit);
+    let items = menu_items(app, &subject, &hit);
+    if items.is_empty() {
         return;
-    };
-    if let Some(url) = find_url_in_line(&line, col) {
-        app.context_menu.target = Some(url);
-    } else if let Some(jid) = find_jid_in_line(&line, col) {
-        app.context_menu.target = Some(jid);
     }
-    // Клик по сообщению запоминает и сам текст: «Quote»/«Copy» работают на любом
-    // сообщении, а не только на том, где под курсором оказался JID или ссылка.
-    app.context_menu.line = Some(line_text(&line).to_string());
-    // Два условных пункта — только над словом, которого словарь не знает.
-    // Безусловные учили бы человека промахиваться мимо пяти настоящих, а без
-    // словаря обещали бы то, чего клиент сделать не в силах.
-    let misspelled = app
-        .spell_checker
-        .as_ref()
-        .and_then(|checker| misspelled_word_in_line(&line, col, checker));
-    // Исправления — только если словарь правда что-то знает. Разница с «Add to
-    // dictionary» не косметика: неизвестное слово словарь часто не может поправить
-    // вовсе (опечатка дальше редакционного расстояния до любого варианта), и
-    // пункт обещал бы список, которого нет.
-    let fixes: Vec<String> = match (app.spell_checker.as_ref(), misspelled.as_deref()) {
-        (Some(checker), Some(word)) => checker.suggestions(word),
-        _ => Vec::new(),
-    };
-    if !fixes.is_empty() {
-        app.context_menu.items.push(MenuItem {
-            label: "Suggest fixes",
-            action: MenuAction::SuggestWords,
-        });
-    }
-    if misspelled.is_some() {
-        app.context_menu.items.push(MenuItem {
-            label: "Add to dictionary",
-            action: MenuAction::AddWord,
-        });
-    }
-    app.context_menu.spell_word = misspelled;
+    let menu = &mut app.context_menu;
+    menu.subject = subject;
+    menu.items = items;
+    // Таргет («Copy JID»/«Copy link»/«Open …») — только то, что под курсором
+    // сейчас: иначе адрес кочевал из открытого меню в открытое.
+    menu.target = hit.url.clone().or_else(|| hit.jid.clone());
+    // «Copy raw» печатает строку как напечатана, «Copy text» и «Quote» вычитают
+    // из неё тело.
+    menu.line = raw;
+    menu.spell_word = hit.misspelled;
+    menu.visible = true;
 }
+
+/// Открыть контекстное меню с клавиатуры — над тем, на чём стоит каретка:
+/// выделенным контактом ростера, выделенным участником комнаты, а при фокусе на
+/// вводе самым свежим видимым сообщением.
+pub fn open_context_menu_here(app: &mut App, area: Rect) {
+    let screen = screen_layout(
+        area,
+        app.tab_visible(),
+        app.roster_width(),
+        app.input_height(area.height),
+    );
+    let (x, y) = match app.focus {
+        FocusTarget::Roster => {
+            let total = roster_rows(app).len();
+            let from = app.roster_offset.min(total.saturating_sub(1));
+            let row = app.roster_selected.min(total.saturating_sub(1));
+            let line = (row - from).min(usize::from(screen.roster_inner.height.saturating_sub(1)))
+                as u16;
+            (
+                screen.roster_inner.x.saturating_add(1),
+                screen.roster_inner.top().saturating_add(line),
+            )
+        }
+        FocusTarget::Occupants => {
+            let room = app.buffers.active().jid.as_deref().unwrap_or("");
+            let total = app.room_occupants.get(room).map_or(0, |v| v.len());
+            let from = app.occupants_offset.min(total.saturating_sub(1));
+            let row = app.occupants_selected.min(total.saturating_sub(1));
+            let line = (row - from)
+                .min(usize::from(screen.roster_inner.height.saturating_sub(1)))
+                as u16;
+            (
+                screen.roster_inner.x.saturating_add(1),
+                screen.roster_inner.top().saturating_add(line),
+            )
+        }
+        FocusTarget::Input => (
+            screen.chat_inner.x.saturating_add(1),
+            last_message_row(app, &screen)
+                .unwrap_or_else(|| screen.chat_inner.bottom().saturating_sub(1)),
+        ),
+    };
+    show_context_menu(x, y, app, area);
+}
+
+/// Строка, на которой кончается самое свежее видимое сообщение, либо `None`,
+/// если строк журнала в окне нет вовсе. Сообщений может быть меньше, чем строк
+/// панели: якорь обязан уйти к последнему сообщению, иначе меню открылось бы над
+/// пустотой и не нашёл бы ни одного пункта.
+fn last_message_row(app: &App, screen: &Screen) -> Option<u16> {
+    let inner = screen.chat_inner;
+    if inner.height == 0 {
+        return None;
+    }
+    let buf = app.buffers.active();
+    let (start, end) = buf.visible_window(inner.height as usize);
+    let text_width = chat_text_width(inner.width) as usize;
+    let vp = chat_viewport(
+        buf,
+        start,
+        end,
+        inner.height as usize,
+        buf.cut,
+        &|idx| chat_row_height(app, idx, text_width),
+    );
+    let visible = &vp.rows[vp.rows.partition_point(|(i, _)| *i < vp.first)..];
+    let shown: usize = visible
+        .iter()
+        .map(|(_, r)| r)
+        .sum::<usize>()
+        .saturating_sub(buf.cut);
+    if shown == 0 {
+        return None;
+    }
+    let line = shown.saturating_sub(vp.offset).saturating_sub(1);
+    Some(inner.top().saturating_add(line as u16))
+}
+
 
 /// Обработать клик при открытом контекстном меню. `screen` — размер экрана:
 /// меню прижимается к его краю, и хит-тест обязан брать тот же прямоугольник,
@@ -796,60 +1184,122 @@ pub fn handle_context_menu_click(m: crossterm::event::MouseEvent, app: &mut App,
     }
 }
 
+/// Текст кликнутый строки без обрамления отрисовки — то, что кладёт «Copy text»
+/// и что цитирует «Quote». Берётся из subject, а не переизвлекается из `line`:
+/// лог мог сдвинуться между кликом и выбором пункта.
+fn menu_body(app: &App) -> Option<String> {
+    match &app.context_menu.subject {
+        MenuSubject::Message { body, .. } => body.clone(),
+        _ => None,
+    }
+}
+
+/// Адрес пункта «Copy JID»: адрес под курсором, отправитель строки, JID
+/// контакта либо раскрытый сервером JID участника.
+fn menu_jid(app: &App) -> Option<String> {
+    match &app.context_menu.subject {
+        MenuSubject::Message { sender, .. } => app
+            .context_menu
+            .target
+            .clone()
+            .filter(|target| is_addressable(target))
+            .or_else(|| sender.clone().filter(|s| is_addressable(s))),
+        MenuSubject::Contact { key } => app.roster.get(key).map(|entry| entry.jid.clone()),
+        MenuSubject::Occupant { occupant, .. } => occupant.jid.clone(),
+        _ => None,
+    }
+}
+
+/// Читаемое имя пункта «Copy name»: имя из ростера, ник участника, отправитель
+/// строки. Ник, а не адрес: в комнате адрес участника часто скрыт.
+fn menu_name(app: &App) -> Option<String> {
+    match &app.context_menu.subject {
+        MenuSubject::Contact { key } => app.roster.get(key).map(|entry| entry.display.clone()),
+        MenuSubject::Occupant { occupant, .. } => Some(occupant.nick.clone()),
+        MenuSubject::Message { sender, .. } => sender.clone(),
+        _ => None,
+    }
+}
+
 /// Выполнить действие контекстного меню.
 pub fn execute_menu_action(action: MenuAction, app: &mut App) {
     match action {
         MenuAction::CopyFormatted => {
-            let payload = app
+            // Текст сообщения, а не строка целиком: метка времени и тег
+            // отправителя — обрамление отрисовки, в буфере обмена им не место.
+            match menu_body(app) {
+                Some(text) => copy_to_clipboard(&strip_markdown(&text)),
+                None => active_chat_log_mut(app)
+                    .push("ℹ Nothing under the cursor — clipboard untouched".into()),
+            }
+        }
+        MenuAction::CopyRaw => match app.context_menu.line.clone() {
+            Some(text) => copy_to_clipboard(&text),
+            None => active_chat_log_mut(app)
+                .push("ℹ Nothing under the cursor — clipboard untouched".into()),
+        },
+        MenuAction::CopyLink => {
+            let url = app
                 .context_menu
                 .target
                 .clone()
-                .or_else(|| app.context_menu.line.clone());
-            if let Some(text) = payload {
-                let cleaned = strip_markdown(&text);
-                copy_to_clipboard(&cleaned);
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            match url {
+                Some(url) => copy_to_clipboard(&url),
+                None => active_chat_log_mut(app)
+                    .push("ℹ No link under the cursor — clipboard untouched".into()),
             }
         }
-        MenuAction::CopyRaw => {
-            let payload = app
-                .context_menu
-                .target
-                .clone()
-                .or_else(|| app.context_menu.line.clone());
-            if let Some(text) = payload {
-                copy_to_clipboard(&text);
-            }
-        }
+        MenuAction::CopyJid => match menu_jid(app) {
+            Some(jid) => copy_to_clipboard(&jid),
+            None => active_chat_log_mut(app)
+                .push("ℹ No address here — clipboard untouched".into()),
+        },
+        MenuAction::CopyName => match menu_name(app) {
+            Some(name) => copy_to_clipboard(&name),
+            None => active_chat_log_mut(app)
+                .push("ℹ No name here — clipboard untouched".into()),
+        },
         MenuAction::Reply => {
-            // Адресатом становится только JID. Ссылка под курсором не имеет права
-            // молча менять получателя: станза на «https://…» отвалилась бы на
-            // парсинге JID, а пользователь продолжил бы писать не туда.
-            let target = app.context_menu.target.clone();
-            match target.as_deref() {
-                Some(target) if is_addressable(target) => {
-                    app.current_target = Some(target.to_string());
+            // Адресат — тот, кто написал кликнутую строку (в комнате `room/nick`,
+            // XEP-0045 §7.5), а не «что-то под курсором»: ссылка не имеет права
+            // молча менять получателя, отправитель строки — обязан.
+            let target = match &app.context_menu.subject {
+                MenuSubject::Message { reply_to, .. } => reply_to.clone(),
+                _ => None,
+            };
+            match target {
+                Some(target) if is_addressable(&target) => {
+                    app.current_target = Some(target.clone());
                     active_chat_log_mut(app).push(format!("→ Reply to {target}"));
                 }
-                // Таргет есть, но это не JID (ссылка, домен с мусором — что
-                // угодно) — отказываем вслух, адресат остаётся прежним.
-                Some(_) => active_chat_log_mut(app)
-                    .push("ℹ Not a JID under the cursor — recipient unchanged".into()),
+                Some(target) => active_chat_log_mut(app)
+                    .push(format!("ℹ {target} is not a JID — recipient unchanged")),
                 None => active_chat_log_mut(app)
-                    .push("ℹ No recipient under the cursor — recipient unchanged".into()),
+                    .push("ℹ No recipient here — recipient unchanged".into()),
+            }
+        }
+        MenuAction::Mention => {
+            let nick = match &app.context_menu.subject {
+                MenuSubject::Occupant { occupant, .. } => Some(occupant.nick.clone()),
+                MenuSubject::Message { sender, own, .. } => sender.clone().filter(|_| !*own),
+                _ => None,
+            };
+            match nick {
+                Some(nick) => app.insert_mention(&nick),
+                None => active_chat_log_mut(app)
+                    .push("ℹ Nobody to mention here — input unchanged".into()),
             }
         }
         MenuAction::Quote => {
-            // Цитируется кликнутая строка; JID/URL под курсором — только когда
-            // кликнуть по тексту не удалось (меню открыто на пустом месте).
-            let quoted = app
-                .context_menu
-                .line
-                .clone()
-                .or_else(|| app.context_menu.target.clone());
-            match quoted {
-                Some(text) => {
-                    app.input.insert_str(format!("> {text}"));
+            let quote = match &app.context_menu.subject {
+                MenuSubject::Message { sender, body, .. } => {
+                    Some((sender.clone(), body.clone().unwrap_or_default()))
                 }
+                _ => None,
+            };
+            match quote {
+                Some((sender, body)) => app.quote_message(sender.as_deref(), &body),
                 None => active_chat_log_mut(app)
                     .push("ℹ Nothing to quote — clicked outside a message".into()),
             }
@@ -868,6 +1318,88 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
                     .push("ℹ No link under the cursor — nothing to open".into());
             }
         }
+        MenuAction::OpenChat => {
+            let subject = app.context_menu.subject.clone();
+            match subject {
+                MenuSubject::Contact { key } => {
+                    if app.open_roster_contact(&key) {
+                        app.focus = FocusTarget::Input;
+                    } else {
+                        active_chat_log_mut(app)
+                            .push("ℹ Contact is gone — nothing to open".into());
+                    }
+                }
+                MenuSubject::Occupant { room, occupant } => {
+                    app.open_occupant_chat(&room, &occupant);
+                    app.focus = FocusTarget::Input;
+                }
+                _ => active_chat_log_mut(app)
+                    .push("ℹ Nothing to open here".into()),
+            }
+        }
+        MenuAction::CloseChat => {
+            let jid = match &app.context_menu.subject {
+                MenuSubject::Contact { key } => app.roster.get(key).map(|entry| entry.jid.clone()),
+                MenuSubject::Occupant { occupant, .. } => occupant.jid.clone(),
+                _ => None,
+            };
+            match jid.as_deref().and_then(|jid| app.buffers.find_by_jid(jid)) {
+                Some(idx) => {
+                    if app.close_buffer(idx) {
+                        active_chat_log_mut(app).push("→ Conversation closed".into());
+                    }
+                }
+                None => active_chat_log_mut(app)
+                    .push("ℹ No conversation open for this contact".into()),
+            }
+        }
+        MenuAction::RemoveContact => {
+            // Удаление из ростера необратимо и уносит историю, поэтому пункт не
+            // совершает его по клику: подставляет команду в пустую строку ввода,
+            // а Enter человека подтверждает. Черновик сдвигать нельзя — текст
+            // человека дороже пункта меню.
+            let jid = match &app.context_menu.subject {
+                MenuSubject::Contact { key } => app.roster.get(key).map(|entry| entry.jid.clone()),
+                _ => None,
+            };
+            match jid {
+                Some(jid) if app.input.is_empty() => {
+                    app.input.insert_str(format!("/remove {jid}"));
+                    app.focus = FocusTarget::Input;
+                    active_chat_log_mut(app)
+                        .push(format!("→ Press Enter to remove {jid}"));
+                }
+                Some(_) => active_chat_log_mut(app).push(
+                    "ℹ Draft in the input — remove not staged".into(),
+                ),
+                None => active_chat_log_mut(app)
+                    .push("ℹ No contact under the cursor — roster untouched".into()),
+            }
+        }
+        MenuAction::ToggleGroup => {
+            let group = match &app.context_menu.subject {
+                MenuSubject::Group { name, .. } => Some(name.clone()),
+                _ => None,
+            };
+            match group {
+                Some(group) => app.toggle_roster_group(&group),
+                None => active_chat_log_mut(app)
+                    .push("ℹ No group under the cursor".into()),
+            }
+        }
+        MenuAction::SearchSender => {
+            let term = match &app.context_menu.subject {
+                MenuSubject::Occupant { occupant, .. } => Some(occupant.nick.clone()),
+                MenuSubject::Message { sender, own, .. } => sender.clone().filter(|_| !*own),
+                _ => None,
+            };
+            match term {
+                Some(term) => app.begin_search(&term),
+                None => active_chat_log_mut(app)
+                    .push("ℹ Nothing to search for here".into()),
+            }
+        }
+
         MenuAction::AddWord => {
             // Слово помнится с момента открытия меню: переизвлекать его по
             // колонке здесь значило бы зависеть от того, успел ли лог сдвинуться
@@ -973,6 +1505,8 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
     let menu = &app.context_menu;
     // Геометрия — из menu_rect: тот же прямоугольник меряет хит-тест клика.
     let area = menu_rect(menu, frame.area());
+    // Сколько колонок остаётся подписи: рамка с двух сторон плюс отметка выбора.
+    let label_room = usize::from(area.width.saturating_sub(4));
 
     // Затемнение фона (Clear + полупрозрачный виджет)
     shield_overlay(frame, area);
@@ -991,7 +1525,11 @@ pub fn render_context_menu(frame: &mut ratatui::Frame, app: &App) {
             } else {
                 Style::default().fg(app.theme.menu_item)
             };
-            ListItem::new(format!("{}{}", prefix, item.label)).style(style)
+            // Подпись обрезается здесь, а не молча на границе списка: `List`
+            // режет по колонке без многоточия, и «Remove from roster…» терял бы
+            // хвост без всякого вида.
+            let label = truncate_chars(&item.label, label_room);
+            ListItem::new(format!("{}{}", prefix, label)).style(style)
         })
         .collect();
 
@@ -1216,45 +1754,8 @@ pub fn is_own_chat_line(body: &str) -> bool {
 /// Извлечь (bare_jid, body) из форматированной строки буфера.
 /// Используется для дедупа MAM/SQLite/carbon при вставке.
 pub fn line_to_message_key(line: &str) -> Option<(String, String)> {
-    let line = line.trim_start();
-    let line = line.strip_prefix(BACKFILL_MARK).unwrap_or(line);
-    // Галочка XEP-0184 прилетает в начало той же строки. Если её не снять,
-    // подтверждённое сообщение перестанет узнавать собственную копию из
-    // архива и MAM-backfill выложит его вторым экземпляром.
-    let line = line.strip_prefix("✓ ").unwrap_or(line);
-    let after_bracket = line.strip_prefix('[').and_then(|rest| {
-        rest.find(']')
-            .map(|close| (close, &rest[close + 1..]))
-    })?;
-    let (close_bracket, after_bracket) = after_bracket;
-    // Префикс до первой `]` обязан выглядеть как метка времени: строки,
-    // которые пишет клиент сам («[MAM] …», «[!] …»), не сообщения и дедупить
-    // ими архив нельзя.
-    if !timestamp_prefix_ok(&line[..close_bracket + 1]) {
-        return None;
-    }
-    let open_angle = after_bracket.find('<')?;
-    // Между меткой и тегом отправителя не может быть произвольного текста: там
-    // стоит маркер архивной выкладки (`🕰️`), метка OpenPGP и — для комнаты —
-    // тег `[room@conference]`. Всё прочее (например, тема конференции, где
-    // кто-то написал «<me> ok») сообщением не является, а разборщить такой
-    // текст в пару (sender, body) — значит молча подавить настоящую реплику.
-    if !sender_tag_prefix_ok(&after_bracket[..open_angle]) {
-        return None;
-    }
-    let close_angle = after_bracket[open_angle..].find('>')? + open_angle;
-    // Тело — после «> » (`format_chat_line`). Строка может обрываться сразу за
-    // скобкой, поэтому `get`, а не срез: срез за границей — panic, а текст
-    // строк частично приходит с сервера.
-    let body = after_bracket.get(close_angle + 2..)?.to_string();
-    let raw_sender = &after_bracket[open_angle + 1..close_angle];
-    // Пустой отправитель — не сообщение (тема конференции пишется как
-    // «[..] <...>» без никнейма); ключ с пустым отправителем склеил бы
-    // несвязанные строки в одну.
-    if raw_sender.is_empty() {
-        return None;
-    }
-    Some((bare_key(raw_sender), body))
+    let parts = chat_line(line)?;
+    Some((bare_key(parts.sender), parts.body.to_string()))
 }
 
 /// true, если префикс похож на метку времени, а не на служебную пометку:

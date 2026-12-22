@@ -1683,11 +1683,11 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 ("Alt+N / Alt+P", "next / previous buffer"),
                 ("Ctrl+Tab / Ctrl+PgDn", "next buffer"),
                 ("Ctrl+Shift+Tab / Ctrl+PgUp", "previous buffer"),
-                ("Menu / F10", "context menu on current message"),
+                ("Menu / F10", "context menu on the selected row / last message"),
                 ("Ctrl+q (empty input)", "quit"),
                 ("Mouse scroll", "scroll roster / chat"),
                 ("Left click (roster)", "open chat"),
-                ("Right click", "context menu"),
+                ("Right click", "context menu — items follow what is under the cursor"),
             ];
             for (key, desc) in KEYS {
                 log.push(format!("  {:<21}— {}", key, desc));

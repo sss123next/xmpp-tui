@@ -746,21 +746,89 @@ use crate::test_harness::*;
     }
 
 
+    /// Меню живёт над сообщением и показывает только применимые к нему пункты.
+    /// Прежние пять пунктов на пустом месте были обещанием, которое клиент не
+    /// мог выполнить: человек звал меню в пустоту и получал список действий
+    /// над ничем, каждый из которых отвечал отказом.
     #[test]
     fn test_context_menu_show() {
         let mut app = make_app();
-        assert!(!app.context_menu.visible);
-        // Right click at position should show menu (if enabled)
         app.ui.mouse.right_click_menu = true;
-        show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut()
+            .messages
+            .push("[12:00] <alice> привет".to_string());
+
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        let (x, y) = (layout.chat_inner.x + 1, layout.chat_inner.top());
+        show_context_menu(x, y, &mut app, area);
         assert!(app.context_menu.visible);
-        // Пять пунктов: Copy text, Copy raw, Reply, Quote, Open in Browser.
-        // Шестого («Add to dictionary») здесь нет намеренно: `make_app()` — это
-        // приложение без словаря, а пункт без словаря обещал бы невозможное
-        // (см. test_the_dictionary_item_needs_a_dictionary).
-        assert_eq!(app.context_menu.items.len(), 5);
-        assert_eq!(app.context_menu.x, 10);
-        assert_eq!(app.context_menu.y, 5);
+        assert_eq!(app.context_menu.x, x);
+        assert_eq!(app.context_menu.y, y);
+
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert!(labels.contains(&"Copy text"), "{labels:?}");
+        assert!(labels.contains(&"Copy raw"), "{labels:?}");
+        assert!(
+            labels.contains(&"Reply to alice@example.org"),
+            "адресат берётся из отправителя строки, а не из-под курсора: {labels:?}"
+        );
+        assert!(labels.contains(&"Quote"), "{labels:?}");
+        assert!(
+            !labels.iter().any(|l| l.starts_with("Open")),
+            "над строкой без ссылки пункта про браузер быть не должно: {labels:?}"
+        );
+        assert!(
+            !labels.contains(&"Copy JID"),
+            "адрес под курсором не найден — пункт врал бы: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("Mention")),
+            "упомянуть можно участника комнаты, не собеседника 1-на-1: {labels:?}"
+        );
+    }
+
+
+    /// Пустое место ленты — не повод для меню: пунктов нет, меню нет. Открытое
+    /// меню без пунктов — это рамка, съевшая три строки журнала и закрывшая
+    /// ответ.
+    #[test]
+    fn test_the_menu_stays_shut_over_empty_space() {
+        let mut app = make_app();
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        // Одно сообщение в самом верху — всё, что ниже него, пусто.
+        app.buffers.active_mut()
+            .messages
+            .push("[12:00] <alice> привет".to_string());
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.bottom() - 1,
+            &mut app,
+            area,
+        );
+        assert!(
+            !app.context_menu.visible,
+            "меню над пустотой не открывается: {:?}",
+            app.context_menu.items
+        );
     }
 
 
@@ -778,7 +846,27 @@ use crate::test_harness::*;
     fn test_the_menu_does_not_open_in_someone_elses_shadow() {
         let mut app = make_app();
         let area = Rect::new(0, 0, 80, 24);
-        show_context_menu(80, 12, &mut app, area);
+        // Меню открывается только над тем, для чего есть пункты, — поэтому под
+        // ленту кладём сообщение и бьём по его правому краю: рамка меню всё
+        // равно упрётся в правую границу экрана.
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut()
+            .messages
+            .push("[12:00] <alice> привет".to_string());
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.right() - 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
+        assert!(app.context_menu.visible, "меню над сообщением открыто");
         let rect = menu_rect(&app.context_menu, area);
         assert!(rect.x >= 2, "меню прижато к правому краю: {rect:?}");
 
@@ -1161,7 +1249,12 @@ use crate::test_harness::*;
             area,
         );
 
-        let labels: Vec<&str> = app.context_menu.items.iter().map(|it| it.label).collect();
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
         assert!(
             labels.iter().any(|l| l.contains("dictionary")),
             "словарь не имеет права исчезать из-за нового пункта: {labels:?}"
@@ -1341,7 +1434,22 @@ use crate::test_harness::*;
     #[test]
     fn test_context_menu_close() {
         let mut app = make_app();
-        show_context_menu(10, 5, &mut app, Rect::new(0, 0, 100, 30));
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        app.buffers.active_mut()
+            .messages
+            .push("[12:00] <alice> привет".to_string());
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
         assert!(app.context_menu.visible);
 
         // Simulate click outside menu → close
@@ -1515,20 +1623,55 @@ use crate::test_harness::*;
     }
 
 
+    /// Хит-тест обязан покрывать ОТРИСОВАННУЮ ширину. Прежняя константа
+    /// `MENU_WIDTH` сидела и в рендере, и в клике, но стоило подписи вырасти
+    /// («Reply to alice@example.org») — и правый край пункта попадал в колонку,
+    /// которую клик считал «вне меню», а не «вне пункта»: меню закрывалось
+    /// вместо выбора.
     #[test]
     fn test_context_menu_click_covers_rendered_width() {
         let screen = Rect::new(0, 0, 100, 30);
         let mut app = make_app();
-        show_context_menu(10, 5, &mut app, screen);
-        app.context_menu.target = Some("https://example.org".into());
-        assert_eq!(menu_rect(&app.context_menu, screen).width, MENU_WIDTH);
-        // «Quote» — четвёртый пункт (0 = Copy text, 1 = Copy raw, 2 = Reply).
-        click_menu_at(&mut app, screen, MENU_WIDTH - 2, 4);
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push(
+            "[12:00] <alice> смотри https://example.org/docs".to_string(),
+        );
+        let layout = screen_layout(
+            screen,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(screen.height),
+        );
+        // Колонка самой ссылки: «[12:00] <alice> смотри » — 23 колонки до неё.
+        show_context_menu(
+            layout.chat_inner.x + 23,
+            layout.chat_inner.top(),
+            &mut app,
+            screen,
+        );
+        assert!(app.context_menu.visible);
+        let width = menu_rect(&app.context_menu, screen).width;
+        assert_eq!(width, menu_width(&app.context_menu.items));
+        assert!(
+            width > MENU_WIDTH,
+            "длинные подписи обязаны расширять меню, а не обрезаться: {width}"
+        );
+
+        let quote_row = app
+            .context_menu
+            .items
+            .iter()
+            .position(|it| it.action == MenuAction::Quote)
+            .expect("цитата есть над любым сообщением");
+        // Последний отрисованный столбец строки пункта — клик обязан попасть в
+        // пункт, а не за его край.
+        click_menu_at(&mut app, screen, width - 2, quote_row as u16 + 1);
         assert!(!app.context_menu.visible, "меню закрыто после выбора");
         assert_eq!(
             app.input.lines()[0],
-            "> https://example.org",
-            "пункт выполнен"
+            "> @alice: смотри https://example.org/docs",
+            "пункт выполнен, а не проглочен краем меню"
         );
     }
 
@@ -1537,8 +1680,22 @@ use crate::test_harness::*;
     fn test_context_menu_border_click_is_not_an_item() {
         let screen = Rect::new(0, 0, 100, 30);
         let mut app = make_app();
-        show_context_menu(10, 5, &mut app, screen);
-        app.context_menu.target = Some("https://example.org".into());
+        let layout = screen_layout(
+            screen,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(screen.height),
+        );
+        app.buffers.active_mut()
+            .messages
+            .push("[12:00] <alice> привет".to_string());
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            screen,
+        );
+        assert!(app.context_menu.visible, "меню открыто над сообщением");
         click_menu_at(&mut app, screen, 1, 0);
         assert!(!app.context_menu.visible, "меню закрыто");
         assert!(app.input.lines()[0].is_empty(), "пункт не выполнен");
@@ -1549,11 +1706,593 @@ use crate::test_harness::*;
     fn test_menu_rect_clamped_to_screen() {
         let screen = Rect::new(0, 0, 100, 30);
         let mut app = make_app();
-        show_context_menu(97, 29, &mut app, screen);
+        let layout = screen_layout(
+            screen,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(screen.height),
+        );
+        // Стольких сообщений хватает, чтобы окно ленты было полным: тогда
+        // правый нижний угол внутренности — строка сообщения, а не пустота.
+        for i in 0..40 {
+            app.buffers.active_mut()
+                .messages
+                .push(format!("[12:00] <alice@example.org> m{i}"));
+        }
+        let (x, y) = (
+            layout.chat_inner.right() - 1,
+            layout.chat_inner.bottom() - 1,
+        );
+        show_context_menu(x, y, &mut app, screen);
+        assert!(app.context_menu.visible, "точка попала в сообщение");
         let rect = menu_rect(&app.context_menu, screen);
-        assert_eq!(app.context_menu.x, 97, "сырая позиция курсора сохраняется");
+        assert_eq!(app.context_menu.x, x, "сырая позиция курсора сохраняется");
         assert_eq!(rect.right(), screen.width, "прижато к правому краю");
-        assert_eq!(rect.bottom(), screen.height, "и к нижнему");
+        assert!(rect.bottom() <= screen.height, "за нижний край не вылезло: {rect:?}");
+
+        // И вертикальный прижим: то же меню, сброшенное на последнюю строку
+        // экрана, обязана влезть целиком, а не съехать за границу.
+        app.context_menu.y = screen.height - 1;
+        let low = menu_rect(&app.context_menu, screen);
+        assert_eq!(low.bottom(), screen.height, "прижато и к нижнему: {low:?}");
+    }
+
+
+    // ------------------------------------------------------ меню над ростером
+    //
+    // Правый клик по контакту и по участнику комнаты раньше показывал меню
+    // сообщения: «Copy text», «Quote», «Reply» — и отказ на каждом. У контакта
+    // есть свои действия, и меню обязано предлагать их.
+
+    fn contact(entry: &str, display: &str, groups: &[&str]) -> RosterEntry {
+        RosterEntry {
+            jid: entry.into(),
+            display: display.into(),
+            presence: RosterPresence::Online,
+            groups: groups.iter().map(|g| g.to_string()).collect(),
+            roster_name: None,
+        }
+    }
+
+    /// Строка ростера, на которой нарисован контакт: та же арифметика окна, что
+    /// у рендера, — тест не имеет права угадывать ряд.
+    fn roster_row_of(app: &App, needle: &str) -> usize {
+        roster_rows(app)
+            .iter()
+            .position(|row| match row {
+                RosterRow::Contact(key) => key == needle,
+                RosterRow::Header(_) => false,
+            })
+            .expect("контакт в списке ростера")
+    }
+
+    /// Меню на контакте — про контакт: открыть разговор, копировать адрес,
+    /// закрыть вкладку, убрать из ростера. Пунктов про строку журнала здесь нет,
+    /// потому что строки журнала под курсором нет.
+    #[test]
+    fn test_the_roster_contact_menu_offers_contact_actions() {
+        let mut app = make_app();
+        app.roster.insert(
+            crate::xmpp::bare_key("alice@example.org"),
+            contact("alice@example.org", "Alice", &["Друзья"]),
+        );
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        let row = roster_row_of(&app, "alice@example.org");
+        show_context_menu(
+            layout.roster_inner.x + 1,
+            layout.roster_inner.top() + row as u16,
+            &mut app,
+            area,
+        );
+        assert!(app.context_menu.visible, "меню на контакте открыто");
+
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert!(labels.contains(&"Open chat"), "{labels:?}");
+        assert!(labels.contains(&"Copy JID"), "{labels:?}");
+        assert!(
+            labels.contains(&"Copy name"),
+            "имя отличается от адреса — его и предложить можно: {labels:?}"
+        );
+        assert!(labels.contains(&"Remove from roster…"), "{labels:?}");
+        assert!(
+            !labels.contains(&"Quote") && !labels.contains(&"Copy text"),
+            "над контактом нет сообщения, которое можно цитировать: {labels:?}"
+        );
+        assert!(
+            !labels.contains(&"Close tab"),
+            "вкладки разговора ещё нет — пункта про закрытие быть не должно: {labels:?}"
+        );
+    }
+
+    /// Заголовок группы — единственное честное действие: свернуть/развернуть.
+    #[test]
+    fn test_the_roster_header_menu_only_folds_the_group() {
+        let mut app = make_app();
+        app.roster.insert(
+            crate::xmpp::bare_key("alice@example.org"),
+            contact("alice@example.org", "Alice", &["Друзья"]),
+        );
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.roster_inner.x + 1,
+            layout.roster_inner.top(),
+            &mut app,
+            area,
+        );
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Collapse group"], "{labels:?}");
+
+        let action = app.context_menu.items[0].action;
+        execute_menu_action(action, &mut app);
+        // Развёрнутая группа стала свёрнутой — и подпись над ней обязана
+        // об этом сказать, иначе второй клик вернул бы меню с той же ложью.
+        show_context_menu(
+            layout.roster_inner.x + 1,
+            layout.roster_inner.top(),
+            &mut app,
+            area,
+        );
+        let folded: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert_eq!(folded, ["Expand group"], "{folded:?}");
+    }
+
+    /// Хит-тест ростера обязан смотреть в то же окно, что рисует панель. Сырой
+    /// `offset` после прокрутки за край выдавал индекс за концом списка: клик по
+    /// последней строке не попадал ни во что, и меню не открывалось вовсе.
+    #[test]
+    fn test_the_roster_hit_test_follows_the_rendered_window() {
+        let mut app = make_app();
+        for jid in ["ann@example.org", "bob@example.org", "cid@example.org"] {
+            app.roster
+                .insert(crate::xmpp::bare_key(jid), contact(jid, jid, &[]));
+        }
+        app.roster_offset = 99;
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        let top = layout.roster_inner.top();
+        let hit = roster_row_at(&app, &layout, layout.roster_inner.x + 1, top);
+        assert!(
+            matches!(hit, Some((_, RosterRow::Contact(ref key))) if key == "cid@example.org"),
+            "первая строка окна после прокрутки за край — последняя строка списка: {hit:?}"
+        );
+
+        show_context_menu(layout.roster_inner.x + 1, top, &mut app, area);
+        assert!(
+            app.context_menu.visible,
+            "клик по последней строке обязан открыть меню контакта"
+        );
+        assert!(
+            app.context_menu
+                .items
+                .iter()
+                .any(|it| it.label == "Remove from roster…"),
+            "меню относится к cid, а не к пустоте"
+        );
+    }
+
+    /// «Remove from roster…» необратим и уносит историю: пункт подставляет
+    /// команду в пустую строку ввода и ждёт Enter. Черновик человека он не имеет
+    /// права сдвигать.
+    #[test]
+    fn test_removing_a_contact_is_staged_into_an_empty_input() {
+        let mut app = make_app();
+        app.roster.insert(
+            crate::xmpp::bare_key("alice@example.org"),
+            contact("alice@example.org", "Alice", &[]),
+        );
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        let row = roster_row_of(&app, "alice@example.org");
+        let open = |app: &mut App| {
+            show_context_menu(
+                layout.roster_inner.x + 1,
+                layout.roster_inner.top() + row as u16,
+                app,
+                area,
+            );
+        };
+
+        open(&mut app);
+        let remove = app
+            .context_menu
+            .items
+            .iter()
+            .find(|it| it.label == "Remove from roster…")
+            .expect("пункт на месте")
+            .action;
+        execute_menu_action(remove, &mut app);
+        assert_eq!(
+            app.input.lines()[0],
+            "/remove alice@example.org",
+            "команда подставлена, но не выполнена"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Enter to remove alice@example.org"),
+            "пункт обязан сказать, что ждёт подтверждения: {log}"
+        );
+
+        // Черновик дороже пункта.
+        app.input = TextArea::default();
+        app.input.insert_str("неотправленное");
+        open(&mut app);
+        execute_menu_action(remove, &mut app);
+        assert_eq!(
+            app.input.lines()[0],
+            "неотправленное",
+            "текст человека не сдвинут и не удалён"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("Draft in the input"),
+            "отказ называет причину: {log}"
+        );
+    }
+
+    /// Клавиша меню (F10) обязана открывать меню НАД ТЕМ, где каретка: над
+    /// выделенным контактом, а не в правом верхнем углу ленты, где меню
+    /// предлагало пункты над пустотой.
+    #[test]
+    fn test_the_menu_key_opens_over_the_selected_contact() {
+        let mut app = make_app();
+        app.roster.insert(
+            crate::xmpp::bare_key("alice@example.org"),
+            contact("alice@example.org", "Alice", &[]),
+        );
+        app.focus = FocusTarget::Roster;
+        app.roster_selected = roster_row_of(&app, "alice@example.org");
+        app.roster_offset = 0;
+
+        let area = Rect::new(0, 0, 100, 30);
+        open_context_menu_here(&mut app, area);
+        assert!(app.context_menu.visible, "Menu над выделенным контактом");
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        assert!(
+            contains(layout.roster_inner, app.context_menu.x, app.context_menu.y),
+            "меню стоит в панели ростера, а не над лентой: {:?}",
+            (app.context_menu.x, app.context_menu.y)
+        );
+        assert!(
+            app.context_menu
+                .items
+                .iter()
+                .any(|it| it.action == MenuAction::OpenChat),
+            "пункты — про контакт"
+        );
+
+        let open_chat = MenuAction::OpenChat;
+        execute_menu_action(open_chat, &mut app);
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("alice@example.org"),
+            "Открыть разговор — это и сменить адресата"
+        );
+        assert_eq!(app.focus, FocusTarget::Input, "каретка — во вводе");
+    }
+
+    // ------------------------------------------------------ меню над участниками
+
+    /// Меню на участнике комнаты — про участника: личный разговор, упоминание,
+    /// поиск его реплик, копировать ник. Личный адрес участника часто скрыт,
+    /// поэтому «Copy JID» появляется только когда сервер его раскрыл.
+    #[test]
+    fn test_the_occupant_menu_offers_room_actions() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        let room = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(room);
+
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.roster_inner.x + 1,
+            layout.roster_inner.top(),
+            &mut app,
+            area,
+        );
+        assert!(app.context_menu.visible, "меню на участнике открыто");
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert!(labels.contains(&"Open chat"), "{labels:?}");
+        assert!(labels.contains(&"Mention @bob"), "{labels:?}");
+        assert!(labels.contains(&"Search in room"), "{labels:?}");
+        assert!(labels.contains(&"Copy nick"), "{labels:?}");
+        assert!(
+            !labels.contains(&"Copy JID"),
+            "сервер не раскрыл JID участника — пункт врал бы: {labels:?}"
+        );
+        assert!(
+            !labels.contains(&"Quote") && !labels.contains(&"Remove from roster…"),
+            "над списком участников нет сообщения и нет записи ростера: {labels:?}"
+        );
+
+        let mention = MenuAction::Mention;
+        execute_menu_action(mention, &mut app);
+        assert_eq!(
+            app.input.lines().concat(),
+            "@bob ",
+            "упоминание подставлено в ввод"
+        );
+    }
+
+    /// Menu над выделенным участником — та же клавиша, что над ростером.
+    #[test]
+    fn test_the_menu_key_opens_over_the_selected_occupant() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        let room = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(room);
+        app.focus = FocusTarget::Occupants;
+        app.occupants_selected = 0;
+        app.occupants_offset = 0;
+
+        let area = Rect::new(0, 0, 100, 30);
+        open_context_menu_here(&mut app, area);
+        assert!(app.context_menu.visible, "Menu над выделенным участником");
+        assert!(
+            app.context_menu
+                .items
+                .iter()
+                .any(|it| it.label == "Mention @bob"),
+            "пункты — про участника: {:?}",
+            app.context_menu
+                .items
+                .iter()
+                .map(|it| it.label.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Строка, на которой нарисована последняя реплика лога: сообщения короче
+    /// панели, окно начинается с её верхнего края. Служебные строки комнаты
+    /// («bob joined») тоже занимают строку, поэтому ряд считается по их числу,
+    /// а не берётся «сверху».
+    fn last_message_row_of(app: &App, inner: Rect) -> u16 {
+        inner.top() + (app.buffers.active().messages.len().saturating_sub(1) as u16)
+    }
+
+    /// Ответ в комнате идёт на `room/nick` (XEP-0045 §7.5) и берётся из
+    /// отправителя кликнутая строки: раньше адресатом считалось «то, что под
+    /// курсором», и в 99 случаях из ста курсор стоял не на адресе — меню
+    /// отвечало «No recipient under the cursor».
+    #[test]
+    fn test_the_menu_replies_to_the_room_sender() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", None));
+        let room = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(room);
+        // Мы в комнате — «me», а не bob: иначе bob был бы наш собственный ник и
+        // строка его оказалась бы нашей репликой.
+        app.room_nicks
+            .insert("room@conf.test".into(), "me".into());
+        app.buffers.active_mut().messages.push(
+            "[12:00] [room@conf.test] <bob> привет".to_string(),
+        );
+
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        // Курсор — в начало текста реплики, далеко от ника: адресат обязан
+        // найтись всё равно, потому что его берут из строки, а не из-под курсора.
+        show_context_menu(
+            layout.chat_inner.x + 20,
+            last_message_row_of(&app, layout.chat_inner),
+            &mut app,
+            area,
+        );
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert!(
+            labels.contains(&"Reply to @bob"),
+            "адресат — отправитель строки: {labels:?}"
+        );
+
+        execute_menu_action(MenuAction::Reply, &mut app);
+        assert_eq!(
+            app.current_target.as_deref(),
+            Some("room@conf.test/bob"),
+            "личный ответ участнику комнаты"
+        );
+        let log = active_chat_log(&app).last().cloned().unwrap_or_default();
+        assert!(log.contains("Reply to"), "действие слышно в логе: {log}");
+    }
+
+    /// Свою реплику комнаты отвечать себе бессмысленно, и упоминать себя тоже:
+    /// таких пунктов над своей строкой нет.
+    #[test]
+    fn test_the_menu_over_our_own_room_line_offers_no_reply_to_ourselves() {
+        let mut app = make_app();
+        app.handle_xmpp_event(room_join_event("room@conf.test", "me", None));
+        let room = app.buffers.find_by_jid("room@conf.test").unwrap();
+        app.activate_buffer(room);
+        app.room_nicks
+            .insert("room@conf.test".into(), "me".into());
+        app.buffers.active_mut().messages.push(
+            "[12:00] [room@conf.test] <me> я сказал".to_string(),
+        );
+
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            last_message_row_of(&app, layout.chat_inner),
+            &mut app,
+            area,
+        );
+        let labels: Vec<&str> = app
+            .context_menu
+            .items
+            .iter()
+            .map(|it| it.label.as_str())
+            .collect();
+        assert!(
+            labels.contains(&"Copy text") && labels.contains(&"Quote"),
+            "своя реплика — всё ещё сообщение, которое можно скопировать: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.starts_with("Reply to @me")),
+            "отвечать себе некому: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.starts_with("Mention")),
+            "упоминать себя незачем: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"Reply to the room") || labels.contains(&"Reply to room@conf.test"),
+            "комната как адресат остаётся: {labels:?}"
+        );
+    }
+
+    // ------------------------------------------------------------- цитата, ссылка
+
+    /// Цитата вставляется с новой строки и оставляет каретку на пустой строке
+    /// под ней: вставленная в середину черновика, она превращала набранное в
+    /// цитируемый текст, а каретка оставалась в конце чужой строки.
+    #[test]
+    fn test_quoting_a_message_keeps_the_draft_and_breaks_the_line() {
+        let mut app = make_app();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push(
+            "[12:00] <alice@example.org> как дела?".to_string(),
+        );
+        app.input.insert_str("привет, ");
+
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        show_context_menu(
+            layout.chat_inner.x + 1,
+            layout.chat_inner.top(),
+            &mut app,
+            area,
+        );
+        execute_menu_action(MenuAction::Quote, &mut app);
+
+        let lines = app.input.lines();
+        assert_eq!(lines[0], "привет, ", "черновик цел: {lines:?}");
+        assert_eq!(lines[1], "> @alice@example.org: как дела?", "{lines:?}");
+        assert_eq!(lines.len(), 3, "под цитатой пустая строка для ответа: {lines:?}");
+        assert_eq!(app.input.cursor(), (2, 0), "каретка готова печатать ответ");
+    }
+
+    /// Пункты про ссылку — только над ссылкой, и подпись «Open …» называет хост:
+    /// «Open in Browser» над строкой без ссылки был механикой, которую не
+    /// понять ни до клика, ни после.
+    #[test]
+    fn test_the_link_items_appear_only_over_the_link() {
+        let mut app = make_app();
+        let alice = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(alice);
+        app.buffers.active_mut().messages.push(
+            "[12:00] <alice> смотри https://example.org/docs".to_string(),
+        );
+        let area = Rect::new(0, 0, 100, 30);
+        let layout = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(area.height),
+        );
+        let labels_at = |col: u16, app: &mut App| -> Vec<String> {
+            show_context_menu(
+                layout.chat_inner.x + col,
+                layout.chat_inner.top(),
+                app,
+                area,
+            );
+            app.context_menu
+                .items
+                .iter()
+                .map(|it| it.label.clone())
+                .collect()
+        };
+
+        let on_link = labels_at(23, &mut app);
+        assert!(
+            on_link.iter().any(|l| l == "Copy link"),
+            "{on_link:?}"
+        );
+        assert!(
+            on_link.iter().any(|l| l == "Open example.org"),
+            "подпись пункта называет, куда он ведёт: {on_link:?}"
+        );
+
+        let off_link = labels_at(1, &mut app);
+        assert!(
+            !off_link
+                .iter()
+                .any(|l| l.contains("link") || l.starts_with("Open")),
+            "над текстом пункта про браузер нет: {off_link:?}"
+        );
     }
 
 
@@ -2198,6 +2937,11 @@ use crate::test_harness::*;
     }
 
 
+    /// Левый клик по вводу каретку не двигает (преобразования колонки в позицию
+    /// каретки нет), правый клик меню не открывает: над вводом нет строки
+    /// журнала, и прежние пять пунктов обещали копировать и цитировать то, чего
+    /// под курсором нет. Меню над самым свежим сообщением зовётся клавишей Menu
+    /// (F10) — она знает, куда смотреть, даже когда фокус на вводе.
     #[test]
     fn test_a_left_click_in_the_input_zone_moves_the_caret_nowhere() {
         let area = Rect::new(0, 0, 60, 12);
@@ -2205,6 +2949,7 @@ use crate::test_harness::*;
         app.input.insert_str("hello world");
         app.input.move_cursor(CursorMove::Head);
         app.ui.mouse.right_click_menu = true;
+        app.focus = FocusTarget::Input;
 
         let screen = screen_layout(area, app.tab_visible(), 0, app.input_height(area.height));
         let inner = screen.input.inner(Margin::new(1, 1));
@@ -2228,8 +2973,23 @@ use crate::test_harness::*;
 
         handle_mouse(click(event::MouseButton::Right), &mut app, area);
         assert!(
-            app.context_menu.visible,
-            "правый клик по полю ввода обязан открыть контекстное меню"
+            !app.context_menu.visible,
+            "над полем ввода нет того, для чего есть пункты: {:?}",
+            app.context_menu.items
+        );
+
+        // Появилось сообщение — и Menu сама находит его последнюю строку.
+        app.buffers.active_mut()
+            .messages
+            .push("[12:00] <alice> привет".to_string());
+        open_context_menu_here(&mut app, area);
+        assert!(app.context_menu.visible, "Menu над последним сообщением");
+        assert!(
+            app.context_menu
+                .items
+                .iter()
+                .any(|it| it.action == MenuAction::Quote),
+            "пункты относятся к сообщению, а не к полю ввода"
         );
     }
 
