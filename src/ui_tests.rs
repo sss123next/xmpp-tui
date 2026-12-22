@@ -5198,3 +5198,32 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
             .groups = vec!["Work".into()];
         check(&app);
     }
+
+    #[test]
+    fn t_visual_tick_due_follows_typing_expiry() {
+        // Кадр в простое теперь только по событиям; единственный часовой
+        // механизм картинки — гаснущая отметка «печатает».
+        let mut app = make_app();
+        let t0 = Instant::now();
+        assert!(
+            app.next_visual_deadline().is_none(),
+            "без отметок тикать нечему"
+        );
+        assert!(!app.visual_tick_due(t0, t0));
+
+        app.typing.push(("alice@example.org".into(), t0));
+        assert!(
+            !app.visual_tick_due(t0, t0),
+            "свежая отметка — кадр ещё честный"
+        );
+
+        // Просрочка: отметка уже должна была погаснуть, а экран держит её.
+        app.typing[0].1 = t0 - TYPING_TIMEOUT;
+        assert!(
+            app.visual_tick_due(t0 - TYPING_TIMEOUT, t0),
+            "просроченная отметка обязана требовать кадр"
+        );
+        // Кадр после просрочки закрывает дедлайн: рисовать снова незачем,
+        // хоть просроченная отметка и лежит в списке до следующего события.
+        assert!(!app.visual_tick_due(t0, t0));
+    }

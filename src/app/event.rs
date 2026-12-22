@@ -1197,6 +1197,24 @@ impl App {
         })
     }
 
+    /// Момент, когда картинка кадра устареет сама: отметки «печатает»
+    /// гаснут в `at + TYPING_TIMEOUT`, а после последнего дедлайна
+    /// экран статичен до следующего события. `None` — тикать нечему,
+    /// периодический рендер не нужен.
+    pub(crate) fn next_visual_deadline(&self) -> Option<Instant> {
+        self.typing
+            .iter()
+            .map(|(_, at)| *at + TYPING_TIMEOUT)
+            .min()
+    }
+
+    /// Истёк ли после последнего нарисованного кадра какой-нибудь
+    /// видимый таймер — надо перерисовать, хотя событий не было.
+    pub(crate) fn visual_tick_due(&self, last_render: Instant, now: Instant) -> bool {
+        self.next_visual_deadline()
+            .is_some_and(|due| due <= now && last_render < due)
+    }
+
     /// Обновить подсветку ошибок в строке ввода.
     pub fn update_spell_highlights(&mut self) {
         let checker = match &self.spell_checker {

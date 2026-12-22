@@ -3042,10 +3042,11 @@ async fn run_loop(
     // действии пользователя; снимается после рендера. Позволяет не дёргать
     // `terminal.draw()` впустую, что и было главной причиной 20% CPU.
     let mut dirty = true;
-    // Момент последнего рендера. Когда `dirty == false`, а время ушло дальше
-    // `render_idle_ms`, рендер всё равно происходит — для обновления
-    // composing-индикаторов, курсора и прочего, что должно тикать само.
-    let mut last_render = tokio::time::Instant::now();
+    // Момент последнего рендера. Когда `dirty == false`, кадр всё ещё
+    // может понадобиться: отметка «печатает» гаснет сама, через
+    // `TYPING_TIMEOUT` (`App::visual_tick_due`). Больше в кадре часов нет
+    // — мигание курсора на терминале, и без нас мигает.
+    let mut last_render = Instant::now();
 
     // Сохраняем cmd_tx в App для автоподгрузки истории и других нужд
     app.cmd_tx = Some(xmpp_cmd_tx.clone());
@@ -3096,17 +3097,22 @@ async fn run_loop(
             }
         }
 
-        // 2. Рендер — только если есть изменения (dirty) или истёк idle-таймер
-        //    (force_render, для обновления composing-индикаторов, курсора и пр.).
-        // idle_ms: частота рендера в простое. При фокусе — из конфига (мин. 50 мс),
-        // без фокуса — ×10 (1000–5000 мс). 50 мс снизу — чтобы пульс composing
-        // (50 мс tick_rate по XEP-0085) не терял такты.
+        // 1c. Отправка «paused» после того, как печать прекратилась, больше
+        //     не ждёт кадра: force_render стал событийным, а сама отправка
+        //     рисования не требует.
+        app.check_composing_timer(&xmpp_cmd_tx);
+
+        // 2. Рендер — только если есть изменения (dirty) или созрел видимый
+        //    таймер (погасшая отметка «печатает», `visual_tick_due`).
+        // idle_ms: частота пробуждения цикла — poll-клавиатуры и опроса
+        // XMPP-канала; 50 мс снизу — чтобы пульс composing (50 мс tick_rate
+        // по XEP-0085) не терял такты. Сам кадр по нему больше не ходит.
         let idle_ms = if app.focused {
             app.ui.render_idle_ms.max(50)
         } else {
             (app.ui.render_idle_ms * 10).min(5000).max(1000)
         };
-        let force_render = last_render.elapsed() >= tokio::time::Duration::from_millis(idle_ms);
+        let force_render = app.visual_tick_due(last_render, Instant::now());
         if dirty || force_render {
             // Страховка списка непрочитанного: `set_scroll` и `clear_lines`
             // меняют `unread` мимо менеджера, и без этого шага вкладка жила бы
@@ -3135,11 +3141,7 @@ async fn run_loop(
                 // расхождение невидимым вместо «сама зарастёт когда-нибудь».
                 terminal.clear()?;
             }
-            // check_composing_timer живёт здесь, а не на отдельном тике:
-            // после любого ввода рендер взводит dirty, так что таймер сработает;
-            // в простое — force_render подхватит.
-            app.check_composing_timer(&xmpp_cmd_tx);
-            last_render = tokio::time::Instant::now();
+            last_render = Instant::now();
             dirty = false;
             if resize_watch.stale(frame_area) {
                 dirty = true;

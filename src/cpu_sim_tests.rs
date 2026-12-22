@@ -6,7 +6,7 @@
 //!   cargo test --lib cpu_sim -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! Воспроизводит ритм `run_loop` (render-пауза из `render_idle_ms`, до
+//! Воспроизводит ритм `run_loop` (рендер по `dirty`/видимому таймеру, до
 //! `MAX_EVENTS_PER_TICK` событий за проход, `refresh_hotlist` + spell перед
 //! кадром) на TestBackend: ростер в 1000 контактов, три MUC-комнаты с
 //! участниками и историей, живой 1-на-1, периодический трафик и записка в
@@ -369,8 +369,9 @@ impl SceneReport {
 }
 
 /// Прогон одной сцены: events — (момент от старта, событие). Ритм цикла —
-/// как у `run_loop`: до 5 событий за проход, кадр по истечении `idle_ms`,
-/// сон до ближайшего дедлайна вместо `crossterm::event::poll`.
+/// как у `run_loop`: до 5 событий за проход, кадр при `dirty` или погасшей
+/// отметке «печатает», сон до ближайшего дедлайна вместо
+/// `crossterm::event::poll`.
 fn run_scene(
     stage: &mut Stage,
     name: &str,
@@ -379,11 +380,6 @@ fn run_scene(
     focused: bool,
 ) -> SceneReport {
     stage.app.focused = focused;
-    let idle_ms = if focused {
-        stage.app.ui.render_idle_ms.max(50)
-    } else {
-        (stage.app.ui.render_idle_ms * 10).clamp(1000, 5000)
-    };
     let mut ph: HashMap<String, Duration> = HashMap::new();
     let mut frames = 0usize;
     let mut events_done = 0usize;
@@ -391,7 +387,9 @@ fn run_scene(
 
     let cpu0 = cpu_seconds();
     let start = Instant::now();
-    let mut next_render = start + Duration::from_millis(idle_ms);
+    // Как в run_loop: кадр по факту изменений, а не по расписанию.
+    let mut dirty = true;
+    let mut last_render = start;
     let mut it = events.into_iter().peekable();
 
     while start.elapsed() < Duration::from_secs_f64(dur) {
@@ -438,27 +436,29 @@ fn run_scene(
             stage.app.handle_xmpp_event(ev);
             *ph.entry(kind.to_string()).or_insert(Duration::ZERO) += t.elapsed();
             events_done += 1;
+            dirty = true;
         }
         let t = Instant::now();
         stage.drain_cmds();
         *ph.entry("drain cmd channel".to_string()).or_insert(Duration::ZERO) += t.elapsed();
 
-        // 2. Кадр по расписанию — как force_render/dirty в run_loop.
-        if Instant::now() >= next_render {
+        // 2. Кадр — как в run_loop: когда есть что показывать (dirty) или
+        //    когда сама собой погасла отметка «печатает» (visual_tick_due).
+        if dirty || stage.app.visual_tick_due(last_render, Instant::now()) {
             let t = Instant::now();
             stage.frame();
             *ph.entry("frame (hotlist+spell+ui)".to_string()).or_insert(Duration::ZERO) +=
                 t.elapsed();
             frames += 1;
-            next_render += Duration::from_millis(idle_ms);
+            dirty = false;
+            last_render = Instant::now();
         }
 
         // 3. Сон до ближайшего дедлайна — вместо crossterm::event::poll.
-        let wake = next_render.min(
-            it.peek()
-                .map(|(at, _)| start + Duration::from_secs_f64(*at))
-                .unwrap_or(start + Duration::from_secs_f64(dur)),
-        );
+        let wake = it
+            .peek()
+            .map(|(at, _)| start + Duration::from_secs_f64(*at))
+            .unwrap_or(start + Duration::from_secs_f64(dur));
         let sleep = wake.saturating_duration_since(Instant::now());
         if !sleep.is_zero() {
             std::thread::sleep(sleep.min(Duration::from_millis(20)));
@@ -478,7 +478,7 @@ fn run_scene(
                 "кадров: {frames} (~{:.1}/с), событий: {events_done}, вставок в SQLite: {stores_done}",
                 frames as f64 / wall
             ),
-            format!("пауза рендера: {idle_ms} мс, focused={focused}"),
+            format!("рендер: по требованию (dirty/таймер отметки), focused={focused}"),
         ],
     }
 }
