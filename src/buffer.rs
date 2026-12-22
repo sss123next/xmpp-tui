@@ -123,6 +123,12 @@ pub struct Buffer {
     pub archive_cursor: Option<(i64, i64)>,
     /// Максимум строк в буфере (из конфига, по умолч. 2000).
     pub max_lines: usize,
+    /// Поколение содержимого: любой сдвиг или замена строк на существующих
+    /// индексах его увеличивает. Кэш высот чата ([`crate::App::height_cache`])
+    /// ключует строки им — записи протухают сами, без чистки: дописывание в
+    /// хвост под новым индексом остаётся валидным, а вставка в середину
+    /// обесценивает всё окно одним числом.
+    pub gen: u64,
 }
 
 impl Buffer {
@@ -141,6 +147,7 @@ impl Buffer {
             oldest_stamp: None,
             archive_cursor: None,
             max_lines: MAX_BUFFER_LINES,
+            gen: 0,
         }
     }
 
@@ -211,6 +218,7 @@ impl Buffer {
         let n = n.min(self.messages.len());
         self.messages.drain(..n);
         self.stamps.drain(..n.min(self.stamps.len()));
+        self.gen += 1;
     }
 
     /// Дописать `None` в `stamps` до длины `messages`, чтобы индексы снова
@@ -363,6 +371,7 @@ impl Buffer {
         self.align_stamps();
         self.stamps.insert(0, stamp);
         self.messages.insert(0, line);
+        self.gen += 1;
         self.clamp_scroll();
     }
 
@@ -376,6 +385,7 @@ impl Buffer {
         self.align_stamps();
         self.stamps.insert(pos, stamp);
         self.messages.insert(pos, line);
+        self.gen += 1;
         // Избыток уходит в дальний от читателя край. Раньше место освобождали
         // drain'ом головы ДО вставки: ниже окна всё уезжало на строку вверх, а
         // сама вставка прилетала в зону drain'а (позиция 0 оказывалась отрезана
@@ -485,6 +495,7 @@ impl Buffer {
     pub fn clear_lines(&mut self) {
         self.messages.clear();
         self.stamps.clear();
+        self.gen += 1;
         self.scroll = 0;
         self.cut = 0;
         self.unread = 0;
@@ -780,6 +791,7 @@ impl BufferManager {
                 let pos = pos.min(buf.messages.len());
                 buf.stamps.insert(pos, None);
                 buf.messages.insert(pos, line);
+                buf.gen += 1;
                 buf.clamp_scroll();
             }
         }

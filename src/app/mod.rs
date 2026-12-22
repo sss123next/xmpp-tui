@@ -497,6 +497,14 @@ pub struct App {
     /// [`App::roster_visible_height`], высоту пишет рисовальщик: без неё
     /// навигация не знает, где у окна нижний край, и каретка уезжала за него.
     pub popup_visible_rows: Cell<usize>,
+    /// Кэш высот чатовых строк: `(buf.id, Buffer::gen, idx, text_width)` →
+    /// экранная высота. `chat_row_height` каждый кадр разбирал markdown и
+    /// переносил всё окно ради одного числа (26 % стоимости кадра,
+    /// `research/perf-plan.md`); ключ поколенческий — мутация содержимого
+    /// обесценивает записи сама, чистка не нужна. Режим поиска
+    /// (`search_result_items`) ходит мимо кэша: там высота зависит от набора
+    /// совпадений. Сбрасывается при смене темы (`/theme`).
+    pub height_cache: std::cell::RefCell<std::collections::HashMap<(usize, u64, usize, usize), u16>>,
     /// JID-кандидаты для автодополнения (ростер + недавние).
     pub jid_candidates: Vec<String>,
     /// MUC-кандидаты для `/join` (букмарки + MUC-буферы).
@@ -719,6 +727,7 @@ impl App {
             search_pending: false,
             search_last_edit: None,
             search_result_items: HashMap::new(),
+            height_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             copy_mode: false,
             copy_selection: HashSet::new(),
             history,

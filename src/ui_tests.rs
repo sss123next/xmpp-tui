@@ -5026,3 +5026,81 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
     assert!(text.contains("<iq"), "станция не доехала до экрана: {text:?}");
     assert!(text.contains("id='p1'"), "атрибут станции потерялся: {text:?}");
 }
+
+    /// Кэш высот обязан отдавать ровно то же, что прямой пересчёт, — и
+    /// наполняться, иначе он не кэш, а оговорка.
+    #[test]
+    fn t_chat_height_cache_agrees_with_the_uncached_reference() {
+        use crate::ui::{chat_row_height, chat_row_height_uncached};
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("peer@example.org");
+        app.activate_buffer(idx);
+        let corpus = [
+            "short",
+            "a rather long message that surely wraps at any small width several times over",
+            "**bold** and a URL https://example.org/very/long/path/to/nowhere inline",
+            "😀🔑 mixed with кириллица and more words to wrap around",
+            "",
+        ];
+        for (n, body) in corpus.iter().enumerate() {
+            app.buffers.push_message(idx, (*body).to_string());
+            for width in [10usize, 23, 40] {
+                let cached = chat_row_height(&app, n, width);
+                assert_eq!(
+                    cached,
+                    chat_row_height_uncached(&app, n, width),
+                    "idx={n} width={width}: кэш врёт с рождения"
+                );
+                assert_eq!(chat_row_height(&app, n, width), cached, "повторный замер");
+            }
+        }
+        assert!(
+            !app.height_cache.borrow().is_empty(),
+            "кэш обязан наполняться"
+        );
+    }
+
+    /// Вставка в начало и в середину сдвигает содержимое под существующими
+    /// индексами — кэш, ключуемый поколением буфера, обязан следовать за
+    /// содержимым, а не за индексами.
+    #[test]
+    fn t_chat_height_cache_survives_shifting_mutation() {
+        use crate::ui::{chat_row_height, chat_row_height_uncached};
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("peer@example.org");
+        app.activate_buffer(idx);
+        app.buffers.push_message(idx, "short one".into());
+        app.buffers.push_message(
+            idx,
+            "a wonderfully long sentence full of words that must wrap at width twelve for sure".into(),
+        );
+        app.buffers.push_message(idx, "mid".into());
+        let check = |app: &crate::app::App, n: usize, tag: &str| {
+            for width in [7usize, 12, 30, 50] {
+                for i in 0..n {
+                    assert_eq!(
+                        chat_row_height(app, i, width),
+                        chat_row_height_uncached(app, i, width),
+                        "{tag}: idx={i} width={width}"
+                    );
+                }
+            }
+        };
+        check(&app, 3, "до вставок");
+
+        app.buffers.prepend_message_at(
+            idx,
+            "inserted archive line that is also long enough to wrap maybe".into(),
+            0,
+        );
+        assert_eq!(app.buffers.buffers[idx].messages.len(), 4);
+        check(&app, 4, "после вставки в начало");
+
+        app.buffers.buffers[idx].insert_at(2, "**bold markdown** marker".into(), None);
+        app.buffers.push_message(idx, "tail".into());
+        check(&app, 6, "после вставки в середину и хвоста");
+
+        app.buffers.buffers[idx].clear_lines();
+        app.buffers.push_message(idx, "fresh after clear".into());
+        check(&app, 1, "после clear_lines");
+    }

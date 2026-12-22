@@ -573,8 +573,7 @@ fn cpu_sim_idle_and_traffic() {
         .iter()
         .position(|b| b.kind == BufferKind::Muc && b.jid.as_deref() == Some(ROOMS[0]))
         .expect("комната");
-    bare.app.buffers.buffers[bare_idx].messages.clear();
-    bare.app.buffers.buffers[bare_idx].unread = 0;
+    bare.app.buffers.buffers[bare_idx].clear_lines();
     let t = Instant::now();
     for _ in 0..200 {
         bare.frame();

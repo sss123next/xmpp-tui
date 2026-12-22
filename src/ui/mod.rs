@@ -1734,6 +1734,35 @@ fn search_display_lines(
 /// ([`crate::app::scroll::scroll_chat`]). Ветка поиска мерится
 /// [`search_display_lines`], а не `make_message_line` — см. её документацию.
 pub fn chat_row_height(app: &App, idx: usize, text_width: usize) -> usize {
+    // Режим поиска мимо кэша: высота зависит от набора совпадений, а он
+    // живёт вне буфера и его поколение не двигает.
+    if app.search_result_items.contains_key(&app.buffers.active) {
+        return chat_row_height_uncached(app, idx, text_width);
+    }
+    let buf = app.buffers.active();
+    let key = (buf.id, buf.gen, idx, text_width);
+    if let Some(&h) = app.height_cache.borrow().get(&key) {
+        return h as usize;
+    }
+    let h = chat_row_height_uncached(app, idx, text_width);
+    // За гранью окна (сообщения ещё нет) не кешируем: дописывание в хвост
+    // поколение не двигает, и единица из будущего протухнуть не сможет.
+    if idx >= buf.messages.len() {
+        return h;
+    }
+    let mut cache = app.height_cache.borrow_mut();
+    // Заслон от разрастания: каждое новое поколение (резиз, вставка в
+    // середину) оставляет старые ключи мусором, а чистить их некому.
+    if cache.len() >= 65_536 {
+        cache.clear();
+    }
+    cache.insert(key, h.min(u16::MAX as usize) as u16);
+    h
+}
+
+/// Высота строки без кэша: разбор markdown и полный перенос. Эталон, с
+/// которым сверяется кэш, и путь для режима поиска.
+pub(crate) fn chat_row_height_uncached(app: &App, idx: usize, text_width: usize) -> usize {
     let theme = &app.theme;
     let lines = match (
         app.buffers.active().messages.get(idx),

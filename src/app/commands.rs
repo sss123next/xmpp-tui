@@ -999,6 +999,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 Some(new_theme) => {
                     let theme_name = new_theme.name.to_string();
                     app.theme = new_theme;
+                    // Высоты считались старой темой (стиль меняет перенос) —
+                    // кэш высот аннулируется вместе с ней.
+                    app.height_cache.borrow_mut().clear();
                     // Поле ввода красится напрямую, а не через виджет — обновляем вручную.
                     app.input
                         .set_style(Style::default().fg(app.theme.input_text));
