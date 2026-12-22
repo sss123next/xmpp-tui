@@ -435,7 +435,8 @@ tail -f ~/.local/state/xmpp-tui/xmpp-tui.log | grep -E 'mam-|MAM |extract_mam|Re
 
 ## См. также
 
-- [README.md](../README.md) — обзор, архитектура, клавиши
+- [README.md](../README.md) — обзор и быстрый старт
+- [docs/ARCHITECTURE.md](ARCHITECTURE.md) — как устроено внутри, реальные клавиши и история команд
 - [xmpp-tui.example.toml](../xmpp-tui.example.toml) — конфиг со всеми опциями
 - [docs/design/OPTIONS.md](../docs/design/OPTIONS.md) — детальный разбор каждого ключа
 - [docs/design/CLIENT.md](../docs/design/CLIENT.md) — архитектурная записка
