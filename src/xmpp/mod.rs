@@ -587,7 +587,11 @@ static PING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// дубликат — и из ленты, и из базы. XEP-0359 §2.1 требует, чтобы id был
 /// уникален и неизменен «within the scope of the generating XMPP entity», а §3
 /// п.1 просит ещё и непредсказуемости: pid и делает это пространство имён моим.
-fn next_message_id() -> String {
+///
+/// Генератор один на программу: TUI тоже берёт id здесь ([`crate::app`]). Свой
+/// счётчик в TUI дал бы второй источник id с тем же pid, и два нуля из двух
+/// счётчиков столкнулись бы уже внутри одного запуска.
+pub(crate) fn next_message_id() -> String {
     let n = PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("xtui-{}-{n}", std::process::id())
 }

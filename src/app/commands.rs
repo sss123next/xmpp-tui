@@ -4,16 +4,12 @@
 
 use super::*;
 use crate::xmpp::XmppCommand;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 
-static MSG_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Сгенерировать уникальный идентификатор исходящего сообщения для XEP-0184.
-fn next_message_id() -> String {
-    let n = MSG_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("msg-{n}")
-}
+// id исходящим сообщениям выдаёт xmpp-слой (`crate::xmpp::next_message_id`):
+// генератор обязан быть один на программу, иначе два счётчика с одним pid выдают
+// одинаковые id уже внутри одного запуска, а `@id` сообщения — ключ дедупа в
+// `message_ids`, и столкнувшиеся станции гаснут одна за другой.
 
 pub fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
     if max_bytes == 0 || text.len() <= max_bytes {
@@ -88,7 +84,7 @@ pub fn send_to_target(
                 };
                 let echo_body = format!("{chunk}{part_suffix}");
 
-                let msg_id = next_message_id();
+                let msg_id = crate::xmpp::next_message_id();
 
                 let _ = cmd_tx.send(XmppCommand::SendMessage {
                     to: to.clone(),

@@ -457,11 +457,16 @@ impl History {
 
     /// Вставить сообщение, пропустив уже известную станзу.
     ///
-    /// Возвращает `None`, если хоть один из `ids` числится за другой строкой:
-    /// та же станза пришла второй дорогой — MAM-выкладка следом за живой
-    /// доставкой, carbon-копия сообщения с чужого ресурса, повторная выкладка
-    /// архива после reconnect. Проверка и вставка сидят в одной транзакции,
-    /// иначе две дороги, пришедшие одновременно, успели бы записать по строке.
+    /// Возвращает `None`, если станза числится за другой строкой: та же станза
+    /// пришла второй дорогой — MAM-выкладка следом за живой доставкой,
+    /// carbon-копия сообщения с чужого ресурса, повторная выкладка архива после
+    /// reconnect. Проверка и вставка сидят в одной транзакции, иначе две дороги,
+    /// пришедшие одновременно, успели бы записать по строке.
+    ///
+    /// Исключение — `origin`-id, выданный самим клиентом: он не обязан быть
+    /// уникальным между запусками, так что по нему повтор признаётся только
+    /// вместе с совпадением содержимого. Совпавшую копию не выбрасываем молча,
+    /// а привязываем её серверные id к уже лежащей строке.
     ///
     /// Пустой `ids` дедуплицировать нечем — вставка всегда условно «первая».
     pub fn insert_with_ids(
@@ -490,6 +495,14 @@ impl History {
             .map(|m| m.value);
 
         let tx = self.conn.unchecked_transaction()?;
+        // Совпадение по `sid` — ещё не «та же станза». `result`/`stanza` выдал
+        // сервер, они надёжны; `origin` выдаёт клиент, а клиент, нумерующий их
+        // счётчиком без токена процесса, после перезапуска раздаёт прежние
+        // номера новым сообщениям. Поэтому по `origin`-id признаём повтор
+        // только когда совпало и содержимое: два разных текста с одним
+        // `origin`-id — это две станции, и молча выбросить вторую означает
+        // потерять сообщение навсегда (так и терялись самые свежие).
+        let mut echo = None;
         for id in ids {
             let seen: Option<i64> = tx
                 .query_row(
@@ -498,11 +511,45 @@ impl History {
                     |row| row.get(0),
                 )
                 .ok();
-            if seen.is_some() {
+            let Some(row_id) = seen else { continue };
+            if id.kind != IdKind::Origin {
                 // Ничего не записали — транзакция закроется откатом сама.
                 drop(tx);
                 return Ok(None);
             }
+            let same: bool = tx
+                .query_row(
+                    "SELECT 1 FROM messages
+                     WHERE id = ?1 AND jid_local = ?2 AND jid_remote = ?3
+                       AND direction = ?4 AND body = ?5",
+                    params![row_id, jid_local, jid_remote, dir, body],
+                    |_| Ok(()),
+                )
+                .is_ok();
+            if same {
+                echo = Some(row_id);
+            } else {
+                tracing::warn!(
+                    "history: id {:?} выдан второй станции (строка {row_id} \
+                     занята другим содержимым) — пишем отдельной строкой",
+                    id.value
+                );
+            }
+        }
+        if let Some(row_id) = echo {
+            // Копия той же станции: строку не плодим, но пришедшие id дописываем
+            // к ней. Иначе база так и не узнает про выкладку, и MAM будет
+            // приносить это сообщение на каждом запуске — id архива тем и
+            // полезен, что живёт в строке.
+            for id in ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![id.value, id.kind.as_str(), row_id],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(None);
         }
 
         tx.execute(
@@ -1974,6 +2021,78 @@ mod tests {
         let conn = Connection::open(dir.join("history.db")).expect("legacy conn");
         conn.execute_batch("DELETE FROM message_ids; PRAGMA user_version = 0;")
             .expect("rewind to legacy");
+    }
+
+    /// Клиент выдавал исходящим `msg-0, msg-1, …` счётчиком, который
+    /// обнуляется при каждом запуске. После перезапуска те же номера
+    /// доставались новым сообщениям, а занятый `sid` означал «такая станция
+    /// уже есть» — и свежее сообщение молча не записывалось.
+    #[test]
+    fn test_reused_origin_id_does_not_swallow_another_message() {
+        let (history, _dir) = open_test_db("reused_id");
+        history
+            .insert_with_ids(
+                "me@test",
+                "bob@test",
+                "вчера",
+                Direction::Outgoing,
+                1_000,
+                &[MessageId::new("msg-0", IdKind::Origin)],
+            )
+            .unwrap();
+        // Перезапуск: счётчик снова с нуля, `msg-0` выдан другой станции.
+        let today = history
+            .insert_with_ids(
+                "me@test",
+                "bob@test",
+                "свежее",
+                Direction::Outgoing,
+                2_000,
+                &[MessageId::new("msg-0", IdKind::Origin)],
+            )
+            .unwrap();
+        assert!(
+            today.is_some(),
+            "станция с другим содержимым — не повтор: по чужому id её нельзя выбрасывать"
+        );
+        assert_eq!(history.count().unwrap(), 2, "обе записи на месте");
+    }
+
+    /// Совпало и содержимое — это копия той же станции: строку не плодим, но
+    /// серверные id дописываем, иначе база так и не узнает про выкладку и MAM
+    /// будет приносить то же сообщение на каждом запуске.
+    #[test]
+    fn test_archive_copy_of_our_own_message_attaches_the_server_ids() {
+        let (history, _dir) = open_test_db("attach_ids");
+        history
+            .insert_with_ids(
+                "me@test",
+                "bob@test",
+                "привет",
+                Direction::Outgoing,
+                1_000,
+                &[MessageId::new("msg-0", IdKind::Origin)],
+            )
+            .unwrap();
+        let copy = history
+            .insert_with_ids(
+                "me@test",
+                "bob@test",
+                "привет",
+                Direction::Outgoing,
+                1_002,
+                &[
+                    MessageId::new("uid-9", IdKind::Result),
+                    MessageId::new("msg-0", IdKind::Origin),
+                ],
+            )
+            .unwrap();
+        assert!(copy.is_none(), "повтор той же станции не плодит строку");
+        assert_eq!(history.count().unwrap(), 1);
+        assert!(
+            history.knows_id("uid-9").unwrap(),
+            "id архива обязан привязаться к строке, а не быть выброшенным вместе со станцией"
+        );
     }
 
     /// Базу, написанную до дедупликации, миграция сворачивает сама.

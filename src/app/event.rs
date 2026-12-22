@@ -213,6 +213,12 @@ impl App {
                 let line = format!("[{ts}] {prefix}{ox_prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
                 let buf_idx = self.buffers.get_or_create_chat(&key);
+                // Буфер могла завести именно эта копия: до SQLite по этой дороге
+                // никто не доходил, и локальный хвост — сообщения, написанные до
+                // перезапуска, — оставался бы невидим до первого клика по вкладке
+                // (`activate_buffer`). В ветке `Message` этот же вызов стоит
+                // давно, `OwnMessage` от него отставал.
+                self.load_history_if_empty(buf_idx);
                 let pre_len = self.buffers.buffers[buf_idx].messages.len();
                 // Forward-fill сообщения тоже вставляем по метке — find_insert_pos
                 // сохраняет хронологию.

@@ -1404,4 +1404,188 @@ mod history_chain {
             buf.cut
         );
     }
+
+    // -----------------------------------------------------------------------
+    // 10. Перезапуск: последние написанные сообщения обязаны пережить его
+    //
+    // Полевой сценарий: контакт с уже выкачанным архивом, человек пишет
+    // несколько сообщений, перезапускает клиента — и самых свежих строк в
+    // ленте нет. Они лежат в SQLite (пишет их xmpp-слой сразу на отправке,
+    // `store_message`), значит теряются на пути «база → буфер». Здесь
+    // перебираются порядки, в которых лента могла быть заполнена до того, как
+    // в неё посмотрели в базу: порядок приходов с сети никто не гарантирует.
+    // -----------------------------------------------------------------------
+
+    /// Приложение поверх УЖЕ существующей базы — это и есть перезапуск:
+    /// процесс новый, буферы пустые, файл SQLite тот же.
+    fn app_on(dir: &std::path::Path) -> App {
+        let history = History::open_at(dir).expect("переоткрыть историю после перезапуска");
+        let mut ui = UiConfig::default();
+        ui.tab_bar.enabled = false;
+        App::new(
+            "me@test".into(),
+            None,
+            ui,
+            Theme::edge(),
+            false,
+            Some(Arc::new(Mutex::new(history))),
+        )
+    }
+
+    /// Прошлая сессия: старый разговор (его знает и серверный архив) и
+    /// несколько самых свежих сообщений, написанных нами. Возвращает штампы
+    /// последних — их и будем искать в ленте после перезапуска.
+    fn seed_a_conversation(dir: &std::path::Path, now: i64) -> Vec<String> {
+        let app = app_on(dir);
+        for i in 0..4 {
+            put(&app, "bob@test", &format!("old{i}"), Direction::Incoming, now - 400 + i);
+        }
+        for i in 0..3 {
+            put(&app, "bob@test", &format!("fresh{i}"), Direction::Outgoing, now - 3 + i);
+        }
+        // xmpp-слой пишет строку в ту же секунду отправки, так что штампы
+        // последних сообщений известны заранее.
+        (0..3).map(|i| format!("fresh{i}")).collect()
+    }
+
+    fn has_body(lines: &[String], body: &str) -> bool {
+        lines.iter().any(|l| l.ends_with(body))
+    }
+
+    /// Шаг 4 репро: разговор открыт кликом по ростеру (`activate_buffer`).
+    #[test]
+    fn t_a_restart_shows_the_last_written_messages_when_the_chat_is_opened() {
+        let dir = TempDir::with_prefix("xmpp-tui-chain-reopen-").unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let fresh = seed_a_conversation(dir.path(), now);
+        drop(app_on(dir.path()));
+
+        let mut app = app_on(dir.path());
+        let idx = app.buffers.get_or_create_chat("bob@test");
+        app.activate_buffer(idx);
+
+        let lines = rows(&app, idx);
+        for body in &fresh {
+            assert!(
+                has_body(&lines, body),
+                "после перезапуска в ленте нет «{body}» (всего строк {}, \
+                 последние {:?})",
+                lines.len(),
+                lines.iter().rev().take(4).collect::<Vec<_>>()
+            );
+        }
+        assert!(
+            lines.iter().next_back().is_some_and(|l| l.ends_with("fresh2")),
+            "лента кончается не самым свежим сообщением: {:?}",
+            lines.last()
+        );
+    }
+
+    /// Тот же шаг 4, но до открытия разговора успевает приехать выкладка
+    /// архива (MAM отвечает на запрос другой вкладки, карбон `<sent/>` с
+    /// другого клиента, presence). Буфер уже непустой — и именно это раньше
+    /// снимало загрузку SQLite: «пустой буфер» был единственным условием.
+    #[test]
+    fn t_the_local_tail_survives_an_archive_that_arrived_first() {
+        let dir = TempDir::with_prefix("xmpp-tui-chain-racedb-").unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let fresh = seed_a_conversation(dir.path(), now);
+        drop(app_on(dir.path()));
+
+        let mut app = app_on(dir.path());
+        let bob = "bob@test".parse::<Jid>().unwrap();
+        // Сервер знает только старое: последние сообщения он ещё не заархивировал.
+        for i in 0..4 {
+            app.handle_xmpp_event(make_mam_msg(&bob, &format!("old{i}"), now - 400 + i));
+        }
+        let idx = app.buffers.get_or_create_chat("bob@test");
+        assert!(
+            !app.buffers.buffers[idx].messages.is_empty(),
+            "выкладка не создала буфер — тест не о гонке"
+        );
+        app.activate_buffer(idx);
+
+        let lines = rows(&app, idx);
+        for body in &fresh {
+            assert!(
+                has_body(&lines, body),
+                "архив приехал первым и вытеснил локальный хвост: в ленте нет \
+                 «{body}», лента {lines:?}"
+            );
+        }
+        assert_eq!(
+            lines.iter().filter(|l| l.ends_with("old0")).count(),
+            1,
+            "выкладка продублировала строку, уже взятую из базы: {lines:?}"
+        );
+    }
+
+    /// Id станции уходит в `<origin-id>` и в `message_ids`, где служит ключом
+    /// де-дупликации. XEP-0359 §2.1 требует уникальности «в области сущности,
+    /// которая выдала id», а наша сущность живёт один запуск: без номера
+    /// процесса второй запуск раздаёт прежние номера, и занявший номер
+    /// сообщение не записывается вовсе (см.
+    /// `test_reused_origin_id_does_not_swallow_another_message`).
+    #[test]
+    fn t_an_outgoing_id_names_the_process_that_minted_it() {
+        let (mut app, mut cmd_rx) = make_app_with_cmd();
+        let cmd_tx = app.cmd_tx.clone().expect("канал команд");
+        for i in 0..3 {
+            handle_command(
+                &format!("/msg bob@test свежее{i}"),
+                &mut app,
+                &cmd_tx,
+            );
+        }
+        let ids: Vec<String> = drain_commands(&mut cmd_rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                XmppCommand::SendMessage { id, .. } => id,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 3, "три отправки — три команды");
+        let pid = std::process::id().to_string();
+        for id in &ids {
+            assert!(
+                id.split('-').any(|part| part == pid),
+                "id «{id}» не называет процесс: после перезапуска счётчик \
+                 выдаст его повторно, и сообщение потеряется"
+            );
+        }
+    }
+
+    /// Разговор создаёт не читатель, а сама выкладка: собственные сообщения
+    /// приезжают `OwnMessage` (carbon/MAM), и именно они первыми заводят
+    /// буфер — `activate_buffer` при этом не было вовсе: пользователь ещё не
+    /// доходил до вкладки.
+    #[test]
+    fn t_a_buffer_born_from_our_own_archived_copy_still_loads_the_local_tail() {
+        let dir = TempDir::with_prefix("xmpp-tui-chain-own-").unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let fresh = seed_a_conversation(dir.path(), now);
+        drop(app_on(dir.path()));
+
+        let mut app = app_on(dir.path());
+        // Первая станция о контакте — наша собственная копия из архива.
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: "bob@test".parse::<Jid>().unwrap(),
+            body: "old-copy".into(),
+            stamp: Some(now - 401),
+        });
+        let idx = app.buffers.get_or_create_chat("bob@test");
+        assert!(
+            !app.buffers.buffers[idx].messages.is_empty(),
+            "буфер не создан собственной копией — тест не о том"
+        );
+
+        let lines = rows(&app, idx);
+        for body in &fresh {
+            assert!(
+                has_body(&lines, body),
+                "буфер заведен нашей архивной копией, и локальный хвост в него \
+                 не приехал: нет «{body}», лента {lines:?}"
+            );
+        }
+    }
 }
