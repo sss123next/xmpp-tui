@@ -1,0 +1,40 @@
+# П.4/П.7 заодно: в архиве комнаты должны быть ЧУЖИЕ строки, чтобы было что
+# выкладывать по XEP-0313.
+#
+# Прежние прогоны оставляли комнату пустой к моменту запроса: пир выходил через
+# таймаут, ejabberd уничтожал временную комнату вместе с архивом
+# (`Destroyed MUC room ... because it's temporary and empty`), а Prosody делал
+# то же с персистентностью комнаты. Здесь пир поднят фоном (`setsid`, иначе
+# `bash -c` в `sh:` убьёт его на выходе из шага) и живёт в комнате дольше
+# сценария, а текст без пробелов — чтобы не вложить одни кавычки в другие.
+#
+# Ход: пир входит и пишет; tester входит позже (свою доставку не видит), зовёт
+# `/mam history` и база снимается до того, как пир выйдет.
+#
+# Ожидание: в базе появляется строка пира с sender_nick = 'pal' и
+# sender_jid = 'bots@conference.localhost/pal', в ленте — `<pal>`.
+#
+#ejabberd 26.09 (:5322, plaintext c2s), sim-2.toml, tester@localhost;
+#SIM_CLIENT_ENV=RUST_LOG=debug; база предыдущего прогона ротируется в скрипте
+#запуска — колоночной миграции нет намеренно.
+wait-socket:30
+pause:6
+cap:старт
+sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text архивная-реплика-пира --timeout 150" > /tmp/xmpp-srv/run-mam-room-ej/peer-в-комнате.txt 2>&1 < /dev/null &
+pause:26
+cap:пир-в-комнате
+raw:/join bots@conference.localhost tester
+ctl:Enter
+pause:14
+cap:после-join
+raw:моя реплика в комнату
+ctl:Enter
+pause:10
+cap:своя-реплика
+raw:/mam history
+ctl:Enter
+pause:22
+cap:после-архива
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' "select id, jid_remote, sender_jid, sender_nick, direction, body from messages where jid_remote like '%conference%' order by id" > /tmp/xmpp-srv/run-mam-room-ej/base.txt 2>&1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select count(*), body from messages group by body having count(*) > 1' > /tmp/xmpp-srv/run-mam-room-ej/дубли.txt 2>&1
+sh:pkill -f 'peer.py --jid peer@localhost --port 5322' > /dev/null 2>&1; true

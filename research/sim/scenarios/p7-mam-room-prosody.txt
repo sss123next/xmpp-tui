@@ -1,0 +1,34 @@
+# То же, что p7-mam-room-ejabberd.txt, только на Prosody 13.0.8: нужен архив
+# комнаты с чужой строкой, чтобы проверить подпись выложенной реплики живьём.
+#
+# Prosody уничтожает комнату, когда в ней не остаётся участников, и вместе с
+# ней исчезает комнатное хранилище — поэтому пир сидит в комнате всё время
+# запроса (фон через `setsid`, `--timeout` больше длительности сценария).
+#
+# Ожидание: строка пира в базе с sender_nick = 'pal' и sender_jid =
+# 'muc-mam@muc.localhost/pal'; своей реплики два раза нет.
+#
+#Prosody 13.0.8 (:5222, muc_mam), sim-1.toml, tester@localhost;
+#SIM_CLIENT_ENV=RUST_LOG=debug; SIM_SERVER_LOG=лог Prosody задаётся в скрипте
+#запуска (иначе drive.sh tail'ит журнал ejabberd).
+wait-socket:30
+pause:6
+cap:старт
+sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5222 --mode muc --to muc-mam@muc.localhost --nick pal --text архивная-реплика-пира --timeout 150" > /tmp/xmpp-srv/run-mam-room-pr/peer-в-комнате.txt 2>&1 < /dev/null &
+pause:26
+cap:пир-в-комнате
+raw:/join muc-mam@muc.localhost tester
+ctl:Enter
+pause:14
+cap:после-join
+raw:моя реплика в комнату
+ctl:Enter
+pause:10
+cap:своя-реплика
+raw:/mam history
+ctl:Enter
+pause:22
+cap:после-архива
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' "select id, jid_remote, sender_jid, sender_nick, direction, body from messages order by id" > /tmp/xmpp-srv/run-mam-room-pr/base.txt 2>&1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select count(*), body from messages group by body having count(*) > 1' > /tmp/xmpp-srv/run-mam-room-pr/дубли.txt 2>&1
+sh:pkill -f 'peer.py --jid peer@localhost --port 5222' > /dev/null 2>&1; true

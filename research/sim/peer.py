@@ -72,10 +72,11 @@ class Peer(slixmpp.ClientXMPP):
 
             async def join_and_send():
                 await plugin.join_groupchat(a.to, a.nick or a.jid.localpart)
-                ev = self.Message(sto=a.to, stype="groupchat")
-                ev["body"] = a.text
-                ev.send()
-                print("ИСХОД: groupchat ->", a.to, flush=True)
+                for i in range(a.repeat or 1):
+                    ev = self.Message(sto=a.to, stype="groupchat")
+                    ev["body"] = f"{a.text} #{i}"
+                    ev.send()
+                    print("ИСХОД: groupchat #{} ->".format(i), a.to, flush=True)
 
             asyncio.ensure_future(join_and_send())
             return
@@ -116,6 +117,7 @@ def main():
     p.add_argument("--nick", default="")
     p.add_argument("--timeout", type=float, default=8.0)
     p.add_argument("--tls", action="store_true", help="не отключать STARTTLS")
+    p.add_argument("--repeat", type=int, default=1, help="сколько раз повторить отправку (muc-режим)")
     a = p.parse_args()
 
     xmpp = Peer(a)
