@@ -1,0 +1,44 @@
+# П.4: сырая станция комнаты — дословное доказательство живой реплики.
+#
+# `/rawxml on` поднимает флаг STANZA_LOG, и воркер соединения до разбора станции
+# шлёт XmppEvent::StanzaLogged с xso::PrintRawXml — строка ложится в отладочную
+# вкладку ⚙ (src/xmpp/mod.rs:1545 → src/app/event.rs:416). Если комната возвращает
+# автору его же станцию (XEP-0045 §7.4), в журнале обязана появиться groupchat-
+# станция с нашим телом, нашим `<origin-id>` (`xtui-…`) и серверным `<stanza-id>` —
+# та же станция, что ушла при отправке, но пришедшая обратно входящей.
+#
+# Вкладки листаются Alt+N / Alt+P (Ctrl+PageDown / Ctrl+PageUp — то же); в tmux
+# это `M-n` / `M-p`. `Tab` — автодополнение JID и команд, вкладку им не сдвинуть:
+# первый прогон на `ctl:Tab` это и обнаружил — восемь кадров после Tab не отличались
+# от предыдущего ни на байт. Кадр снимаем после каждой перестановки, иначе не
+# понять, где остановились.
+#
+#prosody 13.0.8, комната muc-mam@muc.localhost, sim-1b.toml.
+wait-socket:30
+pause:6
+cap:старт
+cmd:/rawxml on
+pause:3
+cmd:/join muc-mam@muc.localhost tester
+pause:8
+key:станция из журнала
+pause:12
+cap:отправлено
+ctl:M-p
+pause:1
+cap:назад-1
+ctl:M-p
+pause:1
+cap:назад-2
+ctl:M-p
+pause:1
+cap:назад-3
+ctl:M-p
+pause:1
+cap:назад-4
+ctl:M-n
+pause:1
+cap:вперёд-1
+ctl:M-n
+pause:1
+cap:вперёд-2

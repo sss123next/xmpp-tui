@@ -13,6 +13,8 @@
 #   raw:<текст>      отправить строку в TUI без Enter
 #   cmd:<команда>    то же, что key: (для читаемости сценария)
 #   say:<jid> <текст> отправка через control socket (без клавиатуры)
+#   ctl:<клавиши>    клавиши tmux как есть (`C-n`, `Up BSpace`, …) — переключить
+#                    вкладку или подать служебную клавишу; `key:` печатает текст
 #   pause:<сек>      пауза
 #   cap:<имя>        снять экран в <каталог>/pane-<имя>.txt
 #   wait-socket:<сек> ждать появления сокета
@@ -37,6 +39,10 @@ if [ -n "${REPO:-}" ] && [ -n "$(find "$REPO/src" -name '*.rs' -newer "$BIN" -pr
   echo "ВНИМАНИЕ: $BIN старше, чем часть src/ — сначала cargo build --bins" >&2
 fi
 rm -f "$R"/pane-*.txt "$R"/client.log "$R"/server.log
+# Мёртвый сокет прошлого прогона — ловушка: `wait_socket` видит файл и
+# пропускает старт, а клавиши уходят в никуда (2026-12-22 прогон C прошёл
+# «успешно» на дохлом клиенте: панели пустые, в логе только баннер).
+rm -f "$SOCK"
 # tmux-сервер наследует пространство монтирования создавшей его команды,
 # поэтому всегда поднимаем свой и убиваем прежний.
 $TM kill-server 2>/dev/null
@@ -70,6 +76,8 @@ if [ -n "$SC" ]; then
       raw:*) $TM send-keys -t sim -l "${line#raw:}" ;;
       cmd:*) $TM send-keys -t sim -l "${line#cmd:}"; $TM send-keys -t sim Enter ;;
       say:*) echo "${line#say:}" | socat - UNIX-CONNECT:"$SOCK" ;;
+      # Расщепление без кавычек намеренное: «C-n C-p» — две клавиши tmux.
+      ctl:*) $TM send-keys -t sim ${line#ctl:} ;;
       pause:*) sleep "${line#pause:}" ;;
       cap:*) pane "${line#cap:}" ;;
       wait-socket:*) wait_socket "${line#wait-socket:}" ;;
