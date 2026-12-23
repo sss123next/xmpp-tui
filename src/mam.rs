@@ -377,7 +377,16 @@ impl MamEngine {
                     end: Some(from),
                     groupchat,
                     no_with_filter: false,
-                    rsm_before: None,
+                    // Курсор обратного хода обязателен: без `<before/>` запрос
+                    // остаётся прямым, а прямой запрос с одним лишь `end` сервер
+                    // вправе начать с САМОГО НАЧАЛА архива — Prosody так и делает
+                    // (замер 2026-12-23 на комнате с историей 2019→2026: `/mam
+                    // more` вместо вчерашних страниц принёс 50 станций 2019 года,
+                    // а затем зациклился на `end`, равном самой ранней загруженной
+                    // метке). Пустой `<before/>` = «последняя страница до `end`»
+                    // (XEP-0059 §2.5) — тем же ходит `Latest`, и именно так
+                    // `Latest` получает свежие страницы с обоих серверов стенда.
+                    rsm_before: Some(String::new()),
                     rsm_after: None,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
@@ -1393,8 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fillgaps_splits_range() {
-        let mut eng = MamEngine::new(MamConfig {
+    fn test_fillgaps_splits_range() {        let mut eng = MamEngine::new(MamConfig {
             gap_fill_step_days: 1,
             ..Default::default()
         });
