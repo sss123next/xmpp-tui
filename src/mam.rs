@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::buffer::BufferKind;
 use crate::xmpp::XmppCommand;
 use xmpp_parsers::jid::Jid;
 
@@ -395,8 +396,15 @@ impl MamEngine {
                 now,
                 groupchat,
             } => {
+                // `with`-фильтр нужен всем сегментам, кроме комнатных: без
+                // фильтра сервер отдаёт ВЕСЬ архив за интервал, и ответ
+                // раскладывается по чужим буферам (замер 2026-12-23 на
+                // ejabberd — `/mam fillgaps` в личном чате принёс реплики
+                // контакта, которого в разговоре не было). Комнате фильтр не
+                // нужен: она и есть цель запроса, а с фильтром часть сегментов
+                // отвечает пусто.
                 let (first_segment, remaining) =
-                    build_segments(now, oldest, self.config.gap_fill_step_days, true);
+                    build_segments(now, oldest, self.config.gap_fill_step_days, groupchat);
                 // Все сегменты в pending; первый отправляем сразу
                 let mut all: Vec<TimeSegment> = Vec::new();
                 if let Some(seg) = first_segment {
@@ -432,7 +440,7 @@ impl MamEngine {
                         first.start,
                         first.end,
                         groupchat,
-                        true,
+                        groupchat,
                     ),
                 )
             }
@@ -1114,6 +1122,200 @@ fn time_range_cmd(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Контекст команды архива
+// ---------------------------------------------------------------------------
+
+/// Куда идёт команда архива: в один разговор или во все сразу.
+///
+/// `All` несёт список целей, а не остаётся пустым маркером: глобальный режим
+/// обязан послать **по одному запросу на цель** (каждый со своим `with`),
+/// поэтому список целей — часть решения о контексте, а не забота вызывающего
+/// кода. «Всем сразу без `with`» — это ровно та ошибка, из-за которой
+/// `/mam fillgaps` в одном чате тянул архив по всем контактам.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MamScope {
+    /// Один разговор: выбрана его вкладка или адрес пришёл аргументом.
+    One(Jid),
+    /// Все контакты и комнаты — специальной вкладке (Status, Hotlist,
+    /// незнакомцы…) адрес брать неоткуда.
+    All(Vec<Jid>),
+}
+
+impl MamScope {
+    /// Цели, которым уйдёт запрос.
+    pub fn targets(&self) -> Vec<Jid> {
+        match self {
+            MamScope::One(jid) => vec![jid.clone()],
+            MamScope::All(jids) => jids.clone(),
+        }
+    }
+}
+
+/// Почему контекст не определился.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MamScopeError {
+    /// Ни активной вкладки с адресом, ни аргумента.
+    NoTarget,
+    /// Аргумент не адрес и не набирается ни в одной подсказке.
+    Unknown(String),
+}
+
+impl MamScopeError {
+    /// Готовая строка в ленту: отказ обязан называть, чего не хватило, —
+    /// молчаливый «ничего не произошло» человек читает как «команда сломалась».
+    pub fn message(&self) -> String {
+        match self {
+            MamScopeError::NoTarget => "ℹ Архив: нет адреса — откройте вкладку \
+                                        контакта или передайте JID (/mam fillgaps <jid>)."
+                .to_string(),
+            MamScopeError::Unknown(arg) => format!(
+                "ℹ Архив: '{arg}' не похоже на адрес и не находится среди контактов и комнат."
+            ),
+        }
+    }
+}
+
+/// Кандидаты глобального режима: контакты и комнаты одним списком, контакты
+/// вперёд, дубли (комната есть и в ростере, и в закладках) — один раз.
+fn known_targets(contacts: &[String], rooms: &[String]) -> Vec<Jid> {
+    let mut out: Vec<Jid> = Vec::new();
+    for raw in contacts.iter().chain(rooms.iter()) {
+        let Ok(jid) = raw.parse::<Jid>() else {
+            continue;
+        };
+        if !out.iter().any(|seen| seen.to_bare() == jid.to_bare()) {
+            out.push(jid);
+        }
+    }
+    out
+}
+
+/// Список, по которому подбирается аргумент: контакты и комнаты вместе —
+/// комната не хуже контакта, и `/mam history dev` обязан найти и комнату.
+/// Он же список Tab-подсказки (`completion`): Tab и разбор команды обязаны
+/// предлагать одно и то же, иначе дополнение обещает невыполнимое.
+pub(crate) fn candidate_list(contacts: &[String], rooms: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in contacts.iter().chain(rooms.iter()) {
+        if !out.iter().any(|seen| seen == raw) {
+            out.push(raw.clone());
+        }
+    }
+    out
+}
+
+/// Разобрать аргумент команды архива: точный адрес или fzf-подсказка по
+/// контактам **и** конференциям.
+///
+/// Полный адрес принимается как есть, даже если его нет в ростере: ростер —
+/// подсказка, а не белый список, и историю можно просить у того, с кем
+/// разговор был давно. Аргумент без `@` набирается сначала по узлу адреса
+/// (localpart): `peer` найдёт `peer@localhost`, а `dev` найдёт и контакт, и
+/// комнату `dev@conf` — контакты впереди, порядок списка предсказуем. Если узел
+/// не угадан, смотрим на адрес целиком, но берём только единственное
+/// совпадение: под `localhost` живёт сколько угодно контактов, и первый по
+/// оценке был бы ровно тем «рандомом», против которого этот разбор.
+pub fn resolve_jid_arg(arg: &str, contacts: &[String], rooms: &[String]) -> Result<Jid, MamScopeError> {
+    let arg = arg.trim();
+    if arg.is_empty() {
+        return Err(MamScopeError::NoTarget);
+    }
+    if arg.contains('@') {
+        if let Ok(jid) = arg.parse::<Jid>() {
+            return Ok(jid);
+        }
+    }
+    let candidates = candidate_list(contacts, rooms);
+    // Точное совпадение бьёт подсказку: адрес из таблицы или скопированный из
+    // лога не должен «улучшиться» до чужого разговора с похожим узлом.
+    if let Some(exact) = candidates
+        .iter()
+        .find(|c| c.eq_ignore_ascii_case(arg))
+        .or_else(|| {
+            candidates.iter().find(|c| {
+                c.parse::<Jid>()
+                    .ok()
+                    .and_then(|j| j.node().map(|n| n.eq_ignore_ascii_case(arg)))
+                    .unwrap_or(false)
+            })
+        })
+    {
+        return exact
+            .parse::<Jid>()
+            .map_err(|_| MamScopeError::Unknown(arg.to_string()));
+    }
+    let by_node = crate::fuzzy::rank_by(&candidates, arg, |c| match c.split_once('@') {
+        Some((node, _)) => node,
+        None => c.as_str(),
+    });
+    if let Some(first) = by_node.first() {
+        return first
+            .parse::<Jid>()
+            .map_err(|_| MamScopeError::Unknown(arg.to_string()));
+    }
+    // Узел не угадан — пробуем адрес целиком: `conference` обязано найти
+    // `dev@conference.localhost`. Берём ровно одно совпадение: под одним доменом
+    // живёт сколько угодно контактов, и первый по оценке был бы ровно тем
+    // «рандомом», против которого этот разбор.
+    let by_domain = crate::fuzzy::rank_by(&candidates, arg, |c| c.as_str());
+    match by_domain.as_slice() {
+        [only] => only
+            .parse::<Jid>()
+            .map_err(|_| MamScopeError::Unknown(arg.to_string())),
+        _ => Err(MamScopeError::Unknown(arg.to_string())),
+    }
+}
+
+/// Глобальный режим по требованию: `/mam history --all` просит архив у всех
+/// целей из любой вкладки — в том из клада контакта, где контекст сам по себе
+/// сузил бы запрос до одного разговора.
+pub fn mam_all_targets(contacts: &[String], rooms: &[String]) -> Result<MamScope, MamScopeError> {
+    let targets = known_targets(contacts, rooms);
+    if targets.is_empty() {
+        return Err(MamScopeError::NoTarget);
+    }
+    Ok(MamScope::All(targets))
+}
+
+/// Контекст команды архива: одна вкладка — один разговор, специальная вкладка
+/// — все контакты и комнаты, аргумент перебивает и то и другое.
+///
+/// Развязка чистая нарочно: решение «кого просить» не должно зависеть от
+/// того, успел ли человек переключить вкладку, пока летел ответ архива.
+pub fn mam_scope(
+    active_kind: BufferKind,
+    active_jid: Option<&str>,
+    arg: &str,
+    contacts: &[String],
+    rooms: &[String],
+) -> Result<MamScope, MamScopeError> {
+    let arg = arg.trim();
+    if !arg.is_empty() {
+        return resolve_jid_arg(arg, contacts, rooms).map(MamScope::One);
+    }
+    match active_kind {
+        BufferKind::Chat | BufferKind::Muc => {
+            let raw = active_jid.ok_or(MamScopeError::NoTarget)?;
+            raw.parse::<Jid>()
+                .map(MamScope::One)
+                .map_err(|_| MamScopeError::NoTarget)
+        }
+        BufferKind::Hotlist
+        | BufferKind::Status
+        | BufferKind::Debug
+        | BufferKind::Search
+        | BufferKind::Bookmarks
+        | BufferKind::Strangers => {
+            let targets = known_targets(contacts, rooms);
+            if targets.is_empty() {
+                return Err(MamScopeError::NoTarget);
+            }
+            Ok(MamScope::All(targets))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1291,5 +1493,171 @@ mod tests {
             .any(|e| matches!(e, MamEvent::SessionDone { .. })));
         // Сессия должна быть удалена
         assert!(!eng.sessions.contains_key(&key));
+    }
+
+    // --- контекст команды архива (П.5) ---
+
+    fn contacts() -> Vec<String> {
+        vec!["peer@localhost".into(), "dev@host".into()]
+    }
+
+    fn rooms() -> Vec<String> {
+        vec![
+            "dev@conf.example".into(),
+            "bots@conference.localhost".into(),
+        ]
+    }
+
+    /// Выбрана вкладка контакта — просить архив надо у него одного: ровно это
+    /// и сломано было в живом прогоне (см. `docs/PLAN-2026-12-22.md`, П.5).
+    #[test]
+    fn test_команды_mam_работают_по_выбранному_контакту() {
+        let scope = mam_scope(
+            BufferKind::Chat,
+            Some("peer@localhost"),
+            "",
+            &contacts(),
+            &rooms(),
+        );
+        assert_eq!(
+            scope,
+            Ok(MamScope::One(make_jid("peer@localhost"))),
+            "вкладка контакта — один разговор, а не список всех"
+        );
+
+        let room = mam_scope(
+            BufferKind::Muc,
+            Some("bots@conference.localhost"),
+            "",
+            &contacts(),
+            &rooms(),
+        );
+        assert_eq!(
+            room,
+            Ok(MamScope::One(make_jid("bots@conference.localhost"))),
+            "комната — тоже один разговор"
+        );
+    }
+
+    /// Специальной вкладке адрес брать неоткуда, поэтому она работает глобально
+    /// — но списком целей, а не «одним запросом без `with`».
+    #[test]
+    fn test_без_выбранного_контакта_режим_глобальный() {
+        for kind in [BufferKind::Status, BufferKind::Hotlist, BufferKind::Strangers] {
+            let scope = mam_scope(kind, None, "", &contacts(), &rooms())
+                .unwrap_or_else(|e| panic!("{kind:?}: {}", e.message()));
+            let MamScope::All(targets) = &scope else {
+                panic!("{kind:?} без адреса обязана давать All, получено {scope:?}");
+            };
+            assert_eq!(
+                targets.iter().map(|j| j.to_string()).collect::<Vec<_>>(),
+                vec![
+                    "peer@localhost",
+                    "dev@host",
+                    "dev@conf.example",
+                    "bots@conference.localhost"
+                ],
+                "глобально = контакты + комнаты, по одному запросу на цель"
+            );
+        }
+        // `--all` из клада контакта — тот же список: флаг выключает контекст.
+        let forced = mam_all_targets(&contacts(), &rooms()).expect("--all обязан найти цели");
+        assert_eq!(
+            forced.targets(),
+            mam_scope(BufferKind::Status, None, "", &contacts(), &rooms())
+                .expect("глобальный режим")
+                .targets(),
+            "`--all` и служебная вкладка — один и тот же список целей"
+        );
+        assert!(
+            mam_all_targets(&[], &[]).is_err(),
+            "просить не у кого — это отказ, а не пустой запрос"
+        );
+    }
+
+    #[test]
+    fn test_аргумент_jid_перебивает_выбранную_вкладку() {
+        let scope = mam_scope(
+            BufferKind::Chat,
+            Some("peer@localhost"),
+            "alice@example.org",
+            &contacts(),
+            &rooms(),
+        );
+        assert_eq!(
+            scope,
+            Ok(MamScope::One(make_jid("alice@example.org"))),
+            "аргумент важнее активной вкладки"
+        );
+
+        let scope = mam_scope(
+            BufferKind::Status,
+            None,
+            "peer@localhost",
+            &contacts(),
+            &rooms(),
+        );
+        assert_eq!(
+            scope,
+            Ok(MamScope::One(make_jid("peer@localhost"))),
+            "адрес, названный из Status, — один разговор, а не все сразу"
+        );
+    }
+
+    /// Подбор смотрит в контакты и в комнаты одними руками: `/mam history conf`
+    /// обязан найти комнату, а `/mam history dev` — не потеряться между двумя
+    /// списками.
+    #[test]
+    fn test_адрес_резолвится_по_подсказке_между_контактами_и_комнатами() {
+        let resolve = |arg: &str| {
+            resolve_jid_arg(arg, &contacts(), &rooms())
+                .ok()
+                .map(|j| j.to_string())
+        };
+        assert_eq!(
+            resolve("dev").as_deref(),
+            Some("dev@host"),
+            "узлы совпали — контакты впереди, порядок списка предсказуем"
+        );
+        assert_eq!(
+            resolve("bots").as_deref(),
+            Some("bots@conference.localhost"),
+            "комната находится по узлу так же, как контакт"
+        );
+        assert_eq!(
+            resolve("conference").as_deref(),
+            Some("bots@conference.localhost"),
+            "подсказка по домену комнаты тоже работает"
+        );
+    }
+
+    /// Отказ обязан называть, чего не хватило: молчание человек читает как
+    /// «команда сработала, просто ничего не приехало».
+    #[test]
+    fn test_неизвестный_jid_из_аргумента_не_молчит() {
+        let err = resolve_jid_arg("zzz", &contacts(), &rooms()).unwrap_err();
+        assert_eq!(err, MamScopeError::Unknown("zzz".into()));
+        assert!(
+            err.message().contains("zzz"),
+            "отказ называет, что именно не нашлось: {}",
+            err.message()
+        );
+
+        assert_eq!(
+            resolve_jid_arg("localhost", &contacts(), &rooms()).unwrap_err(),
+            MamScopeError::Unknown("localhost".into()),
+            "домен без узла — не адрес: иначе он обнулил бы весь подбор"
+        );
+
+        assert_eq!(
+            mam_scope(BufferKind::Chat, None, "", &contacts(), &rooms()).unwrap_err(),
+            MamScopeError::NoTarget,
+            "вкладка без адреса и без аргумента"
+        );
+        assert_eq!(
+            mam_scope(BufferKind::Status, None, "", &[], &[]).unwrap_err(),
+            MamScopeError::NoTarget,
+            "глобально просить не у кого — это отказ, а не пустой запрос"
+        );
     }
 }

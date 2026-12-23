@@ -38,6 +38,71 @@ pub fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
     chunks
 }
 
+/// Контекст команды архива: активная вкладка плюс аргумент.
+///
+/// Списки целей — те же, из чего строится Tab-дополнение (ростер + открытые
+/// чаты, закладки + открытые комнаты), чтобы `/mam fillgaps pe<Tab>` и
+/// `/mam fillgaps pe` искали по одному списку, а не по двум похожим.
+fn mam_scope_for(
+    app: &mut App,
+    arg: &str,
+) -> Result<crate::mam::MamScope, crate::mam::MamScopeError> {
+    app.update_jid_candidates();
+    let (kind, jid) = {
+        let buf = app.buffers.active();
+        (buf.kind, buf.jid.clone())
+    };
+    crate::mam::mam_scope(
+        kind,
+        jid.as_deref(),
+        arg,
+        &app.jid_candidates,
+        &app.muc_candidates,
+    )
+}
+
+/// Комната ли этот адрес — с учётом закладок.
+///
+/// `conversation_is_a_room` видит только открытую вкладку, а глобальный режим
+/// просит архив и у комнат, которые ещё не открывали. Ошибка стоит дорого:
+/// личный `with`-фильтр, применённый к комнате, означает пустой ответ сервера.
+fn mam_archive_target_is_room(app: &App, target: &Jid) -> bool {
+    let bare = target.to_bare().to_string();
+    conversation_is_a_room(app, target)
+        || app
+            .muc_candidates
+            .iter()
+            .any(|c| crate::ui::same_conversation(c, &bare))
+        || app.bookmarks.iter().any(|b| b.room == target.to_bare())
+}
+
+/// Старейшая загруженная метка разговора — по буферу цели, а не по активной
+/// вкладке: в глобальном режиме целей несколько, и чужая `oldest_stamp` чужую
+/// дыру не описывает.
+fn mam_buffer_oldest(app: &App, target: &Jid, groupchat: bool) -> Option<i64> {
+    let bare = target.to_bare().to_string();
+    let wanted = if groupchat {
+        BufferKind::Muc
+    } else {
+        BufferKind::Chat
+    };
+    app.buffers
+        .buffers
+        .iter()
+        .filter(|b| b.kind == wanted)
+        .find(|b| b.jid.as_deref().is_some_and(|j| crate::ui::same_conversation(j, &bare)))
+        .and_then(|b| b.oldest_stamp)
+}
+
+/// Строки событий движка — в ленту.
+fn mam_push_events(app: &mut App, result: &crate::mam::MamResult) {
+    for event in &result.events {
+        if let MamEvent::Progress { message, .. } | MamEvent::Complete { message, .. } = event {
+            active_chat_log_mut(app).push(message.clone());
+        }
+    }
+}
+
 /// Отправить `body` по адресу `target`. Возвращает `true`, если команда ушла в
 /// XMPP-задачу. Неразбираемый адрес — псевдо-JID search-буфера (`search:…`) или
 /// банальная опечатка — обязан быть виден в логе: `tracing::error!` сам по себе
@@ -637,196 +702,195 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     }
 
                     let full_sync = sub_args == "--all" || sub_args == "-a";
-                    let target_str = if full_sync {
-                        app.buffers.active().jid.clone()
-                    } else if sub_args.is_empty() {
-                        app.buffers.active().jid.clone()
+                    // `--all` — синоним глобального режима: цели берутся из
+                    // контекста (специальная вкладка = все контакты и комнаты),
+                    // а не из активной вкладки с адресом.
+                    let arg = if full_sync { "" } else { sub_args };
+                    let targets = if full_sync {
+                        // `--all` выключает контекст вкладки: просим у всех.
+                        app.update_jid_candidates();
+                        crate::mam::mam_all_targets(&app.jid_candidates, &app.muc_candidates)
                     } else {
-                        Some(sub_args.to_string())
+                        mam_scope_for(app, arg)
                     };
-                    match target_str.and_then(|s| s.parse::<Jid>().ok()) {
-                        Some(jid) => {
-                            let buf_idx = app.buffers.active;
-                            let groupchat = conversation_is_a_room(app, &jid);
-                            if full_sync {
-                                if confirm_twice(&mut app.mam_sync_pending, buf_idx) {
-                                    // Подтверждено: запускаем полную синхронизацию
-                                    let result = app
-                                        .mam_engine
-                                        .handle_command(MamUserCmd::SyncAll { jid, groupchat });
-                                    for event in &result.events {
-                                        if let MamEvent::Progress { message, .. }
-                                        | MamEvent::Complete { message, .. } = event
-                                        {
-                                            active_chat_log_mut(app).push(message.clone().into());
-                                        }
-                                    }
-                                    for cmd in result.commands {
-                                        let _ = cmd_tx.send(cmd);
-                                    }
-                                    active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
-                                } else {
-                                    // Первый запрос: предупреждение (слот уже
-                                    // взвёл `confirm_twice`)
-                                    let key = jid.to_bare().to_string();
-                                    active_chat_log_mut(app).push(format!("⚠ Полная синхронизация архива с {key} может загрузить много сообщений и занять время."));
-                                    active_chat_log_mut(app).push(
-                                        "  Для подтверждения введите /mam history --all ещё раз."
-                                            .into(),
-                                    );
-                                }
-                            } else {
-                                let end = if sub_args.is_empty() {
-                                    app.buffers.active().oldest_stamp
-                                } else {
-                                    None
-                                };
-                                let result = app.mam_engine.handle_command(MamUserCmd::Latest {
-                                    jid,
-                                    until: end,
-                                    groupchat,
-                                });
-                                for event in &result.events {
-                                    if let MamEvent::Progress { message, .. }
-                                    | MamEvent::Complete { message, .. } = event
-                                    {
-                                        active_chat_log_mut(app).push(message.clone().into());
-                                    }
-                                }
-                                if !result.commands.is_empty() {
-                                    active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
-                                }
-                                for cmd in result.commands {
-                                    let _ = cmd_tx.send(cmd);
-                                }
-                            }
+                    let targets = match targets {
+                        Err(e) => {
+                            active_chat_log_mut(app).push(e.message());
+                            return;
                         }
-                        None => active_chat_log_mut(app)
-                            .push("ℹ Нет адреса для запроса архива (буфер без JID)".into()),
+                        Ok(scope) => scope.targets(),
+                    };
+                    if full_sync {
+                        let buf_idx = app.buffers.active;
+                        if !confirm_twice(&mut app.mam_sync_pending, buf_idx) {
+                            // Первый запрос: предупреждение (слот уже взвёл
+                            // `confirm_twice`), и ни одного запроса на проводе.
+                            active_chat_log_mut(app).push(format!(
+                                "⚠ Полная синхронизация архива: разговоров {targets_num} — это много сообщений и времени.",
+                                targets_num = targets.len()
+                            ));
+                            active_chat_log_mut(app).push(
+                                "  Для подтверждения введите /mam history --all ещё раз.".into(),
+                            );
+                            return;
+                        }
+                    }
+                    // По одному запросу на цель — не «всем сразу без `with`».
+                    for jid in targets {
+                        let groupchat = mam_archive_target_is_room(app, &jid);
+                        let result = if full_sync {
+                            app.mam_engine
+                                .handle_command(MamUserCmd::SyncAll { jid, groupchat })
+                        } else {
+                            // Активная вкладка: просим от старейшей загруженной
+                            // метки; названный адрес — от «сейчас».
+                            let until = if sub_args.is_empty() {
+                                mam_buffer_oldest(app, &jid, groupchat)
+                            } else {
+                                None
+                            };
+                            app.mam_engine
+                                .handle_command(MamUserCmd::Latest { jid, until, groupchat })
+                        };
+                        mam_push_events(app, &result);
+                        if !full_sync && !result.commands.is_empty() {
+                            active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
+                        }
+                        for cmd in result.commands {
+                            let _ = cmd_tx.send(cmd);
+                        }
+                    }
+                    if full_sync {
+                        active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
                     }
                 }
                 "more" => {
-                    // /mam more — подгрузка более старых сообщений
-                    let (jid, oldest_stamp) = {
-                        let active = app.buffers.active();
-                        (active.jid.clone(), active.oldest_stamp)
-                    };
-                    let Some(ref jid) = jid else {
-                        active_chat_log_mut(app)
-                            .push("ℹ No JID for this buffer — cannot load history.".into());
-                        return;
-                    };
-                    let limit = 50;
-                    let active = app.buffers.active;
-                    let cursor = app.buffers.buffers[active].archive_cursor;
-                    let (loaded, _newest_loaded) =
-                        app.load_archive_page(jid, active, limit, cursor);
-                    if loaded < limit as u64 {
-                        if let Some(end) = oldest_stamp {
-                            match jid.parse::<Jid>().ok() {
-                                Some(to) => {
-                                    let groupchat = conversation_is_a_room(app, &to);
-                                    let result = app.mam_engine.handle_command(MamUserCmd::Older {
-                                        jid: to,
-                                        from: end,
-                                        groupchat,
-                                    });
-                                    for event in &result.events {
-                                        if let MamEvent::Progress { message, .. }
-                                        | MamEvent::Complete { message, .. } = event
-                                        {
-                                            // Показываем статус, но для /mam more
-                                            // он уже выведен выше
-                                            if !message.ends_with("…") {
-                                                active_chat_log_mut(app)
-                                                    .push(message.clone().into());
-                                            }
-                                        }
-                                    }
-                                    if result.commands.is_empty() {
-                                        active_chat_log_mut(app)
-                                            .push("→ Запрашиваю архив сервера…".into());
-                                    }
-                                    for cmd in result.commands {
-                                        let _ = cmd_tx.send(cmd);
-                                    }
-                                }
-                                None => active_chat_log_mut(app)
-                                    .push("ℹ Невалидный JID — MAM-запрос невозможен.".into()),
-                            }
-                        } else {
-                            active_chat_log_mut(app)
-                                .push("ℹ Архивные сообщения закончились.".into());
+                    // /mam more — подгрузка более старых сообщений: в кладке
+                    // контакта — его локальная страница и его же `Older`, в
+                    // служебной вкладке — то же по каждой цели (П.5). У цели
+                    // без открытого разговора локальной истории нет, и
+                    // подгружать там нечего.
+                    let targets = match mam_scope_for(app, sub_args) {
+                        Err(e) => {
+                            active_chat_log_mut(app).push(e.message());
+                            return;
                         }
+                        Ok(scope) => scope.targets(),
+                    };
+                    const LIMIT: usize = 50;
+                    let single = targets.len() == 1;
+                    let mut no_local = 0usize;
+                    for to in targets {
+                        let key = to.to_bare().to_string();
+                        let Some(idx) = app
+                            .buffers
+                            .buffers
+                            .iter()
+                            .position(|b| {
+                                b.jid
+                                    .as_deref()
+                                    .is_some_and(|j| crate::ui::same_conversation(j, &key))
+                            })
+                        else {
+                            no_local += 1;
+                            continue;
+                        };
+                        let (oldest, cursor) = {
+                            let buf = &app.buffers.buffers[idx];
+                            (buf.oldest_stamp, buf.archive_cursor)
+                        };
+                        let (loaded, _newest_loaded) =
+                            app.load_archive_page(&key, idx, LIMIT, cursor);
+                        if loaded >= LIMIT as u64 {
+                            continue;
+                        }
+                        let Some(end) = oldest else {
+                            if single {
+                                active_chat_log_mut(app)
+                                    .push("ℹ Архивные сообщения закончились.".into());
+                            }
+                            continue;
+                        };
+                        let groupchat = mam_archive_target_is_room(app, &to);
+                        let result = app.mam_engine.handle_command(MamUserCmd::Older {
+                            jid: to,
+                            from: end,
+                            groupchat,
+                        });
+                        for event in &result.events {
+                            if let MamEvent::Progress { message, .. }
+                            | MamEvent::Complete { message, .. } = event
+                            {
+                                // Показываем статус, но для /mam more он уже
+                                // выведен выше
+                                if !message.ends_with('…') {
+                                    active_chat_log_mut(app).push(message.clone().into());
+                                }
+                            }
+                        }
+                        if result.commands.is_empty() {
+                            active_chat_log_mut(app)
+                                .push("→ Запрашиваю архив сервера…".into());
+                        }
+                        for cmd in result.commands {
+                            let _ = cmd_tx.send(cmd);
+                        }
+                    }
+                    if no_local > 0 {
+                        active_chat_log_mut(app).push(format!(
+                            "ℹ Разговоров без открытой вкладки: {no_local} — подгружать нечего."
+                        ));
                     }
                 }
                 "fillgaps" => {
-                    // /mam fillgaps — догрузка пробела через MamEngine
-                    let buf_idx = app.buffers.active;
-                    let jid = {
-                        let buf = &app.buffers.buffers[buf_idx];
-                        buf.jid.clone()
-                    };
-                    let Some(ref jid) = jid else {
-                        active_chat_log_mut(app)
-                            .push("ℹ No JID for this buffer — cannot fill gaps.".into());
-                        return;
-                    };
-                    let oldest = {
-                        let buf = &app.buffers.buffers[buf_idx];
-                        buf.oldest_stamp
-                    };
-                    match (jid.parse::<Jid>().ok(), oldest) {
-                        (Some(to), Some(oldest_ts)) => {
-                            let groupchat = conversation_is_a_room(app, &to);
-                            let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                            let result = app.mam_engine.handle_command(MamUserCmd::FillGaps {
-                                jid: to,
-                                oldest: oldest_ts,
-                                now,
-                                groupchat,
-                            });
-                            for event in &result.events {
-                                if let MamEvent::Progress { message, .. }
-                                | MamEvent::Complete { message, .. } = event
-                                {
-                                    active_chat_log_mut(app).push(message.clone().into());
-                                }
-                            }
-                            if result.commands.is_empty() {
-                                active_chat_log_mut(app)
-                                    .push("ℹ Старшая метка >= сейчас — дыры нет.".into());
-                            } else {
-                                active_chat_log_mut(app)
-                                    .push("→ Запрашиваю пропущенные сообщения…".into());
-                            }
-                            for cmd in result.commands {
-                                let _ = cmd_tx.send(cmd);
-                            }
+                    // /mam fillgaps — догрузка пробела через MamEngine. Цели
+                    // берёт из контекста (П.5): в кладке контакта дыру ищем у
+                    // него, в служебной вкладке — у всех контактов и комнат, и
+                    // всегда по одному запросу на цель.
+                    let targets = match mam_scope_for(app, sub_args) {
+                        Err(e) => {
+                            active_chat_log_mut(app).push(e.message());
+                            return;
                         }
-                        (Some(to), None) => {
-                            // Нет oldest_stamp (пустой буфер) — RSM <before/>
-                            let groupchat = conversation_is_a_room(app, &to);
-                            let result = app
+                        Ok(scope) => scope.targets(),
+                    };
+                    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                    let single = targets.len() == 1;
+                    for to in targets {
+                        let groupchat = mam_archive_target_is_room(app, &to);
+                        let oldest = mam_buffer_oldest(app, &to, groupchat);
+                        let result = match oldest {
+                            Some(oldest_ts) => app
                                 .mam_engine
-                                .handle_command(MamUserCmd::FillGapsAll { jid: to, groupchat });
-                            for event in &result.events {
-                                if let MamEvent::Progress { message, .. }
-                                | MamEvent::Complete { message, .. } = event
-                                {
-                                    active_chat_log_mut(app).push(message.clone().into());
-                                }
+                                .handle_command(MamUserCmd::FillGaps {
+                                    jid: to,
+                                    oldest: oldest_ts,
+                                    now,
+                                    groupchat,
+                                }),
+                            None => {
+                                // Нет oldest_stamp (буфера нет или он пуст) —
+                                // RSM <before/>
+                                app.mam_engine.handle_command(MamUserCmd::FillGapsAll {
+                                    jid: to,
+                                    groupchat,
+                                })
                             }
-                            if result.commands.is_empty() {
-                                active_chat_log_mut(app)
-                                    .push("→ Запрашиваю последние сообщения…".into());
-                            }
-                            for cmd in result.commands {
-                                let _ = cmd_tx.send(cmd);
-                            }
+                        };
+                        mam_push_events(app, &result);
+                        if result.commands.is_empty() {
+                            active_chat_log_mut(app).push(if oldest.is_some() {
+                                "ℹ Старшая метка >= сейчас — дыры нет.".into()
+                            } else {
+                                "→ Запрашиваю последние сообщения…".into()
+                            });
+                        } else if single {
+                            active_chat_log_mut(app)
+                                .push("→ Запрашиваю пропущенные сообщения…".into());
                         }
-                        _ => active_chat_log_mut(app)
-                            .push("ℹ Невалидный JID — gap-fill невозможен.".into()),
+                        for cmd in result.commands {
+                            let _ = cmd_tx.send(cmd);
+                        }
                     }
                 }
                 _ => {

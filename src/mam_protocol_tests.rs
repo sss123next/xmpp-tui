@@ -1002,6 +1002,40 @@ fn t_fillgaps_splits_the_range_into_daily_segments() {
     assert!(!eng.is_filling("room@conference.example"));
 }
 
+/// Личный архив по сегментам обязан фильтроваться по собеседнику. Без `with`
+/// сервер отдаёт ВЕСЬ архив за интервал, и живьём (замер 2026-12-23 на
+/// ejabberd 26.09, разбор — в `docs/PLAN-2026-12-22.md`, П.5) это выглядело
+/// ровно как жалоба: `/mam fillgaps` в личном чате принёс реплики контакта,
+/// которого в этом разговоре никогда не было, и поднял его вкладку.
+#[test]
+fn t_fillgaps_of_a_personal_chat_filters_by_the_peer() {
+    let eng_cfg = crate::mam::MamConfig {
+        gap_fill_step_days: 1,
+        ..Default::default()
+    };
+    let mut eng = MamEngine::new(eng_cfg);
+    let peer = jid("alice@example.org");
+    let first = eng.handle_command(MamUserCmd::FillGaps {
+        jid: peer.clone(),
+        oldest: T0,
+        now: T0 + 3 * DAY,
+        groupchat: false,
+    });
+    assert!(
+        !page(&first).no_with_filter,
+        "личный gap-fill без `with` — это запрос всего архива за интервал, а \
+         не одного разговора"
+    );
+
+    let second = eng.on_finished(&peer, true, None, None, 0);
+    assert!(
+        !page(&second).no_with_filter,
+        "следующий сегмент того же разговора обязан нести фильтр, а не \
+         комнатное поведение: {:?}",
+        page(&second)
+    );
+}
+
 #[test]
 fn t_fillgaps_over_an_empty_range_says_so() {
     let mut eng = engine();

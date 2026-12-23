@@ -526,6 +526,182 @@ use tempfile::TempDir;
         );
     }
 
+    /// П.5: `/mam fillgaps` из клада контакта остаётся его разговором. До
+    /// правки сегменты личного gap-fill шли без `with`-фильтра, и сервер
+    /// приносил реплики контактов, которых в этом разговоре никогда не было
+    /// (замер 2026-12-23 на ejabberd 26.09 — `/tmp/xmpp-srv/p5/run-diag`).
+    #[test]
+    fn test_заполнение_пропусков_не_тронет_чужие_контакты() {
+        let mut app = make_app();
+        let peer = app.buffers.get_or_create_chat("peer@localhost");
+        let other = app.buffers.get_or_create_chat("other@localhost");
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for idx in [peer, other] {
+            app.buffers.push_message(idx, "реплика разговора".into());
+            app.buffers.buffers[idx].oldest_stamp = Some(now - 3 * 86_400);
+        }
+        app.activate_buffer(peer);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+        let cmds = drain_commands(&mut cmd_rx);
+        let reqs: Vec<&XmppCommand> = cmds
+            .iter()
+            .filter(|c| matches!(c, XmppCommand::RequestMam { .. }))
+            .collect();
+        assert!(!reqs.is_empty(), "/mam fillgaps обязан что-то отправить: {cmds:?}");
+        for case in reqs {
+            if let XmppCommand::RequestMam { to, no_with_filter, .. } = case {
+                assert_eq!(
+                    to.to_string(),
+                    "peer@localhost",
+                    "запрос архива ушёл не в тот разговор: {cmds:?}"
+                );
+                assert!(
+                    !no_with_filter,
+                    "личный архив без `with` — это запрос всей ленты за интервал: {case:?}"
+                );
+            }
+        }
+    }
+
+    /// П.5: из служебной вкладки команда просит архив у всех целей, но
+    /// по одному запросу на цель — не «одним неадресным запросом на всех».
+    #[test]
+    fn test_глобальное_заполнение_идёт_по_одному_запросу_на_контакт() {
+        let mut app = make_app();
+        let a = app.buffers.get_or_create_chat("peer@localhost");
+        let b = app.buffers.get_or_create_chat("other@localhost");
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for idx in [a, b] {
+            app.buffers.buffers[idx].oldest_stamp = Some(now - 3 * 86_400);
+            app.buffers.push_message(idx, "реплика разговора".into());
+        }
+        let status = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|buf| buf.kind == crate::buffer::BufferKind::Status)
+            .expect("Status-кладка есть всегда");
+        app.activate_buffer(status);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+        let cmds = drain_commands(&mut cmd_rx);
+        let targets: Vec<String> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                XmppCommand::RequestMam { to, .. } => Some(to.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            targets.len(),
+            2,
+            "по одному запросу на контакт, получено {targets:?}: {cmds:?}"
+        );
+        assert!(
+            targets.iter().any(|t| t == "peer@localhost")
+                && targets.iter().any(|t| t == "other@localhost"),
+            "обе цели должны быть запрошены, получено {targets:?}"
+        );
+    }
+
+    /// `--all` просит подтверждения: первый запуск только взводит флаг и
+    /// объясняет, что делать, повтор — выгружает.
+    #[test]
+    fn test_глобальная_выкадка_спрашивает_подтверждение() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("peer@localhost");
+        app.buffers.get_or_create_chat("other@localhost");
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        handle_command("/mam history --all", &mut app, &cmd_tx);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "первый запуск обязан только спросить, получено {cmds:?}"
+        );
+        let text = app
+            .buffers
+            .buffers
+            .iter()
+            .map(|b| b.messages.join("\n"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Полная синхронизация архива") && text.contains("ещё раз"),
+            "первый запуск обязан назвать цену и способ подтверждения: {text}"
+        );
+
+        handle_command("/mam history --all", &mut app, &cmd_tx);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "повтор команды обязан выгрузить, получено {cmds:?}"
+        );
+    }
+
+    /// П.5: сессии gap-fill живут по адресу цели, поэтому продолжение
+    /// разговора не уезжает в чужой буфер: после финиша первого контакта
+    /// следующий сегмент обязан принадлежать ему же.
+    #[test]
+    fn test_сегменты_одного_контакта_не_перепутаются_с_чужими() {
+        let mut app = make_app();
+        let a = app.buffers.get_or_create_chat("peer@localhost");
+        let b = app.buffers.get_or_create_chat("other@localhost");
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for idx in [a, b] {
+            app.buffers.buffers[idx].oldest_stamp = Some(now - 3 * 86_400);
+            app.buffers.push_message(idx, "реплика разговора".into());
+        }
+        let status = app
+            .buffers
+            .buffers
+            .iter()
+            .position(|buf| buf.kind == crate::buffer::BufferKind::Status)
+            .expect("Status-кладка есть всегда");
+        app.activate_buffer(status);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx.clone());
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+        let first = drain_commands(&mut cmd_rx);
+        assert_eq!(
+            first
+                .iter()
+                .filter(|c| matches!(c, XmppCommand::RequestMam { .. }))
+                .count(),
+            2,
+            "первый раунд — по запросу на каждую цель: {first:?}"
+        );
+
+        app.handle_xmpp_event(XmppEvent::MamFinished {
+            complete: true,
+            target: Some(Jid::from_str("peer@localhost").unwrap()),
+            rsm_after: None,
+            rsm_first: None,
+            stable: true,
+        });
+        let next = drain_commands(&mut cmd_rx);
+        for case in &next {
+            if let XmppCommand::RequestMam { to, .. } = case {
+                assert_eq!(
+                    to.to_string(),
+                    "peer@localhost",
+                    "продолжение чужого разговора уехало не по адресу: {next:?}"
+                );
+            }
+        }
+        assert!(
+            !next.is_empty(),
+            "у peer остались несошедшие сегменты — продолжение обязано быть"
+        );
+    }
+
 
     #[test]
     fn test_simulation_mam_dedup_same_message_twice() {
