@@ -1554,7 +1554,16 @@ async fn handle_event(
                 Stanza::Message(msg) => {
                     // MAM (XEP-0313) archived message?
                     if let Some(archived) = extract_mam_forwarded(&msg) {
-                        let Archived { from, type_, to, body, ids, stamp, no_store } = archived;
+                        let Archived {
+                            from,
+                            type_,
+                            to,
+                            body,
+                            ids,
+                            stamp,
+                            no_store,
+                            queryid,
+                        } = archived;
                         let groupchat =
                             type_ == xmpp_parsers::message::MessageType::Groupchat;
                         let mine = !groupchat && is_own(&from, local_jid);
@@ -1570,9 +1579,30 @@ async fn handle_event(
                         } else {
                             from.to_string()
                         };
+                        // Разговор, который просили: `queryid` обёртки — id того
+                        // `<iq/>`, на который сервер отвечает (XEP-0313 §6.3), а
+                        // `mam_targets` помнит цель запроса под этим id. Реплика
+                        // из чужого разговора — это ответ на запрос без
+                        // `with`-фильтра, и в чужую историю она не ложится и
+                        // чужую вкладку не поднимает (замер 2026-12-23 на
+                        // ejabberd: `/mam fillgaps` в одном чате принёс девять
+                        // строк контакта, которого в разговоре не было). Сверяем
+                        // только когда сверять есть с чем — сервер, не вернувший
+                        // `queryid`, не судим: тогда единственная защита это сам
+                        // фильтр в запросе.
+                        let asked =
+                            archive_scope_violation(queryid.as_deref(), &peer, mam_targets);
+                        let out_of_scope = asked.is_some();
                         // В TUI — только новое: выкладка архива после рестарта
                         // иначе прокрутила бы недавний разговор вторично.
-                        let fresh = if no_store {
+                        let fresh = if let Some(asked) = asked {
+                            tracing::warn!(
+                                "MAM: реплика от {peer} не относится к запрошенному \
+                                 разговору {asked} (запрос {queryid:?} без `with`-фильтра?) \
+                                 — в историю и ленту не идёт"
+                            );
+                            false
+                        } else if no_store {
                             // XEP-0334: отправитель просил станцию не сохранять.
                             // Не показываем и мы: без записи не остается ключа
                             // дедупликации, а выкладка архива повторяется при
@@ -1599,7 +1629,11 @@ async fn handle_event(
                             true
                         };
                         if !fresh {
-                            tracing::debug!("MAM: такая станза уже в истории, показ пропускаем");
+                            if !out_of_scope {
+                                tracing::debug!("MAM: такая станза уже в истории, показ пропускаем");
+                            }
+                            // У чужой станции своя причина — она уже в
+                            // предупреждении выше, врать про дедупликацию ни к чему.
                         } else if groupchat {
                             // Ник отдельно, как в живом groupchat: TUI сам рисует
                             // `<ник> текст`, прежняя вставка «ник: » удваивала его.
@@ -3086,6 +3120,32 @@ struct Archived {
     /// архив внутри `<forwarded/>`, и спрашивать сервера, почему она уцелела,
     /// бессмысленно: не сохранять — решение получателя.
     no_store: bool,
+    /// `@queryid` обёртки `<result/>`. Сервер обязан повторить в каждом
+    /// `<result/>` идентификатор того `<iq/>`, на который он отвечает
+    /// (XEP-0313 §6.3), а у нас это id самого запроса — по нему и сверяется,
+    /// чей именно разговор просили.
+    queryid: Option<String>,
+}
+
+/// Реплика прилетела не из запрошенного разговора — возвращает адрес, который
+/// просили.
+///
+/// `@queryid` обёртки `<result/>` — id того `<iq/>`, на который отвечает сервер
+/// (XEP-0313 §6.3), а у нас это id самого запроса; `mam_targets` помнит, кого
+/// по этому id просили. Расхождение значит, что запрос шёл без `with`-фильтра и
+/// сервер принёс весь архив за интервал: такая строка не должна ни лечь в чужую
+/// историю, ни поднять чужую вкладку. Сверяем только когда сверять есть с чем —
+/// сервер, не вернувший `queryid`, не судим: тогда единственная защита это сам
+/// фильтр в запросе.
+fn archive_scope_violation(
+    queryid: Option<&str>,
+    peer: &str,
+    mam_targets: &std::collections::HashMap<String, Jid>,
+) -> Option<Jid> {
+    queryid
+        .and_then(|q| mam_targets.get(q))
+        .filter(|t| bare_key(peer) != bare_key(&t.to_string()))
+        .cloned()
 }
 
 /// Извлечь forwarded-сообщение из MAM-обёртки.
@@ -3167,6 +3227,7 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
                             ids,
                             stamp,
                             no_store: stanza_no_store(&msg_el),
+                            queryid: el.attr("queryid").map(|s| s.to_string()),
                         });
                     }
                 }
@@ -3175,6 +3236,74 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
     }
     tracing::trace!("  no MAM payload found");
     None
+}
+
+#[cfg(test)]
+mod mam_extract_tests {
+    use super::*;
+
+    /// Выкладка обязана нести `@queryid` своей обёртки: без него не видно,
+    /// какой запрос принёс строку, а значит нечем отгородить чужой разговор.
+    #[test]
+    fn test_выкладка_несёт_queryid_своего_запроса() {
+        let xml = "<result xmlns='urn:xmpp:mam:2' queryid='mam-7'>\
+                     <forwarded xmlns='urn:xmpp:forward:0'>\
+                       <delay xmlns='urn:xmpp:delay' stamp='2026-12-22T11:58:17Z'/>\
+                       <message xmlns='jabber:client' from='peer@localhost/t' \
+                                to='tester@localhost/x'>\
+                         <body>раз</body>\
+                       </message>\
+                     </forwarded>\
+                   </result>";
+        let mut msg = Message::new(Some(Jid::from_str("tester@localhost").unwrap()));
+        msg.payloads
+            .push(xml.parse().expect("выкладка должна разбираться как XML"));
+        let archived = extract_mam_forwarded(&msg).expect("выкладка должна распаковаться");
+        assert_eq!(
+            archived.queryid.as_deref(),
+            Some("mam-7"),
+            "`@queryid` обёртки — единственная ниточка, по которой видно, какой \
+             запрос принёс эту строку (XEP-0313 §6.3)"
+        );
+    }
+
+    /// Правило «чужая строка» целиком: сверка, ресурса и молчание сервера.
+    #[test]
+    fn test_чужая_архивная_строка_не_считается_своей() {
+        let mut targets = std::collections::HashMap::new();
+        targets.insert(
+            "mam-7".to_string(),
+            Jid::from_str("peer@localhost").expect("тестовый JID"),
+        );
+        let asked = |q: Option<&str>, peer: &str| {
+            archive_scope_violation(q, peer, &targets).map(|j| j.to_string())
+        };
+
+        assert_eq!(
+            asked(Some("mam-7"), "peer@localhost/t1"),
+            None,
+            "ресурса не делает реплику чужой: просили peer@localhost — он и есть"
+        );
+        assert_eq!(
+            asked(Some("mam-7"), "stranger@localhost/t").as_deref(),
+            Some("peer@localhost"),
+            "прилетело от stranger@localhost при запрошенном peer@localhost — это \
+             ответ на запрос без `with`, такая строка не должна ни сохраняться, \
+             ни поднимать вкладку"
+        );
+        assert_eq!(
+            asked(None, "stranger@localhost"),
+            None,
+            "сервер без `queryid` не судим: сравнивать не с чем, а выбросить \
+             архив на голом подозрении легче лёгкого"
+        );
+        assert_eq!(
+            asked(Some("mam-99"), "stranger@localhost").as_deref(),
+            None,
+            "неизвестный `queryid` — не чужой разговор, а запрос, о котором мы \
+             уже забыли (`mam_targets` чищается по `<fin/>`)"
+        );
+    }
 }
 
 /// Опубликовать OX публичный ключ через PEP (XEP-0373 §4).
