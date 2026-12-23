@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod history_chain {
     use crate::buffer::Buffer;
-    use crate::history::{Direction, History, IdKind, MessageId};
+    use crate::history::{Author, Direction, History, IdKind, MessageId};
     use crate::test_harness::*;
     use crate::ui::line_to_message_key;
     use std::sync::{Arc, Mutex};
@@ -655,6 +655,68 @@ mod history_chain {
                 .filter(|l| l.ends_with("ok"))
                 .count(),
             2
+        );
+    }
+
+    /// Как `put`, но с известным автором — ник и полный адрес, как их принёс
+    /// сервер (`from` комнаты = `комната/ник`).
+    fn put_by(
+        app: &App,
+        jid: &str,
+        body: &str,
+        direction: Direction,
+        ts: i64,
+        author: &Author,
+    ) {
+        let h = app.history.as_ref().expect("history").lock().unwrap();
+        h.insert_with_ids_and_author("me@test", jid, body, direction, ts, &[], author)
+            .unwrap();
+    }
+
+    /// Архивная реплика комнаты подписана **ником** автора — тем же, чем
+    /// подписана живая, — и потому живая копия той же реплики не удваивается:
+    /// ключ дедупа строится из отображаемой строки.
+    #[test]
+    fn t_room_archive_line_is_signed_with_the_nick() {
+        let (mut app, _dir) = app_with_history();
+        let room = "room@conf.test";
+        put_by(
+            &app,
+            room,
+            "привет",
+            Direction::Incoming,
+            1_000,
+            &Author::new("room@conf.test/bob", Some("bob")),
+        );
+
+        let idx = app.buffers.get_or_create_muc(room);
+        app.activate_buffer(idx);
+        let (loaded, _) = app.load_history_at_offset(room, idx, 50, 0);
+        assert_eq!(loaded, 1, "реплика подтянута из истории");
+
+        let lines = rows(&app, idx);
+        let line = lines
+            .iter()
+            .find(|l| l.contains("привет"))
+            .expect("выгруженная строка");
+        assert!(
+            line.contains("<bob>"),
+            "архив комнаты должен подписывать реплику ником, как и живая лента: {line}"
+        );
+        assert!(
+            !line.contains("<room@conf.test>"),
+            "адрес комнаты в позиции автора — не автора: {line}"
+        );
+
+        app.handle_xmpp_event(room_msg(room, "bob", "привет", Some(1_000)));
+        assert_eq!(
+            rows(&app, idx)
+                .iter()
+                .filter(|l| l.contains("привет"))
+                .count(),
+            1,
+            "та же реплика, пришедшая живьём, удвоилась: {:?}",
+            rows(&app, idx)
         );
     }
 

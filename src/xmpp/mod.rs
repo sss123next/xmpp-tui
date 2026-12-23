@@ -38,7 +38,9 @@ use crate::xep_0313::{
     mam_fin_page, mam_query_to, mam_query_xml, mam_start, stores_in_history,
     MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
 };
-use crate::history::{Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem, parse_search_query};
+use crate::history::{
+    Author, Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem,
+};
 use crate::xep_0373::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
 };
@@ -899,6 +901,10 @@ async fn run(
                                 Direction::Outgoing,
                                 None,
                                 &ids,
+                                // Автора не указываем: адрес с ресурсом нам
+                                // здесь неизвестен — `@id` станции рисует
+                                // сервер, а наш `jid_local` уже лежит в строке.
+                                &Author::UNKNOWN,
                             );
                         }
                         Some(XmppCommand::SendStanza(stanza)) => {
@@ -1613,6 +1619,13 @@ async fn handle_event(
                             tracing::debug!("MAM: станция помечена <no-store/>, в историю не идёт");
                             false
                         } else if stores_in_history(groupchat, mam_config.log_muc) {
+                            // Автор архивной реплики разбивается ровно так же,
+                            // как в живой ленте (`split_muc_from`): подпись
+                            // строки из базы должна совпадать с подписью живой
+                            // копии той же станции, иначе дедуп её не узнает и
+                            // выкладка удвоит показанное.
+                            let author_jid = from.to_string();
+                            let author_nick = groupchat.then(|| split_muc_from(&from).1);
                             store_message(
                                 history,
                                 local_jid,
@@ -1621,6 +1634,7 @@ async fn handle_event(
                                 if mine { Direction::Outgoing } else { Direction::Incoming },
                                 stamp,
                                 &ids,
+                                &Author::new(author_jid, author_nick.as_deref()),
                             )
                             .show()
                         } else {
@@ -1699,6 +1713,19 @@ async fn handle_event(
                                 if sent { Direction::Outgoing } else { Direction::Incoming },
                                 stamp,
                                 &ids,
+                                // Автор — `from` пересланной станции: у
+                                // `<sent/>` это мы сами (с ресурсом — видно, с
+                                // какого девайса ушло), у `<received/>` —
+                                // собеседник. Groupchat карбоны не пересылаются
+                                // (XEP-0280 §4), ника тут не бывает.
+                                &Author::new(
+                                    inner
+                                        .from
+                                        .as_ref()
+                                        .map(|j| j.to_string())
+                                        .unwrap_or_else(|| from.to_string()),
+                                    None,
+                                ),
                             )
                             .show()
                         };
@@ -1913,6 +1940,11 @@ async fn handle_event(
                                     Direction::Incoming,
                                     stamp,
                                     &ids,
+                                    // Полный `from` = `комната/ник`: ник в
+                                    // ключ разговора (`room`) не входит, и без
+                                    // этой колонки он терялся вместе с
+                                    // подписантом реплики.
+                                    &Author::new(from.to_string(), Some(&nick)),
                                 );
                             }
                             if show {
@@ -1951,6 +1983,9 @@ async fn handle_event(
                                     if mine { Direction::Outgoing } else { Direction::Incoming },
                                     stamp,
                                     &ids,
+                                    // Ника нет: в личной переписке ресурс
+                                    // (`peer/mobile`) — устройство, а не имя.
+                                    &Author::new(from.to_string(), None),
                                 );
                             }
 
@@ -3040,7 +3075,14 @@ impl StoreOutcome {
 /// Единая точка записи сообщения в историю.
 ///
 /// `timestamp = None` означает «сообщение происходит сейчас». Ключ разговора
-/// нормализуется до голого JID (см. [`bare_key`]).
+/// нормализуется до голого JID (см. [`bare_key`]), автор — наоборот: в базу
+/// уходит полный `from`, каким его принёс сервер, поскольку в голом адресе
+/// комнаты ника участника нет ([`Author`]). Где автора не знают —
+/// [`Author::UNKNOWN`].
+#[allow(clippy::too_many_arguments)]
+// Восьмой аргумент — ровно тот случай, который DEVELOPMENT.md §2.4 предсказал
+// для этой функции («восьмой аргумент, например `nick` для MUC, уже потребует
+// `#[allow]`»): координата строки не сжимается, а подписант к ней добавился.
 fn store_message(
     history: &Arc<Mutex<History>>,
     local: &str,
@@ -3049,6 +3091,7 @@ fn store_message(
     direction: Direction,
     timestamp: Option<i64>,
     ids: &[(String, IdKind)],
+    author: &Author,
 ) -> StoreOutcome {
     if body.is_empty() {
         return StoreOutcome::Unknown;
@@ -3064,13 +3107,14 @@ fn store_message(
         .lock()
         .ok()
         .and_then(|h| {
-            h.insert_with_ids(
+            h.insert_with_ids_and_author(
                 &local,
                 &remote,
                 body,
                 direction,
                 timestamp.unwrap_or(now),
                 &keys,
+                author,
             )
             .map_err(|e| {
                 tracing::warn!("history insert failed: {e}");
@@ -6025,7 +6069,7 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-incoming-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_message(&history, "me@test", "them@test", "hello!", Direction::Incoming, None, &[]);
+        store_message(&history, "me@test", "them@test", "hello!", Direction::Incoming, None, &[], &Author::UNKNOWN);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -6041,7 +6085,7 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-outgoing-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_message(&history, "me@test", "them@test", "hey there", Direction::Outgoing, None, &[]);
+        store_message(&history, "me@test", "them@test", "hey there", Direction::Outgoing, None, &[], &Author::UNKNOWN);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -6055,8 +6099,8 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-empty-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_message(&history, "me@test", "them@test", "", Direction::Incoming, None, &[]);
-        store_message(&history, "me@test", "them@test", "", Direction::Outgoing, None, &[]);
+        store_message(&history, "me@test", "them@test", "", Direction::Incoming, None, &[], &Author::UNKNOWN);
+        store_message(&history, "me@test", "them@test", "", Direction::Outgoing, None, &[], &Author::UNKNOWN);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -6068,9 +6112,9 @@ mod tests {
         let dir = TempDir::with_prefix("xmpp-tui-store-multi-").unwrap();
         let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
 
-        store_message(&history, "me@test", "them@test", "first", Direction::Incoming, None, &[]);
-        store_message(&history, "me@test", "them@test", "second", Direction::Outgoing, None, &[]);
-        store_message(&history, "me@test", "them@test", "third", Direction::Incoming, None, &[]);
+        store_message(&history, "me@test", "them@test", "first", Direction::Incoming, None, &[], &Author::UNKNOWN);
+        store_message(&history, "me@test", "them@test", "second", Direction::Outgoing, None, &[], &Author::UNKNOWN);
+        store_message(&history, "me@test", "them@test", "third", Direction::Incoming, None, &[], &Author::UNKNOWN);
 
         let h = history.lock().unwrap();
         let msgs = h.recent("them@test", 10).unwrap();
@@ -6324,13 +6368,13 @@ mod tests {
 
         assert_eq!(
             store_message(
-                &history, "me@test", "them@test", "привет", Direction::Outgoing, None, &ids
+                &history, "me@test", "them@test", "привет", Direction::Outgoing, None, &ids, &Author::UNKNOWN
             ),
             StoreOutcome::New
         );
         assert_eq!(
             store_message(
-                &history, "me@test", "them@test", "привет", Direction::Outgoing, Some(42), &ids
+                &history, "me@test", "them@test", "привет", Direction::Outgoing, Some(42), &ids, &Author::UNKNOWN
             ),
             StoreOutcome::Duplicate,
             "архивная копия той же станции не должна удваивать строку"
@@ -6353,14 +6397,14 @@ mod tests {
         assert_eq!(
             store_message(
                 &history, "me@test/desktop", "them@test/mobile", "раз",
-                Direction::Incoming, None, &[]
+                Direction::Incoming, None, &[], &Author::UNKNOWN
             ),
             StoreOutcome::New
         );
         assert_eq!(
             store_message(
                 &history, "me@test/phone", "them@test/desktop", "два",
-                Direction::Incoming, None, &[]
+                Direction::Incoming, None, &[], &Author::UNKNOWN
             ),
             StoreOutcome::New
         );
@@ -6649,6 +6693,7 @@ mod tests {
             Direction::Outgoing,
             None,
             &[(id.clone(), IdKind::Origin)],
+            &Author::UNKNOWN,
         );
         // Вот что возвращает сервис: `from` — комната с моим ником, `@id` мой.
         let reflected = message_from_xml(&format!(
@@ -6706,6 +6751,7 @@ mod tests {
             Direction::Incoming,
             None,
             &ids,
+            &Author::UNKNOWN,
         );
         assert!(
             !room_message_is_new(&history, &ids),
@@ -6749,6 +6795,7 @@ mod tests {
             Direction::Outgoing,
             None,
             &[],
+            &Author::UNKNOWN,
         );
 
         let hits = search_items(&history, "привет");
@@ -7389,6 +7436,7 @@ line 3</body>
             Direction::Outgoing,
             None,
             &[],
+            &Author::UNKNOWN,
         );
 
         let items = search_items(&history, "hello");
@@ -7408,6 +7456,7 @@ line 3</body>
             Direction::Incoming,
             None,
             &[],
+            &Author::UNKNOWN,
         );
         let _ = store_message(
             &history,
@@ -7417,6 +7466,7 @@ line 3</body>
             Direction::Incoming,
             None,
             &[],
+            &Author::UNKNOWN,
         );
 
         // Фильтр отфильтровывается из запроса: search_items сам парсит
@@ -7451,6 +7501,7 @@ line 3</body>
             Direction::Incoming,
             None,
             &[],
+            &Author::UNKNOWN,
         );
 
         // Первый запрос — промах кеша, читает из БД

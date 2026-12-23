@@ -153,6 +153,36 @@ pub struct SearchResultItem {
     pub context_after: Vec<String>,
 }
 
+/// Автор станции — чем она подписана в ленте и чем её можно различить позже.
+///
+/// Ник и полный адрес живут отдельно и друг из друга не выводятся. Для
+/// комнаты `jid` = `комната/ник`, а ключ разговора в базе — голый адрес
+/// комнаты: без отдельной колонки ник теряется безвозвратно, и архив
+/// подписывает реплику Алисы адресом комнаты, тогда как живая лента подписала
+/// её `Alice`. В личной переписке `nick` — `None`: ресурс (`peer/mobile`)
+/// именем не является, а настоящий ник знает ростер, куда история не
+/// заглядывает.
+#[derive(Debug, Clone, Default)]
+pub struct Author {
+    /// Полный `from` станции, как его принёс сервер (с ресурсом).
+    pub jid: Option<String>,
+    /// Ник участника комнаты.
+    pub nick: Option<String>,
+}
+
+impl Author {
+    /// Автор неизвестен: станции без `from` и собственные исходящие, адрес
+    /// которых рисует сервер.
+    pub const UNKNOWN: Author = Author { jid: None, nick: None };
+
+    pub fn new(jid: impl Into<String>, nick: Option<&str>) -> Author {
+        Author {
+            jid: Some(jid.into()),
+            nick: nick.map(|n| n.to_string()),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HistoryStore trait — тестируемость через реализацию
 // ---------------------------------------------------------------------------
@@ -173,6 +203,26 @@ pub trait HistoryStore: std::fmt::Debug + Send {
         direction: Direction,
         timestamp: i64,
         ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>>;
+
+    /// То же, но с известным автором станции — ником и полным адресом. Без
+    /// них комнатная реплика теряет подписанта: ключ разговора — голый адрес
+    /// комнаты, ника в нём не остаётся. [`Self::insert_with_ids`] — частный
+    /// случай с [`Author::UNKNOWN`].
+    #[allow(clippy::too_many_arguments)]
+    // Аргументов восемь вместе с `&self` — тот самый случай, для которого
+    // DEVELOPMENT.md §2.4 обещает `#[allow]`: координата строки (аккаунт,
+    // разговор, текст, направление, дата, идентификаторы) не сжимается, а
+    // подписант к ней добавился.
+    fn insert_with_ids_and_author(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+        author: &Author,
     ) -> Result<Option<i64>, Box<dyn std::error::Error>>;
 
     /// Самый свежий timestamp в истории (нижняя граница MAM-докачки).
@@ -245,6 +295,22 @@ pub struct HistoryMessage {
     pub timestamp: i64,
     pub stanza_id: Option<String>,
     pub mam_id: Option<String>,
+    /// Полный `from` автора. `None` у строк, написанных до появления колонки,
+    /// и у станций, пришедших без `from`.
+    pub sender_jid: Option<String>,
+    /// Ник участника комнаты; в личной переписке `None` — ресурс ником не
+    /// является.
+    pub sender_nick: Option<String>,
+}
+
+impl HistoryMessage {
+    /// Чем подписать входящую строку ленты: ником автора, когда он известен,
+    /// и адресом собеседника когда нет. Для комнаты это разница между «реплику
+    /// сказал адрес комнаты» и «реплику сказала Алиса». Исходящие рисует
+    /// вызывающий — там автор всегда мы сами.
+    pub fn sender_label(&self) -> &str {
+        self.sender_nick.as_deref().unwrap_or(&self.jid_remote)
+    }
 }
 
 /// Разбор строки выборки из `messages`. Колонки во всех пагинационных
@@ -264,6 +330,8 @@ fn history_message_from_row(row: &rusqlite::Row) -> rusqlite::Result<HistoryMess
         timestamp: row.get(5)?,
         stanza_id: row.get(6)?,
         mam_id: row.get(7)?,
+        sender_jid: row.get(8)?,
+        sender_nick: row.get(9)?,
     })
 }
 
@@ -384,7 +452,13 @@ impl History {
                 direction   TEXT NOT NULL CHECK(direction IN ('in', 'out')),
                 timestamp   INTEGER NOT NULL,
                 stanza_id   TEXT,
-                mam_id      TEXT
+                mam_id      TEXT,
+                -- Автор станции: полный `from` и ник участника комнаты. В
+                -- ключ разговора (`jid_remote`) ник не попадает — там голый
+                -- адрес комнаты, — так что без этих колонок подписант реплики
+                -- теряется безвозвратно.
+                sender_jid  TEXT,
+                sender_nick TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_jid_remote
@@ -477,7 +551,31 @@ impl History {
             .map(|_| ())
     }
 
-    /// Вставить сообщение, пропустив уже известную станзу.
+    /// Вставить сообщение, пропустив уже известную станзу, — без автора
+    /// ([`Author::UNKNOWN`]); правила дедупликации там же, где у
+    /// [`Self::insert_with_ids_and_author`].
+    pub fn insert_with_ids(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        self.insert_with_ids_and_author(
+            jid_local,
+            jid_remote,
+            body,
+            direction,
+            timestamp,
+            ids,
+            &Author::UNKNOWN,
+        )
+    }
+
+    /// Вставить сообщение, пропустив уже известную станзу и запомнив её
+    /// автора.
     ///
     /// Возвращает `None`, если станза числится за другой строкой: та же станза
     /// пришла второй дорогой — MAM-выкладка следом за живой доставкой,
@@ -494,7 +592,10 @@ impl History {
     /// уже лежащей строке.
     ///
     /// Пустой `ids` дедуплицировать нечем — вставка всегда условно «первая».
-    pub fn insert_with_ids(
+    #[allow(clippy::too_many_arguments)]
+    // Лимит аргументов снят по тому же основанию, что и у одноимённого метода
+    // трейта, — см. комментарий там.
+    pub fn insert_with_ids_and_author(
         &self,
         jid_local: &str,
         jid_remote: &str,
@@ -502,6 +603,7 @@ impl History {
         direction: Direction,
         timestamp: i64,
         ids: &[MessageId<'_>],
+        author: &Author,
     ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
         let dir = match direction {
             Direction::Incoming => "in",
@@ -588,9 +690,19 @@ impl History {
 
         tx.execute(
             "INSERT INTO messages (jid_local, jid_remote, body, direction, timestamp,
-                                   stanza_id, mam_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![jid_local, jid_remote, body, dir, timestamp, stanza_id, mam_id],
+                                   stanza_id, mam_id, sender_jid, sender_nick)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                jid_local,
+                jid_remote,
+                body,
+                dir,
+                timestamp,
+                stanza_id,
+                mam_id,
+                author.jid,
+                author.nick
+            ],
         )?;
         let row_id = tx.last_insert_rowid();
         for id in ids {
@@ -698,7 +810,7 @@ impl History {
         };
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.jid_local, m.jid_remote, m.body, m.direction,
-                    m.timestamp, m.stanza_id, m.mam_id
+                    m.timestamp, m.stanza_id, m.mam_id, m.sender_jid, m.sender_nick
              FROM messages_fts f
              JOIN messages m ON f.rowid = m.id
              WHERE messages_fts MATCH ?1
@@ -706,21 +818,7 @@ impl History {
              LIMIT ?2",
         )?;
 
-        let rows = stmt.query_map(params![expression, limit], |row| {
-            Ok(HistoryMessage {
-                id: row.get(0)?,
-                jid_local: row.get(1)?,
-                jid_remote: row.get(2)?,
-                body: row.get(3)?,
-                direction: match row.get::<_, String>(4)?.as_str() {
-                    "out" => Direction::Outgoing,
-                    _ => Direction::Incoming,
-                },
-                timestamp: row.get(5)?,
-                stanza_id: row.get(6)?,
-                mam_id: row.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![expression, limit], history_message_from_row)?;
 
         let mut results = Vec::new();
         for row in rows {
@@ -925,7 +1023,7 @@ impl History {
         let offset = offset as i64;
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
-                    timestamp, stanza_id, mam_id
+                    timestamp, stanza_id, mam_id, sender_jid, sender_nick
              FROM messages
              WHERE jid_remote = ?1
              ORDER BY timestamp DESC
@@ -953,7 +1051,7 @@ impl History {
         let limit = limit as i64;
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
-                    timestamp, stanza_id, mam_id
+                    timestamp, stanza_id, mam_id, sender_jid, sender_nick
              FROM messages
              WHERE jid_remote = ?1 AND timestamp >= ?2
              ORDER BY timestamp DESC
@@ -982,7 +1080,7 @@ impl History {
         let limit = limit as i64;
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
-                    timestamp, stanza_id, mam_id
+                    timestamp, stanza_id, mam_id, sender_jid, sender_nick
              FROM messages
              WHERE jid_remote = ?1 AND timestamp > ?2
              ORDER BY timestamp DESC, id DESC
@@ -1034,7 +1132,7 @@ impl History {
         let (before_ts, before_id) = cursor.unwrap_or((i64::MAX, i64::MAX));
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
-                    timestamp, stanza_id, mam_id
+                    timestamp, stanza_id, mam_id, sender_jid, sender_nick
              FROM messages
              WHERE jid_remote = ?1
                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
@@ -1059,7 +1157,7 @@ impl History {
     pub fn get_by_id(&self, id: i64) -> Result<Option<HistoryMessage>, Box<dyn std::error::Error>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, jid_local, jid_remote, body, direction,
-                    timestamp, stanza_id, mam_id
+                    timestamp, stanza_id, mam_id, sender_jid, sender_nick
              FROM messages WHERE id = ?1",
         )?;
 
@@ -1229,6 +1327,27 @@ impl HistoryStore for History {
         self.insert_with_ids(jid_local, jid_remote, body, direction, timestamp, ids)
     }
 
+    fn insert_with_ids_and_author(
+        &self,
+        jid_local: &str,
+        jid_remote: &str,
+        body: &str,
+        direction: Direction,
+        timestamp: i64,
+        ids: &[MessageId<'_>],
+        author: &Author,
+    ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+        self.insert_with_ids_and_author(
+            jid_local,
+            jid_remote,
+            body,
+            direction,
+            timestamp,
+            ids,
+            author,
+        )
+    }
+
     fn last_timestamp(&self) -> Result<Option<i64>, Box<dyn std::error::Error>> {
         self.last_timestamp()
     }
@@ -1331,6 +1450,27 @@ pub(crate) mod mock {
             timestamp: i64,
             ids: &[MessageId<'_>],
         ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+            self.insert_with_ids_and_author(
+                jid_local,
+                jid_remote,
+                body,
+                direction,
+                timestamp,
+                ids,
+                &Author::UNKNOWN,
+            )
+        }
+
+        fn insert_with_ids_and_author(
+            &self,
+            jid_local: &str,
+            jid_remote: &str,
+            body: &str,
+            direction: Direction,
+            timestamp: i64,
+            ids: &[MessageId<'_>],
+            author: &Author,
+        ) -> Result<Option<i64>, Box<dyn std::error::Error>> {
             let mut inner = self.inner.lock().unwrap();
 
             for id in ids {
@@ -1360,6 +1500,8 @@ pub(crate) mod mock {
                 timestamp,
                 stanza_id,
                 mam_id,
+                sender_jid: author.jid.clone(),
+                sender_nick: author.nick.clone(),
             };
 
             inner
@@ -1602,6 +1744,60 @@ mod tests {
         let path = dir.path().to_path_buf();
         let history = History::open_at(&path).expect("open test history");
         (history, dir)
+    }
+
+    /// Комнатная реплика подписана ником, личная — адресом. Ключ разговора
+    /// (`jid_remote`) для комнаты — адрес комнаты, и ник в нём не сохраняется
+    /// вообще: без отдельной колонки лента архива подписывает реплику Алисы
+    /// адресом комнаты, а живая в это же время подписана `Alice`.
+    #[test]
+    fn test_история_хранит_ник_и_полный_адрес_автора() {
+        let (history, _dir) = open_test_db("author");
+        history
+            .insert_with_ids_and_author(
+                "me@test",
+                "bots@conference.localhost",
+                "раз",
+                Direction::Incoming,
+                1_000,
+                &[],
+                &Author::new("bots@conference.localhost/Alice", Some("Alice")),
+            )
+            .unwrap();
+        // Личная переписка: ресурс — часть адреса, но не ник (ник в личной
+        // переписке знает ростер, а до SQLite он не доходит).
+        history
+            .insert_with_ids_and_author(
+                "me@test",
+                "peer@test",
+                "два",
+                Direction::Incoming,
+                1_001,
+                &[],
+                &Author::new("peer@test/mobile", None),
+            )
+            .unwrap();
+
+        let room = history.recent("bots@conference.localhost", 10).unwrap();
+        assert_eq!(
+            room[0].sender_nick.as_deref(),
+            Some("Alice"),
+            "ник — то, чем подписана живая реплика; без него архив комнаты \
+             подписывается адресом комнаты и не совпадает с живой строкой при дедупе"
+        );
+        assert_eq!(
+            room[0].sender_jid.as_deref(),
+            Some("bots@conference.localhost/Alice"),
+            "полный адрес автора нужен и после смены ника: `Alice` сегодня — это \
+             вчерашняя `Alice_2`, различить их нечем без адреса"
+        );
+
+        let personal = history.recent("peer@test", 10).unwrap();
+        assert_eq!(personal[0].sender_jid.as_deref(), Some("peer@test/mobile"));
+        assert_eq!(
+            personal[0].sender_nick, None,
+            "выдумывать ник из ресурса нельзя: `mobile` — устройство, а не имя"
+        );
     }
 
     #[test]

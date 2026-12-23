@@ -2069,8 +2069,14 @@ impl App {
         let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
         let mut inserted = 0usize;
         for msg in msgs.into_iter() {
+            // Подписываем архивную строку тем же, чем подписана живая: ником
+            // автора комнаты, а не адресом комнаты. Это не только косметика —
+            // ключ дедупа строится из отображаемой строки
+            // (`line_to_message_key`), и с адресом комнаты в позиции автора
+            // живая реплика той же станции не считалась бы показанной.
+            let sender = msg.sender_label();
             let direction_key = match msg.direction {
-                history::Direction::Incoming => bare_key(&msg.jid_remote),
+                history::Direction::Incoming => bare_key(sender),
                 history::Direction::Outgoing => "me".to_string(),
             };
             let ts = msg.timestamp;
@@ -2080,7 +2086,7 @@ impl App {
                 continue;
             }
             let direction = match msg.direction {
-                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Incoming => format!("<{sender}>"),
                 history::Direction::Outgoing => "<me>".into(),
             };
             let ts = self.format_stamp(ts);
@@ -2110,8 +2116,9 @@ impl App {
         let (seen_live, seen_stamped) = Self::seen_message_keys(&self.buffers.buffers[buf_idx]);
         let mut appended = 0usize;
         for msg in msgs {
+            let sender = msg.sender_label();
             let direction_key = match msg.direction {
-                history::Direction::Incoming => bare_key(&msg.jid_remote),
+                history::Direction::Incoming => bare_key(sender),
                 history::Direction::Outgoing => "me".to_string(),
             };
             if seen_live.contains(&(direction_key.clone(), msg.body.clone()))
@@ -2120,7 +2127,7 @@ impl App {
                 continue;
             }
             let direction = match msg.direction {
-                history::Direction::Incoming => format!("<{}>", msg.jid_remote),
+                history::Direction::Incoming => format!("<{sender}>"),
                 history::Direction::Outgoing => "<me>".into(),
             };
             let ts = self.format_stamp(msg.timestamp);
