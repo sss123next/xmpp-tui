@@ -597,16 +597,43 @@ fn t_an_error_from_one_candidate_does_not_end_the_search() {
 }
 
 #[test]
-fn t_a_refused_listing_names_the_reason() {
+fn t_a_refused_listing_falls_back_to_the_conventional_names() {
+    // Prosody (`mod_http_file_share`) не обслуживает disco#items голого домена
+    // и отвечает `service-unavailable` — компонент при этом живёт на
+    // `upload.<домен>` и ждёт disco#info. Прежняя машина на этом отказе
+    // объявляла неудачу, `discovery_in_flight` залипал, и `/upload` висел на
+    // «Requesting upload slot…» без единой внятной причины (P3 на Prosody,
+    // 2026-12-23).
     let mut ft = FtState::new();
 
     let step = upload_route(&error("disco-items-1", "service-unavailable"), &mut ft, SERVER)
-        .expect("отказ на disco#items — дело машины");
+        .expect("отказ на disco#items — всё ещё дело машины");
 
-    let [FtEvent::UploadServiceDiscoveryFailed { error }] = &step.events[..] else {
-        panic!("отказ сервера надо назвать: {:?}", step.events);
+    assert!(
+        step.events.is_empty(),
+        "сдаваться рано: типовые имена ещё не спросили — {:?}",
+        step.events
+    );
+    assert!(ft.discovery_in_flight, "поиск перешёл к зондам");
+    let asked: Vec<String> = step.out.iter().map(|p| p.to.to_string()).collect();
+    assert!(
+        asked.iter().any(|j| j == "upload.montague.tld"),
+        "типовые имена обязаны быть спрошены: {asked:?}"
+    );
+
+    // Вот теперь, когда и типовые имена отказали, неудача названа словами.
+    let mut last = Vec::new();
+    for probe in step.out {
+        last = upload_route(&error(&probe.id, "service-unavailable"), &mut ft, SERVER)
+            .expect("отказ на зонд — дело машины")
+            .events;
+    }
+
+    let [FtEvent::UploadServiceDiscoveryFailed { error }] = &last[..] else {
+        panic!("исчерпав кандидатов, надо назвать причину: {last:?}");
     };
     assert!(error.contains("service-unavailable"), "{error}");
+    assert!(error.contains("[account.upload].service"), "{error}");
     assert!(!ft.discovery_in_flight, "запрос закрыт, повтор возможен");
 }
 

@@ -2213,6 +2213,12 @@ async fn handle_event(
                             // 6120 §8.3.1), а `iq_id` читается только у
                             // результата — отказ сервера не попадал бы ни в
                             // одну ветку и загрузка висла навечно.
+                            //
+                            // Транспорт на этих id ворчит в DEBUG «no active
+                            // tracker for this tuple»: он не владелец запроса,
+                            // FT-машина узнаёт станции по префиксу id, а не по
+                            // зарегистрированному IQ-трекеру. Ворчание — шум,
+                            // а не потерянный ответ.
                             let ft_route = iq_route(&other);
                             if let IqRoute::UploadSlot { ref id } = ft_route {
                                 let handled = handle_ft_iq(
@@ -3761,7 +3767,15 @@ async fn send_receipt(client: &mut Client, to: &Jid, msg_id: Option<&str>) {
 /// паникой задачи XMPP, а с задачей умирал и канал событий — TUI выходил,
 /// приняв обрыв за штатный разрыв. Отказ отвечает пустым списком, а лог
 /// идёт в `tracing` — TUI сам покажет "No results" или отобразит ошибку.
-fn search_items(history: &Arc<Mutex<History>>, query: &str) -> Vec<SearchResultItem> {
+///
+/// `pub(crate)`, а не приватная: тем же ходом отвечает `/search` сам TUI, когда
+/// соединения нет — ветка `XmppCommand::Search` живёт в цикле соединения и между
+/// попытками переподключения команд не читает, а поиск ходит только в локальный
+/// SQLite. Оба вызова идут через один кеш `SEARCH_CACHE`.
+pub(crate) fn search_items(
+    history: &Arc<Mutex<History>>,
+    query: &str,
+) -> Vec<SearchResultItem> {
     let (text, filter) = crate::history::parse_search_query(query);
     let key = cache_key(&text, &filter);
 
@@ -4056,53 +4070,6 @@ async fn handle_ft_command(
                 ));
             } else {
                 tracing::info!("HTTP Upload slot request sent (id={id})");
-            }
-        }
-        FtCommand::DiscoverService { server_jid } => {
-            // Если сервис уже известен или discovery в процессе — ничего не делаем
-            if ft_state.upload_service.is_some() || ft_state.discovery_in_flight {
-                return;
-            }
-
-            ft_state.discovery_in_flight = true;
-            let items_id = format!("disco-items-{}",
-                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            ft_state.disco_items_id = Some(items_id.clone());
-
-            let query_el: minidom::Element = minidom::Element::builder("query", xep_0363::NS_DISCO_ITEMS)
-                .build();
-            let header = IqHeader {
-                from: None,
-                to: Some(server_jid.clone()),
-                id: items_id,
-            };
-            let iq = Iq::assemble(header, IqPayload::Get(query_el));
-
-            if let Err(e) = client.send_stanza(iq.into()).await {
-                ft_state.discovery_in_flight = false;
-                ft_state.disco_items_id = None;
-                let _ = event_tx.send(XmppEvent::FileTransfer(
-                    FtEvent::UploadServiceDiscoveryFailed {
-                        error: format!("disco#items failed: {e}"),
-                    },
-                ));
-            } else {
-                tracing::info!("disco#items sent to {server_jid} to find upload component");
-            }
-        }
-        FtCommand::DiscoverServiceInfo { service } => {
-            let info_id = format!("disco-upload-{}",
-                PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            let query_el: minidom::Element = minidom::Element::builder("query", xep_0363::NS_DISCO_INFO)
-                .build();
-            let header = IqHeader {
-                from: None,
-                to: Some(service),
-                id: info_id,
-            };
-            let iq = Iq::assemble(header, IqPayload::Get(query_el));
-            if let Err(e) = client.send_stanza(iq.into()).await {
-                tracing::warn!("disco#info request for upload service failed: {e}");
             }
         }
         FtCommand::IbbSend { peer, data, filename } => {
@@ -4494,29 +4461,38 @@ pub(crate) fn upload_route(
         ft.disco_items_id = None;
         ft.upload_probes.clear();
         ft.upload_last_error = None;
-        if let Some(reason) = refusal {
-            step.events.push(FtEvent::UploadServiceDiscoveryFailed {
-                error: format!("Server discovery failed: {reason}"),
-            });
-            return Some(step);
-        }
-        let query = match iq {
-            Iq::Result { payload: Some(el), .. } if el.is("query", xep_0363::NS_DISCO_ITEMS) => el,
+
+        // Список сервера — подсказка, а не приговор. Он бывает пуст (Metronome),
+        // без `name` (ejabberd отдаёт sub-host одним jid'ом) или не приходит
+        // вовсе: Prosody (`mod_http_file_share`) на disco#items голого домена
+        // отвечает `service-unavailable`, тогда как компонент живёт на
+        // `upload.<домен>` и честно отвечает на disco#info. Объявить неудачу на
+        // этом отказе — значит оставить `/upload` без единой внятной причины
+        // (прогон P3 на Prosody 2026-12-23 выглядел как вечное зависание).
+        let mut cands = match iq {
+            Iq::Result { payload: Some(el), .. } if el.is("query", xep_0363::NS_DISCO_ITEMS) => {
+                xep_0363::upload_candidates(el, server)
+            }
             _ => {
-                step.events.push(FtEvent::UploadServiceDiscoveryFailed {
-                    error: "Server answered disco#items with something unexpected.".into(),
-                });
-                return Some(step);
+                ft.upload_last_error = Some(format!(
+                    "{server}: {}",
+                    refusal
+                        .unwrap_or_else(|| "answered disco#items with something unexpected".into())
+                ));
+                Vec::new()
             }
         };
-        let cands = xep_0363::upload_candidates(query, server);
         if cands.is_empty() {
+            cands = xep_0363::conventional_upload_candidates(server);
+        }
+        if cands.is_empty() {
+            // Ни сервер не назвал кандидатов, ни типовые имена не собрались в
+            // Jid — спросить решительно не у кого.
+            let detail = ft.upload_last_error.take().unwrap_or_else(|| {
+                format!("No plausible HTTP Upload component on {server}")
+            });
             step.events.push(FtEvent::UploadServiceDiscoveryFailed {
-                error: format!(
-                    "No plausible HTTP Upload component on {server} \
-                     (also tried upload.{server} and file.upload.{server}). \
-                     Set [account.upload].service explicitly."
-                ),
+                error: format!("{detail}. Set [account.upload].service explicitly."),
             });
             return Some(step);
         }

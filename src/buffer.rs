@@ -673,6 +673,12 @@ impl BufferManager {
         &self.buffers[self.active]
     }
 
+    /// Индекс активного буфера. Ответ на команду, которую пользователь набрал
+    /// в конкретном чате, обязан прийти туда же, а не только в Журнал.
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
     /// Всего буферов.
     pub fn len(&self) -> usize {
         self.buffers.len()

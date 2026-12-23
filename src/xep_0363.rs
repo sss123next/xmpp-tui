@@ -166,10 +166,6 @@ pub enum FtCommand {
         /// Кому отправить GET-ссылку после успешной загрузки.
         peer: Option<Jid>,
     },
-    /// Поиск upload-компонента: disco#items на сервере.
-    DiscoverService { server_jid: Jid },
-    /// Disco#info на найденном сервисе — узнать max-file-size и подтвердить поддержку.
-    DiscoverServiceInfo { service: Jid },
     /// IBB: отправить файл. Размер блока выбирает `[account.upload]`, а не
     /// тот, кто команду послал (см. `ibb_start`).
     IbbSend {
@@ -579,17 +575,27 @@ pub fn upload_candidates(items: &minidom::Element, server: &str) -> Vec<Jid> {
 
     // Компонент, которого сервер в items не показал (Prosody/Metronome), всё
     // ещё обязан отвечать на disco#info по типовому имени.
-    for name in [format!("upload.{server}"), format!("file.upload.{server}")] {
-        if let Ok(jid) = name.parse::<Jid>() {
-            if !seen.contains(&jid.to_bare().to_string()) {
-                seen.push(jid.to_bare().to_string());
-                ranked.push((2, jid));
-            }
+    for jid in conventional_upload_candidates(server) {
+        if !seen.contains(&jid.to_bare().to_string()) {
+            seen.push(jid.to_bare().to_string());
+            ranked.push((2, jid));
         }
     }
 
     ranked.sort_by_key(|(rank, _)| *rank);
     ranked.into_iter().map(|(_, jid)| jid).take(MAX_UPLOAD_PROBES).collect()
+}
+
+/// Типовые имена upload-компонента домена `server`. XEP-0363 §3 не требует
+/// перечислять компонент в `disco#items`: Prosody (`mod_http_file_share`) и
+/// Metronome на голый домен отвечают `service-unavailable`, тогда как
+/// компонент живёт и отвечает на disco#info по типовому имени. Отказ списка —
+/// повод спросить эти имена, а не сдаваться.
+pub fn conventional_upload_candidates(server: &str) -> Vec<Jid> {
+    [format!("upload.{server}"), format!("file.upload.{server}")]
+        .into_iter()
+        .filter_map(|name| name.parse::<Jid>().ok())
+        .collect()
 }
 
 /// Построить XML <x xmlns='jabber:x:oob'> для Out-of-Band Data (XEP-0066 §3.1).

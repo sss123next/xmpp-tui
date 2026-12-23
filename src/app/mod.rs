@@ -1260,15 +1260,25 @@ impl App {
 
     // ── File Transfer (HTTP Upload / IBB) ─────────────────────────────
 
+    /// Строка события файлообмена: в Журнал (он лог записи) и, если взгляд
+    /// смотрит не в него, ещё раз — в текущий буфер. Иначе `⚠` о провале
+    /// загрузки, которую пользователь только что заказал командой в этом чате,
+    /// уходит за край экрана: на Prosody `/upload` выглядел вечным зависанием
+    /// (прогон 2026-12-23), хотя честная стрка была написана в Status.
+    fn push_ft_notice(&mut self, line: String) {
+        self.buffers.push_message(0, line.clone());
+        let here = self.buffers.active_index();
+        if here != 0 {
+            self.buffers.push_message(here, line);
+        }
+    }
+
     /// Обработать событие файлообмена.
     fn handle_ft_event(&mut self, event: crate::xep_0363::FtEvent) {
         let status_idx = 0;
         match event {
             crate::xep_0363::FtEvent::UploadSlotFailed { id, error } => {
-                self.buffers.push_message(
-                    status_idx,
-                    format!("⚠ Upload slot request failed (id={id}): {error}"),
-                );
+                self.push_ft_notice(format!("⚠ Upload slot request failed (id={id}): {error}"));
             }
             crate::xep_0363::FtEvent::UploadComplete { id, get_url, peer } => {
                 self.buffers.push_message(
@@ -1316,8 +1326,7 @@ impl App {
                 }
             }
             crate::xep_0363::FtEvent::UploadFailed { id, error } => {
-                self.buffers
-                    .push_message(status_idx, format!("⚠ Upload failed (id={id}): {error}"));
+                self.push_ft_notice(format!("⚠ Upload failed (id={id}): {error}"));
             }
             crate::xep_0363::FtEvent::UploadServiceDiscovered {
                 service,
