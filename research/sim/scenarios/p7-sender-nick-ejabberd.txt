@@ -1,0 +1,28 @@
+# П.7 на целевом сервере (ejabberd 26.09, :5322): живая комнатная реплика
+# обязана лечь в базу с ником и полным `from`, а не только с адресом комнаты.
+#
+# ФАКТ прогона 2026-12-23: база — `1|bots@conference.localhost|
+# bots@conference.localhost/pal|pal|in|реплика пира на ejabberd`, лента —
+# `[bots@conference.localhost] <pal> реплика пира на ejabberd`. Архивная ветка
+# здесь тоже не поймана: `mod_muc` в 26.09 несёт `urn:xmpp:mam` сам
+# (отдельного `mod_muc_mam` в сборке нет), комната сделана постоянной
+# (`default_room_options: persistent: true` — иначе `Destroyed MUC room ...
+# because it's temporary and empty` и архиву негде жить, ср. П.4), но чужая
+# строка на `/mam history` не приехала; подпись архивной выкладки поэтому
+# закрыта тестом `t_room_archive_line_is_signed_with_the_nick`.
+#
+# Ожидание: в ленте `<pal>`, в базе sender_nick = 'pal', sender_jid =
+# 'bots@conference.localhost/pal'.
+#
+#ejabberd 26.09 (:5322, plaintext c2s), sim-2.toml, tester@localhost;
+#SIM_CLIENT_ENV=RUST_LOG=debug.
+wait-socket:30
+pause:6
+cap:старт
+raw:/join bots@conference.localhost tester
+ctl:Enter
+pause:10
+sh:nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text 'реплика пира на ejabberd' --timeout 14" > /tmp/xmpp-srv/run-p7-ej/peer-в-комнату.txt 2>&1
+pause:10
+cap:живая-реплика-пира
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' "select id, jid_remote, sender_jid, sender_nick, direction, body from messages where jid_remote like '%conference%' order by id" > /tmp/xmpp-srv/run-p7-ej/base.txt 2>&1

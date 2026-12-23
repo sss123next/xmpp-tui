@@ -63,12 +63,21 @@ class Peer(slixmpp.ClientXMPP):
             print("ИСХОД: subscribe ->", a.to, flush=True)
             return
         if a.mode == "muc":
-            self["xep_0045"].join_room(a.to, a.nick or a.jid.localpart)
-            time.sleep(1)
-            ev = self.Message(sto=a.to, stype="groupchat")
-            ev["body"] = a.text
-            ev.send()
-            print("ИСХОД: groupchat ->", a.to, flush=True)
+            # slixmpp 1.17: `self["xep_0045"]` — deprecated-прокси, а метода
+            # зовут `join_groupchat` (не `join_room`: `'XEP_0045' object has no
+            # attribute 'join_room'`), и он coroutine. Блокирующий `time.sleep`
+            # внутри event-колбэка вешает джойн («Task was destroyed but it is
+            # pending»), поэтому вся сцена уходит задачей в цикл.
+            plugin = self.plugin["xep_0045"]
+
+            async def join_and_send():
+                await plugin.join_groupchat(a.to, a.nick or a.jid.localpart)
+                ev = self.Message(sto=a.to, stype="groupchat")
+                ev["body"] = a.text
+                ev.send()
+                print("ИСХОД: groupchat ->", a.to, flush=True)
+
+            asyncio.ensure_future(join_and_send())
             return
         msg = self.Message(sto=a.to, stype="chat")
         msg["body"] = a.text

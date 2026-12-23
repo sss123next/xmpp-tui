@@ -1,0 +1,47 @@
+# П.7 (колонки автора): реплика комнаты, приехавшая из архива, обязана быть
+# подписанной ником участника, а не адресом комнаты.
+#
+# Ход: пир (peer.py, --mode muc) заходит в комнату и пишет реплику ДО того, как
+# в комнату входит клиент, — живой доставки tester не видит, поэтому строка
+# может попасть в ленту только из архива. Затем tester джойнит, пишет своё и
+# зовёт `/mam history`.
+#
+# Ожидание: после архива в ленте стоит `<pal>`, а не `<muc-mam@muc.localhost>`;
+# в базе у пировой строки sender_nick = 'pal' и sender_jid =
+# 'muc-mam@muc.localhost/pal'; своей реплики два раза нет: эхо XEP-0045 §7.4 и
+# архивная копия XEP-0313 закрываются дедупом по id.
+#
+# ФАКТ прогона 2026-12-23: до архивной подписи дело на Prosody не дошло — сервер
+# вернул на запрос комнаты ровно одну станцию и это своя строка вопрошающего
+# (`MAM extracted: from=muc-mam@muc.localhost/tester` → `history: дубликат
+# станзы пропущен (muc-mam@muc.localhost)`), а запрос при входе (`mam-4`)
+# вовсе завершился без станций: `rsm_first=None`. То есть строка пира,
+# отправленная до нашего входа, в комнатном архиве этого стенда не выкладывается
+# (ср. П.4). Архивная ветка записи поэтому проверяется тестом
+# `t_room_archive_line_is_signed_with_the_nick`, а живая — прогоном на
+# ejabberd (p7-sender-nick-ejabberd.txt), где подпись ником видна и в базе, и в
+# ленте: `<pal> реплика пира на ejabberd`.
+#
+#Prosody 13.0.8 (:5222, muc_mam), sim-1.toml, tester@localhost;
+#SIM_CLIENT_ENV=RUST_LOG=debug; база прошлого прогона перенесена в
+#history.p7-доколонки.db — колоночной миграции нет намеренно (публичных версий
+#ещё нет), поэтому прогон идёт на свежей базе.
+wait-socket:30
+pause:6
+cap:старт
+sh:nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5222 --mode muc --to muc-mam@muc.localhost --nick pal --text 'реплика пира до нашего входа' --timeout 14" > /tmp/xmpp-srv/run-p7/peer-до-входа.txt 2>&1
+pause:6
+raw:/join muc-mam@muc.localhost tester
+ctl:Enter
+pause:10
+cap:после-join
+raw:моя реплика в комнату
+ctl:Enter
+pause:12
+cap:своя-реплика
+raw:/mam history
+ctl:Enter
+pause:18
+cap:после-архива
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select id, jid_remote, sender_jid, sender_nick, direction, body from messages order by id' > /tmp/xmpp-srv/run-p7/base.txt 2>&1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select count(*), body from messages group by body having count(*) > 1' > /tmp/xmpp-srv/run-p7/дубли.txt 2>&1
