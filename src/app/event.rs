@@ -128,6 +128,32 @@ impl App {
                 // но полный JID участника комнаты: личное (XEP-0045 §7.5).
                 // История не разъезжается: `store_message` нормализует ключ сам.
                 let key = conversation_key(&self.buffers, &from);
+                // П.6: живая реплика того, кого нет в ростере, не заводит
+                // вкладку чата — она ждёт в списке незнакомцев (опция
+                // `[ui] strangers_tab`). Решение принимает чистая
+                // `incoming_route`, здесь только данные для неё: ростер ключуется
+                // нормализованным голым JID, «чат открыт» — наличие буфера с
+                // этим ключом, «свой» — совпадение голого JID с нашим.
+                let route = crate::strangers::incoming_route(
+                    self.roster.contains_key(&roster_key(&bare_from)),
+                    self.buffers.find_by_jid(&key).is_some(),
+                    bare_from == crate::xmpp::bare_key(&self.jid.clone()),
+                    stamp.is_some(),
+                    // Пока сервер не принёс ростер, пустой список контактов
+                    // ничего не значит: незваных не отличить от ещё не
+                    // дождавшихся.
+                    self.strangers_enabled && self.roster_ready,
+                );
+                if route == crate::strangers::Route::Strangers {
+                    self.park_stranger(&key, body.as_str());
+                    // Тост остаётся: сообщение не стало менее настоящими от
+                    // того, что вкладка под него не завелась.
+                    let nick = crate::strangers::nick_of(&key);
+                    if let Some((title, text)) = self.personal_notification(&nick, body, false) {
+                        notify_osc777(&title, &text);
+                    }
+                    return;
+                }
                 let buf_idx = self.buffers.get_or_create_chat(&key);
                 self.load_history_if_empty(buf_idx);
                 // Архивные (MAM/carbon) — по метке, живые — в конец.
@@ -839,6 +865,12 @@ impl App {
                 tracing::debug!("OX key cached, total keys: {}", self.ox_cached_keys.len());
             }
             XmppEvent::Roster { items } => {
+                // Ростер-ответ сервера получен — пусть даже с нулём
+                // контактов: с этого момента пустой список означает
+                // «контактов нет», а не «мы ещё не дождались», и правило
+                // парковки незнакомцев (`crate::strangers`) получает на что
+                // опираться.
+                self.roster_ready = true;
                 // IQ-ростер пришёл с сервера: обновляем группы контактов.
                 // Presence-построенные записи уже есть; добавляем к ним группы.
                 for ri in items {

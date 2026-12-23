@@ -18,6 +18,11 @@
 #   pause:<сек>      пауза
 #   cap:<имя>        снять экран в <каталог>/pane-<имя>.txt
 #   wait-socket:<сек> ждать появления сокета
+#   wait-line:<подстр> ждать, пока подстрока появится на экране (до 60 с):
+#                    сценарий перестаёт зависеть от угаданной паузы
+#   sh:<команда>     выполнить команду стенда и дождаться её — это вторая
+#                    сторона разговора (peer.py), момент отправки теперь
+#                    часть сценария, а не wall-clock
 set -u
 S=${SIM_ROOT:-/tmp/xmpp-srv}
 BIN=${XMPP_TUI_BIN:-/tmp/xmpp-tui-target/debug/xmpp-tui}
@@ -81,6 +86,13 @@ if [ -n "$SC" ]; then
       pause:*) sleep "${line#pause:}" ;;
       cap:*) pane "${line#cap:}" ;;
       wait-socket:*) wait_socket "${line#wait-socket:}" ;;
+      wait-line:*)
+        needle=${line#wait-line:}
+        for _ in $(seq 1 60); do
+          $TM capture-pane -pt sim -S -80 | grep -qF -- "$needle" && break
+          sleep 1
+        done ;;
+      sh:*) bash -c "${line#sh:}" ;;
       *) echo "неизвестная инструкция сценария: $line" >&2 ;;
     esac
     sleep 1

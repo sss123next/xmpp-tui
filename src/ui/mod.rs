@@ -472,6 +472,16 @@ pub fn tab_buffer_at(app: &App, col: u16, term_cols: u16) -> Option<usize> {
 /// `msg_idx` — сообщение из [`message_at_point`], `col` — колонка **внутри**
 /// области чата (0 = первая колонка текста, рамка не считается).
 pub fn handle_chat_click(msg_idx: usize, col: usize, app: &mut App) {
+    // Незнакомцы: строка — это обещанный разговор, а не текст о нём. Ветка до
+    // URL и JID: в превью встречается и ссылка, и адрес, и клик по ним открыл
+    // бы не тот буфер, который человек видел на строке.
+    if app.buffers.active().kind == BufferKind::Strangers {
+        let jid = app.stranger_jid_at(msg_idx).map(str::to_string);
+        if let Some(jid) = jid {
+            app.open_stranger_chat(&jid);
+        }
+        return;
+    }
     // Hotlist: строка списка — это сам разговор, а не текст о нём. Ветку ставим
     // до URL и JID: в предпросмотре встречается и ссылка, и адрес собеседника,
     // и клик по ним открыл бы не тот буфер, который человек видел на строке.

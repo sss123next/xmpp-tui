@@ -38,6 +38,12 @@ pub struct UiConfig {
     /// Отправка настроения (XEP-0107). По умолчанию выключено — только приём.
     #[serde(default)]
     pub send_mood: bool,
+    /// Живые сообщения от тех, кого нет в ростере, не заводят вкладку чата, а
+    /// копятся в специальной вкладке «Strangers». Вкладки нет, пока парковать
+    /// некого: она заводится с первым незнакомцем и закрывается, когда список
+    /// пуст. Чат, открытый вручную, и свои копии под правило не попадают.
+    #[serde(default = "default_strangers_tab")]
+    pub strangers_tab: bool,
     /// Показывать дату в временных метках сообщений.
     #[serde(default = "default_show_dates")]
     pub show_dates: bool,
@@ -184,6 +190,7 @@ impl Default for UiConfig {
             notifications: NotificationsConfig::default(),
             theme: default_theme(),
             send_mood: false,
+            strangers_tab: default_strangers_tab(),
             show_dates: default_show_dates(),
             date_format: default_date_format(),
             history_auto_load_minutes: default_history_auto_load(),
@@ -205,6 +212,12 @@ fn default_input_expand_pct() -> u16 {
 }
 
 fn default_show_dates() -> bool {
+    true
+}
+/// Вкладка незнакомцев включена по умолчанию: сообщение от человека, которого
+/// нет в ростере, раньше заводило полноценную вкладку чата, и лента вкладок
+/// разрасталась от каждого спам-бота. Выключить — `strangers_tab = false`.
+fn default_strangers_tab() -> bool {
     true
 }
 fn default_date_format() -> String {

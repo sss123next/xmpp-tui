@@ -8596,3 +8596,365 @@ fn test_the_popup_filter_puts_the_best_match_first() {
         "`sad` совпадает с `sa` лучше, чем `ashamed` или `satisfied`: {filtered:?}"
     );
 }
+
+    // ── П.6: незнакомцы вне ростера ────────────────────────────────────────
+
+    /// Контакт «свой»: правило паркует только тех, кого в ростере нет.
+    fn add_roster_contact(app: &mut App, jid: &str) {
+        app.roster.insert(
+            roster_key(jid),
+            RosterEntry {
+                jid: jid.into(),
+                display: jid.split('@').next().unwrap_or(jid).into(),
+                presence: RosterPresence::Online,
+                groups: Vec::new(),
+                roster_name: None,
+            },
+        );
+    }
+
+    /// Приложение, готовое к парковке: правило включено и ростер дождён.
+    fn make_strangers_app() -> App {
+        let mut app = make_app();
+        app.strangers_enabled = true;
+        app.roster_ready = true;
+        app
+    }
+
+    /// Индекс вкладки незнакомцев, если она заведена.
+    fn strangers_buffer(app: &App) -> Option<usize> {
+        app.buffers
+            .buffers
+            .iter()
+            .position(|b| b.kind == crate::buffer::BufferKind::Strangers)
+    }
+
+    #[test]
+    fn test_не_из_ростера_не_открывает_вкладку_чата() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("купите слонов", "bot@spam.ru"));
+        assert!(
+            app.buffers.find_by_jid("bot@spam.ru").is_none(),
+            "реплика чужого человека не должна заводить вкладку разговора"
+        );
+        let idx = strangers_buffer(&app).expect("первая реплика заводит вкладку незнакомцев");
+        let lines = &app.buffers.buffers[idx].messages;
+        assert_eq!(lines.len(), 1, "одна реплика — одна строка: {lines:?}");
+        assert!(lines[0].contains("<bot>"), "строка подписана ником: {lines:?}");
+        assert!(lines[0].contains("купите слонов"), "в строке видно тело: {lines:?}");
+        assert!(lines[0].contains("(1)"), "счётчик реплик на месте: {lines:?}");
+        assert_ne!(
+            app.buffers.active().kind,
+            crate::buffer::BufferKind::Strangers,
+            "пришедшее сообщение не должно перетягивать на себя вкладку"
+        );
+    }
+
+    #[test]
+    fn test_собеседник_из_ростера_идёт_как_обычно() {
+        let mut app = make_strangers_app();
+        add_roster_contact(&mut app, "alice@t.org");
+        app.handle_xmpp_event(make_msg_event("привет", "alice@t.org"));
+        let idx = app
+            .buffers
+            .find_by_jid("alice@t.org")
+            .expect("чат ростерного контакта заводится по-прежнему");
+        assert_eq!(app.buffers.buffers[idx].messages.len(), 1);
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "некому парковаться — нет и вкладки"
+        );
+    }
+
+    #[test]
+    fn test_регистр_и_ресурс_адреса_не_делают_контакт_незнакомцем() {
+        let mut app = make_strangers_app();
+        add_roster_contact(&mut app, "alice@t.org");
+        app.handle_xmpp_event(make_msg_event("привет", "Alice@t.org/Mobile"));
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "тот же контакт в другом написании не чужой"
+        );
+    }
+
+    #[test]
+    fn test_до_roster_result_ник_не_паркуется() {
+        // До roster result список пуст по другой причине: он не загружен.
+        // Парковать всех подряд, пока клиент не узнал контакты, — значит
+        // спрятать первую же пришедшую переписку.
+        let mut app = make_strangers_app();
+        app.roster_ready = false;
+        app.handle_xmpp_event(make_msg_event("привет", "alice@t.org"));
+        assert!(strangers_buffer(&app).is_none());
+        assert!(app.buffers.find_by_jid("alice@t.org").is_some());
+    }
+
+    #[test]
+    fn test_пустой_roster_result_тоже_означает_дошедший_ростер() {
+        // Аккаунт без контактов — как раз тот, где незнакомцы и нужны.
+        // Пустой ответ сервера — тоже ответ: с него «контактов нет»
+        // перестаёт означать «мы ещё не дождались».
+        let mut app = make_app();
+        app.strangers_enabled = true;
+        assert!(!app.roster_ready, "до ответа сервера правило спит");
+        app.handle_xmpp_event(make_msg_event("ранняя", "early@t.org"));
+        assert!(
+            app.buffers.find_by_jid("early@t.org").is_some(),
+            "до ростера — прежнее поведение: обычная вкладка"
+        );
+        app.handle_xmpp_event(XmppEvent::Roster { items: Vec::new() });
+        assert!(app.roster_ready, "пустой roster result — всё равно ответ");
+        app.handle_xmpp_event(make_msg_event("поздняя", "late@t.org"));
+        assert!(
+            strangers_buffer(&app).is_some(),
+            "после пустого роста чужие реплики паркуются"
+        );
+        assert!(app.buffers.find_by_jid("late@t.org").is_none());
+    }
+
+    #[test]
+    fn test_открытый_вручную_чат_больше_не_паркуется() {
+        let mut app = make_strangers_app();
+        let idx = app.buffers.get_or_create_chat("other@t.org");
+        app.activate_buffer(idx);
+        app.handle_xmpp_event(make_msg_event("два", "other@t.org"));
+        let buf = app
+            .buffers
+            .find_by_jid("other@t.org")
+            .expect("открытый чат никуда не делся");
+        assert!(
+            app.buffers.buffers[buf]
+                .messages
+                .iter()
+                .any(|m| m.contains("два")),
+            "реплика открытого разговора идёт в чат: {:?}",
+            app.buffers.buffers[buf].messages
+        );
+        assert!(strangers_buffer(&app).is_none());
+    }
+
+    #[test]
+    fn test_после_открытия_из_списка_реплики_едут_в_чат() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("раз", "bot@spam.ru"));
+        assert!(strangers_buffer(&app).is_some(), "реплика припаркована");
+        let jid = app.buffers.strangers_targets[0].clone();
+        app.open_stranger_chat(&jid);
+        assert!(app.buffers.find_by_jid("bot@spam.ru").is_some(), "чат заведён");
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "список опустел — вкладка ушла, пустую просили не показывать"
+        );
+        app.handle_xmpp_event(make_msg_event("два", "bot@spam.ru"));
+        let idx = app
+            .buffers
+            .find_by_jid("bot@spam.ru")
+            .expect("чат открыт из списка");
+        assert!(app.buffers.buffers[idx]
+            .messages
+            .iter()
+            .any(|m| m.contains("два")));
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "обратно в список он не вернётся"
+        );
+    }
+
+    #[test]
+    fn test_открытие_из_списка_не_сдвигает_соседей_по_индексам() {
+        // Снятие ярлыка незнакомцев — это `remove`, а он сдвигает индексы
+        // правее на шаг. Если индекс нового чата взят до снятия, активация
+        // промахивается: человек остаётся смотреть в прежнюю вкладку, хотя
+        // ярлик чата появился. Поймано живой симуляцией 2026-12-23 — `/open`
+        // повесил ввод на незнакомца, а экран остался на Status.
+        //
+        // Репродукция требует, чтобы активной была НЕ вкладка незнакомцев:
+        // `remove` сдвигает `active`, только когда срезает буфер левее него.
+        // Если список сначала открыть, та же фиксация подсаживает курсор на
+        // новый чат — баг маскируется (первая версия теста именно так и
+        // проходила молча). В стенде `/open` набрали из `Status`, поэтому
+        // курсор и остался на нулевом индексе.
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("раз", "a@spam.ru"));
+        app.handle_xmpp_event(make_msg_event("два", "b@spam.ru"));
+        assert_eq!(
+            app.buffers.active().kind,
+            crate::buffer::BufferKind::Status,
+            "иначе тест проверяет не стендовую ситуацию"
+        );
+        app.open_stranger_chat("b@spam.ru");
+        assert_eq!(
+            app.buffers.active().jid.as_deref(),
+            Some("b@spam.ru"),
+            "открытый чат обязан стать видимым, а не прежняя вкладка"
+        );
+        let left = strangers_buffer(&app).expect("второй незнакомец ещё в списке");
+        assert_eq!(app.buffers.buffers[left].messages.len(), 1);
+
+        // Тот же шаг, когда адрес в списке был один-единственный: ярлик уходит
+        // целиком, индекс чата, взятый до снятия, оказывается за концом списка,
+        // а `BufferManager::activate` на таком индексе молчит.
+        let mut solo = make_strangers_app();
+        solo.handle_xmpp_event(make_msg_event("один", "c@spam.ru"));
+        solo.open_stranger_chat("c@spam.ru");
+        assert!(strangers_buffer(&solo).is_none(), "ярлик снят");
+        assert_eq!(
+            solo.buffers.active().jid.as_deref(),
+            Some("c@spam.ru"),
+            "сдвиг индексов не должен уводить активацию в прежнюю вкладку"
+        );
+
+        // Боевой путь — та же команда, что звучала на стенде: `/open`,
+        // набранный из другой вкладки.
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let mut by_cmd = make_strangers_app();
+        by_cmd.handle_xmpp_event(make_msg_event("один", "d@spam.ru"));
+        handle_command("/open d@spam.ru", &mut by_cmd, &cmd_tx);
+        assert_eq!(
+            by_cmd.buffers.active().jid.as_deref(),
+            Some("d@spam.ru"),
+            "`/open` обязан показать открытый чат, а не оставить прежнюю вкладку"
+        );
+    }
+
+    #[test]
+    fn test_строка_списка_ведёт_в_чат_именно_этого_адреса() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("раз", "aaa@spam.ru"));
+        app.handle_xmpp_event(make_msg_event("два", "zzz@spam.ru"));
+        let idx = strangers_buffer(&app).unwrap();
+        app.activate_buffer(idx);
+        // Метки у обеих реплик одни (живые сообщения), поэтому порядок даёт
+        // адрес: он детерминированный, и переход привязан к строке, а не к
+        // тексту строки.
+        assert_eq!(app.stranger_jid_at(0), Some("aaa@spam.ru"));
+        assert_eq!(app.stranger_jid_at(1), Some("zzz@spam.ru"));
+        assert_eq!(app.stranger_jid_at(9), None, "за списком адреса нет");
+        let jid = app.stranger_jid_at(1).unwrap().to_string();
+        app.open_stranger_chat(&jid);
+        assert_eq!(
+            app.buffers.active().jid.as_deref(),
+            Some("zzz@spam.ru"),
+            "открылся чат с адресом из второй строки"
+        );
+        assert_eq!(app.current_target.as_deref(), Some("zzz@spam.ru"));
+    }
+
+    #[test]
+    fn test_явное_открытие_чата_командой_снимает_незнакомца_со_списка() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("раз", "bot@spam.ru"));
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        handle_command("/open bot@spam.ru", &mut app, &cmd_tx);
+        assert!(app.buffers.find_by_jid("bot@spam.ru").is_some(), "чат открыт");
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "человек открыл разговор сам — прятать его реплики больше не за что"
+        );
+    }
+
+    #[test]
+    fn test_свои_копии_и_комнатные_сообщения_не_паркуются() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(XmppEvent::OwnMessage {
+            peer: "target@t.org".parse().unwrap(),
+            body: "привет".into(),
+            stamp: None,
+        });
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "собственная копия обязана попасть в свой разговор, а не в список"
+        );
+        assert!(
+            app.buffers.find_by_jid("target@t.org").is_some(),
+            "carbon дошёл до чата"
+        );
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "room@conf.tld".into(),
+            nick: "bob".into(),
+            body: "реплика комнаты".into(),
+            stamp: None,
+        });
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "комната — не личный собеседник, парковать её некому"
+        );
+    }
+
+    #[test]
+    fn test_архивные_реплики_не_паркуются() {
+        let mut app = make_strangers_app();
+        let jid: xmpp_parsers::jid::Jid = "bot@spam.ru".parse().unwrap();
+        let mut msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
+        msg.bodies
+            .insert(xmpp_parsers::message::Lang::default(), "из журнала".into());
+        app.handle_xmpp_event(XmppEvent::Message(msg, jid, Some(1_700_000_000)));
+        assert!(
+            app.buffers.find_by_jid("bot@spam.ru").is_some(),
+            "выкладку из архива просил сам человек — прятать её в список нельзя"
+        );
+        assert!(strangers_buffer(&app).is_none());
+    }
+
+    #[test]
+    fn test_вкладки_незнакомцев_нет_пока_список_пуст() {
+        let mut app = make_strangers_app();
+        assert!(strangers_buffer(&app).is_none(), "на старте списка нет");
+        add_roster_contact(&mut app, "alice@t.org");
+        app.handle_xmpp_event(make_msg_event("привет", "alice@t.org"));
+        assert!(
+            strangers_buffer(&app).is_none(),
+            "ростерная реплика не заводит ярлык «пусто»"
+        );
+    }
+
+    #[test]
+    fn test_непрочитанное_считается_по_собеседникам_а_не_по_строкам() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("раз", "a@spam.ru"));
+        app.handle_xmpp_event(make_msg_event("два", "a@spam.ru"));
+        app.handle_xmpp_event(make_msg_event("три", "b@spam.ru"));
+        let idx = strangers_buffer(&app).unwrap();
+        assert_eq!(
+            app.buffers.buffers[idx].unread, 2,
+            "двое собеседников, а не три реплики"
+        );
+    }
+
+    #[test]
+    fn test_опция_выключает_парковку() {
+        assert!(
+            crate::config::UiConfig::default().strangers_tab,
+            "в проде правило включено — тест не на том держится"
+        );
+        let mut app = make_app();
+        // Общий хелпер правило не гасит: он просто не дожидаётся ростера,
+        // а без `roster_ready` парковать нечего. Здесь выключена именно
+        // опция — при готовом ростере.
+        app.roster_ready = true;
+        app.strangers_enabled = false;
+        app.handle_xmpp_event(make_msg_event("привет", "whoever@t.org"));
+        assert!(
+            app.buffers.find_by_jid("whoever@t.org").is_some(),
+            "выключенная опция возвращает прежнее поведение"
+        );
+        assert!(strangers_buffer(&app).is_none());
+        // Тот же адрес при включённом правиле был бы припаркован: решает
+        // опция, а не что-то ещё в этом приложении.
+        let mut on = make_strangers_app();
+        on.handle_xmpp_event(make_msg_event("привет", "whoever@t.org"));
+        assert!(strangers_buffer(&on).is_some(), "включённое правило паркует");
+    }
+
+    #[test]
+    fn test_счётчик_сообщений_одного_незнакомца_растёт_в_одной_строке() {
+        let mut app = make_strangers_app();
+        app.handle_xmpp_event(make_msg_event("раз", "bot@spam.ru"));
+        app.handle_xmpp_event(make_msg_event("два", "bot@spam.ru"));
+        app.handle_xmpp_event(make_msg_event("три", "bot@spam.ru"));
+        let idx = strangers_buffer(&app).unwrap();
+        let lines = &app.buffers.buffers[idx].messages;
+        assert_eq!(lines.len(), 1, "три реплики — одна строка: {lines:?}");
+        assert!(lines[0].contains("(3)"), "счётчик показал три реплики: {lines:?}");
+        assert!(lines[0].contains("три"), "в строке последнее слово: {lines:?}");
+    }

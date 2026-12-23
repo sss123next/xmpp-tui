@@ -676,6 +676,19 @@ pub struct App {
     /// — один контакт. Механика общая с `mam_sync_pending` (`confirm_twice`);
     /// индекс буфера здесь не годится — `/remove` принимает jid аргументом.
     pub pending_removal: Option<String>,
+    /// Собеседники вне ростера, накопленные с прошлого открытия их чата
+    /// (`[ui] strangers_tab`, `crate::strangers`). Список — вид: полный текст
+    /// реплик лежит в истории, вкладка только показывает последнее слово и
+    /// число реплик.
+    pub strangers: Vec<crate::strangers::Parked>,
+    /// `[ui] strangers_tab`: парковать ли чужие сообщения вообще. Читается один
+    /// раз при создании приложения — меняться на ходу опция не умеет, как и
+    /// остальные `[ui]`-настройки.
+    pub strangers_enabled: bool,
+    /// Ростер пришёл с сервера. До этого момента `roster` пуст не потому, что
+    /// контактов нет, а потому, что их ещё не принесли: парковать всех подряд в
+    /// первую секунду после коннекта — значит спрятать живую переписку.
+    pub roster_ready: bool,
     /// XEP-0184: отправленные сообщения, ожидающие подтверждения доставки.
     /// id сообщения → (ключ разговора, строка-эхо). Индекс `(buf_idx,
     /// msg_idx)` не годился: за время ожидания эхо-строка уезжает из окна
@@ -767,6 +780,7 @@ impl App {
         // MAM-конфиг: читаем поля ui до move в Self
         let gap_fill_days = ui.history_gap_fill_days;
         let gap_fill_step_days = ui.history_gap_fill_step_days;
+        let strangers_tab = ui.strangers_tab;
         Self {
             buffers,
             roster: HashMap::new(),
@@ -834,6 +848,9 @@ impl App {
             mam_prefs: None,
             mam_sync_pending: None,
             pending_removal: None,
+            strangers: Vec::new(),
+            strangers_enabled: strangers_tab,
+            roster_ready: false,
             pending_receipts: std::collections::HashMap::new(),
             search_active: false,
             search_query: String::new(),
@@ -1621,6 +1638,69 @@ impl App {
         }
         let id = *self.buffers.hotlist_targets.get(line)?;
         self.buffers.buffers.iter().position(|b| b.id == id)
+    }
+
+    /// Куда ведёт `line`-я строка вкладки незнакомцев — голый JID собеседника
+    /// (`None` для любой другой вкладки и для строки за концом списка).
+    pub fn stranger_jid_at(&self, line: usize) -> Option<&str> {
+        if self.buffers.active().kind != crate::buffer::BufferKind::Strangers {
+            return None;
+        }
+        self.buffers.strangers_targets.get(line).map(String::as_str)
+    }
+
+    /// Открыть чат с незнакомцем: завести буфер, перейти в него, убрать
+    /// собеседника из списка. Накопленные реплики появятся сами — чат пуст, и
+    /// активация подтянет их из истории (`load_history_if_empty`).
+    pub fn open_stranger_chat(&mut self, jid: &str) {
+        crate::strangers::forget(&mut self.strangers, jid);
+        // Список пересобирается ДО заведения чата: опустев, он снимает свой
+        // ярлык через `remove`, а тот сдвигает индексы правее на шаг. Индекс,
+        // взятый до снятия, оказывался за концом списка, где `activate` молчит
+        // — человек оставался смотреть в прежнюю вкладку, хотя ярлык чата и
+        // ввод уже переехали на незнакомца (живая симуляция 2026-12-23).
+        self.refresh_strangers_view();
+        let idx = self.buffers.get_or_create_chat(jid);
+        self.activate_buffer(idx);
+        self.current_target = Some(jid.to_string());
+        self.focus = FocusTarget::Input;
+    }
+
+    /// Пересобрать вкладку незнакомцев из `self.strangers`: список — вид, а не
+    /// хранилище, поэтому он строится заново целиком, как hotlist.
+    pub fn refresh_strangers_view(&mut self) {
+        let sorted = crate::strangers::sorted(&self.strangers);
+        let targets: Vec<String> = sorted.iter().map(|p| p.jid.clone()).collect();
+        let lines: Vec<String> = sorted
+            .iter()
+            .map(|p| crate::strangers::stranger_line(p, &self.format_stamp(p.stamp)))
+            .collect();
+        if sorted.is_empty() {
+            self.buffers.refresh_strangers(Vec::new(), Vec::new());
+            return;
+        }
+        // Буфер заводится здесь, а не в менеджере: у менеджера нет ни текста,
+        // ни порядка, ни понимания, что «пусто» значит «вкладки нет».
+        if self
+            .buffers
+            .buffers
+            .iter()
+            .all(|b| b.kind != crate::buffer::BufferKind::Strangers)
+        {
+            self.buffers
+                .add(crate::buffer::BufferKind::Strangers, None, "Strangers".into());
+        }
+        self.buffers.refresh_strangers(lines, targets);
+    }
+
+    /// Припарковать живую реплику того, кого нет в ростере: собеседник в список,
+    /// текст — в историю (её пишет воркер соединения, до приложения станция
+    /// доходит уже сохранённой).
+    pub fn park_stranger(&mut self, key: &str, body: &str) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        crate::strangers::park(&mut self.strangers, key, body, now);
+        self.refresh_strangers_view();
+        tracing::debug!("Незнакомец {key} припаркован, вкладка чата не заведена");
     }
 
     /// Прыгнуть в чат по результату поиска: активировать буфер контакта,
@@ -3752,6 +3832,30 @@ async fn run_loop(
                                     if let Some(idx) = target {
                                         app.activate_buffer(idx);
                                         app.focus = FocusTarget::Input;
+                                        continue;
+                                    }
+                                }
+                                // Enter по строке незнакомцев = «это мой
+                                // собеседник, заводи чат». Строка при этом из
+                                // списка уходит: с открытым чатом реплики едут
+                                // в чат, а не в список.
+                                if app.buffers.active().kind
+                                    == crate::buffer::BufferKind::Strangers
+                                {
+                                    let target = app_screen(terminal, app).and_then(|screen| {
+                                        let middle =
+                                            screen.chat_inner.y + screen.chat_inner.height / 2;
+                                        let line = crate::ui::message_at_point(
+                                            app,
+                                            &screen,
+                                            screen.chat_inner.x,
+                                            middle,
+                                        )
+                                        .unwrap_or_default();
+                                        app.stranger_jid_at(line).map(str::to_string)
+                                    });
+                                    if let Some(jid) = target {
+                                        app.open_stranger_chat(&jid);
                                         continue;
                                     }
                                 }

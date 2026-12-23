@@ -97,6 +97,15 @@ theme = "edge"
 # Send mood (XEP-0107) via /mood command.  Receiving works always.
 send_mood = false
 
+# Park live messages from people who are not in your roster in a separate
+# "Strangers" tab instead of opening a chat tab for every passing bot.  The
+# tab appears with the first parked sender and disappears when the list is
+# empty; Enter on a line opens the real chat with that address (and /open or
+# /target does the same from anywhere).  Full text is never lost — it goes to
+# history.db as usual.  Set to false to get the old behaviour back: every
+# incoming message opens its chat tab.
+strangers_tab = true
+
 # Idle render interval in milliseconds. Render is triggered by user input or
 # XMPP events; in the absence of both, a periodic redraw runs at this rate
 # (to update composing indicators, cursor blink, etc.). Default: 200.

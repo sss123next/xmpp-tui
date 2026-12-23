@@ -55,6 +55,14 @@ pub enum BufferKind {
     Search,
     /// Список PEP-букмарков (XEP-0402).
     Bookmarks,
+    /// Список собеседников вне ростера (см. `crate::strangers`). Заводится не
+    /// вместе с менеджером, а с первой припаркованной репликой, и закрывается,
+    /// когда список пуст: пустая вкладка, которой нельзя воспользоваться, — это
+    /// шум в таб-баре, а человек просил, чтобы «пустой — не видно». Строки, как
+    /// у hotlist, пересобираются целиком ([`BufferManager::refresh_strangers`]),
+    /// а непрочитанным считается число собеседников, а не строк: десять реплик
+    /// одного спамера — это один незнакомец.
+    Strangers,
 }
 
 impl BufferKind {
@@ -77,6 +85,10 @@ impl BufferKind {
             BufferKind::Debug => "⚙",
             BufferKind::Search => "🔍",
             BufferKind::Bookmarks => "📑",
+            // ASCII: гарантированно одна ячейка у любого эмулятора (договор
+            // `src/width_contract_tests.rs`), а среди глифов вкладок `?` ещё и
+            // читается как «откуда это».
+            BufferKind::Strangers => "?",
         }
     }
 }
@@ -561,6 +573,10 @@ pub struct BufferManager {
     /// вкладки справа от удалённой уезжают на шаг, а идентификатор нет.
     /// Заполняет [`BufferManager::refresh_hotlist`], вместе с её строками.
     pub hotlist_targets: Vec<usize>,
+    /// Куда ведёт каждая строка вкладки незнакомцев — голый JID собеседника, а
+    /// не индекс буфера: буфера-чата ещё нет, он заведётся по Enter.
+    /// Заполняет [`BufferManager::refresh_strangers`], вместе с её строками.
+    pub strangers_targets: Vec<String>,
 }
 
 impl Default for BufferManager {
@@ -578,6 +594,7 @@ impl BufferManager {
             next_id: 0,
             max_lines: MAX_BUFFER_LINES,
             hotlist_targets: Vec::new(),
+            strangers_targets: Vec::new(),
         };
         // Статус-буфер (системные сообщения)
         bm.add(BufferKind::Status, None, "Status".into());
@@ -830,6 +847,10 @@ impl BufferManager {
         // получить список, который показывает себя самого.
         let mut listed: Vec<usize> = (0..self.buffers.len())
             .filter(|&i| i != hot)
+            // Вкладка незнакомцев сама считает непросмотренных собеседников и
+            // стоит в таб-баре с этим числом; строка о ней в списке
+            // непрочитанного — ярлык на ярлык.
+            .filter(|&i| self.buffers[i].kind != BufferKind::Strangers)
             .filter(|&i| self.buffers[i].unread > 0)
             .collect();
         // Порядок — по убыванию непрочитанного: на вопрос «куда бежать» счётчик
@@ -860,6 +881,47 @@ impl BufferManager {
         for line in lines {
             buf.push_notice(line);
         }
+    }
+
+    /// Пересборка вкладки незнакомцев: строки списка и адреса, на которые они
+    /// ведут (`targets` — голые JID, параллельно строкам).
+    ///
+    /// Пустой `lines` закрывает вкладку: пустой ярлык в таб-баре человек просил
+    /// не показывать, а такой буфер `remove` отдаёт (он не Status/Hotlist/Debug),
+    /// значит индексы правее уедут на шаг ровно как при обычном `/close`.
+    ///
+    /// Счётчик вкладки — число непросмотренных собеседников, а не строк: десять
+    /// реплик одного спамера остаются одним незнакомцем. На активной вкладке
+    /// счётчик нулевой — её как раз смотрят.
+    pub fn refresh_strangers(&mut self, lines: Vec<String>, targets: Vec<String>) {
+        let Some(idx) = self
+            .buffers
+            .iter()
+            .position(|b| b.kind == BufferKind::Strangers)
+        else {
+            // Ни строки, ни вкладки: заводить ярлык «пусто» незачем.
+            self.strangers_targets = targets;
+            return;
+        };
+        if lines.is_empty() {
+            self.strangers_targets = Vec::new();
+            self.remove(idx);
+            return;
+        }
+        self.strangers_targets = targets;
+        if self.buffers[idx].messages == lines {
+            return;
+        }
+        let active = self.active == idx;
+        let count = self.strangers_targets.len();
+        let buf = &mut self.buffers[idx];
+        buf.clear_lines();
+        for line in lines {
+            buf.push_notice(line);
+        }
+        // `clear_lines` обнулил `unread` — выставляем его заново, но только для
+        // неактивной вкладки: на открытой человек эти строки видит.
+        buf.unread = usize::from(!active) * count;
     }
 
     /// Итератор по буферам для отрисовки tab bar.

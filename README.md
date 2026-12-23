@@ -94,7 +94,7 @@ resource         = "laptop"
 nick             = "sss"
 ```
 
-Этого достаточно для старта. Полный аннотированный конфиг (со всеми 57 ключами) —
+Этого достаточно для старта. Полный аннотированный конфиг (со всеми 58 ключами) —
 [`xmpp-tui.example.toml`](xmpp-tui.example.toml), он же `/config example`
 внутри клиента и `xmpp-tui config-example` снаружи. Без secret-tool:
 `xmpp-tui secret set password` (значение из stdin) и

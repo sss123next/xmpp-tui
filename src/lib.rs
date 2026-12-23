@@ -18,6 +18,7 @@ pub mod paths;
 pub mod screen_check;
 pub mod secret;
 pub mod spell;
+pub mod strangers;
 pub mod terminal;
 pub mod theme;
 pub mod tofu;

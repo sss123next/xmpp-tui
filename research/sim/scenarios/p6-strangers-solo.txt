@@ -1,0 +1,34 @@
+# П.6, вариант с пустым ростером: `lonely@localhost`, у которого контактов нет
+# вообще — ровно тот аккаунт, ради которого правило и заведено.
+#
+# Здесь проверяется дыра, которую юнит-тест видит, а прод — не обязан: сервер
+# отвечает на запрос ростера пустым `<query/>`. Если TUI примет такой ответ как
+# «дошёл», правило парковки оживает; если проигнорирует (прежняя ветка глотала
+# пустой список по `!items.is_empty()`), незнакомец заведёт обычную вкладку
+# чата и `?Strangers` не появится никогда.
+#
+# Ожидания — по содержимому экрана (`wait-line:`). Маркер `▸ ` в таб-баре —
+# признак именно активной вкладки: появление ярлыка чата ещё не значит, что
+# экран переключился (так и случилось в первом прогоне).
+#
+# Тексты реплик не должны повторяться между прогонами: станция того же тела
+# возвращается в чат из истории, и `wait-line:` довольствуется старой строкой,
+# ещё пока пир поднимается.
+#
+#ejabberd 26.09, sim-2-solo.toml (:5322), SIM_JID=lonely@localhost; вторая
+#сторона — peer.py от stranger@localhost.
+wait-socket:30
+pause:6
+cap:старт-пустой-ростер
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to lonely@localhost --text 'одинокий, купите слонов партии C'" 2>&1 | tail -3
+wait-line:Strangers
+pause:1
+cap:незнакомец-при-пустом-ростере
+cmd:/open stranger@localhost
+wait-line:▸ stranger@localhost
+pause:1
+cap:чат-стал-видимым-соло
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to lonely@localhost --text 'вторая реплика уже в чате соло партии D'" 2>&1 | tail -3
+wait-line:вторая реплика уже в чате соло партии D
+pause:2
+cap:реплика-пришла-в-чат-соло

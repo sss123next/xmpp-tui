@@ -1,0 +1,37 @@
+# П.6 на лёгком сервере: Prosody 13.0.8 (127.0.0.1:5222, plaintext). Целевой
+# сервер — ejabberd, но правило парковки незнакомцев ничего о сервере знать не
+# должно: ростер приходит roster result-ом, остальное делает TUI. Prosody на
+# этом стенде отвечает своей реализацией XEP-0237, так что прогон заодно
+# проверяет, что развилка не привязана к манере ejabberd.
+#
+# Ростер `tester@localhost` на Prosody пуст (учётки заведены prosodyctl-ом,
+# контактов никто не добавлял) — заодно это вариант «контактов нет вообще»,
+# ради которого правило и заведено: пустой roster result обязан быть принят
+# как «дошли», иначе парковка не включилась бы никогда.
+#
+# Ожидания — по содержимому экрана (`wait-line:`). Маркер `▸ ` в таб-баре —
+# признак именно активной вкладки: появление ярлыка чата ещё не значит, что
+# экран переключился (так и случилось в первом прогоне на ejabberd).
+#
+# Тексты реплик не должны повторяться между прогонами: станция того же тела
+# возвращается в чат из истории, и `wait-line:` довольствуется старой строкой,
+# ещё пока пир поднимается.
+#
+#Prosody 13.0.8 (:5222), sim-1.toml; вторая сторона — peer.py от
+#stranger@localhost с тем же портом. Отдельный SIM_ROOT даёт чистый каталог
+#данных, чтобы архив ejabberd-прогонов не подмешивался в ленту.
+wait-socket:30
+pause:6
+cap:старт-prosody
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5222 --mode message --to tester@localhost --text 'слоны со скидкой партии E'" 2>&1 | tail -3
+wait-line:Strangers
+pause:1
+cap:незнакомец-в-отдельной-вкладке-prosody
+cmd:/open stranger@localhost
+wait-line:▸ stranger@localhost
+pause:1
+cap:чат-стал-видимым-prosody
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5222 --mode message --to tester@localhost --text 'реплика в открытый чат партии F'" 2>&1 | tail -3
+wait-line:реплика в открытый чат партии F
+pause:2
+cap:реплика-пришла-в-чат-prosody

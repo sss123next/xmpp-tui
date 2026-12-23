@@ -472,8 +472,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     // Ключ — канонический адрес: события `xmpp.rs` ключуются
                     // `from.to_bare()`, так что по напечатанной строке вкладка
                     // не увидела бы ни входящих, ни собственного эха.
-                    let idx = app.buffers.get_or_create_chat(&peer);
-                    app.activate_buffer(idx);
+                    // `open_stranger_chat` снимает адрес с списка незнакомцев:
+                    // человек назвал его сам, прятать его реплики больше не за что.
+                    app.open_stranger_chat(&peer);
                     active_chat_log_mut(app).push(format!("→ Target set to {peer}"));
                 }
             }
@@ -485,8 +486,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     "⚠ '{args}' is not a JID ({reason}) — cannot open chat"
                 )),
                 Ok(peer) => {
-                    let idx = app.buffers.get_or_create_chat(&peer);
-                    app.activate_buffer(idx);
+                    app.open_stranger_chat(&peer);
                     active_chat_log_mut(app).push(format!("→ Opened chat with {peer}"));
                 }
             }

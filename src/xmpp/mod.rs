@@ -2277,11 +2277,12 @@ async fn handle_event(
 
                             match roster_items {
                                 Some((items, removed)) => {
-                                    if !items.is_empty() {
-                                        let _ = event_tx.send(
-                                            XmppEvent::Roster { items },
-                                        );
-                                    }
+                                    // Пустой ответ — тоже ответ: TUI по нему
+                                    // узнаёт, что ростер дошёл (см.
+                                    // `App::roster_ready`), и иначе аккаунт
+                                    // без контактов никогда бы его не дождался.
+                                    let _ = event_tx
+                                        .send(XmppEvent::Roster { items });
                                     for jid in removed {
                                         let _ = event_tx.send(
                                             XmppEvent::RosterItemRemoved { jid },
