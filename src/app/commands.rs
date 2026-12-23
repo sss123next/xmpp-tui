@@ -665,9 +665,26 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             app.activate_buffer(buf_idx);
             app.buffers
                 .push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
-            let _ = cmd_tx.send(XmppCommand::Search {
-                query: args.to_string(),
-            });
+            // Ветка `Search` у движка живёт внутри цикла соединения, а между
+            // попытками переподключения канал команд не читается вовсе
+            // (`xmpp/mod.rs`: backoff — это голый `sleep`). Без соединения
+            // запрос лёг бы в очередь, и «Searching…» висело бы до коннекта —
+            // хотя поиск ходит только в локальный SQLite. Пока сети нет,
+            // отвечаем сами из той же БД (тот же `search_items`, тот же кеш);
+            // в очередь при этом не лезем: на восстановлении соединения тот же
+            // запрос выложил бы второй ответ поверх первого.
+            match app.history.clone() {
+                Some(history) if !app.connected => {
+                    let items = crate::xmpp::search_items(&history, args);
+                    // 0 — Status-буфер, он всегда первый (см. `handle_xmpp_event`).
+                    app.render_search_results(0, Some(args.to_string()), items, vec![]);
+                }
+                _ => {
+                    let _ = cmd_tx.send(XmppCommand::Search {
+                        query: args.to_string(),
+                    });
+                }
+            }
         }
         "/mam" => {
             // Подкоманды управления MAM-архивом.

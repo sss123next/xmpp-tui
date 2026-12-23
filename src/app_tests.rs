@@ -1932,6 +1932,87 @@ use crate::test_harness::*;
         assert_eq!(buf.jid.as_deref(), Some("search:привет"));
     }
 
+    /// Без соединения `/search` обязан отвечать из локальной БД. Ветка `Search`
+    /// у движка живёт внутри цикла соединения, а между попытками переподключения
+    /// канал команд не читается: запрос повис бы в очереди, и «Searching…» не
+    /// снялось бы до коннекта — при том что поиск ходит только в SQLite.
+    #[test]
+    fn test_search_offline_answers_from_local_history() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-search-offline-").unwrap();
+        let history = crate::history::History::open_at(dir.path()).expect("test history");
+        history
+            .insert(
+                "me@t",
+                "muc@t",
+                "история-01 реплика",
+                crate::history::Direction::Incoming,
+                1_700_000_000,
+            )
+            .expect("вставка");
+
+        let mut app = make_app();
+        app.history = Some(Arc::new(Mutex::new(history)));
+        assert!(!app.connected, "тест именно про офлайн");
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/search реплика", &mut app, &cmd_tx);
+
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "без соединения вешать запрос на движок незачем"
+        );
+        let buf = app.buffers.active();
+        assert!(
+            matches!(buf.kind, crate::buffer::BufferKind::Search),
+            "активен буфер поиска, а не {:?}",
+            buf.kind
+        );
+        let text = buf.messages.join("\n");
+        assert!(
+            text.contains("история-01"),
+            "результат не приехал из локальной БД: {text}"
+        );
+        assert!(
+            !text.contains("Searching for"),
+            "строка ожидания не вытеснена ответом: {text}"
+        );
+    }
+
+    /// Тот же офлайн-путь при пустом результате: буфер обязан показать честное
+    /// «ничего не найдено», а не вечное обещание искать.
+    #[test]
+    fn test_search_offline_empty_answer_replaces_the_waiting_line() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-search-empty-").unwrap();
+        let history = crate::history::History::open_at(dir.path()).expect("test history");
+        history
+            .insert(
+                "me@t",
+                "muc@t",
+                "обычный текст",
+                crate::history::Direction::Incoming,
+                1_700_000_000,
+            )
+            .expect("вставка");
+
+        let mut app = make_app();
+        app.history = Some(Arc::new(Mutex::new(history)));
+
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/search крылаткое-слово", &mut app, &cmd_tx);
+
+        let text = app.buffers.active().messages.join("\n");
+        assert!(
+            text.contains("ничего не найдено"),
+            "пустой ответ не показан: {text}"
+        );
+        assert!(
+            !text.contains("Searching for"),
+            "пустой ответ не вытеснил строку ожидания: {text}"
+        );
+    }
+
 
     #[test]
     fn test_cmd_search_no_args_shows_usage() {

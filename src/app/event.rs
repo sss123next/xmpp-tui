@@ -12,6 +12,91 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 
 impl App {
+    /// Выкладывает результат `/search` в его буфер.
+    ///
+    /// Вынесено из ветки [`XmppEvent::SearchResult`]: тем же кодом ответ рисует
+    /// и движок (когда соединение есть), и сам TUI (когда его нет, а запрос
+    /// идёт только в локальный SQLite — см. ветку `/search` в `commands.rs`).
+    /// Держать это в двух местах означало бы «офлайн — другая выкладка».
+    pub(crate) fn render_search_results(
+        &mut self,
+        status_idx: usize,
+        query: Option<String>,
+        items: Vec<crate::history::SearchResultItem>,
+        lines: Vec<String>,
+    ) {
+        let idx = match &query {
+            Some(q) => self.search_buffer_for(q),
+            None => status_idx,
+        };
+
+        if !items.is_empty() {
+            // Группируем по jid_remote, сохраняя хронологический порядок
+            let mut groups: std::collections::BTreeMap<
+                String,
+                Vec<&crate::history::SearchResultItem>,
+            > = std::collections::BTreeMap::new();
+            for item in &items {
+                groups.entry(item.jid_remote.clone()).or_default().push(item);
+            }
+
+            let mut output_lines: Vec<String> = Vec::new();
+            let query_str = query.as_deref().unwrap_or("?");
+            output_lines.push(format!(
+                "🔍 Search results for '{query_str}' ({}):",
+                items.len()
+            ));
+            output_lines.push(String::new());
+
+            let total_groups = groups.len();
+            for (gidx, (jid, group_items)) in groups.iter().enumerate() {
+                output_lines.push(format!("── {} ({}) ──", jid, group_items.len()));
+                for item in group_items {
+                    // Контекст до
+                    for ctx in &item.context_before {
+                        output_lines.push(ctx.clone());
+                    }
+                    // Совпадение
+                    output_lines.push(self.search_line(item));
+                    // Контекст после
+                    for ctx in &item.context_after {
+                        output_lines.push(ctx.clone());
+                    }
+                    // Пустая строка между результатами (кроме последнего в группе)
+                    output_lines.push(String::new());
+                }
+                // Пустая строка между группами
+                if gidx + 1 < total_groups {
+                    output_lines.push(String::new());
+                }
+            }
+
+            let buf = &mut self.buffers.buffers[idx];
+            buf.clear_lines();
+            for line in output_lines {
+                buf.push(line);
+            }
+            self.search_result_items.insert(idx, items);
+        } else if !lines.is_empty() {
+            // Текстовые строки (MAM-ошибки с query: None идут в статус-буфер)
+            for line in &lines {
+                self.buffers.push_message(idx, line.clone());
+            }
+        } else if query.is_some() {
+            // Пустой ответ обязан вытеснить «Searching…» из `/search`: без этой
+            // ветки буфер навечно оставался с обещанием искать — ни ответа, ни
+            // честного «ничего», и непонятно, работает поиск или завис.
+            let buf = &mut self.buffers.buffers[idx];
+            buf.clear_lines();
+            buf.push(format!(
+                "🔍 По запросу '{}' ничего не найдено.",
+                query.as_deref().unwrap_or("?")
+            ));
+        }
+    }
+}
+
+impl App {
     /// Состояние контакта по совокупности его живых ресурсов.
     ///
     /// Строку ростера рисует самое настойчивое из состояний живых ресурсов
@@ -967,69 +1052,7 @@ impl App {
                 query,
                 items,
                 lines,
-            } => {
-                let idx = match &query {
-                    Some(q) => self.search_buffer_for(q),
-                    None => status_idx,
-                };
-
-                if !items.is_empty() {
-                    // Группируем по jid_remote, сохраняя хронологический порядок
-                    let mut groups: std::collections::BTreeMap<
-                        String,
-                        Vec<&crate::history::SearchResultItem>,
-                    > = std::collections::BTreeMap::new();
-                    for item in &items {
-                        groups
-                            .entry(item.jid_remote.clone())
-                            .or_default()
-                            .push(item);
-                    }
-
-                    let mut output_lines: Vec<String> = Vec::new();
-                    let query_str = query.as_deref().unwrap_or("?");
-                    output_lines.push(format!(
-                        "🔍 Search results for '{query_str}' ({}):",
-                        items.len()
-                    ));
-                    output_lines.push(String::new());
-
-                    let total_groups = groups.len();
-                    for (gidx, (jid, group_items)) in groups.iter().enumerate() {
-                        output_lines.push(format!("── {} ({}) ──", jid, group_items.len()));
-                        for item in group_items {
-                            // Контекст до
-                            for ctx in &item.context_before {
-                                output_lines.push(ctx.clone());
-                            }
-                            // Совпадение
-                            output_lines.push(self.search_line(item));
-                            // Контекст после
-                            for ctx in &item.context_after {
-                                output_lines.push(ctx.clone());
-                            }
-                            // Пустая строка между результатами (кроме последнего в группе)
-                            output_lines.push(String::new());
-                        }
-                        // Пустая строка между группами
-                        if gidx + 1 < total_groups {
-                            output_lines.push(String::new());
-                        }
-                    }
-
-                    let buf = &mut self.buffers.buffers[idx];
-                    buf.clear_lines();
-                    for line in output_lines {
-                        buf.push(line);
-                    }
-                    self.search_result_items.insert(idx, items);
-                } else if !lines.is_empty() {
-                    // Текстовые строки (MAM-ошибки с query: None идут в статус-буфер)
-                    for line in &lines {
-                        self.buffers.push_message(idx, line.clone());
-                    }
-                }
-            }
+            } => self.render_search_results(status_idx, query, items, lines),
             XmppEvent::MamFinished {
                 complete,
                 target,
