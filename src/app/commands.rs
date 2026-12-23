@@ -2008,3 +2008,129 @@ pub fn report_memory(app: &mut App) {
         log.push(format!("  {kind:?}: {cnt} bufs, {msgs} msgs"));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_harness::{drain_commands, make_app};
+    use tokio::sync::mpsc;
+
+    fn assert_log_contains(app: &App, needle: &str) {
+        let log = active_chat_log(app);
+        assert!(
+            log.iter().any(|l| l.contains(needle)),
+            "ожидалась строка с {needle:?}, лог: {log:?}"
+        );
+    }
+
+    #[test]
+    fn test_удаление_контакта_требует_подтверждения() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        app.buffers
+            .get_or_create_chat("someone@example.org");
+        // Первый вызов — только предупреждение, никакого RosterRemove
+        handle_command("/remove someone@example.org", &mut app, &tx);
+
+        assert_eq!(
+            app.pending_removal,
+            Some("someone@example.org".into())
+        );
+        assert_log_contains(&app, "⚠ /remove someone@example.org");
+        assert_log_contains(
+            &app,
+            "Для подтверждения введите /remove someone@example.org ещё раз",
+        );
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "первый вызов не шлёт XMPP-команду"
+        );
+    }
+
+    #[test]
+    fn test_повтор_тот_же_jid_удаляет() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        app.buffers
+            .get_or_create_chat("someone@example.org");
+        // Взводим подтверждение
+        handle_command("/remove someone@example.org", &mut app, &tx);
+        drain_commands(&mut rx); // сброс
+        app.buffers.active_mut().messages.clear();
+
+        // Повторный вызов — удаление происходит
+        handle_command("/remove someone@example.org", &mut app, &tx);
+
+        assert_eq!(app.pending_removal, None, "слот сброшен");
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                XmppCommand::RosterRemove { jid } if jid.to_string() == "someone@example.org"
+            )),
+            "ожидался RosterRemove, получено: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn test_другая_команда_снимает_подтверждение() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        app.buffers
+            .get_or_create_chat("someone@example.org");
+        // Взводим
+        handle_command("/remove someone@example.org", &mut app, &tx);
+        drain_commands(&mut rx);
+        app.buffers.active_mut().messages.clear();
+
+        // другая команда — сбрасывает слот
+        handle_command("/help", &mut app, &tx);
+
+        assert_eq!(
+            app.pending_removal, None,
+            "любая другая команда снимает окно подтверждения"
+        );
+
+        // повторный /remove — снова просит подтвердить
+        handle_command("/remove someone@example.org", &mut app, &tx);
+        assert_eq!(
+            app.pending_removal,
+            Some("someone@example.org".into())
+        );
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "после сброса снова не шлёт RosterRemove"
+        );
+    }
+
+    #[test]
+    fn test_подтверждение_не_распространяется_на_другой_jid() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        app.buffers
+            .get_or_create_chat("alice@example.org");
+        app.buffers
+            .get_or_create_chat("bob@example.org");
+        // Взводим на alice
+        handle_command("/remove alice@example.org", &mut app, &tx);
+        drain_commands(&mut rx);
+        app.buffers.active_mut().messages.clear();
+
+        // Пробуем удалить bob — должен сбросить alice и просить для bob
+        handle_command("/remove bob@example.org", &mut app, &tx);
+
+        assert_eq!(
+            app.pending_removal,
+            Some("bob@example.org".into()),
+            "слот переключился на другой JID"
+        );
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "для нового JID тоже не шлёт RosterRemove без подтверждения"
+        );
+    }
+}
