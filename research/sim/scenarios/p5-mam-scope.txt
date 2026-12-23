@@ -1,0 +1,103 @@
+# П.5, шаг 8 — адресность выкладки архива ПОСЛЕ правок (ejabberd).
+#
+# Проверяем четыре вещи:
+#
+#   1. `/mam fillgaps` в личном чате — ОДИН запрос, и он адресный: на проводе
+#      `<field var='with'>peer@localhost</field>` (плюс окно `start`/`end` —
+#      дыра считается от старейшей локальной метки). У остальных контактов за
+#      этот шаг не прибавляется ни строки и не вскрывается ни одна вкладка.
+#   2. `/mam fillgaps lonely` из той же вкладки — аргумент перебивает вкладку:
+#      запрос уходит lonely@localhost, и именно у него прибавляются строки.
+#   3. `/mam history --all` срабатывает со второго нажатия: первый запрос на
+#      проводе не появляется вообще, второй даёт по одному адресному запросу на
+#      каждый разговор — включая контакт, у которого ВООБЩЕ нет вкладки
+#      (stranger@localhost). Это и есть «глобально по всем контактам».
+#   4. Tab после `/mam fillgaps `: окно должно перечислять контакты и комнаты,
+#      а не субкоманды. Контроль — Tab после `/upload /tm`: файловое дополнение
+#      заведомо работает (окно или подстановка `/tmp/`), значит клавиша до
+#      приложения доходит.
+#
+# Замеры — журнал клиента (RUST_LOG=debug: `MAM query XML:` и `MAM msg: key=`),
+# снимки истории `hist-*.txt` (сколько строк на каждый `jid_remote`) ДО и ПОСЛЕ
+# каждого шага, и кадры таб-бара.
+#
+# ДВЕ ЛОВУШКИ СТЕНДА, на которые нарвались 2026-12-23 (прогон run-p5scope2):
+#   * Escape в строке ввода команд НЕ очищает её (в отличие от `ctl:C-u`), а
+#     `raw:` печатает поверх залипшего текста. Без `ctl:C-u` перед следующим
+#     `cmd:` команда склеивается с мусором и стенд честно рапортует «нет
+#     запросов» там, где просто не было команды.
+#   * Локальную историю надо обнулять ПЕРЕД прогоном (`mv history.db …`), а
+#     архив насечить при ВЫКЛЮЧЕННОМ клиенте: иначе вскрываемая вкладка сама
+#     подтягивает архив (запрос `Latest` при активации буфера) и дыры не
+#     остаётся — замеры «до/после» получаются одинаковыми.
+#
+# Вкладки: Alt+N / Alt+P = tmux `M-n` / `M-p`; стартовые — Status(0),
+# Hotlist(1), Debug(2), далее комнаты и чаты. `prev`/`next` цикличны
+# (`BufferManager::prev`), поэтому шаг вниз из чата садится на Debug или
+# Hotlist — обе служебные, контакт не выбран ⇒ режим глобальный. Куда именно
+# попали видно в кадре `служебная-вкладка`; барьер по Hotlist срабатывает не
+# всегда (tmux не везде отдаёт Alt), тогда leg всё равно выполняется, а
+# поведение «без вкладки ⇒ глобально» держится тестом
+# `test_без_выбранного_контакта_режим_глобальный`.
+#
+# ВНИМАНИЕ: `cmd:` ниже местами терял Enter — tmux-стенд склеивает печать
+# текста и Enter в одну вспышку, текст следующей команды дописывается к прежней
+# строке (`Unknown: /status/mam.` в кадрах run-p5prosody). Надёжный способ —
+# `raw:<текст>` + `pause:1` + `ctl:Enter`, он отработан в
+# p5-mam-prosody-keys.txt. Артефакты run-p5scope2 сняты именно этим файлом как
+# есть; спорные ножки размётаны по кадрам и журналу, вывод — в плане П.5, шаг 8.
+#
+#ejabberd 26.09 (:5322), sim-2.toml, tester@localhost; SIM_CLIENT_ENV=RUST_LOG=debug.
+wait-socket:30
+pause:8
+cap:старт
+cmd:/rawxml on
+pause:2
+cmd:/open peer@localhost
+wait-line:▸ peer@localhost
+pause:10
+cap:чат-пира-открыт
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-0-до.txt
+cmd:/mam fillgaps
+pause:30
+cap:адресное-заполнение
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-1-после-адресного.txt
+ctl:C-u
+cmd:/mam fillgaps lonely
+pause:30
+cap:аргумент-lonely
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-2-после-аргумента.txt
+ctl:C-u
+raw:/mam fillgaps 
+ctl:Tab
+pause:2
+cap:tab-адреса
+ctl:C-u
+pause:1
+ctl:C-u
+raw:/upload /tm
+ctl:Tab
+pause:2
+cap:tab-контроль-файлы
+ctl:C-u
+pause:1
+ctl:M-p
+ctl:M-p
+wait-line:▸ ℹHotlist
+pause:2
+cap:служебная-вкладка
+ctl:C-u
+cmd:/mam fillgaps
+pause:45
+cap:глобальное-заполнение
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-3-после-глобального.txt
+ctl:C-u
+cmd:/mam history --all
+pause:8
+cap:подтверждение-1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-4-после-первого-all.txt
+ctl:C-u
+cmd:/mam history --all
+pause:55
+cap:подтверждение-2
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-5-после-второго-all.txt

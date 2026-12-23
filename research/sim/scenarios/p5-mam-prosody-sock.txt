@@ -1,0 +1,53 @@
+# П.5, шаг 8 — Prosody 13.0.8 (:5222), команды через управляющий сокет.
+#
+# Зачем не клавиатурой: в tmux-стенде Enter иногда НЕ отправляет строку — кадры
+# p5-mam-prosody.txt показали склейку (`Unknown: /status/mam.` в
+# pane-после-аргумента.txt): клавиатурная доставка в этом стенде НЕнадёжна, и
+# ножки аргумента/`--all` повисают. Управляющий сокет принимает слэш-команду
+# строкой и отвечает текстом — детерминированно; ответ сокета заодно
+# документирует предупреждение двойного подтверждения.
+#
+# ЛОВУШКА СОКЕТА: строка протокола кончается CRLF. С одним `\n` команда не
+# исполняется МОЛЧА — проверено 2026-12-23 (прогон run-p5prosody2): ноль
+# запросов на проводе, пустые ответы сокета, `wait-line` не дождался вкладки.
+#
+# Проверяем то же, что на ejabberd:
+#   1. `/mam fillgaps` в чате пира — ровно ОДИН запрос, адресный
+#      (`with=peer@localhost` + окно `start`);
+#   2. `/mam fillgaps stranger` — аргумент перебивает вкладку;
+#   3. `/mam history --all` — первый раз только предупреждает (на проводе ни
+#      одного запроса), второй раз — по одному адресному запросу на разговор.
+#
+# ЛОВУШКИ СТЕНДА: локальную историю обнулять перед прогоном, архив насечивать
+# при выключенном клиенте (см. p5-mam-scope.txt).
+#
+#Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost; SIM_CLIENT_ENV=RUST_LOG=debug;
+#SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/logs/debug.log; сокет —
+#/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket; артефакты —
+#/tmp/xmpp-srv/run-p5prosody3.
+wait-socket:30
+pause:8
+cap:старт
+sh:printf '/rawxml on\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-00-rawxml.txt 2>&1
+pause:2
+sh:printf '/open peer@localhost\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-01-open.txt 2>&1
+wait-line:▸ peer@localhost
+pause:12
+cap:чат-пира-открыт
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-0-до.txt
+sh:printf '/mam fillgaps\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-02-fillgaps.txt 2>&1
+pause:25
+cap:адресное-заполнение
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-1-после-адресного.txt
+sh:printf '/mam fillgaps stranger\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-03-аргумент.txt 2>&1
+pause:25
+cap:аргумент-stranger
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-2-после-аргумента.txt
+sh:printf '/mam history --all\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-04-all-первый.txt 2>&1
+pause:8
+cap:подтверждение-1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-3-после-первого-all.txt
+sh:printf '/mam history --all\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-05-all-второй.txt 2>&1
+pause:50
+cap:подтверждение-2
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-4-после-второго-all.txt

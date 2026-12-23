@@ -72,6 +72,17 @@ pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
 /// Субкоманды `/mam`.
 const MAM_SUBCOMMANDS: &[&str] = &["history", "more", "fillgaps"];
 
+/// После `/mam <субкоманда> ` первым аргументом идёт адрес разговора. Отдельного
+/// перечня нет нарочно: все текущие субкоманды JID принимают, а второй список
+/// начал бы расходиться с первым ровно в тот момент, когда к нему привыкнут.
+fn mam_arg_context(prefix: &str) -> bool {
+    let normalized = prefix.replace('\t', " ");
+    let Some(rest) = normalized.strip_prefix("/mam ") else {
+        return false;
+    };
+    MAM_SUBCOMMANDS.contains(&rest.trim_end())
+}
+
 /// Субкоманды `/ox`.
 const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "help"];
 
@@ -156,6 +167,15 @@ pub fn find_candidates(
             // `/open` — все контакты (ростер + буферы)
             if prefix.ends_with("/open ") || prefix.ends_with("/open\t") {
                 return Some(jid_candidates.to_vec());
+            }
+            // `/mam <субкоманда> ` — адрес разговора: контакты и комнаты одним
+            // списком (П.5). Без выбранной вкладки это единственный способ
+            // назвать цель, поэтому комната здесь на равных с контактом.
+            if mam_arg_context(prefix) {
+                let all = crate::mam::candidate_list(jid_candidates, muc_candidates);
+                if !all.is_empty() {
+                    return Some(all);
+                }
             }
             // Команды, где первый аргумент — JID (ростер/буферы)
             if prefix.ends_with("/msg ")
@@ -296,6 +316,22 @@ pub fn find_candidates(
                 .iter()
                 .filter(|jid| jid.to_lowercase().contains(&lower))
                 .cloned()
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/mam <субкоманда> ` фильтруем контакты и
+    // комнаты тем же списком, по которому аргумент разбирает
+    // `mam::resolve_jid_arg` — иначе Tab обещает одно, а команда отвечает другим.
+    if let Some(prefix) = prefix {
+        if mam_arg_context(prefix) {
+            let lower = word.to_lowercase();
+            let matches: Vec<String> = crate::mam::candidate_list(jid_candidates, muc_candidates)
+                .into_iter()
+                .filter(|jid| jid.to_lowercase().contains(&lower))
                 .collect();
             if !matches.is_empty() {
                 return Some(matches);
@@ -510,6 +546,48 @@ mod tests {
         assert_eq!(
             find_candidates("room", &jids, &rooms, Some("/muc join ")).unwrap(),
             rooms
+        );
+    }
+
+    /// Аргумент команды архива — адрес разговора, и Tab обязан предлагать по нему
+    /// контакты **и** комнаты: без выбранной вкладки это единственный способ
+    /// назвать цель, а `/open` и `/join` по отдельности не дают ни того, ни
+    /// другого одним списком.
+    #[test]
+    fn test_субкоманда_mam_дополняется_контактами_и_комнатами() {
+        let jids = vec!["peer@localhost".to_string(), "dev@host".to_string()];
+        let rooms = vec![
+            "dev@conf.example".to_string(),
+            "bots@conference.localhost".to_string(),
+        ];
+        for sub in MAM_SUBCOMMANDS {
+            let prefix = format!("/mam {sub} ");
+            assert_eq!(
+                find_candidates("", &jids, &rooms, Some(&prefix))
+                    .unwrap_or_default()
+                    .join(" "),
+                "peer@localhost dev@host dev@conf.example bots@conference.localhost",
+                "пустое слово после `{prefix}` перечисляет контакты и комнаты"
+            );
+            let found = find_candidates("conf", &jids, &rooms, Some(&prefix))
+                .unwrap_or_default()
+                .join(" ");
+            assert_eq!(
+                found, "dev@conf.example bots@conference.localhost",
+                "фильтр `{sub}` ищет по адресу целиком"
+            );
+        }
+    }
+
+    /// Пока субкоманда не дописана, Tab остаётся подсказкой субкоманд, а не
+    /// прыгает в адреса: `/mam hist` → `history`, а не список контактов.
+    #[test]
+    fn test_недописанная_субкоманда_mam_остается_подсказкой_субкоманд() {
+        let jids = vec!["hist@localhost".to_string()];
+        assert_eq!(
+            find_candidates("hist", &jids, &[], Some("/mam ")).unwrap(),
+            vec!["history".to_string()],
+            "адреса после голого `/mam ` не лезут вместо субкоманд"
         );
     }
 

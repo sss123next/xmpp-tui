@@ -1,0 +1,23 @@
+# Мини-повтор к p5-mam-prosody.txt: в Prosody-прогоне команды после завершившегося
+# `/mam fillgaps` не оставили ни запроса на проводе, ни следа в журнале. Проверяем
+# жив ли ввод — между ножками контрольный `/status` (он печатает «последняя
+# MAM-операция», поэтому кадр показывает и состояние, и реакцию на клавиши).
+wait-socket:30
+pause:8
+cmd:/open peer@localhost
+wait-line:▸ peer@localhost
+pause:10
+cap:до-fillgaps
+cmd:/mam fillgaps
+pause:25
+cap:после-fillgaps
+cmd:/status
+pause:4
+cap:status-1
+ctl:C-u
+cmd:/mam fillgaps stranger
+pause:25
+cap:после-аргумента
+cmd:/status
+pause:4
+cap:status-2

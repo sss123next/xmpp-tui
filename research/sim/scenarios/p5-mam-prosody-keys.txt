@@ -1,0 +1,69 @@
+# П.5, шаг 8 — Prosody 13.0.8 (:5222), команды через raw + Enter отдельной
+# инструкцией.
+#
+# ГЛАВНАЯ ЛОВУШКА СТЕНДА, на которую нарвались здесь (run-p5prosody,
+# run-p5prosody2/3): `cmd:` в drive.sh лепит `send-keys -l <текст>` и
+# `send-keys Enter` подряд, tmux склеивает их в одну вспышку, и клиент
+# дописывает текст к прежней строке, а Enter теряет. Улики в кадрах —
+# склеенные команды: `Unknown: /status/mam.` и
+# `ℹ Unknown MAM subcommand 'fillgaps/mam'. Use: history, more, fillgaps`
+# (то есть в строке было `/mam fillgaps/mam history --all`). Отсюда же ложное
+# «ввод умер после fillgaps»: команды не исполнялись, а не UI встал.
+# ЛЕЧЕНИЕ: текст подавать `raw:`, между текстом и Enter — `pause:1`, сам Enter
+# отдельной инструкцией `ctl:Enter`.
+#
+# Управляющий сокет для `/mam` НЕ годится: `src/control.rs::parse_command`
+# знает только `/say|/msg` (и служебные) и строит `XmppCommand` напрямую, минуя
+# диспетчер слэш-команд — отсюда пустые ответы в run-p5prosody2.
+#
+# Проверяем то же, что на ejabberd:
+#   1. `/mam fillgaps` в чате пира — ровно ОДИН запрос, адресный
+#      (`with=peer@localhost` + окно `start`);
+#   2. `/mam fillgaps stranger` — аргумент перебивает вкладку;
+#   3. `/mam history --all` — первый раз только предупреждает (на проводе ни
+#      одного запроса), второй раз — по одному адресному запросу на разговор.
+#
+# ЛОВУШКИ СТЕНДА: локальную историю обнулять перед прогоном, архив насечивать
+# при выключенном клиенте (см. p5-mam-scope.txt).
+#
+#Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost; SIM_CLIENT_ENV=RUST_LOG=debug;
+#SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/logs/debug.log; артефакты —
+#/tmp/xmpp-srv/run-p5prosody4.
+wait-socket:30
+pause:8
+cap:старт
+raw:/rawxml on
+pause:1
+ctl:Enter
+pause:2
+raw:/open peer@localhost
+pause:1
+ctl:Enter
+wait-line:▸ peer@localhost
+pause:12
+cap:чат-пира-открыт
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-0-до.txt
+raw:/mam fillgaps
+pause:1
+ctl:Enter
+pause:25
+cap:адресное-заполнение
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-1-после-адресного.txt
+raw:/mam fillgaps stranger
+pause:1
+ctl:Enter
+pause:25
+cap:аргумент-stranger
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-2-после-аргумента.txt
+raw:/mam history --all
+pause:1
+ctl:Enter
+pause:8
+cap:подтверждение-1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-3-после-первого-all.txt
+raw:/mam history --all
+pause:1
+ctl:Enter
+pause:50
+cap:подтверждение-2
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-4-после-второго-all.txt

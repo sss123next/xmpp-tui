@@ -1,0 +1,59 @@
+# П.5, шаг 8 — адресность выкладки на ВТОРОМ сервере (Prosody 13.0.8, :5222).
+#
+# Требование заказчика: целевой сервер — ejabberd, но прогнать и на лёгких.
+# Сценарий повторяет p5-mam-scope.txt за вычетом Tab-ножки (клавишу Tab tmux
+# стенду не отдаёт — см. комментарий там же) и без lonely: на Prosody такого
+# пользователя нет, роль «контакта без вкладки» играет stranger.
+#
+# Проверяем:
+#   1. `/mam fillgaps` в чате пира — ровно ОДИН запрос и он адресный
+#      (`<field var='with'>peer@localhost</field>` + окно `start`).
+#   2. `/mam fillgaps stranger` — аргумент перебивает вкладку: запрос уходит
+#      stranger@localhost.
+#   3. `/mam history --all` — первый раз только предупреждает (на проводе ни
+#      одного запроса), второй раз даёт по одному адресному запросу на каждый
+#      разговор и впервые доносит строки контакта без вкладки.
+#
+# Замеры: журнал клиента (RUST_LOG=debug) и снимки числа строк истории на
+# каждый `jid_remote` до/после каждой ножки.
+#
+# ДВЕ ЛОВУШКИ СТЕНДА (2026-12-23, см. p5-mam-scope.txt): Escape строку ввода не
+# очищает — перед каждым `cmd:` после `raw:`/`ctl:` нужен `ctl:C-u`; локальную
+# историю обнулять ПЕРЕД прогоном, архив насечивать при выключенном клиенте.
+#
+# Насечка архива (клиент выключен):
+#   nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py \
+#     --jid <peer|stranger>@localhost --port 5222 --mode message \
+#     --to tester@localhost --text 'п5просоди-…'"
+#
+#Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost; SIM_CLIENT_ENV=RUST_LOG=debug;
+#SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/logs/debug.log.
+wait-socket:30
+pause:8
+cap:старт
+cmd:/rawxml on
+pause:2
+cmd:/open peer@localhost
+wait-line:▸ peer@localhost
+pause:12
+cap:чат-пира-открыт
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-0-до.txt
+cmd:/mam fillgaps
+pause:25
+cap:адресное-заполнение
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-1-после-адресного.txt
+ctl:C-u
+cmd:/mam fillgaps stranger
+pause:25
+cap:аргумент-stranger
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-2-после-аргумента.txt
+ctl:C-u
+cmd:/mam history --all
+pause:8
+cap:подтверждение-1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-3-после-первого-all.txt
+ctl:C-u
+cmd:/mam history --all
+pause:50
+cap:подтверждение-2
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-4-после-второго-all.txt

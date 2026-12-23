@@ -338,7 +338,7 @@ See also: /mam, search-syntax, archive",
         title: "MAM — Message Archive Management (XEP-0313)",
         summary: "mam   the server-side archive: backfill, /mam, gaps (XEP-0313)",
         body: "\
-Usage: /mam <history|more|fillgaps>
+Usage: /mam <history|more|fillgaps> [jid]
 
 What it does
    MAM is the server's copy of your message history. It is what lets a client
@@ -348,26 +348,45 @@ What it does
    contact or room, `/mam more` asks for the next page further back, and
    `/mam fillgaps` looks for holes between the pages already loaded.
 
+Which conversation
+   The command goes to the conversation you are looking at: with a contact's
+   tab open, `/mam fillgaps` asks about that contact alone. A tab that is not
+   a conversation (Status, Hotlist, strangers…) has no target to name, so
+   there the command goes over every contact and room — but one request per
+   target, never one unaddressed request for everything at once. A JID
+   argument outweighs the tab either way; Tab completes it from contacts and
+   rooms together, and a partial word (`/mam fillgaps dev`) is matched fuzzy
+   against both lists.
+
 Subcommands
    /mam history [jid]    load one page (50 messages) older than what this
-                         buffer already has; without a JID, its own peer
+                         buffer already has; without a JID, the tab's own
+                         conversation
    /mam history N        same, for N messages (1..=200)
-   /mam history --all    fetch the whole archive of this peer: the first call
-                         only asks you to confirm, the second one starts it
-   /mam more             one more page further back, using the server's cursor
-   /mam fillgaps         ask about the holes between loaded pages
+   /mam history --all    fetch the whole archive of every contact and room:
+                         the first call only asks you to confirm, the second
+                         one starts it
+   /mam more [jid]       one more page further back, using the server's cursor
+   /mam fillgaps [jid]   ask about the holes between loaded pages
 
 Where it goes on the wire
    An IQ-get to the server with `<query xmlns='urn:xmpp:mam:2'/>` and a data
    form (JIDs, since/until, optional `with` field for one peer — XEP-0313 §4),
    usually wrapped in `<archive namespace='...'>` so MUC archives are not
-   confused with private ones. The answer arrives as many `<result/>` messages
-   followed by one `<fin/>`, which carries the paging result set (XEP-0059) —
-   that is where the next page's cursor comes from.
+   confused with private ones. A personal chat is always asked with `with`:
+   without it the server answers with the whole account archive, and lines of
+   people nobody asked about land in whichever buffer is open. Rooms are asked
+   without `with` on purpose — a room archive belongs to the room JID, and the
+   field would filter out the occupants' own messages. The answer arrives as
+   many `<result/>` messages followed by one `<fin/>`, which carries the paging
+   result set (XEP-0059) — that is where the next page's cursor comes from. A
+   `<result/>` from a conversation other than the one asked for is dropped with
+   a warning instead of being written to a stranger's buffer.
 
 Examples
    /mam history alice@example.org   load the archive with one contact
    /mam history --all               confirm, then run it again to fetch all
+   /mam fillgaps dev                fuzzy: finds dev@host or dev@conf.example
    /mam more                        one page further back in this buffer
    /mam fillgaps                    look for what is missing between pages
 
