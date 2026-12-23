@@ -7,9 +7,9 @@
 #
 # Проверяем:
 #   1. `/mam fillgaps` в чате пира — ровно ОДИН запрос и он адресный
-#      (`<field var='with'>peer@localhost</field>` + окно `start`).
-#   2. `/mam fillgaps stranger` — аргумент перебивает вкладку: запрос уходит
-#      stranger@localhost.
+#      (`<field var='with'>peer@localhost</field>` + окно `start`/`end`).
+#   2. `/mam fillgaps <jid>` — аргумент перебивает вкладку: запрос уходит
+#      stranger@localhost, хотя смотрим мы в вкладку пира.
 #   3. `/mam history --all` — первый раз только предупреждает (на проводе ни
 #      одного запроса), второй раз даёт по одному адресному запросу на каждый
 #      разговор и впервые доносит строки контакта без вкладки.
@@ -17,43 +17,66 @@
 # Замеры: журнал клиента (RUST_LOG=debug) и снимки числа строк истории на
 # каждый `jid_remote` до/после каждой ножки.
 #
-# ДВЕ ЛОВУШКИ СТЕНДА (2026-12-23, см. p5-mam-scope.txt): Escape строку ввода не
-# очищает — перед каждым `cmd:` после `raw:`/`ctl:` нужен `ctl:C-u`; локальную
-# историю обнулять ПЕРЕД прогоном, архив насечивать при выключенном клиенте.
+# ТРИ ЛОВУШКИ СТЕНДА (все сняты живьём 2026-12-23, артефакты в
+# /tmp/xmpp-srv/run-probe-vvod2):
 #
-# Насечка архива (клиент выключен):
+#   1. `ctl:C-u` строку НЕ чистит. В tui-textarea-2 (0.14.0, textarea.rs:701)
+#      Ctrl+U — это `undo()`, а `submit_input` чистит поле как раз через
+#      редактирование, попадающее в историю отмены (50 шагов). Значит Ctrl+U
+#      ПОСЛЕ отправки возвращает отправленный текст обратно в поле, и следующая
+#      команда приклеивается к нему: `/mam fillgaps` + `/mam fillgaps x` =
+#      `/mam fillgaps/mam fillgaps x` → «Unknown MAM subcommand 'fillgaps/mam'».
+#      Именно так выглядел провал предыдущего прогона. Чистить нечего: Enter
+#      уже очищает поле (`submit_input`), — поэтому `ctl:C-u` из сценария убран
+#      совсем.
+#   2. Аргументом `/mam fillgaps` должен быть JID, а не голое слово: `stranger`
+#      резолвится по ростеру и спискам комнат, а в ростере Prosody этого
+#      контакта нет — клиент честно отвечает «'stranger' не похоже на адрес и
+#      не находится среди контактов и комнат» и на провод ничего не кладёт.
+#      Вкладка, открытая выкладкой архива, в резолвере не участвует.
+#   3. Архив насечивать при выключенном клиенте и с обнулённой локальной
+#      историей, иначе connect-выкладка съедает все насечки и `fillgaps` честно
+#      не находит пробела (замер hist-*.txt тогда ничего не различает).
+#
+# Насечка архива (клиент выключен, историю переместить, а не удалить):
+#   mv .../tester@localhost/history.db .../history.p5-до.db
 #   nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py \
-#     --jid <peer|stranger>@localhost --port 5222 --mode message \
+#     --jid peer@localhost --port 5222 --mode message \
 #     --to tester@localhost --text 'п5просоди-…'"
 #
-#Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost; SIM_CLIENT_ENV=RUST_LOG=debug;
-#SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/logs/debug.log.
+# Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost;
+# SIM_CLIENT_ENV="SSL_CERT_FILE=/tmp/xmpp-srv/tls/ca.pem RUST_LOG=debug";
+# SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/stdout.log (файловые логи в этом
+# nix-билде не пишутся, трассировка — только в консоли сервера).
 wait-socket:30
 pause:8
 cap:старт
-cmd:/rawxml on
+raw:/rawxml on
+ctl:Enter
 pause:2
-cmd:/open peer@localhost
+raw:/open peer@localhost
+ctl:Enter
 wait-line:▸ peer@localhost
 pause:12
 cap:чат-пира-открыт
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-0-до.txt
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:25
 cap:адресное-заполнение
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-1-после-адресного.txt
-ctl:C-u
-cmd:/mam fillgaps stranger
+raw:/mam fillgaps stranger@localhost
+ctl:Enter
 pause:25
 cap:аргумент-stranger
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-2-после-аргумента.txt
-ctl:C-u
-cmd:/mam history --all
+raw:/mam history --all
+ctl:Enter
 pause:8
 cap:подтверждение-1
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-3-после-первого-all.txt
-ctl:C-u
-cmd:/mam history --all
+raw:/mam history --all
+ctl:Enter
 pause:50
 cap:подтверждение-2
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-4-после-второго-all.txt

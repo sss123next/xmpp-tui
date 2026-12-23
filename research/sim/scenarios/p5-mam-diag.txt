@@ -22,12 +22,15 @@
 wait-socket:30
 pause:8
 cap:старт
-cmd:/rawxml on
+raw:/rawxml on
+ctl:Enter
 pause:2
-cmd:/open peer@localhost
+raw:/open peer@localhost
+ctl:Enter
 wait-line:▸ peer@localhost
 pause:14
 cap:чат-пира-открыт
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:30
 cap:после-fillgaps

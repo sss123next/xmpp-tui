@@ -51,19 +51,23 @@
 wait-socket:30
 pause:8
 cap:старт
-cmd:/rawxml on
+raw:/rawxml on
+ctl:Enter
 pause:2
-cmd:/open peer@localhost
+raw:/open peer@localhost
+ctl:Enter
 wait-line:▸ peer@localhost
 pause:10
 cap:чат-пира-открыт
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-0-до.txt
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:30
 cap:адресное-заполнение
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-1-после-адресного.txt
 ctl:C-u
-cmd:/mam fillgaps lonely
+raw:/mam fillgaps lonely
+ctl:Enter
 pause:30
 cap:аргумент-lonely
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-2-после-аргумента.txt
@@ -87,17 +91,20 @@ wait-line:▸ ℹHotlist
 pause:2
 cap:служебная-вкладка
 ctl:C-u
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:45
 cap:глобальное-заполнение
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-3-после-глобального.txt
 ctl:C-u
-cmd:/mam history --all
+raw:/mam history --all
+ctl:Enter
 pause:8
 cap:подтверждение-1
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-4-после-первого-all.txt
 ctl:C-u
-cmd:/mam history --all
+raw:/mam history --all
+ctl:Enter
 pause:55
 cap:подтверждение-2
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-5-после-второго-all.txt

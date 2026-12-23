@@ -16,7 +16,10 @@ fi
 cat > san.cnf <<'CNF'
 [req]
 distinguished_name = dn
-req_extensions     = v3
+# Имя секции обязано совпадать с `[v3_req]` ниже: OpenSSL 3.5 на несуществующей
+# секции `[v3]` падает («Error checking request extension section v3») и
+# сертификат не выпускается вовсе — раньше это было предупреждением.
+req_extensions     = v3_req
 [dn]
 [v3_req]
 subjectAltName = @alt

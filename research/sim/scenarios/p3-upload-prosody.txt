@@ -9,14 +9,43 @@
 # <put url><header name="Authorization">Bearer …</header></put>. Значит PUT без
 # разрешённого заголовка получает 403 вместо 201, и allowlist из
 # xep_0363::put_headers проверяется по-настоящему, а не на юнит-мокапе.
-wait-socket:
+#
+# ПОДАЧА КЛАВИШ. `raw:` (tmux send-keys -l) и `ctl:Enter` — два разных вызова
+# без задержки между ними; между кадрами TUI Enter уходит в никуда и строка
+# теряется молча — в логе клиента после MAM ни строчки, в поле ввода пусто
+# (прогон 2026-12-23 09:59Z именно так и выглядел: «slot request завис» на
+# самом деле был «команда не дошла»). Отсюда: `pause:1` перед каждым Enter и
+# `cap:ввод-поднят` ДО Enter — снимок показывает, набрался ли текст, чтобы
+# потеря клавиш не принималась за отказ сервера.
+#
+# Запуск (CA стенда — абсолютный путь: env -и не наследует cwd tmux):
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/tmp/xmpp-srv/tls/ca.pem RUST_LOG=debug" \
+#   SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/stdout.log \
+#   bash research/sim/drive.sh /tmp/xmpp-srv/sim-1.toml <каталог-артефактов> \
+#        research/sim/scenarios/p3-upload-prosody.txt
+wait-socket:30
 pause:6
 cap:старт
-cmd:/join muc-mam@muc.localhost tester
-pause:6
-cmd:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
-pause:14
+raw:/join muc-mam@muc.localhost tester
+pause:1
+ctl:Enter
+wait-line:Input → muc-mam@muc.localhost
+pause:10
+cap:после-join
+raw:/ft status
+pause:1
+ctl:Enter
+pause:3
+cap:ft-status
+raw:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+pause:2
+cap:ввод-поднят
+ctl:Enter
+pause:18
 cap:загрузка
-cmd:/echo шаг после загрузки
+wait-line:https://upload.localhost
+raw:/echo шаг после загрузки
+pause:1
+ctl:Enter
 pause:3
 cap:после

@@ -1,12 +1,19 @@
 # П.1: ник из закладки должен применяться при входе.
 # Сначала заводим закладку с ником, затем смотрим, что знает движок
 # закладок, и только потом входим вручную.
-wait-socket:
-cmd:/bookmark bots@conference.localhost --nick bob --autojoin no
-pause:3
-cmd:/bookmarks
-pause:3
+#
+#ejabberd 26.09 (:5322, plaintext), sim-2.toml, tester@localhost;
+wait-socket:30
+pause:6
+cap:старт
+raw:/bookmark bots@conference.localhost --nick bob --autojoin no
+ctl:Enter
+pause:5
+raw:/bookmarks
+ctl:Enter
+pause:4
 cap:закладки
-cmd:/join bots@conference.localhost
-pause:8
+raw:/join bots@conference.localhost
+ctl:Enter
+pause:12
 cap:ник-из-закладки

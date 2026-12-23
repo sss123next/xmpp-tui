@@ -11,11 +11,13 @@
 wait-socket:30
 pause:6
 cap:старт
-cmd:/join muc-mam@muc.localhost tester
+raw:/join muc-mam@muc.localhost tester
+ctl:Enter
 pause:8
-key:дубликат не пришёл
+raw:дубликат не пришёл
 pause:12
 cap:отправлено
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:12
 cap:докачан

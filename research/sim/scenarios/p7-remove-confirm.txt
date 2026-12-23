@@ -10,24 +10,32 @@
 wait-socket:30
 pause:6
 cap:старт
-cmd:/msg ghost@localhost привет
+raw:/msg ghost@localhost привет
+ctl:Enter
 pause:5
 cap:буфер-открыт
-cmd:/remove ghost@localhost
+raw:/remove ghost@localhost
+ctl:Enter
 pause:4
 cap:первый-вызов
-cmd:/msg other@localhost привет
+raw:/msg other@localhost привет
+ctl:Enter
 pause:5
-cmd:/remove ghost@localhost
+raw:/remove ghost@localhost
+ctl:Enter
 pause:3
 cap:пересброс
-cmd:/remove other@localhost
+raw:/remove other@localhost
+ctl:Enter
 pause:3
-cmd:/remove other@localhost
+raw:/remove other@localhost
+ctl:Enter
 pause:5
 cap:other-удалён
-cmd:/remove ghost@localhost
+raw:/remove ghost@localhost
+ctl:Enter
 pause:3
-cmd:/remove ghost@localhost
+raw:/remove ghost@localhost
+ctl:Enter
 pause:5
 cap:ghost-удалён

@@ -1,14 +1,22 @@
 -- Конфиг Prosody для живых симуляций xmpp-tui.
 --
--- Локальный изолированный сервер: никаких внешних соединений, данные в
--- /tmp/xmpp-srv. Нужен, чтобы гонять клиент по-настоящему (вход в комнату,
--- ростер, MAM, загрузка файлов) — юнит-тестом эти ветки не проверяются, а
--- рабочего аккаунта в тестовой машине нет.
+-- Локальный изолированный сервер: никаких внешних соединений. Нужен, чтобы
+-- гонять клиент по-настоящему (вход в комнату, ростер, MAM, загрузка файлов) —
+-- юнит-тестом эти ветки не проверяются, а рабочего аккаунта в тестовой машине
+-- нет.
 --
 -- Запуск:
---   /nix/store/...-prosody-13.x/bin/prosody -c /tmp/xmpp-srv/prosody/prosody.cfg.lua
+--   /nix/store/...-prosody-13.x/bin/prosody -c $SIM_ROOT/prosody/prosody.cfg.lua -F
 -- Регистрация:
 --   .../bin/prosodyctl -c <этот файл> register tester localhost <пароль>
+--
+-- Корень стенда здесь зашит как /tmp/xmpp-srv, и это не баг: configmanager.lua
+-- исполняет файл в окружении, где нет ни `local`, ни методов строк (проверено
+-- 2026-12-23 — `local S = os.getenv(...)` даёт «bad argument #2 to 'format'»),
+-- так что путь сюда не вынести. Deploys подменяют корень sed'ом (см.
+-- README.md «Подъём»): держать данные в tmpfs опасно — 2026-12-23 песочница
+-- перезапустилась на нехватке памяти, конфиг, база и история прогона P7
+-- исчезли, а серверы доживали на открытых дескрипторах.
 --
 -- XMPP-порт 5222 отдан plaintext-соединению: клиент идёт с tls = "disabled",
 -- сервер ради этого разрешает PLAIN без шифрования. HTTPS-порт 5280 — для
@@ -24,8 +32,20 @@ plugin_paths = {}
 -- доступная учётная запись. Сервер слушает только 127.0.0.1.
 run_as_root = true
 
-log = {
-   levels = { debug = "/tmp/xmpp-srv/prosody/logs/prosody.log" };
+-- Документированная форма: logging = { files = { уровень = путь } }. Ключ `log`
+-- с вложенным levels — синтаксис Prosody 0.9: у 13.0.8 он не вызывается, файл
+-- не создавался, и диагностика терялась молча.
+logging = {
+   -- Уровень консоли задаёт `console`, а не `verbose`: последний ключ 13.0.8 не
+   -- распознаёт, и в stdout оставался только info — без входящих станций и без
+   -- причин отказов. Файлы логов в этом nix-билде не создаются вообще (каталог
+   -- logs остаётся пустым), поэтому консоль — единственный трассировщик.
+   console = "debug";
+   files = {
+      info = "/tmp/xmpp-srv/prosody/logs/prosody.log";
+      debug = "/tmp/xmpp-srv/prosody/logs/debug.log";
+      error = "/tmp/xmpp-srv/prosody/logs/error.log";
+   };
 }
 
 admins = { "admin@localhost" }
@@ -36,9 +56,19 @@ ssl = {
 }
 
 -- Только локальные адреса: наружу этот сервер не смотрит никогда.
+--
+-- portmanager.lua (core/portmanager.lua:94-107) берёт адрес из `<service>_interfaces`,
+-- а порт — из отдельного `<service>_ports`; строка вида "127.0.0.1:5280"
+-- разбирается как ИМЯ интерфейса, поэтому порт оставался дефолтным 5281 и
+-- листенер upload не появлялся. Голый HTTP стенду не нужен: пустой список
+-- интерфейсов = сервис не активируется (в легаси-форме ["127.0.0.1"] он молча
+-- означал «порт по умолчанию», т.е. :80, занятый машинным nginx).
 c2s_interfaces = { "127.0.0.1", "::1" }
-http_interfaces = { "127.0.0.1" }
-https_interfaces = { ["127.0.0.1"] = 5280 }
+http_interfaces = {}
+-- ::1 обязателен: URL слота строится по имени upload.localhost, а системный
+-- резолвер *.localhost отдаёт первым именно ::1 (127.0.0.1 — вторым).
+https_interfaces = { "127.0.0.1", "::1" }
+https_ports = { 5280 }
 
 VirtualHost "localhost"
    authentication = "internal_hashed"
@@ -46,20 +76,33 @@ VirtualHost "localhost"
    c2s_require_encryption = false
    allow_unencrypted_plain_auth = true
    storage = { metadata = "internal", archive2 = "internal" }
+   -- last_activity, milestones, register_ad-hoc из списка убраны: в nix-билде
+   -- Prosody 13.0.8 таких модулей нет, и каждое событие запуска шумело в
+   -- «Unable to load module», где тонет настоящая ошибка.
    modules_enabled = {
       "roster"; "saslauth"; "tls"; "dialback"; "carbons"; "smacks";
       "private"; "blocklist"; "vcard4"; "vcard_legacy"; "version"; "uptime";
-      "time"; "ping"; "register"; "register_ad-hoc"; "admin_adhoc";
-      "mam"; "bookmarks"; "pep"; "last_activity"; "milestones";
+      "time"; "ping"; "register"; "admin_adhoc";
+      "mam"; "bookmarks"; "pep";
    }
    Component "muc.localhost" "muc"
       name = "Тестовый MUC"
       storage = "internal"
       restrict_room_creation = false
-      modules_enabled = { "muc_meeting_id", "muc_mam" }
+      modules_enabled = { "muc_mam" }
       muc_log_mam_enabled = true
-      Component "upload.localhost" "http_upload"
-         http_upload_path = "/tmp/xmpp-srv/prosody/upload"
-         http_upload_file_size_limit = 10485760
-         http_upload_url_base = "https://127.0.0.1:5280"
-         persistence = "internal"
+      -- По умолчанию "1w": mod_muc_mam при дневной уборке удалил бы из архива
+      -- всё старше недели, вместе с многолетней историей, которую
+      -- mk-long-history.py накрутил вручную. Стенд живёт дольше недели.
+      muc_log_expires_after = false
+
+   -- mod_http_upload в этом билете нет: XEP-0363 здесь обслуживает
+   -- mod_http_file_share — единственный файл пакета, где встречается
+   -- urn:xmpp:http:upload:0. Отдаёт слот нового формата,
+   -- <put url><header name="Authorization">Bearer …</header></put>, а значит
+   -- проверяет и наш allowlist заголовков: не уйдёт Authorization — будет 403
+   -- вместо 201. Файлы — в data_path/http_file_share/<host>.
+   Component "upload.localhost" "http_file_share"
+      http_file_share_size_limit = 10485760
+      http_file_share_expires_after = 60 * 60
+      persistence = "internal"

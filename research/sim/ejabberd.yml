@@ -142,7 +142,9 @@ modules:
       - pep
     force_node_config:
       "urn:xmpp:bookmark:1":
-        persist_items: false
+        # Без `persist_items: true` ejabberd удаляет item сразу после
+        # публикации через PEP (XEP-0402), и клиент читает пустой список.
+        persist_items: true
   mod_register:
     access: register
   mod_roster:

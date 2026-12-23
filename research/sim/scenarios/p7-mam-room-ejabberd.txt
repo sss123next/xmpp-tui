@@ -36,5 +36,5 @@ ctl:Enter
 pause:22
 cap:после-архива
 sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' "select id, jid_remote, sender_jid, sender_nick, direction, body from messages where jid_remote like '%conference%' order by id" > /tmp/xmpp-srv/run-mam-room-ej/base.txt 2>&1
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select count(*), body from messages group by body having count(*) > 1' > /tmp/xmpp-srv/run-mam-room-ej/дубли.txt 2>&1
+sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select count(*), timestamp, body from messages group by jid_remote, body, timestamp having count(*) > 1' > /tmp/xmpp-srv/run-mam-room-ej/дубли.txt 2>&1
 sh:pkill -f 'peer.py --jid peer@localhost --port 5322' > /dev/null 2>&1; true

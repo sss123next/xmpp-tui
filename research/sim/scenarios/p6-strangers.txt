@@ -34,7 +34,8 @@ sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-t
 wait-line:Strangers
 pause:1
 cap:незнакомец-в-отдельной-вкладке
-cmd:/open stranger@localhost
+raw:/open stranger@localhost
+ctl:Enter
 wait-line:▸ stranger@localhost
 pause:1
 cap:чат-стал-видимым

@@ -12,11 +12,15 @@
 wait-socket:30
 pause:6
 cap:старт
-cmd:/join p4dup@conference.localhost tester
+raw:/join p4dup@conference.localhost tester
+ctl:Enter
 pause:10
-key:архивная дорога на ejabberd
+raw:архивная дорога на ejabberd
+pause:1
+ctl:Enter
 pause:15
 cap:отправлено
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:15
 cap:докачан

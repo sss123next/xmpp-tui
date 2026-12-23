@@ -8,8 +8,9 @@
 wait-socket:30
 pause:6
 cap:старт
-cmd:/join muc-mam@muc.localhost tester
+raw:/join muc-mam@muc.localhost tester
+ctl:Enter
 pause:8
-key:привет из диагностики
+raw:привет из диагностики
 pause:20
 cap:отправлено

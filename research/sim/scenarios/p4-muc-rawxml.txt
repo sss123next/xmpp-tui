@@ -17,11 +17,13 @@
 wait-socket:30
 pause:6
 cap:старт
-cmd:/rawxml on
+raw:/rawxml on
+ctl:Enter
 pause:3
-cmd:/join muc-mam@muc.localhost tester
+raw:/join muc-mam@muc.localhost tester
+ctl:Enter
 pause:8
-key:станция из журнала
+raw:станция из журнала
 pause:12
 cap:отправлено
 ctl:M-p

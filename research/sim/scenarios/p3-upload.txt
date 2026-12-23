@@ -9,14 +9,17 @@
 # Зелёный прогон (SIM_CLIENT_ENV="SSL_CERT_FILE=ca.pem"): в логе сервера
 # <request> с СЫРЫМ filename (никакого %D0%BD...), PUT получает 201, в буфере
 # появляется ссылка, на диске — файл под своим именем.
-wait-socket:
+wait-socket:30
 pause:6
 cap:старт
-cmd:/join muc-mam@conference.localhost tester
+raw:/join muc-mam@conference.localhost tester
+ctl:Enter
 pause:6
-cmd:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+raw:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+ctl:Enter
 pause:14
 cap:загрузка
-cmd:/echo шаг после загрузки
+raw:/echo шаг после загрузки
+ctl:Enter
 pause:3
 cap:после

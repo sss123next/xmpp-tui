@@ -1,0 +1,130 @@
+# П.9: `/mam` против длинной истории с большими дырами.
+#
+# Архив комнаты сгенерирован `mk-long-history.py` прямо в хранилище Prosody
+# (2003 станции за 2019→2026, дыры от 6 часов до 2,2 лет — и мелкие в дни, и
+# крупные в месяцы-годы). Локальная БД клиента перед прогоном удалена, так что
+# всё, что окажется в `messages`, приехало из архива, а не осталось с прошлых
+# сцен.
+#
+# Порядок шагов выбран так, чтобы каждый режим попал в свой случай:
+#   `/mam history`      — одна страница из самого свежего блока; дыр в буфере
+#                         ещё не видно, авто-fill сработать не должен;
+#   `/mam history N`    — страница произвольного размера; N здесь не разгонит
+#                         запрос: страницу режут и клиент (`max_stanzas = 50` в
+#                         sim-1.toml), и Prosody (`max_archive_query_results`
+#                         по умолчанию 50, mod_muc_mam.lua:35);
+#   `/mam more` ×N      — по одной странице назад за команду, пока самая
+#                         большая дыра не окажется МЕЖДУ двумя загруженными
+#                         строками, то есть видимой `window_hole`;
+#   `/mam fillgaps`     — обязана закрыть дыру в год сегментами (потолок
+#                         `MAX_WALK_SEGMENTS` = 30 запросов, не 365);
+#   `/mam history --all`— полная синхронизация: ~40 страниц backward-RSM,
+#                         границы буфера (`max_lines` = 2000, `reader_cap` = ×4
+#                         на время чтения назад). Команда требует
+#                         ПОДТВЕРЖДЕНИЯ повторным вводом: первый запрос только
+#                         вывешивает предупреждение и на провод не идёт (его и
+#                         снят дамп 05 — пустой, и это не баг), настоящим
+#                         прогоном считается второй;
+#   `/mam more` после `--all` — архив выгружен до самой первой станции;
+#   `/search`          — локальный поиск по строке 2019 года: история живёт в
+#                         БД и без новых запросов к серверу.
+#
+# Замеры — дампы sqlite в каталоге p9-архив (рядом с каталогом панелей): счётчик
+# строк, разброс дат, дубли по (jid_remote, body, timestamp), подписи отправителя.
+# `timestamp` в БД — целое число unix-секунд, потому для группировки по месяцам
+# нужен модификатор 'unixepoch'.
+#
+#Prosody-конфиг клиента, sim-1.toml, tester@localhost; архив комнаты наполнен
+#mk-long-history.py, локальная история чистая.
+wait-socket:40
+pause:5
+cap:старт
+cmd:/join muc-mam@muc.localhost tester
+pause:14
+cap:join
+raw:/mam history
+ctl:Enter
+wait-line:Архив загружен
+pause:4
+cap:mam-history
+sh:mkdir -p /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив; sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/01-history.txt
+raw:/mam history 200
+ctl:Enter
+pause:25
+cap:mam-history-200
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/02-history-200.txt
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+raw:/mam more
+ctl:Enter
+pause:12
+cap:mam-more-8
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/03-more.txt
+raw:/mam fillgaps
+ctl:Enter
+wait-line:Сегмент
+pause:40
+cap:mam-fillgaps
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/04-fillgaps.txt
+raw:/mam history --all
+ctl:Enter
+wait-line:ещё раз
+pause:2
+cap:mam-all-без-подтверждения
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/05-all-без-подтверждения.txt
+raw:/mam history --all
+ctl:Enter
+wait-line:запущена
+pause:150
+cap:mam-all
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/06-all.txt
+raw:/mam more
+ctl:Enter
+pause:12
+cap:mam-more-после-all
+raw:/mam history --all
+ctl:Enter
+wait-line:ещё раз
+raw:/mam history --all
+ctl:Enter
+wait-line:запущена
+pause:120
+cap:mam-все-повтор
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/07-all-повтор.txt
+raw:/search история-01
+ctl:Enter
+pause:6
+cap:локальный-поиск-2019
+ctl:Enter
+pause:2
+raw:/mam fillgaps
+ctl:Enter
+pause:30
+cap:fillgaps-после-all
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/08-fillgaps-all.txt
+sh:sqlite3 -header /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select count(*) as дубли from (select jid_remote, body, timestamp, count(*) c from messages group by 1,2,3 having c>1);" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/09-дубли.txt
+sh:sqlite3 -header /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select direction, count(*) from messages group by 1; select 'без подписи='||count(*) from messages where sender_nick is null or sender_nick='';" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/10-подписи.txt
+sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select strftime('%Y-%m', timestamp, 'unixepoch') as месяц, count(*) from messages group by 1 order by 1;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/11-по-месяцам.txt
+raw:/status
+ctl:Enter
+pause:3
+cap:статус

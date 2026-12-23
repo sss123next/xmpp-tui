@@ -1,0 +1,32 @@
+# П.7-п: комнатная MAM-выкладка на Prosody без участников в комнате.
+#
+# Проверяет утверждение README («Лок комнаты на Prosody»): `peer.py` ставит
+# `muc#roomconfig_persistentroom = 1`, и тогда комната вместе с комнатным
+# хранилищем переживает уход последнего участника — архив можно спросить, когда
+# в комнате не осталось никого. Без persistent Prosody уничтожает пустую комнату
+# вместе с архивом (на ejabberd за то же отвечает
+# `default_room_options: persistent: true`, см. p7-mam-room-many-ejabberd.txt).
+#
+# Прогон стартует, когда в комнате уже никого нет: пир отработал и вышел,
+# клиент из прошлого прогона сделал /quit. Иначе проверка ничего не стоит —
+# архив найдут и без persistent.
+#
+# Историю клиента перед прогоном вынести (history.db → копия): тогда всё, что
+# появится в базе, приехало исключительно из комнатного архива.
+#
+# Ожидание: join без отказа, «✓ Архив загружен.», в базе строки пира с
+# sender_nick = 'pal' и sender_jid = 'muc-mam@muc.localhost/pal'.
+#
+#Prosody 13.0.8 (:5222, muc_mam), sim-1.toml, tester@localhost;
+#SIM_CLIENT_ENV=RUST_LOG=debug; SIM_SERVER_LOG=лог Prosody.
+wait-socket:30
+pause:6
+raw:/join muc-mam@muc.localhost tester
+ctl:Enter
+pause:12
+cap:после-join
+raw:/mam history
+ctl:Enter
+pause:15
+cap:после-архива
+sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db "select id, timestamp, sender_jid, sender_nick, direction, body from messages order by id" > ${SIM_ROOT:-/tmp/xmpp-srv}/run-muc-persistent/base.txt 2>&1

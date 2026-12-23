@@ -4,20 +4,25 @@
 # MAM-операция», поэтому кадр показывает и состояние, и реакцию на клавиши).
 wait-socket:30
 pause:8
-cmd:/open peer@localhost
+raw:/open peer@localhost
+ctl:Enter
 wait-line:▸ peer@localhost
 pause:10
 cap:до-fillgaps
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:25
 cap:после-fillgaps
-cmd:/status
+raw:/status
+ctl:Enter
 pause:4
 cap:status-1
 ctl:C-u
-cmd:/mam fillgaps stranger
+raw:/mam fillgaps stranger
+ctl:Enter
 pause:25
 cap:после-аргумента
-cmd:/status
+raw:/status
+ctl:Enter
 pause:4
 cap:status-2

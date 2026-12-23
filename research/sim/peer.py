@@ -25,6 +25,39 @@ import time
 import slixmpp
 
 
+async def configure_room(plugin, room):
+    """Отправить форму конфигурации комнаты обратно (XEP-0045 §8.1).
+
+    Без этого комната, рождённая первым join'ом, на Prosody остаётся залоченной:
+    `muc/lock.lib.lua` при создании ставит лок (`muc_room_locking` по умолчанию
+    true, `muc_room_lock_timeout` — 5 минут) и до `muc-config-submitted`
+    отвечает `cancel/item-not-found` без `<text/>` на вход любого, кроме
+    создателя. Отсюда и «You must be joined to access the message archive» у
+    клиента: отказ входа, а архив лишь честно требует участничества. ejabberd
+    комнаты не лочит — поэтому комнатный MAM на нём проходил с первого раза.
+
+    `muc#roomconfig_persistentroom = 1` вдобавок держит комнату после ухода
+    последнего участника: вместе с ней не исчезает комнатное хранилище, и
+    архив комнаты можно спрашивать, когда пира в комнате уже нет.
+    """
+    try:
+        form = await plugin.get_room_config(room)
+    except Exception as e:                     # не владелец, сервер без формы
+        print(f"ФОРМА: не запрошена ({e})", flush=True)
+        return
+    fields = form.get_fields()
+    var = "muc#roomconfig_persistentroom"
+    if var in fields:
+        fields[var].set_value("1")
+    else:
+        form.add_field(var=var, value="1")
+    try:
+        await plugin.set_room_config(room, form)
+        print("ФОРМА: принята — лок снят, persistent=1", flush=True)
+    except Exception as e:
+        print(f"ФОРМА: отклонена ({e})", flush=True)
+
+
 class Peer(slixmpp.ClientXMPP):
     def __init__(self, args):
         cfg = {}
@@ -72,6 +105,8 @@ class Peer(slixmpp.ClientXMPP):
 
             async def join_and_send():
                 await plugin.join_groupchat(a.to, a.nick or a.jid.localpart)
+                if not a.no_configure:
+                    await configure_room(plugin, a.to)
                 for i in range(a.repeat or 1):
                     ev = self.Message(sto=a.to, stype="groupchat")
                     ev["body"] = f"{a.text} #{i}"
@@ -102,7 +137,9 @@ class Peer(slixmpp.ClientXMPP):
         print(f"ВХОД: {msg['from']} {state} {body!r}", flush=True)
 
     def on_presence(self, pres):
-        print(f"ПРИСУТСТВИЕ: {pres['type'] or 'available'} {pres['from']}", flush=True)
+        err = pres["error"] if pres["type"] == "error" else None
+        print(f"ПРИСУТСТВИЕ: {pres['type'] or 'available'} {pres['from']}"
+              + (f" ОТКАЗ: {err}" if err is not None else ""), flush=True)
 
 
 def main():
@@ -118,6 +155,8 @@ def main():
     p.add_argument("--timeout", type=float, default=8.0)
     p.add_argument("--tls", action="store_true", help="не отключать STARTTLS")
     p.add_argument("--repeat", type=int, default=1, help="сколько раз повторить отправку (muc-режим)")
+    p.add_argument("--no-configure", action="store_true",
+                   help="не отправлять форму комнаты (muc-режим: оставить её залоченной)")
     a = p.parse_args()
 
     xmpp = Peer(a)

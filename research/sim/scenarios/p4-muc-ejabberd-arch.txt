@@ -13,11 +13,13 @@
 wait-socket:30
 pause:6
 cap:старт
-cmd:/join p4arch@conference.localhost tester
+raw:/join p4arch@conference.localhost tester
+ctl:Enter
 pause:10
-key:выкладка из архива комнаты
+raw:выкладка из архива комнаты
 pause:12
 cap:отправлено
-cmd:/mam fillgaps
+raw:/mam fillgaps
+ctl:Enter
 pause:18
 cap:докачан
