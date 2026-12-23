@@ -1049,7 +1049,8 @@ CREATE TABLE messages(
   body TEXT NOT NULL,
   direction TEXT NOT NULL CHECK(direction IN ('in','out')),
   timestamp INTEGER NOT NULL,
-  stanza_id TEXT, mam_id TEXT            -- заполняются; дедуп не по ним (см. ниже)
+  stanza_id TEXT, mam_id TEXT,           -- заполняются; дедуп не по ним (см. ниже)
+  sender_jid TEXT, sender_nick TEXT      -- автор станции: полный `from` и ник в комнате
 );
 CREATE INDEX idx_messages_jid_remote ON messages(jid_remote, timestamp);
 
@@ -1081,6 +1082,23 @@ CREATE TABLE stream_state(               -- DDL совпадает с текст
 идентификаторов ключа дедупликации нет, а «ок», отправленное дважды, это
 нормальный диалог). Закрыто тестами `test_identical_repeats_survive_a_restart`
 и `test_legacy_migration_runs_once_and_never_again`.
+
+Подписант реплики лежит в двух отдельных колонках. Ключ разговора — это
+`jid_remote`, а для комнаты голый адрес (`room@conf`): ник оккупанта в него не
+попадает, и до появления `sender_jid`/`sender_nick` строка, вытащенная из
+архива, подписывалась адресом комнаты — `<room@conf>` вместо `<bob>`, тогда как
+та же реплика в живой ленте подписана ником. Без автора архивная строка ещё и
+не совпадала с живой при дедупликации докачки. Пишут колонки все пять вызовов
+`store_message` (исходящая станция, MAM-выкладка, carbon-копия, комната, личная
+переписка): полный `from` нужен и в личных carbon-копиях — видно, с какого
+ресурса ушло, — а ник бывает только у комнаты. Читают их все шесть выборок
+(`recent_with_offset`, `recent_since`, `tail_after`, `before_cursor`,
+`get_by_id` и FTS-выборка `search_with_context`) через общий
+`history_message_from_row`; подстановку автора в ленту делает
+`HistoryMessage::sender_label`. Миграции старой схемы нет намеренно: публичных
+версий ещё нет, колонки добавлены только в `CREATE TABLE`. Закрыто тестами
+`test_история_хранит_ник_и_полный_адрес_автора` и
+`t_room_archive_line_is_signed_with_the_nick`.
 
 В `messages_fts MATCH` попадает не сырой текст из `/search`, а выражение,
 собираемое `fts5_expression`: каждое слово — отдельная фраза в кавычках
