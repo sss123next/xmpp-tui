@@ -281,7 +281,7 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     CommandHelp {
         name: "remove",
         usage: "/remove <jid>",
-        about: "remove contact from roster and archive",
+        about: "remove contact from roster and archive (asks first)",
         requires_args: true,
     },
     CommandHelp {
@@ -403,10 +403,32 @@ pub fn command_without_args(cmd: &str) -> Option<&'static CommandHelp> {
         .find(|c| c.name == name && c.requires_args)
 }
 
+/// Двухходовое подтверждение разрушающего действия: первый вызов взводит слот
+/// и отвечает `false`, второй вызов с тем же ключом снимает слот и отвечает
+/// `true`. Общий для `/mam history --all` и `/remove` — одинаковое поведение
+/// должно и называться одинаково, иначе команды начнут разъезжаться в том,
+/// сколько раз их надо набрать.
+fn confirm_twice<T: PartialEq + Clone>(slot: &mut Option<T>, key: T) -> bool {
+    if *slot == Some(key.clone()) {
+        *slot = None;
+        true
+    } else {
+        *slot = Some(key);
+        false
+    }
+}
+
 pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
     let parts: Vec<&str> = input.splitn(2, ' ').collect();
     let cmd = parts[0].to_lowercase();
     let args = parts.get(1).copied().unwrap_or("");
+
+    // Окно подтверждения `/remove` живёт ровно одну команду: любая другая
+    // (`/help`, `/status`, …) снимает намерение. Иначе взведённый флаг пережил
+    // бы несколько экранов ленты и сработал от клика, сделанного полчаса назад.
+    if cmd != "/remove" {
+        app.pending_removal = None;
+    }
 
     match cmd.as_str() {
         "/quit" | "/q" => {
@@ -627,9 +649,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             let buf_idx = app.buffers.active;
                             let groupchat = conversation_is_a_room(app, &jid);
                             if full_sync {
-                                if app.mam_sync_pending == Some(buf_idx) {
+                                if confirm_twice(&mut app.mam_sync_pending, buf_idx) {
                                     // Подтверждено: запускаем полную синхронизацию
-                                    app.mam_sync_pending = None;
                                     let result = app
                                         .mam_engine
                                         .handle_command(MamUserCmd::SyncAll { jid, groupchat });
@@ -645,8 +666,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                     }
                                     active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
                                 } else {
-                                    // Первый запрос: предупреждение
-                                    app.mam_sync_pending = Some(buf_idx);
+                                    // Первый запрос: предупреждение (слот уже
+                                    // взвёл `confirm_twice`)
                                     let key = jid.to_bare().to_string();
                                     active_chat_log_mut(app).push(format!("⚠ Полная синхронизация архива с {key} может загрузить много сообщений и занять время."));
                                     active_chat_log_mut(app).push(
@@ -899,6 +920,33 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     return;
                 }
             }
+            // Невалидный адрес отказывает до всяких побочных действий: раньше
+            // лента успевала закрыться, и только потом выяснялось, что отправлять
+            // нечего. Окно подтверждения такой адрес взвести не должен —
+            // подтверждать нечего, а слот остался бы занят.
+            let Ok(j) = jid.parse::<Jid>() else {
+                active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
+                return;
+            };
+            // П.7: удаление необратимо — по ответу сервера идёт
+            // `history.delete_thread`, и лента контакта исчезает вместе с
+            // попаданиями в локальном поиске. Первый вызов только говорит, что
+            // горит; ключ сверки — bare jid, чтобы `Alice@t.org/Mobile` и
+            // `alice@t.org` были одним контактом, а два разных — не подтвердили
+            // друг друга.
+            if !confirm_twice(&mut app.pending_removal, j.to_bare().to_string()) {
+                active_chat_log_mut(app).push(format!(
+                    "⚠ /remove {jid} — контакт уйдёт из ростера, а с ним вся его локальная \
+                     история, включая поиск. Отменить это нельзя."
+                ));
+                active_chat_log_mut(app).push(
+                    "  Серверный архив не тронут: /mam history вернёт текст, если передумаешь."
+                        .into(),
+                );
+                active_chat_log_mut(app)
+                    .push(format!("  Для подтверждения введите /remove {jid} ещё раз."));
+                return;
+            }
             // Закрываем буфер, если он открыт
             if let Some(idx) = app.buffers.find_by_jid(&jid) {
                 let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
@@ -909,12 +957,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 }
             }
             // Удаляем из ростера
-            if let Ok(j) = jid.parse::<Jid>() {
-                let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
-                active_chat_log_mut(app).push(format!("→ Removing {jid} from roster and history…"));
-            } else {
-                active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
-            }
+            let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
+            active_chat_log_mut(app).push(format!("→ Removing {jid} from roster and history…"));
         }
         "/occupants" | "/who" => {
             // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:

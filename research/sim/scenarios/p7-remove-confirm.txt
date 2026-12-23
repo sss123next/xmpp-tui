@@ -1,0 +1,33 @@
+# П.7: `/remove` необратим (рвёт локальную историю по ответу сервера), поэтому
+# обязан спрашивать. Здесь проверяем ровно то, что не покрывают юнит-тесты:
+# живое сообщение в живой ленте и живая вкладка после первого вызова, и
+# подтверждение, привязанное к контакту, а не к «последнему /remove».
+#
+# Мишень — ghost@localhost: такой учётки на Prosody нет, так что ростер стенда
+# (нужен пункту 6) остаётся нетронутым, а клиентский путь команды тот же.
+#
+#prosody 13.0.8, sim-1b.toml.
+wait-socket:30
+pause:6
+cap:старт
+cmd:/msg ghost@localhost привет
+pause:5
+cap:буфер-открыт
+cmd:/remove ghost@localhost
+pause:4
+cap:первый-вызов
+cmd:/msg other@localhost привет
+pause:5
+cmd:/remove ghost@localhost
+pause:3
+cap:пересброс
+cmd:/remove other@localhost
+pause:3
+cmd:/remove other@localhost
+pause:5
+cap:other-удалён
+cmd:/remove ghost@localhost
+pause:3
+cmd:/remove ghost@localhost
+pause:5
+cap:ghost-удалён

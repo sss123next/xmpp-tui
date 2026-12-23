@@ -194,31 +194,43 @@ See also: /remove, /leave, /mam",
     HelpTopic {
         key: "remove",
         title: "/remove — unsubscribe, and erase the local history",
-        summary: "remove  delete a contact: roster entry + local history (destructive)",
+        summary: "remove  delete a contact: roster entry + local history (destructive, asks twice)",
         body: "\
 Usage: /remove <jid>
 
 What it does
-   The destructive one. Closes the buffer, asks the server to drop the contact
-   from your roster, and — when the server confirms — deletes every stored
-   message of that thread from the local database, including its search index.
-   For a room, you also leave it.
+   The destructive one, and it asks first: the first /remove only prints what
+   is at stake, the second one for the same bare JID closes the buffer, sends
+   the unsubscription to the server and drops every stored message of that
+   thread from the local database, including its search index. For a room, you
+   also leave it.
 
 Where it goes on the wire
    An IQ-set to the server with `<item jid='...' subscription='remove'/>` in
-   the roster namespace (RFC 6120 §8.3). The deletion from SQLite happens when
-   the answer comes back, not when you press Enter.
+   the roster namespace (RFC 6120 §8.3). Nothing leaves the client until you
+   confirm. After that the local purge follows the send, not the answer: the
+   client deletes the transcript as soon as the stanza is out, so a server that
+   refuses the item still leaves the local copy gone.
+
+The confirmation window
+   Lives exactly one command. Any other slash command, or naming a different
+   contact, drops it and you are asked again. The roster context menu is the
+   deliberate exception: clicking “Remove from roster…” arms the window, so
+   the Enter that follows is enough — a click and a keypress already are two
+   acts.
 
 Examples
    /remove alice@example.org
    /remove                 the current buffer's contact (refused for system tabs)
 
 Gotchas
-   There is no confirmation prompt and no undo: the local transcript is gone,
-   and /search stops finding it (its cache is cleared for that thread). The
-   server's archive is not touched — XEP-0313 offers this client no way to
-   purge it, so /mam history can bring the text back from the server even
-   after the local copy is gone.
+   There is no undo: the local transcript is gone, and /search stops finding it
+   (its cache is cleared for that thread). The server's archive is not touched
+   — XEP-0313 offers this client no way to purge it, so /mam history can bring
+   the text back from the server even after the local copy is gone.
+   A resource does not make a new contact for the confirmation (the key is the
+   bare JID), but it does for the buffer lookup: /remove alice@example.org/res
+   unrosters Alice and leaves her open tab standing.
 
 See also: /close, /mam, archive",
         see_also: &["close", "mam", "archive"],

@@ -670,6 +670,12 @@ pub struct App {
     /// `Some(buf_idx)` — пользователь набрал команду, ждёт того же снова.
     /// При втором вводе — начинаем синхронизацию.
     pub mam_sync_pending: Option<usize>,
+    /// Ожидание подтверждения `/remove`: `Some(bare jid)` — команда набрана,
+    /// второй ввод того же контакта удаляет. Ключ — bare jid
+    /// (`Jid::to_bare`), поэтому `Alice@t.org/Mobile` и `alice@t.org`
+    /// — один контакт. Механика общая с `mam_sync_pending` (`confirm_twice`);
+    /// индекс буфера здесь не годится — `/remove` принимает jid аргументом.
+    pub pending_removal: Option<String>,
     /// XEP-0184: отправленные сообщения, ожидающие подтверждения доставки.
     /// id сообщения → (ключ разговора, строка-эхо). Индекс `(buf_idx,
     /// msg_idx)` не годился: за время ожидания эхо-строка уезжает из окна
@@ -827,6 +833,7 @@ impl App {
             bookmarks: Vec::new(),
             mam_prefs: None,
             mam_sync_pending: None,
+            pending_removal: None,
             pending_receipts: std::collections::HashMap::new(),
             search_active: false,
             search_query: String::new(),

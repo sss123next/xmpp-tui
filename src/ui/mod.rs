@@ -1373,6 +1373,15 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
                 Some(jid) if app.input.is_empty() => {
                     app.input.insert_str(format!("/remove {jid}"));
                     app.focus = FocusTarget::Input;
+                    // П.7: клик по пункту — уже первое из двух действий,
+                    // поэтому взводит подтверждение сразу: иначе мышь получила
+                    // бы три шага (клик, Enter, ещё Enter) там, где до этого
+                    // было два. Ростер по RFC 6121 хранит bare jid, им же
+                    // ключуется слот; если сервер всё же пришлёт адрес с
+                    // ресурсом, сверка с `handle_command` не совпадёт и
+                    // клиент просто спросит ещё раз — лишний Enter, не
+                    // потерянная история.
+                    app.pending_removal = Some(jid.clone());
                     active_chat_log_mut(app)
                         .push(format!("→ Press Enter to remove {jid}"));
                 }

@@ -7290,6 +7290,9 @@ fn test_closing_another_buffer_keeps_the_search_alive() {
     app.search_matches = vec![hit];
     app.search_match_pos = Some(0);
 
+    // П.7: `/remove` спрашивает подтверждение — второй вызов за тот же контакт
+    // действительно удаляет. Этому тесту важна вторая, исполняющая половина.
+    handle_command(&format!("/remove bob@t.org"), &mut app, &cmd_tx);
     handle_command(&format!("/remove bob@t.org"), &mut app, &cmd_tx);
 
     assert!(
@@ -7370,6 +7373,9 @@ fn test_closing_a_tab_to_the_left_of_the_open_one_keeps_the_search() {
     app.search_matches = vec![hit];
     app.search_match_pos = Some(0);
 
+    // Два вызова: первый только предупреждает (П.7), второй закрывает вкладку
+    // Алисы и сдвигает индекс Боба — ровно то, на что рассчитан тест.
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
     handle_command("/remove alice@t.org", &mut app, &cmd_tx);
 
     let bob_now = app
@@ -7387,6 +7393,270 @@ fn test_closing_a_tab_to_the_left_of_the_open_one_keeps_the_search() {
     );
     assert_eq!(app.search_matches, vec![hit]);
     assert_eq!(app.search_query, "отчёт");
+}
+
+// --- /remove: подтверждение разрушающего удаления --------------------------
+
+/// П.7: `/remove` рвёт локальную историю безвозвратно — по
+/// `XmppEvent::RosterRemove` идёт `delete_thread`, а воркер эмитит это событие
+/// сразу после отправки iq, не дожидаясь ответа. Первый вызов потому обязан
+/// только сказать, что горит. Ни буфер не закрыт, ни воркеру ничего не ушло —
+/// достаточно не ставить команду в очередь.
+#[test]
+fn test_remove_first_call_warns_and_changes_nothing() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.buffers.push_message(alice, "отчёт готов".into());
+    app.activate_buffer(alice);
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+
+    assert!(
+        app.buffers.find_by_jid("alice@t.org").is_some(),
+        "первый /remove закрыл буфер до подтверждения"
+    );
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "RosterRemove ушёл воркеру с первого вызова"
+    );
+    let log = app.buffers.active().messages.join("\n");
+    assert!(
+        log.contains("Для подтверждения"),
+        "лента не просит подтвердить: {log}"
+    );
+    assert_eq!(
+        app.pending_removal.as_deref(),
+        Some("alice@t.org"),
+        "окошко подтверждения не взведено"
+    );
+}
+
+/// Повтор той же команды за тот же jid удаляет; флаг снимается, чтобы третье
+/// `/remove alice@t.org` снова спросило, а не ударило молча.
+#[test]
+fn test_remove_second_call_same_jid_removes() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.activate_buffer(alice);
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+
+    match cmd_rx
+        .try_recv()
+        .expect("повтор /remove обязан поставить RosterRemove в очередь")
+    {
+        XmppCommand::RosterRemove { jid } => assert_eq!(jid.to_string(), "alice@t.org"),
+        other => panic!("ожидался RosterRemove, получен {other:?}"),
+    }
+    assert!(
+        app.buffers.find_by_jid("alice@t.org").is_none(),
+        "подтверждённый /remove не закрыл буфер"
+    );
+    assert_eq!(
+        app.pending_removal, None,
+        "окошко подтверждения пережило удаление"
+    );
+}
+
+/// Подтверждение привязано к контакту: «сначала за alice, потом за bob» — это
+/// два независимых предупреждения, а не подтверждение alice. Иначе один набранный
+/// `/remove` снял бы защиту с разговора, который человек не собирался трогать.
+#[test]
+fn test_remove_confirmation_is_per_jid() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    let bob = app.buffers.get_or_create_chat("bob@t.org");
+    app.activate_buffer(bob);
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
+    assert_eq!(
+        app.pending_removal.as_deref(),
+        Some("bob@t.org"),
+        "вторая команда обязана переставить подтверждение на нового контакта"
+    );
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "подтверждение перетекло с bob на alice"
+    );
+    assert!(
+        app.buffers.find_by_jid("bob@t.org").is_some(),
+        "Боб удалён без подтверждения"
+    );
+
+    // Третья команда переставила окно на alice — значит четвёртый вызов за
+    // alice удаляет alice. Боб, которого не подтверждавали ни разу, обязан
+    // пережить чужое удаление.
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    match cmd_rx
+        .try_recv()
+        .expect("повтор за alice обязан удалить alice@t.org")
+    {
+        XmppCommand::RosterRemove { jid } => assert_eq!(jid.to_string(), "alice@t.org"),
+        other => panic!("ожидался RosterRemove, получен {other:?}"),
+    }
+    assert!(
+        app.buffers.find_by_jid("bob@t.org").is_some(),
+        "Боб закрыт вместе с чужим удалением"
+    );
+}
+
+/// Подтверждение живёт ровно одну команду: `/help` между вызовами обязан снять
+/// намерение. Иначе взведённый флаг пережил бы несколько экранов ленты и
+/// сработал от намерения, о котором человек уже забыл.
+#[test]
+fn test_remove_confirmation_is_reset_by_another_command() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.activate_buffer(alice);
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    assert_eq!(app.pending_removal.as_deref(), Some("alice@t.org"));
+
+    handle_command("/help", &mut app, &cmd_tx);
+    while cmd_rx.try_recv().is_ok() {}
+    assert_eq!(
+        app.pending_removal, None,
+        "другая команда не сняла подтверждение"
+    );
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "снятое подтверждение всё равно удалило контакт"
+    );
+}
+
+/// `/close` — не разрушающее действие: вкладка закрывается, история остаётся в
+/// базе. Он не имеет права ни спрашивать, ни взводить подтверждение удаления.
+#[test]
+fn test_close_buffer_still_closes_without_confirmation() {
+    let mut app = make_app();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.activate_buffer(alice);
+
+    handle_command("/close", &mut app, &cmd_tx);
+
+    assert!(
+        app.buffers.find_by_jid("alice@t.org").is_none(),
+        "`/close` стал спрашивать подтверждение"
+    );
+    assert!(
+        app.pending_removal.is_none(),
+        "`/close` взвёл подтверждение удаления"
+    );
+}
+
+/// Ресурс — тот же контакт: подтверждение сверяется по bare jid, иначе
+/// `/remove alice@t.org/Mobile` заставил бы перечатывать адрес целиком.
+#[test]
+fn test_remove_confirmation_matches_the_bare_jid() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    app.activate_buffer(alice);
+
+    handle_command("/remove alice@t.org/Mobile", &mut app, &cmd_tx);
+    assert_eq!(
+        app.pending_removal.as_deref(),
+        Some("alice@t.org"),
+        "подтверждение запомнило адрес вместе с ресурсом"
+    );
+
+    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    assert!(
+        matches!(
+            cmd_rx
+                .try_recv()
+                .expect("bare-форма обязана подтвердить удаление"),
+            XmppCommand::RosterRemove { .. }
+        ),
+        "подтверждение не узнало тот же контакт без ресурса"
+    );
+    assert_eq!(app.pending_removal, None);
+}
+
+/// Нечего удалять — нечего и подтверждать: на системной вкладке флаг не
+/// взводится, иначе висел бы над jid, который никогда не подтвердят.
+#[test]
+fn test_remove_system_buffer_does_not_arm_confirmation() {
+    let mut app = make_app();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let debug = app
+        .buffers
+        .buffers
+        .iter()
+        .position(|b| b.kind == crate::buffer::BufferKind::Debug)
+        .expect("отладочный буфер создаётся на старте");
+    app.activate_buffer(debug);
+
+    handle_command("/remove", &mut app, &cmd_tx);
+
+    assert!(
+        app.pending_removal.is_none(),
+        "окошко подтверждения взведено на системную вкладку: {:?}",
+        app.pending_removal
+    );
+}
+
+/// П.7: клик по «Remove from roster…» — первое из двух действий: пункт
+/// подставляет команду и сразу взводит слот, поэтому Enter завершает удаление,
+/// а не открывает второй круг. Тест идёт тем же путём, что мышь:
+/// `execute_menu_action`, затем `handle_command` набранной строкой.
+#[test]
+fn test_menu_click_then_enter_removes_in_two_acts() {
+    use crate::app::{MenuSubject, RosterEntry, RosterPresence};
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    app.roster.insert(
+        "bob@t.org".into(),
+        RosterEntry {
+            jid: "bob@t.org".into(),
+            display: "bob".into(),
+            presence: RosterPresence::Online,
+            groups: vec![],
+            roster_name: None,
+        },
+    );
+    let bob = app.buffers.get_or_create_chat("bob@t.org");
+    app.activate_buffer(bob);
+    app.context_menu.subject = MenuSubject::Contact {
+        key: "bob@t.org".into(),
+    };
+
+    execute_menu_action(MenuAction::RemoveContact, &mut app);
+
+    let staged = app.input.lines().join("\n");
+    assert_eq!(staged, "/remove bob@t.org", "пункт не подставил команду");
+    assert_eq!(
+        app.pending_removal.as_deref(),
+        Some("bob@t.org"),
+        "клик не взвёл подтверждение — мышь получила три действия вместо двух"
+    );
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "клик удалил контакт без Enter человека"
+    );
+
+    handle_command(&staged, &mut app, &cmd_tx);
+
+    match cmd_rx.try_recv().expect("Enter обязан отправить RosterRemove") {
+        XmppCommand::RosterRemove { jid } => assert_eq!(jid.to_string(), "bob@t.org"),
+        other => panic!("ожидал RosterRemove, получил {other:?}"),
+    }
+    assert!(app.pending_removal.is_none(), "слот не снят после удаления");
+    assert!(
+        app.buffers.find_by_jid("bob@t.org").is_none(),
+        "лента контакта не закрылась"
+    );
 }
 
 // --- /rawxml: журнал сырых станций -----------------------------------------
