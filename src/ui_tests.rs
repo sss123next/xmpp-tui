@@ -6257,3 +6257,104 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
         // хоть просроченная отметка и лежит в списке до следующего события.
         assert!(!app.visual_tick_due(t0, t0));
     }
+
+    /// Колесо над чатом при фокусе на поле ввода листает историю ввода, а не
+    /// ленту. Причина не вкусовая: tmux с выключенным `mouse` (как и голый
+    /// xterm) не передаёт приложению колесо вовсе, а конвертирует его в стрелки
+    /// ↑/↓ — а стрелки при фокусе на вводе гуляют именно по истории ввода. Пока
+    /// колесо скроллило ленту, один и тот же жест в двух терминалах делал
+    /// разное, и человек, крутящий архив, молча терял набранное: ↑ прятала
+    /// черновик и подставляла отправленное ранее (жалоба 2026-12-23).
+    #[test]
+    fn test_wheel_over_the_chat_walks_the_input_history_while_typing() {
+        let mut app = make_app();
+        app.ui.mouse.enabled = true;
+        app.ui.mouse.scroll_lines = 3;
+        for i in 0..40 {
+            app.buffers.push_message(0, format!("l{i}"));
+        }
+        app.push_history("первое");
+        app.push_history("второе");
+        assert_eq!(app.focus, FocusTarget::Input, "свежий клиент смотрит на ввод");
+
+        let area = Rect::new(0, 0, 100, 30);
+        let chat = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        )
+        .chat_inner;
+        let wheel = |kind| event::MouseEvent {
+            kind,
+            column: chat.x + 2,
+            row: chat.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        let field = |app: &App| app.input.lines().join(" ");
+
+        let scroll = app.buffers.active().scroll;
+        handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        assert_eq!(
+            field(&app),
+            "второе",
+            "колесо вверх при фокусе на вводе = стрелка вверх"
+        );
+        handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        assert_eq!(field(&app), "первое");
+        assert_eq!(
+            app.buffers.active().scroll, scroll,
+            "лента не сдвинулась ни на строку"
+        );
+
+        handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
+        assert_eq!(field(&app), "второе", "колесо вниз = стрелка вниз");
+        handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
+        assert!(
+            field(&app).is_empty(),
+            "за краем истории возвращается припаркованный черновик, а не пустота"
+        );
+
+        // Фокус уведён с ввода (Esc) — то же колесо возвращается ленте.
+        app.focus = FocusTarget::Roster;
+        handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        assert!(
+            app.buffers.active().scroll > scroll,
+            "вне поля ввода колесо по-прежнему скроллит чат"
+        );
+    }
+
+    /// Пока листать историю нечего — колесо над чатом отдаётся ленте: жест не
+    /// должен упираться в пустой список и лишать человека скролла в чате, где
+    /// он ещё ничего не отправлял.
+    #[test]
+    fn test_wheel_over_the_chat_scrolls_the_chat_until_there_is_input_history() {
+        let mut app = make_app();
+        app.ui.mouse.enabled = true;
+        app.ui.mouse.scroll_lines = 3;
+        for i in 0..40 {
+            app.buffers.push_message(0, format!("l{i}"));
+        }
+        let area = Rect::new(0, 0, 100, 30);
+        let chat = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        )
+        .chat_inner;
+        handle_mouse(
+            event::MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: chat.x + 2,
+                row: chat.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app,
+            area,
+        );
+        assert!(
+            app.buffers.active().scroll > 0,
+            "пустая история ввода не должна отбирать у колеса скролл ленты"
+        );
+    }
