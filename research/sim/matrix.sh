@@ -31,7 +31,12 @@ awk '
   }
   /^ВЕРДИКТ/ {
     if (pending != "") {
-      srv = (cfg ~ /sim-2/) ? "ejabberd" : ((cfg ~ /sim-1/) ? "Prosody" : "?")
+      # Сервер: очередь 9+ пишет config= в шапку клетки, очереди 4–6 — нет, там
+      # остаётся суффикс тега (-ej… / -pr…).
+      srv = "?"
+      if (cfg ~ /sim-2/) srv = "ejabberd"; else if (cfg ~ /sim-1/) srv = "Prosody"
+      else if (cell ~ /-ej/) srv = "ejabberd"
+      else if (cell ~ /-pr/) srv = "Prosody"
       v = $0; sub(/^ВЕРДИКТ: /, "", v)
       printf "%s\t%s\t%s\t%s\n", pending, srv, sc, v
       pending = ""
