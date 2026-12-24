@@ -7533,6 +7533,7 @@ fn test_closing_a_tab_to_the_left_of_the_open_one_keeps_the_search() {
 fn test_remove_first_call_warns_and_changes_nothing() {
     let mut app = make_app();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    add_roster_contact(&mut app, "alice@t.org");
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.buffers.push_message(alice, "отчёт готов".into());
     app.activate_buffer(alice);
@@ -7629,6 +7630,8 @@ fn test_remove_second_call_same_jid_removes() {
 fn test_remove_confirmation_is_per_jid() {
     let mut app = make_app();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    add_roster_contact(&mut app, "alice@t.org");
+    add_roster_contact(&mut app, "bob@t.org");
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     let bob = app.buffers.get_or_create_chat("bob@t.org");
     app.activate_buffer(bob);
@@ -7675,6 +7678,7 @@ fn test_remove_confirmation_is_per_jid() {
 fn test_remove_confirmation_is_reset_by_another_command() {
     let mut app = make_app();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    add_roster_contact(&mut app, "alice@t.org");
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.activate_buffer(alice);
 
@@ -7722,6 +7726,7 @@ fn test_close_buffer_still_closes_without_confirmation() {
 fn test_remove_confirmation_matches_the_bare_jid() {
     let mut app = make_app();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    add_roster_contact(&mut app, "alice@t.org");
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.activate_buffer(alice);
 

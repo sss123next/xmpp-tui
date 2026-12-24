@@ -1014,8 +1014,13 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // попаданиями в локальном поиске. Первый вызов только говорит, что
             // горит; ключ сверки — bare jid, чтобы `Alice@t.org/Mobile` и
             // `alice@t.org` были одним контактом, а два разных — не подтвердили
-            // друг друга.
-            if !confirm_twice(&mut app.pending_removal, j.to_bare().to_string()) {
+            // друг друга. Спрашиваем только про тех, кто лежит в ростере: у них
+            // рвётся связка «контакт + история». Адреса в ростере нет — из списка
+            // удалять нечего, и окно подтверждения лишь тормозило бы уборку
+            // вкладки; такой адрес действует сразу (окно при этом не взводится).
+            if app.roster.contains_key(&roster_key(&j.to_bare().to_string()))
+                && !confirm_twice(&mut app.pending_removal, j.to_bare().to_string())
+            {
                 active_chat_log_mut(app).push(format!(
                     "⚠ /remove {jid} — контакт уйдёт из ростера, а с ним вся его локальная \
                      история, включая поиск. Отменить это нельзя."
@@ -2051,11 +2056,78 @@ mod tests {
         );
     }
 
+    /// Путь с пробелом — единый аргумент: раньше он обрывался на первом пробеле,
+    /// и команда читала несуществующий файл. Кавычки снимаются токенизатором
+    /// ([`crate::cmdline`]), имя доходит до запроса слота целым.
+    #[test]
+    fn test_upload_reads_a_quoted_path_with_a_space() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-up-").unwrap();
+        std::fs::write(dir.path().join("my file.txt"), b"payload").unwrap();
+
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/upload '{}'", dir.path().join("my file.txt").display()),
+            &mut app,
+            &tx,
+        );
+
+        let cmds = drain_commands(&mut rx);
+        let filename = cmds.iter().find_map(|c| match c {
+            XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot { filename, .. }) => {
+                Some(filename.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(
+            filename.as_deref(),
+            Some("my file.txt"),
+            "аргумент обрезал путь: {cmds:?}"
+        );
+    }
+
+    /// Контакт в ростере — единственный случай, где `/remove` обязан спросить.
+    fn in_roster(app: &mut App, jid: &str) {
+        app.roster.insert(
+            roster_key(jid),
+            crate::app::RosterEntry {
+                jid: jid.into(),
+                display: jid.split('@').next().unwrap_or(jid).into(),
+                presence: crate::app::RosterPresence::Online,
+                groups: Vec::new(),
+                roster_name: None,
+            },
+        );
+    }
+
+    /// Адреса в ростере нет — спрашивать не про что: из списка удалять нечего,
+    /// действие действует с первого вызова (окно подтверждения при этом пустое).
+    #[test]
+    fn test_вне_ростера_удаляет_сразу_без_подтверждения() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(app.roster.is_empty(), "предпосылка: ростер пуст");
+        app.buffers.get_or_create_chat("stranger@example.org");
+
+        handle_command("/remove stranger@example.org", &mut app, &tx);
+
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                XmppCommand::RosterRemove { jid } if jid.to_string() == "stranger@example.org"
+            )),
+            "адрес вне ростера удаляется с первого вызова, получено: {cmds:?}"
+        );
+        assert_eq!(app.pending_removal, None, "слот подтверждения не взводится");
+    }
+
     #[test]
     fn test_удаление_контакта_требует_подтверждения() {
         let mut app = make_app();
         let (tx, mut rx) = mpsc::unbounded_channel();
 
+        in_roster(&mut app, "someone@example.org");
         app.buffers
             .get_or_create_chat("someone@example.org");
         // Первый вызов — только предупреждение, никакого RosterRemove
@@ -2107,6 +2179,7 @@ mod tests {
         let mut app = make_app();
         let (tx, mut rx) = mpsc::unbounded_channel();
 
+        in_roster(&mut app, "someone@example.org");
         app.buffers
             .get_or_create_chat("someone@example.org");
         // Взводим
@@ -2134,41 +2207,13 @@ mod tests {
         );
     }
 
-    /// Путь с пробелом — единый аргумент: раньше он обрывался на первом пробеле,
-    /// и команда читала несуществующий файл. Кавычки снимаются токенизатором
-    /// ([`crate::cmdline`]), имя доходит до запроса слота целым.
-    #[test]
-    fn test_upload_reads_a_quoted_path_with_a_space() {
-        let dir = tempfile::TempDir::with_prefix("xmpp-tui-up-").unwrap();
-        std::fs::write(dir.path().join("my file.txt"), b"payload").unwrap();
-
-        let mut app = make_app();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        handle_command(
-            &format!("/upload '{}'", dir.path().join("my file.txt").display()),
-            &mut app,
-            &tx,
-        );
-
-        let cmds = drain_commands(&mut rx);
-        let filename = cmds.iter().find_map(|c| match c {
-            XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot { filename, .. }) => {
-                Some(filename.clone())
-            }
-            _ => None,
-        });
-        assert_eq!(
-            filename.as_deref(),
-            Some("my file.txt"),
-            "аргумент обрезал путь: {cmds:?}"
-        );
-    }
-
     #[test]
     fn test_подтверждение_не_распространяется_на_другой_jid() {
         let mut app = make_app();
         let (tx, mut rx) = mpsc::unbounded_channel();
 
+        in_roster(&mut app, "alice@example.org");
+        in_roster(&mut app, "bob@example.org");
         app.buffers
             .get_or_create_chat("alice@example.org");
         app.buffers
