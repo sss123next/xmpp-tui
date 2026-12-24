@@ -27,13 +27,21 @@ cap:старт
 # много лет тихо проваливался (`unknown command 'delete_room'` +
 # `create_room ... p4arch` с лишним 4-м аргументом: `requires 1 less
 # argument`), комната и её MAM не чистились, и прогон насчитывал реплей
-# старого архива (арх-ej15: строк=4 вместо 1). Живой список команды даёт
-# такие: destroy_room room service (2 аргумента!) и create_room room service
-# host (3). create_room возвращает комнату постоянной (mam: true приходит из
-# default_room_options). Домен пишется голым словом `conference`: очередь
-# переписывает в сценариях только домены вида `conference.localhost`, а этот
-# шаг и так исполняется лишь на ejabberd-стороне (на Prosody-клетках пропускается).
-sh:if [ -n "${REPO:-}" ]; then case " ${SIM_SERVER_LOG:-ejabberd} " in *prosody*) echo " Prosody: сброс комнаты не применяется " ;; *) e="$REPO/research/sim/ejabctl.sh"; { bash "$e" destroy_room p4arch conference >>"$R/ejab-room.log" 2>&1 || echo "destroy_room: комнаты не было" >>"$R/ejab-room.log"; }; bash "$e" create_room p4arch conference localhost >>"$R/ejab-room.log" 2>&1 ;; esac; else echo "REPO не задан — сброс комнаты пропущен, замер может насчитать реплей старого архива"; fi
+# старого архива (арх-ej15: строк=4, пересъём арх-ej23: строк=6 вместо 1).
+# Usage живого списка — `destroy_room room service` и
+# `create_room room service host`: это ИМЕНА аргументов, а не значения. С
+# буквальным `conference` из usage обе команды падают в
+# `{unregistered_route,<<"conference">>}` (арх-ej23), а `destroy_room` под
+# `|| echo` при этом выглядит победившей. Служба — зарегистрированный роут
+# `conference.localhost`; голое `conference` роутом не является. Очередь
+# переписывает `conference.localhost` в `$muc` клетки, а для ejabberd-клетки
+# `$muc` и есть `conference.localhost` (на Prosody-клетках шаг пропускается).
+#
+# Осечку destroy_room здесь маскировать приходится (у несуществующей комнаты
+# команда обязана падать), и это же прячет её настоящие причины — поэтому
+# настоящим контролёром сброса служит последний замер: `строк=1` бывает
+# только с пустым комнатным архивом, любая осечка сброса возвращает >1.
+sh:if [ -n "${REPO:-}" ]; then case " ${SIM_SERVER_LOG:-ejabberd} " in *prosody*) echo " Prosody: сброс комнаты не применяется " ;; *) e="$REPO/research/sim/ejabctl.sh"; { bash "$e" destroy_room p4arch conference.localhost >>"$R/ejab-room.log" 2>&1 || echo "destroy_room: комнаты не было" >>"$R/ejab-room.log"; }; bash "$e" create_room p4arch conference.localhost localhost >>"$R/ejab-room.log" 2>&1 ;; esac; else echo "REPO не задан — сброс комнаты пропущен, замер может насчитать реплей старого архива"; fi
 # Отсечка прогона: всё, что добавится в базу после этого id, относится
 # именно к этому прогону. Нужна потому, что каталог состояния общий на
 # оба сервера и все прогоны, а временное окно не спасает (см. комментарий
