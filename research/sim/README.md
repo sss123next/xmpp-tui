@@ -136,18 +136,28 @@ nix-shell -p python313Packages.slixmpp --command \
   же `@id`, что клиент отправлял, и опознаётся по нему.
 * ejabberd 26.09 комнаты не лочит — комнатный MAM на нём проходил с первого
   раза; расхождение стендов, а не поведения клиента.
-* **Закладки XEP-0402 на Prosody не переживают перезапуск сервера** —
-  проверено 2026-12-24 на `peer@localhost`: публикация в
-  `urn:xmpp:bookmarks:1` принята (`Bookmarks updated: 1 items`), после
-  перезапуска Prosody `get` того же узла возвращает пустой
-  `<items node='urn:xmpp:bookmarks:1'/>`, а в `data/localhost/pep/*.dat`
-  остаётся одна конфигурация узла с `persist_items = false` и ни одним item;
-  корректная остановка по TERM файл не дописывает. Клиент в обоих прогонов
-  делал своё по спеке (publish принят, `bookmarks-get-*` ушёл), авто-входа нет,
-  потому что сервер не отдал закладки. На ejabberd та же проверка проходит
-  целиком (`scenarios/p1-nick-from-bookmark.txt`: закладка живёт после
-  перезапуска клиента, «ник из закладки применён») — поэтому П.1 в матрице
-  гоняется на ejabberd, а Prosody-пара `p1-*` проверяет только код клиента.
+* **Закладки XEP-0402: на Prosody авто-входа после рестарта клиента нет, и это
+  НЕ потеря сервера** — проверено 2026-12-24 (`peer@localhost`, закладка
+  `bob` → `bots@conference.localhost`). Item переживает перезапуск Prosody и
+  лежит в `data/localhost/pep_urn%3axmpp%3abookmarks%3a1/<jid>.list`
+  (`nick=bob`, `autojoin=true`; `pep/<jid>.dat` — только конфигурация узла,
+  искать закладки там ошибка). Клиент при подключении шлёт
+  `pubsub/items node='urn:xmpp:bookmarks:1'` и в журнале видит
+  `not handling IQ response from Some(Jid("peer@localhost")) with id
+  "bookmarks-get-0": no active tracker for this tuple` (это `tokio-xmpp-6.0.0
+  /src/client/iq.rs:309`: трекер сопоставляет ответ по паре `(from, id)`, а
+  Prosody отвечает с `from` = bare-JID владельца узла), после чего наша ветка
+  `iq_id.starts_with("bookmarks-")` (`src/xmpp/mod.rs:2193`) items не видит —
+  строчки `Auto-joined bookmark room …` в журнале нет. Ответ сервера при этом
+  приходит (иначе `xmpp-session` не стал бы его отбрасывать), но сырым прогоном
+  его содержимое проверить не удалось: самописная slixmpp-ножка
+  (`/home/sss/xmpp-srv/probe-bookmarks.py`) до `session_start` доходит, а
+  станцию на провод не выносит — сервер её не видит. Подписки на собственный
+  PEP-узел клиент не шлёт, а `mod_bookmarks` выставляет
+  `send_last_published_item = "never"`, так что и push не спасает. На ejabberd
+  тот же сценарий проходит целиком (`scenarios/p1-nick-from-bookmark.txt`:
+  закладка живёт после рестарта, «ник из закладки применён») — П.1 в матрице
+  снимается на ejabberd, расхождение по Prosody осталось открытым вопросом.
 
 ## Длинная история с дырами (П.9)
 
