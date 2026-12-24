@@ -91,10 +91,27 @@ pub fn default_jid() -> Jid {
     Jid::from(BareJid::from_str("unknown@invalid").expect("static JID is valid"))
 }
 
+/// Смещение пояса для отображения: системное, UTC как запасной вариант.
+///
+/// Считается один раз на процесс: `now_local()` не обязан срабатывать при
+/// каждом вызове в многопоточном процессе, а лента чата не должна менять пояс
+/// на ходу — иначе строки одного экрана начнут расходиться во времени.
+/// Хранение и wire-формат (XEP-0082 / RFC 3339) пояса не касаются: они
+/// остаются в UTC.
+pub fn display_offset() -> time::UtcOffset {
+    static OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        time::OffsetDateTime::now_local()
+            .map(|dt| dt.offset())
+            .unwrap_or(time::UtcOffset::UTC)
+    })
+}
+
 /// Форматировать timestamp в HH:MM для отображения.
 pub fn format_ts(timestamp: i64) -> String {
     if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(timestamp) {
-        format!("{:02}:{:02}", dt.hour(), dt.minute())
+        let local = dt.to_offset(display_offset());
+        format!("{:02}:{:02}", local.hour(), local.minute())
     } else {
         "--:--".into()
     }
@@ -228,5 +245,24 @@ mod tests {
             formatted.contains(':'),
             "HH:MM format expected, got {formatted}"
         );
+    }
+
+    /// Отображаемое время не должно расходиться между молчаливыми копиями
+    /// `HH:MM`: лента, контекст поиска и прогресс MAM обязаны показывать одну и
+    /// ту же метку одинаково. Wire-формат при этом остаётся в UTC.
+    #[test]
+    fn test_отображаемое_время_согласовано() {
+        let ts = 1_700_000_000;
+        let expected = format_ts(ts);
+
+        assert_eq!(crate::app::format_ts_unix(ts), expected, "format_ts_unix");
+        assert_eq!(
+            crate::app::format_ts_config(ts, false, "time"),
+            expected,
+            "format_ts_config"
+        );
+
+        let iso = format_rfc3339(ts).expect("iso форматируется");
+        assert!(iso.ends_with('Z'), "wire-формат обязан остаться в UTC: {iso}");
     }
 }

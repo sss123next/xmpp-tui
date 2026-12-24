@@ -2960,15 +2960,17 @@ impl App {
 /// где полная дата не нужна.
 pub fn now() -> String {
     use time::OffsetDateTime;
-    let local = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    let local = OffsetDateTime::now_utc().to_offset(crate::xmpp::util::display_offset());
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
-/// Форматировать Unix timestamp (i64) как HH:MM (UTC fallback).
+/// Форматировать Unix timestamp (i64) как HH:MM — в том же поясе, что и вся
+/// лента ([`crate::xmpp::util::display_offset`], локальное с fallback на UTC).
 /// Для чатов используйте [`format_ts_config`] или метод `App::format_stamp`.
 pub fn format_ts_unix(ts: i64) -> String {
     if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
-        format!("{:02}:{:02}", dt.hour(), dt.minute())
+        let local = dt.to_offset(crate::xmpp::util::display_offset());
+        format!("{:02}:{:02}", local.hour(), local.minute())
     } else {
         "??:??".into()
     }
@@ -2984,14 +2986,8 @@ pub fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
         return "??:??".into();
     };
 
-    // Пробуем локальный пояс, иначе UTC
-    let local = time::OffsetDateTime::now_local()
-        .ok()
-        .map(|now| {
-            let offset = now.offset();
-            dt.to_offset(offset)
-        })
-        .unwrap_or(dt);
+    // Тот же пояс, что у всей ленты (системный, UTC как запасной вариант).
+    let local = dt.to_offset(crate::xmpp::util::display_offset());
 
     // Базовый «всегда время»
     let time_str = if fmt == "iso" {

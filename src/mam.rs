@@ -1098,13 +1098,14 @@ fn fmt_ts(ts: i64) -> String {
     use time::OffsetDateTime;
     OffsetDateTime::from_unix_timestamp(ts)
         .map(|dt| {
+            let local = dt.to_offset(crate::xmpp::util::display_offset());
             format!(
                 "{}-{:02}-{:02} {:02}:{:02}",
-                dt.year(),
-                dt.month() as u8,
-                dt.day(),
-                dt.hour(),
-                dt.minute(),
+                local.year(),
+                local.month() as u8,
+                local.day(),
+                local.hour(),
+                local.minute(),
             )
         })
         .unwrap_or_else(|_| ts.to_string())
