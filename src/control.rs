@@ -64,11 +64,22 @@ impl ControlServer {
                 .map_err(|e| color_eyre::eyre::eyre!("Cannot remove stale socket {path:?}: {e}"))?;
         }
 
-        // Убедимся, что родительская директория существует
+        // Каталог под сокетом — 0700. Сам сокет ограничен ниже, но путь к нему
+        // перечисляется родителем: `create_dir_all` берёт режим из umask, и при
+        // штатной 022 `$XDG_DATA_HOME/xmpp-tui` становился списком аккаунтов
+        // пользователя для любого локального процесса. Синхронный вызов
+        // намеренный: это один mkdir на старте, и он обязан отработать до
+        // `bind`, а не гонять задачу через блок-посредник.
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+            let prepared = crate::secret::private_dir(parent).map_err(|e| {
                 color_eyre::eyre::eyre!("Cannot create socket directory {parent:?}: {e}")
             })?;
+            if prepared {
+                tracing::warn!(
+                    "Каталог сокета {} был доступен чужим — права сужены до 0700",
+                    parent.display()
+                );
+            }
         }
 
         let listener = UnixListener::bind(path)
@@ -624,6 +635,48 @@ mod tests {
         assert_eq!(
             mode, 0o600,
             "управляющий сокет обязан принадлежать только владельцу"
+        );
+    }
+
+    /// 0600 на самом сокете бесполезны, пока путь к нему лежит в каталоге
+    /// 0755: чужой пользователь не подключится, но перечислит все JID'ы
+    /// владельца по `$XDG_DATA_HOME/xmpp-tui`. Каталог под сокетом создаём мы
+    /// (`create_dir_all` = `0777 & ~umask`), значит 0700 обязаны ставить мы.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_socket_directory_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("_socket-dir-perms");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Заведомо шире, чем нужно: на существующий каталог umask не действует,
+        // и `create_dir_all` его уже не изменит — тест краснеет там же, где
+        // красен путь продакшна (2026-12-25, `p11-perms` на живом стенде).
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket_path = dir.join("socket");
+
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let srv_path = socket_path.clone();
+        let srv = tokio::spawn(async move {
+            let _ = ControlServer::listen(&srv_path, cmd_tx).await;
+        });
+
+        let mut mode = 0;
+        for _ in 0..100 {
+            if std::fs::metadata(&socket_path).is_ok() {
+                mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+                if mode == 0o700 {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        srv.abort();
+
+        assert_eq!(
+            mode, 0o700,
+            "каталог под сокетом перечисляется чужим — список аккаунтов утекает"
         );
     }
 

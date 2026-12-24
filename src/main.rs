@@ -201,6 +201,10 @@ fn main() -> color_eyre::Result<()> {
 
 async fn main_async() -> color_eyre::Result<()> {
     color_eyre::install()?;
+    // Права на создаваемые файлы заводятся до первого же `create`: явные
+    // `set_permissions` чинят уже заведённое, но не успевают за файлами,
+    // которые создаёт не наш код (WAL-спутники базы — их).
+    secret::mask_private();
     let cli = Cli::parse();
 
     // Подкоманда config-example: печатает конфиг и уходит — не нужно ничего
@@ -213,13 +217,10 @@ async fn main_async() -> color_eyre::Result<()> {
 
     // Tracing → файл, не в stderr (на альтернативном экране не виден)
     let log_dir = log_dir()?;
-    std::fs::create_dir_all(&log_dir)?;
+    let dir_was_loose = secret::private_dir(&log_dir)?;
     // append, не truncate: обрыв соединения смотрят именно после рестарта, а
     // при `File::create` предыстория затиралась следующим запуском.
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_dir.join("xmpp-tui.log"))?;
+    let (log_file, log_was_loose) = open_log_file(&log_dir)?;
     let (filter, filter_notice) = log_filter(
         cli.log_level.as_deref(),
         std::env::var("RUST_LOG").ok().as_deref(),
@@ -232,6 +233,17 @@ async fn main_async() -> color_eyre::Result<()> {
         .init();
     if let Some(notice) = filter_notice {
         tracing::warn!("{notice}");
+    }
+    // О распоясании — только когда журнал уже пишет: до `.init()` жалоба
+    // ушла бы в stderr под альтернативным экраном и растворилась бы там.
+    if dir_was_loose {
+        tracing::warn!("каталог журнала {log_dir:?} был доступен шире 0700 — сузил");
+    }
+    if log_was_loose {
+        tracing::warn!(
+            "журнал был доступен шире 0600 — сузил; в нём адреса собеседников, \
+             отпечатки сертификатов и тексты TLS-ошибок"
+        );
     }
     // Разделитель сессий: журнал теперь общий для всех запусков.
     tracing::info!(
@@ -504,6 +516,38 @@ fn log_dir() -> color_eyre::Result<std::path::PathBuf> {
     log_dir_in(state_home.as_deref(), home.as_deref())
 }
 
+/// Открыть журнал: новый файл — 0600, уже существующий сузится до 0600.
+///
+/// `mode` в `OpenOptions` действует только при создании, поэтому без
+/// `set_permissions` журнал, заведённый прежней версией клиента под umask 022,
+/// прожил бы world-readable вечно. Право ставится на уже открытом
+/// дескрипторе (fchmod) — без окна между «открыли» и «починили».
+///
+/// Второй элемент — `true`, если права и впрямь были шире: журнал ещё не
+/// открыт трейсером, поэтому сообщает вызывающий, а не этот код.
+#[cfg(unix)]
+fn open_log_file(dir: &std::path::Path) -> std::io::Result<(std::fs::File, bool)> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(dir.join("xmpp-tui.log"))?;
+    let was_loose = file.metadata()?.permissions().mode() & 0o777 != 0o600;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok((file, was_loose))
+}
+
+#[cfg(not(unix))]
+fn open_log_file(dir: &std::path::Path) -> std::io::Result<(std::fs::File, bool)> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("xmpp-tui.log"))?;
+    Ok((file, false))
+}
+
 /// Первый аккаунт и признак OpenPGP. Отдельно от `main`: конфиг с пустым
 /// списком аккаунтов обязан давать внятную ошибку, а не `cfg.account[0]`
 /// вне границ — `Config` молча допускает `account = []`. OX читается уже из
@@ -648,6 +692,44 @@ mod tests {
         );
         let notice = notice.expect("о невалидном значении надо сообщить");
         assert!(notice.contains("--log-level"), "notice: {notice}");
+    }
+
+    /// Журнал принадлежит клиенту, а не всем читателям машины: в нём адреса
+    /// собеседников, отпечатки сертификатов и тексты TLS-ошибок. Новый файл
+    /// обязан быть 0600 независимо от umask запуска.
+    #[cfg(unix)]
+    #[test]
+    fn test_the_log_file_is_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-log-new-").unwrap();
+
+        let (_file, was_loose) = open_log_file(dir.path()).expect("открыть журнал");
+
+        let mode = std::fs::metadata(dir.path().join("xmpp-tui.log"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "журнал создан под umask — читаем всеми");
+        assert!(!was_loose, "свежий журнал не был распоясан — жаловаться не на что");
+    }
+
+    /// Файл, заведённый прежней версией под umask 022, сузится при следующем
+    /// запуске — `mode` в `OpenOptions` на существующий файл не действует.
+    #[cfg(unix)]
+    #[test]
+    fn test_an_existing_world_readable_log_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-log-old-").unwrap();
+        let path = dir.path().join("xmpp-tui.log");
+        std::fs::write(&path, "прежняя запись\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let (_file, was_loose) = open_log_file(dir.path()).expect("открыть журнал");
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "права не починены при открытии");
+        assert!(was_loose, "распоясание починено молча");
     }
 
     /// Правило XDG для журнала: пустой `XDG_STATE_HOME` — то же, что

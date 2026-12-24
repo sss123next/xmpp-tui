@@ -77,8 +77,10 @@ impl OmemoManager {
 
     /// Открыть (или создать) OMEMO key store в указанной директории.
     pub fn open_at(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(dir)?;
-        std::fs::create_dir_all(dir.join("prekeys"))?;
+        if crate::secret::private_dir(dir)? {
+            tracing::warn!("каталог ключей OMEMO {dir:?} был доступен шире 0700 — сузил");
+        }
+        crate::secret::private_dir(&dir.join("prekeys"))?;
 
         let identity = Self::load_identity(dir)?;
         let next_id = Self::scan_max_prekey_id(dir);

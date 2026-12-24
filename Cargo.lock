@@ -5246,6 +5246,7 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hex",
+ "libc",
  "mime_guess",
  "minidom",
  "pgp",

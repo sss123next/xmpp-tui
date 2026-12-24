@@ -23,6 +23,9 @@
 #   sh:<команда>     выполнить команду стенда и дождаться её — это вторая
 #                    сторона разговора (peer.py), момент отправки теперь
 #                    часть сценария, а не wall-clock
+#   check:<команда>  то же исполнение, но код ≠0 портит вердикт. Права файлов,
+#                    замеры памяти, содержимое БД — на экране их нет, и как
+#                    наблюдение (`sh:`) они красовались бы при зелёном прогоне
 set -u
 S=${SIM_ROOT:-/tmp/xmpp-srv}
 BIN=${XMPP_TUI_BIN:-/tmp/xmpp-tui-target/debug/xmpp-tui}
@@ -90,7 +93,7 @@ if [ -n "$SC" ] && [ ! -f "$SC" ]; then
 fi
 # Вердикт прогона: без него набор сценариев неотличим от набора наблюдений —
 # `wait-line:` молча доходил до 60 с и шёл дальше, как будто всё сошлось.
-steps=0; missed=0; shn=0; shfail=0
+steps=0; missed=0; shn=0; shfail=0; chn=0; chfail=0
 mkdir -p "$E"/{cfg,data,state,cache} "$R"
 # Свежесть бинарника: `cargo test` не пересобирает обычный debug/xmpp-tui, и
 # без этой проверки стенд честно прогоняет сценарий на старом коде (именно
@@ -170,6 +173,15 @@ if [ -n "$SC" ]; then
         rc=$?
         echo "  внешний шаг #$shn: код $rc (вывод в sh-$shn.log)" >&2
         [ "$rc" = 0 ] || shfail=$((shfail+1)) ;;
+      check:*)
+        chn=$((chn+1))
+        bash -o pipefail -c "${line#check:}" > "$R/check-$chn.log" 2>&1
+        rc=$?
+        echo "  проверка #$chn: код $rc (вывод в check-$chn.log)" >&2
+        if [ "$rc" != 0 ]; then
+          chfail=$((chfail+1))
+          echo "ПРОВЕРКА НЕ ПРОШЛА #$chn: ${line#check:}" >&2
+        fi ;;
       *) echo "неизвестная инструкция сценария: $line" >&2 ;;
     esac
     steps=$((steps+1))
@@ -198,10 +210,11 @@ crash=$(grep -o 'клиент завершился, код [0-9]*' "$R"/pane-п�
 [ -n "$crash" ] && echo "клиент: $crash"
 rc=0
 [ "$missed" -gt 0 ] && rc=1
+[ "$chfail" -gt 0 ] && rc=1
 case "$crash" in
   '') ;;
   *'код 0') ;;
   *) rc=1 ;;
 esac
-echo "ВЕРДИКТ: шагов=$steps  недождано=$missed  внешних-шагов-с-ошибкой=$shfail  $([ "$rc" = 0 ] && echo OK || echo ПРОВАЛ)"
+echo "ВЕРДИКТ: шагов=$steps  недождано=$missed  провалено-проверок=$chfail  внешних-шагов-с-ошибкой=$shfail  $([ "$rc" = 0 ] && echo OK || echo ПРОВАЛ)"
 exit "$rc"

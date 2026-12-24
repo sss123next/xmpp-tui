@@ -1,0 +1,70 @@
+# П.11 (F1 из аудита по CVE): права на файлы клиента — на живом стенде, а не в
+# юнит-тесте на tmpfs. Журнал (`xmpp-tui.log`: JID, адреса серверов, тексты
+# ошибок), база истории (`history.db`: тела всех сообщений и таблица `tls_pins`)
+# и каталоги аккаунтов создавались под umask запуска — при 022 это 0644/0755,
+# т.е. читает их любой локальный пользователь. Так стенд и показывал до фикса:
+# журнал и база — 644, каталоги — 755.
+#
+# Замер — `check:`-шагами: право файла на экране не видно, а `sh:`-наблюдение с
+# кодом ≠0 драйвер считает красным, но прогоном впустую не считает. `check:`
+# заводит ровно для таких проверок — провал портит вердикт, вывод лежит в
+# `check-<n>.log` рядом с панелями. Чтобы прогон не оказался «успешным» на
+# мёртвом клиенте, рядом лежит игла `wait-line:Connected as tester@localhost`
+# — она встаёт только на живом сеансе, а не на нарисованном кадре.
+#
+# Клиент обязан сузить уже существующие 0644/0755, а не только правильно
+# создавать новые файлы, поэтому фикстура распоясывается перед прогоном
+# снаружи, а не ожидается милостью предыдущего прогона (команда — ниже).
+#
+# `-wal` проверяется отдельно: его заводит SQLite, а не наш код, и ни один
+# `set_permissions` его не застанет — барьер держит только `umask(0o077)`,
+# выставленный до создания файла. Если WAL на этой ФС не поднимется, проверка
+# упадёт с текстом «wal нет» — это не «права хорошие», а другой прогон.
+#
+#ejabberd 26.09, $SIM_ROOT/sim-1.toml (:5322), SIM_JID=tester@localhost. Каталог
+# аккаунта стенда лежит в XDG_CONFIG_HOME=home/cfg (не в data — там только
+# сокет), журнал в XDG_STATE_HOME=home/state.
+#
+# `home/cfg/xmpp-tui` проверяется намеренно: сам по себе он был создан стендом
+# (`mkdir -p` в drive.sh), но список каталогов в нём — это список JID'ов
+# владельца, и первого прогона 2026-12-25 хватило, чтобы оставить его 0755
+# пережившим фикс: umask чинит новые файлы, а не старые. `$XDG_CONFIG_HOME`
+# (home/cfg)
+# не проверяется и не трогается — его создавал владелец, и права на него
+# принадлежат ему, не клиенту.
+# Распоясание фикстуры делает НЕ сценарий, а запускающая команда: клиент
+# ставит права при открытии, а к моменту первого шага он уже открыл и журнал, и
+# базу — `chmod` из сценария был бы гонкой с самим собой (и краснел бы на
+# ровно исправном клиенте). Перед прогоном:
+#
+#   E=$HOME/xmpp-srv/home; R=$HOME/xmpp-srv/run-p11; mkdir -p "$R"
+#   chmod 755 $E/state/xmpp-tui $E/cfg/xmpp-tui $E/cfg/xmpp-tui/tester@localhost \
+#             $E/data/xmpp-tui/tester@localhost
+#   chmod 644 $E/state/xmpp-tui/xmpp-tui.log \
+#             $E/cfg/xmpp-tui/tester@localhost/history.db*
+#   stat -c '%a %n' $E/state/xmpp-tui $E/state/xmpp-tui/xmpp-tui.log \
+#     $E/cfg/xmpp-tui $E/cfg/xmpp-tui/tester@localhost \
+#     $E/cfg/xmpp-tui/tester@localhost/history.db \
+#     $E/data/xmpp-tui/tester@localhost > "$R/права-распоясано.txt"
+#
+# Красный кадр — именно этот снимок, и снять его изнутри сценария нельзя: к
+# первому шагу клиент уже открыл и журнал, и базу и всё сузил (первый прогон
+# 2026-12-25 на это и наткнулся — «права-до» показал 700/600, будто чинить было
+# нечего). Снимок пишется до запуска стенда в каталог прогона, который drive.sh
+# только `mkdir -p` и не вычищает. Первый шаг требует его как проверку: прогон
+# без распоясанной фикстуры не пройдёт зелёным, а упадёт на отсутствующих
+# 755/644. Что чинил именно клиент, а не предыдущий прогон, видно по четырём
+# WARN в самом журнале (`home/state/xmpp-tui/xmpp-tui.log`): каталог журнала,
+# журнал, каталог истории и база — каждый со своим «было шире — сузил».
+check:f="$R/права-распоясано.txt"; grep -q '^755 ' "$f" && grep -q '^644 ' "$f" && echo "распоясано до запуска:" && cat "$f"
+wait-line:Connected as tester@localhost
+check:m=$(stat -c %a "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"); echo "журнал: $m"; [ "$m" = 600 ]
+check:m=$(stat -c %a "$SIM_ROOT/home/state/xmpp-tui"); echo "каталог журнала: $m"; [ "$m" = 700 ]
+check:m=$(stat -c %a "$SIM_ROOT/home/cfg/xmpp-tui"); echo "каталог приложения: $m"; [ "$m" = 700 ]
+check:m=$(stat -c %a "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost"); echo "каталог аккаунта: $m"; [ "$m" = 700 ]
+check:m=$(stat -c %a "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"); echo "база истории: $m"; [ "$m" = 600 ]
+check:w="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db-wal"; if [ -e "$w" ]; then m=$(stat -c %a "$w"); echo "wal: $m"; [ "$m" = 600 ]; else echo "wal нет — WAL не поднялся, проверка спутника не состоялась"; exit 1; fi
+check:m=$(stat -c %a "$SIM_ROOT/home/data/xmpp-tui/tester@localhost"); echo "каталог сокета: $m"; [ "$m" = 700 ]
+sh:stat -c '%a %n' "$SIM_ROOT/home/state/xmpp-tui" "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log" "$SIM_ROOT/home/cfg/xmpp-tui" "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost" "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db-wal" "$SIM_ROOT/home/data/xmpp-tui/tester@localhost" > "$R/права-после.txt" 2>&1; cat "$R/права-после.txt"
+pause:2
+cap:права-после-экран

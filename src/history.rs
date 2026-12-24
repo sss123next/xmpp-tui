@@ -400,6 +400,25 @@ pub struct History {
     conn: Connection,
 }
 
+/// Сузить права файла базы до 0600 — и не превращать отказ в ошибку открытия.
+///
+/// Права ставятся явно, а не через umask: база могла быть заведена прежней
+/// версией клиента (0644 при обычной umask 022) или копией с другого места,
+/// и тогда plaintext всей переписки вместе с таблицей `tls_pins` читается
+/// всеми до конца жизни файла. Отсутствие файла — не повод шуметь: `-wal` и
+/// `-shm` существуют, только пока в базу пишут.
+fn tighten_private_db(path: &Path) {
+    match crate::secret::tighten_private(path) {
+        Ok(true) => tracing::warn!(
+            "{path:?}: права были не 0600 — сузил; в этой базе лежат тела всех \
+             сообщений и отпечатки сертификатов (tls_pins)"
+        ),
+        Ok(false) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("не смог проверить права {path:?}: {e}"),
+    }
+}
+
 impl History {
     /// Открыть или создать БД истории **этого аккаунта** —
     /// `<XDG_CONFIG_HOME>/xmpp-tui/<jid>/history.db`.
@@ -433,10 +452,19 @@ impl History {
 
     /// Открыть или создать БД истории в указанной директории.
     pub fn open_at(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(dir)?;
+        if crate::secret::private_dir(dir)? {
+            tracing::warn!(
+                "каталог истории {dir:?} был доступен шире 0700 — сузил; \
+                 по именам подкаталогов виден список собеседников"
+            );
+        }
         let path = dir.join("history.db");
 
         let conn = Connection::open(&path)?;
+        // До первой же записи: SQLite заводит файл под umask, а чинить
+        // распоясание постфактум — значит оставить переписку читаемой до
+        // первого открытия этим клиентом (то есть до следующего запуска).
+        tighten_private_db(&path);
         // WAL — лучше конкурентность (писатель не блокирует читателей)
         // cache_size — лимит страниц в кеше (−500 = ~2 МБ на странице 4096,
         // минус значит «страниц», а не «байт»). По дефолту SQLite резервирует
@@ -558,6 +586,14 @@ impl History {
         )?;
 
         migrate_dedup(&conn)?;
+
+        // Спутники WAL создаются первой записью — схема и миграции выше уже
+        // писали, так что `-wal`/`-shm` здесь существуют. Их отсутствие —
+        // штатный случай (read-only ФС, `journal_mode` не поднялся), а не
+        // ошибка: при следующем открытии они попадут под проверку снова.
+        for sidecar in ["history.db-wal", "history.db-shm"] {
+            tighten_private_db(&dir.join(sidecar));
+        }
 
         Ok(Self { conn })
     }
@@ -1954,6 +1990,81 @@ mod tests {
         let path = dir.path().to_path_buf();
         let history = History::open_at(&path).expect("open test history");
         (history, dir)
+    }
+
+    /// В базе истории лежат тела всех сообщений и таблица `tls_pins`, а
+    /// SQLite заводит файл под umask — при обычной 022 это 0644, то есть
+    /// переписка всего дома. Права обязан ставить сам клиент.
+    #[cfg(unix)]
+    #[test]
+    fn test_open_at_creates_the_database_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::with_prefix("xmpp-tui-perms-new-").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = dir.path().join("_acct");
+
+        let _history = History::open_at(&target).expect("open test history");
+
+        let mode = std::fs::metadata(target.join("history.db"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "база создана под umask — читаема всеми");
+    }
+
+    /// База, заведённая прежней версией клиента под umask 022, сузится при
+    /// открытии: иначе 0644 переживает обновления клиента бесконечно.
+    #[cfg(unix)]
+    #[test]
+    fn test_open_at_tightens_a_loose_database() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::with_prefix("xmpp-tui-perms-old-").unwrap();
+        let target = dir.path().join("_acct");
+        let db = target.join("history.db");
+        drop(History::open_at(&target).expect("первое открытие"));
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let _history = History::open_at(&target).expect("повторное открытие");
+
+        let mode = std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "права базы не починены при открытии");
+    }
+
+    /// `-wal` и `-shm` — те же данные в другом виде: WAL хранит незаписанные
+    /// страницы, пустой файл спутника законен, и оба создаются под umask.
+    #[cfg(unix)]
+    #[test]
+    fn test_open_at_tightens_the_wal_sidecars() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::with_prefix("xmpp-tui-perms-wal-").unwrap();
+        let target = dir.path().join("_acct");
+        drop(History::open_at(&target).expect("первое открытие"));
+        let wal = target.join("history.db-wal");
+        std::fs::write(&wal, []).unwrap();
+        std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let _history = History::open_at(&target).expect("повторное открытие");
+
+        let mode = std::fs::metadata(&wal).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "WAL-спутник остался доступен всем");
+    }
+
+    /// Каталог аккаунта: по именам подкаталогов виден список собеседников,
+    /// а 0755 открывает ещё и путь к файлам внутри.
+    #[cfg(unix)]
+    #[test]
+    fn test_open_at_tightens_a_world_readable_account_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::with_prefix("xmpp-tui-perms-dir-").unwrap();
+        let target = dir.path().join("_acct");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let _history = History::open_at(&target).expect("open test history");
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "каталог аккаунта остался обзорным");
     }
 
     /// Комнатная реплика подписана ником, личная — адресом. Ключ разговора

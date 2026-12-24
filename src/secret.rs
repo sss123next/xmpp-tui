@@ -377,7 +377,13 @@ impl BuiltinStore {
         dir: &Path,
         master_cmd: &[String],
     ) -> Result<BuiltinOpen, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(dir)?;
+        if private_dir(dir)? {
+            tracing::warn!(
+                "каталог секретов {dir:?} был доступен шире 0700 — сузил; \
+                 сам secrets.enc и так 0600, но по имени каталога видно, где жить \
+                 мастер-паролям"
+            );
+        }
         let path = dir.join("secrets.enc");
 
         let master_password = if !master_cmd.is_empty() {
@@ -534,6 +540,89 @@ pub(crate) fn tighten_private(path: &Path) -> std::io::Result<bool> {
 #[cfg(not(unix))]
 pub(crate) fn tighten_private(_path: &Path) -> std::io::Result<bool> {
     Ok(false)
+}
+
+/// Создать каталог с приватными данными и сузить его права до 0700.
+///
+/// `create_dir_all` берёт режим из umask — при обычной 022 это 0755, и
+/// каталог аккаунта (база истории, ключи OpenPGP и OMEMO) становился
+/// обзорным для всех читателей машины: одни имена поддиректорий уже выдают
+/// список собеседников, а законный 0644 внутри ещё и читается. Здесь режим
+/// ставится явно: при создании через `DirBuilder::mode` (umask умеет только
+/// вычитать биты, а групповых и сторонних мы не просим вовсе — 0700 и
+/// останется), для уже существующего — `set_permissions`.
+///
+/// Возвращает `true`, если права пришлось менять: чинить распоясание молча
+/// нельзя, вызывающий обязан сказать об этом владельцу.
+///
+/// Родительский `…/xmpp-tui` сузится вместе с листом: он создан тем же кодом,
+/// а перечисляет все аккаунты пользователя — 0700 внутри него от этого не
+/// спасает. Выше (в `$XDG_CONFIG_HOME`) клиент не ходит: тот каталог создавал
+/// владелец, и трогать его права — чинить одну дыру ценой сломанного чужого
+/// домашнего каталога.
+///
+/// `pub`: путь журнала живёт в бинаре (`main.rs`), а правило «приватный
+/// файл/каталог» одно на весь клиент.
+pub fn private_dir(path: &Path) -> std::io::Result<bool> {
+    let was_loose = tighten_dir(path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if parent.file_name().is_some_and(|name| name == APP_DIR_NAME) {
+            tighten_dir(parent)?;
+        }
+    }
+    Ok(was_loose)
+}
+
+/// Имя каталога приложения в `$XDG_*` — то же, из которого его собирает
+/// [`crate::paths`]. Только unix: на Windows битов доступа, которые нужно
+/// беречь, нет.
+#[cfg(unix)]
+const APP_DIR_NAME: &str = "xmpp-tui";
+
+#[cfg(unix)]
+fn tighten_dir(path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if path.exists() {
+        let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+        if mode == 0o700 {
+            return Ok(false);
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(true)
+    } else {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        Ok(false)
+    }
+}
+
+#[cfg(not(unix))]
+fn tighten_dir(path: &Path) -> std::io::Result<bool> {
+    std::fs::create_dir_all(path)?;
+    Ok(false)
+}
+
+/// Все файлы, созданные после этой строки, доступны только владельцу.
+///
+/// Явные `set_permissions` чинят уже заведённые файлы, но не закрывают окно
+/// между «файл создан под umask» и «права починены» — и не распространяются на
+/// код, который появится завтра (WAL-спутники базы их уже не ловят: их создаёт
+/// SQLite). `umask(0o077)` на старте закрывает класс целиком: 077 убирает
+/// групповые и сторонние биты у любого нового файла, а свои права владельцу не
+/// отнимает. Прежняя маска возвращается — вызывающему она не нужна, тесту
+/// нужна, чтобы вернуть процессу прежнее состояние.
+pub fn mask_private() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: umask(2) атомарен, указателей не имеет, значение 0o077 —
+        // обычная маска прав; возвращаемое значение всегда корректная маска.
+        let previous = unsafe { libc::umask(0o077) };
+        (previous as u32) & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 /// Вывести ключ AES-256 из мастер-пароля через Argon2id.
@@ -835,6 +924,133 @@ mod tests {
                 .as_str(),
             "hunter2"
         );
+    }
+
+    /// Каталог приватных данных создаётся 0700, а не по umask: `create_dir_all`
+    /// при обычной 022 дал бы 0755, и база истории с ключами стала бы обзорной.
+    #[cfg(unix)]
+    #[test]
+    fn test_private_dir_is_created_as_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("privdir-new");
+        let target = dir.path().join("_nested/deeper");
+
+        let was_loose = private_dir(&target).unwrap();
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "каталог создан по umask, а не 0700");
+        assert!(!was_loose, "свежий каталог не был распоясан — жаловаться не на что");
+    }
+
+    /// Родительские уровни, созданные тем же вызовом, приватны так же: 0755 на
+    /// промежуточном каталоге открывает путь к 0700-листу вложенных папок.
+    #[cfg(unix)]
+    #[test]
+    fn test_private_dir_creates_parents_private_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("privdir-parent");
+        let target = dir.path().join("_outer/_inner");
+
+        private_dir(&target).unwrap();
+
+        let mode = std::fs::metadata(dir.path().join("_outer"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "промежуточный каталог создан по umask");
+    }
+
+    /// Каталог, заведённый прежней версией как 0755, сузится при следующем
+    /// открытии и сообщит об этом — иначе 0755 переживает обновления клиента.
+    #[cfg(unix)]
+    #[test]
+    fn test_private_dir_tightens_a_world_readable_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("privdir-loose");
+        let target = dir.path().join("_acct");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let was_loose = private_dir(&target).unwrap();
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "права не сузились");
+        assert!(was_loose, "распоясание починено молча — владелец не узнает");
+    }
+
+    /// Уже приватный каталог не получает ложного «я починил»: предупреждение
+    /// при каждом запуске стёрло бы смысл из самого предупреждения.
+    #[cfg(unix)]
+    #[test]
+    fn test_private_dir_leaves_a_private_directory_alone() {
+        let dir = test_dir("privdir-strict");
+        let target = dir.path().join("_acct");
+        private_dir(&target).unwrap();
+
+        let was_loose = private_dir(&target).unwrap();
+
+        assert!(!was_loose, "повторный прогон выдумывает распоясание");
+    }
+
+    /// Родительский `…/xmpp-tui`, заведённый прежней версией как 0755,
+    /// перечисляет все аккаунты владельца — 0700 внутри него от этого не
+    /// спасает (2026-12-25, стенд `p11-perms`: `cfg/xmpp-tui` пережил фикс
+    /// распоясанным, потому что сузить его было некому). Он создан нами,
+    /// поэтому чинится вместе с листом.
+    #[cfg(unix)]
+    #[test]
+    fn test_private_dir_tightens_the_app_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("privdir-app");
+        let app = dir.path().join("xmpp-tui");
+        let target = app.join("_acct");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        private_dir(&target).unwrap();
+
+        let mode = std::fs::metadata(&app).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "каталог приложения оставил список аккаунтов на обзор");
+    }
+
+    /// `$XDG_CONFIG_HOME` создавал пользователь, а не клиент: трогать его права
+    /// — значит чинить одну дыру ценой сломанного чужого домашнего каталога.
+    #[cfg(unix)]
+    #[test]
+    fn test_private_dir_leaves_foreign_parents_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("privdir-xdg");
+        let base = dir.path().join("_xdg");
+        let target = base.join("_acct");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        private_dir(&target).unwrap();
+
+        let mode = std::fs::metadata(&base).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "клиент полез в каталог, который ему не принадлежит");
+    }
+
+    /// После `mask_private` новый файл принадлежит только владельцу. Единственный
+    /// барьер, стоящий ДО создания файла: SQLite со своими WAL-спутниками и
+    /// любой будущий код в `set_permissions` не заглядывают.
+    #[cfg(unix)]
+    #[test]
+    fn test_mask_private_makes_new_files_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        // umask — общее на процесс состояние; тест сериализуется тем же
+        // глобальным замком, что и env-тесты, и возвращает прежнюю маску.
+        let _env = crate::EnvGuard::lock();
+        let previous = mask_private();
+
+        let dir = test_dir("umask");
+        let file = dir.path().join("fresh");
+        std::fs::write(&file, b"x").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+
+        unsafe { libc::umask(previous) };
+        assert_eq!(mode, 0o600, "новый файл доступен не только владельцу");
     }
 
     #[test]

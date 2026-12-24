@@ -52,7 +52,13 @@ impl OxManager {
 
     /// Открыть (или создать) OX key store в указанной директории.
     pub fn open_at(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(dir)?;
+        if crate::secret::private_dir(dir)? {
+            tracing::warn!(
+                "каталог ключей OpenPGP {dir:?} был доступен шире 0700 — сузил; \
+                 секретный ключ и сам 0600, но перечень каталога выдаёт список \
+                 собеседников"
+            );
+        }
 
         let (secret_key, public_key) = Self::load_keys(dir)?;
 
