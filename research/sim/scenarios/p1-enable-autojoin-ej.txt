@@ -1,0 +1,12 @@
+# П.1 (ejabberd) — закладка с autojoin и ником: публикация (прогон 1 из 2).
+#
+# Прогон 2 (`p1-autojoin-ej.txt`) поднимает клиента заново и ждёт авто-входа:
+# внутри одного прогона drive.sh клиента не перезапускает, поэтому пара.
+# Перед прогоном:
+#   SIM_ROOT=$HOME/xmpp-srv bash research/sim/fresh-history.sh tester@localhost
+wait-socket:30
+pause:6
+raw:/bookmark bots@conference.localhost --nick bob --autojoin yes
+ctl:Enter
+pause:5
+cap:закладка-опубликована

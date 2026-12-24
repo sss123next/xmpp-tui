@@ -11,33 +11,34 @@
 # ЛОВУШКА СОКЕТА (в силе): строка протокола кончается CRLF. С одним `\n`
 # команда не исполняется МОЛЧА — проверено 2026-12-23 (run-p5prosody2).
 #
+# Проверки здесь наблюдаемые (`sh:`, ненулевой код шага виден в
+# «внешних-шагов-с-ошибкой» вердикта): в панель клиента писать нечем, а
+# исходящее из сокета сообщение в панели не обязано светиться — `wait-line:`
+# тут только там, где он надёжен.
+#
 # Перед прогоном:
 #   pkill -f '[p]eer.py'
 #   SIM_ROOT=$HOME/xmpp-srv bash research/sim/fresh-history.sh tester@localhost
-#   bash /home/sss/xmpp-srv/refresh.sh
-# Артефакты: "$R/пира.log" (входящие у пира), "$R/sock-ошибка.txt".
-# Ожидание: сообщение доставлено пиру, ERROR на неизвестную команду, PONG.
+# Артефакты: "$R/пира.log" (входящие у пира), "$R/sock-ошибка.txt",
+#            "$R/sh-*.log" (коды внешних шагов).
+# Ожидание: пир принял «сокет-проверка-1» (sh-шаг 2), сокет ответил ERROR
+# на неизвестную команду (sh-шаг 3), вердикт без пропусков.
 
-# Message-пир поднимается шагом: пишет входящие в "$R/пира.log" (R
-# экспортирован драйвером), живёт 60 с и переживает /quit клиента.
+wait-socket:30
+pause:4
+
+# Message-пир поднимается шагом (живёт 60 с, переживает остаток прогона).
 sh:(sleep 3 && cd /home/sss/git/xmpp-tui && SIM_ROOT="$SIM_ROOT" timeout 60 python3 research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text 'привет из ножки' > "$R/пира.log" 2>&1 &) ; пир поднят
-wait-line:joined muc-mam@conference.localhost
-pause:2
+pause:6
 
-# Живая команда: /say peer@localhost … — сообщение должно дойти до пира.
-msg:peer@localhost сокет-проверка-1
+# Живая команда сокета: /say peer@localhost …
+say:/say peer@localhost сокет-проверка-1
 pause:3
-sh:grep -q 'сокет-проверка-1' "$R/пира.log" 2>/dev/null && echo 'доставлено' || echo 'НЕ доставлено'
-wait-line:доставлено
+# Доставка: пир обязан принять строку (код шага — в вердикте).
+sh:sleep 2; grep -q 'сокет-проверка-1' "$R/пира.log"
 
 # Неизвестная команда: сокет обязан ответить ERROR с причиной (было — молчание).
-# Ножка через socat: `msg:` драйвера всегда шлёт `/say …`, а нам нужна именно
-# неизвестная слэш-команда (файл с CRLF — см. ловушку выше).
-sh:printf '/нетаской\r\n' > /home/sss/xmpp-srv/badcmd-sock.txt; timeout 15 socat -t 3 - UNIX-CONNECT:/tmp/xmpp-srv/state/xmpp-tui/tester@localhost/control < /home/sss/xmpp-srv/badcmd-sock.txt > "$R/sock-ошибка.txt" 2>&1; grep -q '^ERROR:' "$R/sock-ошибка.txt" && echo 'сокет отвечает ERROR' || echo 'сокет молчит'
-wait-line:сокет отвечает ERROR
-
-msg:tester@localhost PONG
-wait-line:PONG
-key:/quit
-wait-line:exited
-pause:1
+# `say:` тут не годится (он пишет ровно то, что ему дали, а нам нужна именно
+# неизвестная слэш-команда), поэтому отдельная socat-ножка с CRLF.
+sh:printf '/нетаской\r\n' > "$R/badcmd-sock.txt"; timeout 15 socat -t 3 - UNIX-CONNECT:"$SIM_ROOT/home/data/xmpp-tui/tester@localhost/socket" < "$R/badcmd-sock.txt" > "$R/sock-ошибка.txt" 2>&1; grep -q '^ERROR:' "$R/sock-ошибка.txt"
+cap:после-сокет-ножек
