@@ -17,3 +17,15 @@ raw:/join bots@conference.localhost
 ctl:Enter
 pause:12
 cap:ник-из-закладки
+# Дальше — утверждения. Раньше сценарий был чистым наблюдением (шесть шагов
+# ввода и четыре панели, ни одной проверки): «зелёный» вердикт означал лишь то,
+# что клиент не умер.
+#   1) панель `/bookmarks` показывает ник закладки (игла сверена по панели
+#      прогона p1-nick-from-bookmark-ej);
+#   2) сервер принял ник `bob`, взятый из закладки: `/join` без ника обязан
+#      взять его из закладки, а подтверждением служит наша presence с кодом
+#      110 — `MUC presence accepted:` (строка `Joined MUC` для этого не годится:
+#      она печатается при отправке станции и называет ник, который МЫ просили).
+sh:grep -qa 'bots@conference.localhost nick=bob' "$R/pane-закладки.txt"
+sh:grep -qa 'MUC presence accepted: bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+

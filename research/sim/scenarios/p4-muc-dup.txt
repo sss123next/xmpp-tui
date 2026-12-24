@@ -21,3 +21,8 @@ raw:/mam fillgaps
 ctl:Enter
 pause:12
 cap:докачан
+# Утверждение (2026-12-24): после `/mam fillgaps` фраза всё ещё лежит в базе
+# ОДНИМ рядом — то есть ни живая реплика (§7.4), ни выкладка комнатного архива
+# не плодят дубль. Измеряем базу, а не панель: панель — это то, что видно,
+# а дубль живёт (или не живёт) в таблице messages.
+sh:n=$(sqlite3 -cmd "pragma busy_timeout=8000" "$S/home/cfg/xmpp-tui/tester@localhost/history.db" "select count(*) from messages where body like '%дубликат не пришёл%'"); echo "строк с фразой: $n"; [ "$n" = 1 ]

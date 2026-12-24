@@ -9,4 +9,14 @@ pause:6
 raw:/bookmark bots@conference.localhost --nick bob --autojoin yes
 ctl:Enter
 pause:5
-cap:закладка-опубликована
+raw:/bookmarks
+ctl:Enter
+pause:4
+cap:закладки
+# Публикация закладки раньше была наблюдением без утверждения: панель
+# `/bookmarks` обязана показать `bots@conference.localhost nick=bob`, иначе
+# второй прогон пары судит по закладке, которой на сервере может и не быть
+# (2026-12-24: на этом держался «зелёный» П.1, где проверялось ровно ничего).
+# Игла сверена по панели прогона p1-nick-from-bookmark-ej.
+sh:grep -qa 'bots@conference.localhost nick=bob' "$R/pane-закладки.txt"
+
