@@ -2989,10 +2989,14 @@ fn truncate_cols(s: &str, cols: usize) -> String {
 /// рамки чата: как доступен собеседник, что он написал о себе, его настроение
 /// и сколько у него живых девайсов; для комнаты — состав и тема.
 ///
-/// Онлайн рисуется молча, как в списке участников (см. [`occupant_show_icon`]):
-/// значок у каждого доступного contact превратил бы ленту в ёлку, а разницы не
-/// сообщил бы никакой. Пустая строка — «сказать нечего»: до первого presence
-/// выдумывать значок хуже, чем молчать.
+/// Доступность рисуется всегда, включая `available` — в отличие от списка
+/// участников комнаты (см. [`occupant_show_icon`]), где значок у каждого
+/// доступного превратил бы список в ёлку. Здесь строка одна и про одного
+/// человека, а молчание выворачивало смысл наизнанку: о контакте, которого
+/// никогда не видели, ростер знает хотя бы `–`, а живой и доступный не
+/// показывал в заголовке ничего, и пустая строка читалась как «оффлайн».
+/// Пустая строка означает «сказать нечего»: до первого presence выдумывать
+/// значок хуже, чем молчать.
 pub fn chat_context_line(ctx: &ChatContext) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(n) = ctx.occupants {
@@ -3001,7 +3005,7 @@ pub fn chat_context_line(ctx: &ChatContext) -> String {
     if let Some(topic) = &ctx.topic {
         parts.push(format!("«{topic}»"));
     }
-    if let Some(p) = ctx.presence.filter(|p| *p != RosterPresence::Online) {
+    if let Some(p) = ctx.presence {
         parts.push(presence_icon(p).trim_end().to_string());
     }
     if let Some(status) = &ctx.status {
@@ -3224,7 +3228,9 @@ pub(crate) fn roster_fingerprint(app: &App) -> u64 {
     h = feed(h, b"\x1e");
     for (jid, mood) in &app.contact_moods {
         h = field(h, jid);
-        h = field(h, mood);
+        // Только имя: строка ростера показывает `🎭happy` без подписи, значит
+        // смена одной подписи перерисовывать список не заставляет.
+        h = field(h, &mood.name);
     }
     h = feed(h, b"\x1e");
     for (key, entry) in &app.roster {
@@ -3295,7 +3301,7 @@ pub fn make_roster_contact_line(entry: &RosterEntry, app: &App) -> ListItem<'sta
     let mood_suffix = app
         .contact_moods
         .get(&entry.jid)
-        .map(|m| format!(" 🎭{m}"))
+        .map(|m| format!(" 🎭{}", m.name))
         .unwrap_or_default();
     let mut style = Style::default().fg(app.theme.roster_item);
     if entry.presence == RosterPresence::Offline {

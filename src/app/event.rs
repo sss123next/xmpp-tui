@@ -7,7 +7,7 @@
 use super::*;
 use crate::mam::MamEvent;
 use crate::xep_0441::ArchiveDecision;
-use crate::xmpp::{XmppCommand, XmppEvent};
+use crate::xmpp::{util::presence_type_name, XmppCommand, XmppEvent};
 use std::time::Instant;
 use tokio::sync::mpsc;
 
@@ -980,14 +980,24 @@ impl App {
                 // `roster_key`), а `Alice@example.org` оставил бы отметку,
                 // которую никто не умеет спросить.
                 let key = roster_key(&bare);
-                let old = self.contact_moods.insert(key, mood.clone());
-                let display_mood = match &text {
-                    Some(t) if !t.is_empty() => format!("{mood} ({t})"),
-                    _ => mood.clone(),
+                // Подпись `<text/>` хранится вместе с именем: заголовок чата и
+                // `/whois` спрашивают настроение у таблицы, а локальная
+                // переменная обработчика туда не доезжала.
+                let stored = ContactMood {
+                    name: mood,
+                    note: text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned),
                 };
+                let display_mood = stored.display();
                 // Показываем в статус-буфере
                 let nick = from.node().map(|n| n.as_ref()).unwrap_or(&bare);
-                if old.as_ref() != Some(&mood) {
+                // Прежняя проверка сравнивала имена, и смена одной подписи
+                // («happy (кофе)» → «happy (отдыхаю)») проходила молча.
+                let previous = self.contact_moods.insert(key, stored.clone());
+                if previous != Some(stored) {
                     self.buffers
                         .push_message(status_idx, format!("🎭 {nick} mood: {display_mood}"));
                 }

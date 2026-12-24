@@ -11,7 +11,7 @@ pub mod util;
 pub mod ox;
 
 // Ре-экспорт ключевых утилит для обратной совместимости.
-pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, default_jid, format_ts, format_rfc3339, is_own, archived_peer, extract_iq_error_text, stanza_error_reason};
+pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, presence_type_name, default_jid, format_ts, format_rfc3339, is_own, archived_peer, extract_iq_error_text, stanza_error_reason};
 pub use ox::{OxState, OxKeyCache};
 
 use futures::stream::StreamExt;
@@ -2132,7 +2132,9 @@ async fn handle_event(
                     // сервер не доставлял нам ни одно последующее присутствие
                     // контакта — статус и настроение в UI не появлялись никогда.
                     for reply in subscription_replies(&pres, &from, local_jid) {
-                        let kind = format!("{:?}", reply.type_);
+                        // Имя типа — с провода, не из `Debug`: тот печатал
+                        // «Subscribed» там, где на сокет ушло «subscribed».
+                        let kind = presence_type_name(&reply.type_);
                         let to = match reply.to.clone() {
                             Some(t) => t.to_string(),
                             None => String::new(),

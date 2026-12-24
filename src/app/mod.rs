@@ -172,22 +172,6 @@ pub fn occupant_show_icon(show: Option<&str>) -> &'static str {
     presence_icon(p).trim_end()
 }
 
-/// Имя `@type` presence-станции на языке протокола — для журнала. `Debug`
-/// выдал бы `Subscribed` там, где на проводе `subscribed`.
-pub fn presence_type_name(t: &xmpp_parsers::presence::Type) -> &'static str {
-    use xmpp_parsers::presence::Type;
-    match t {
-        Type::None => "available",
-        Type::Error => "error",
-        Type::Probe => "probe",
-        Type::Subscribe => "subscribe",
-        Type::Subscribed => "subscribed",
-        Type::Unavailable => "unavailable",
-        Type::Unsubscribe => "unsubscribe",
-        Type::Unsubscribed => "unsubscribed",
-    }
-}
-
 /// Причина отказа из `<error/>`: поля для ошибки у `Presence` нет, станция
 /// несёт её в `payloads`. Конфликт ника (`conflict`, XEP-0045 §7.2.8) обязан
 /// называться своим именем — «presence error» без условия человеку не говорит
@@ -288,6 +272,31 @@ pub struct ContactResource {
     pub status: Option<String>,
 }
 
+/// Настроение контакта (XEP-0107): имя из `<mood/>` плюс подпись `<text/>`.
+///
+/// Хранятся обе половины, а не одна склеенная строка: строке ростера нужно
+/// короткое `🎭happy`, а заголовку чата и `/whois` — то, ради чего человек и
+/// написал подпись. Прежняя `HashMap<String, String>` держала только имя:
+/// `<text/>` жил локальной переменной в обработчике станцы и до досье не
+/// доезжал никогда.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactMood {
+    /// Имя из `<mood/>` — `happy`, `anxious`, …
+    pub name: String,
+    /// Подпись `<text/>`, если она не пустая.
+    pub note: Option<String>,
+}
+
+impl ContactMood {
+    /// Как печатать настроение человеку: `happy` или `happy (кофе привёз)`.
+    pub fn display(&self) -> String {
+        match self.note.as_deref().map(str::trim) {
+            Some(note) if !note.is_empty() => format!("{} ({note})", self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
 /// Динамическая сводка об открытом разговоре: её печатает заголовок рамки чата
 /// и ею же питается `/whois` — одна сборка на два места, иначе они разошлись
 /// бы первыми же днями.
@@ -303,7 +312,8 @@ pub struct ChatContext {
     pub presence: Option<RosterPresence>,
     /// Текст `<status/>` самого свежего живого ресурса, написавшего что-то.
     pub status: Option<String>,
-    /// Настроение контакта (XEP-0107).
+    /// Настроение контакта (XEP-0107) — имя и подпись, если она есть:
+    /// `happy (кофе привёз)`.
     pub mood: Option<String>,
     /// Сколько живых ресурсов (девайсов) у контакта.
     pub devices: usize,
@@ -695,7 +705,8 @@ pub struct App {
     /// строке. См. [`App::presence_of`].
     pub contact_resources:
         std::collections::HashMap<String, Vec<ContactResource>>,
-    pub contact_moods: std::collections::HashMap<String, String>,
+    /// Настроение контакта по голому JID — имя и подпись (XEP-0107).
+    pub contact_moods: std::collections::HashMap<String, ContactMood>,
     /// Тема комнаты по её голому JID (`<subject/>`, XEP-0045 §8.1). Раньше тема
     /// жила единственной строкой в ленте — `*** nick changed the topic to: …`,
     /// которая уползала вверх за десять реплик, и человек, вернувшийся во
@@ -2780,7 +2791,7 @@ impl App {
         ChatContext {
             presence: self.roster.get(&bare).map(|e| e.presence),
             status: self.peer_status_of(&bare).map(str::to_owned),
-            mood: self.contact_moods.get(&bare).cloned(),
+            mood: self.contact_moods.get(&bare).map(|m| m.display()),
             devices: self.contact_resources.get(&bare).map_or(0, |v| v.len()),
             ..Default::default()
         }

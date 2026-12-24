@@ -197,6 +197,28 @@ pub(crate) fn condition_name(
     }
 }
 
+/// Имя `@type` presence-станции на языке протокола — для журнала.
+///
+/// Живёт рядом с [`condition_name`] по той же причине: `xmpp-parsers` держит
+/// провода в атрибутах `#[xml(name = ...)]` и строку не отдаёт, а журнал обязан
+/// печатать то, что ушло на сокет, — `Debug` выдаёт `Subscribed` там, где на
+/// проводе `subscribed`.
+pub fn presence_type_name(
+    t: &xmpp_parsers::presence::Type,
+) -> &'static str {
+    use xmpp_parsers::presence::Type;
+    match t {
+        Type::None => "available",
+        Type::Error => "error",
+        Type::Probe => "probe",
+        Type::Subscribe => "subscribe",
+        Type::Subscribed => "subscribed",
+        Type::Unavailable => "unavailable",
+        Type::Unsubscribe => "unsubscribe",
+        Type::Unsubscribed => "unsubscribed",
+    }
+}
+
 /// Текст ошибки по разобранному `<error/>`.
 ///
 /// Человекочитаемое сообщение ищется сначала под пустым ключом (это станза без

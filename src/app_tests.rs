@@ -5679,7 +5679,7 @@ use crate::test_harness::*;
         assert_eq!(
             app.contact_moods
                 .get("alice@example.org")
-                .map(|s| s.as_str()),
+                .map(|m| m.name.as_str()),
             Some("happy")
         );
 

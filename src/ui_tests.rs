@@ -3718,8 +3718,11 @@ use crate::test_harness::*;
 
 
     /// Сводка об открытом разговоре не имеет права превращать заголовок в
-    /// ёлку: доступность — только когда она не `chat` (онлайн не отличие),
-    /// один девайс — норма, а не сведение. Порядок частей зафиксирован:
+    /// ёлку: один девайс — норма, а не сведение. Доступность же рисуется
+    /// всегда, включая онлайн: прежняя молчаливость выворачивала смысл —
+    /// живой собеседник не показывал ничего, и пустая строка читалась как
+    /// «оффлайн», тогда как о контакте, которого никогда не видели, хотя бы
+    /// что-то знал ростер. Порядок частей зафиксирован:
     /// «кто → что о себе написал → как настроен → чем пользуется».
     #[test]
     fn test_the_context_line_is_silent_about_the_ordinary() {
@@ -3730,8 +3733,8 @@ use crate::test_harness::*;
         };
         assert_eq!(
             chat_context_line(&online),
-            "",
-            "онлайн и один девайс молчат"
+            "●",
+            "живой собеседник обязан быть виден, а не молчать"
         );
         assert_eq!(
             chat_context_line(&ChatContext::default()),
@@ -3750,6 +3753,24 @@ use crate::test_harness::*;
             chat_context_line(&ctx),
             "⛔ · «обед» · 🎭happy · 2 devices",
             "порядок и вид сводки поменялись"
+        );
+    }
+
+    /// Живой собеседник с подписью настроения: заголовок обязан показать и
+    /// доступность, и подпись целиком — `/whois` и рамка чата читают один и тот
+    /// же [`ChatContext`], значит врать в одну и ту же сторону они не должны.
+    #[test]
+    fn test_the_context_line_shows_online_and_the_mood_note() {
+        let ctx = ChatContext {
+            presence: Some(RosterPresence::Online),
+            mood: Some("happy (кофе привёз)".into()),
+            devices: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            chat_context_line(&ctx),
+            "● · 🎭happy (кофе привёз)",
+            "онлайн или подпись настроения потерялись из сводки"
         );
     }
 
@@ -3949,9 +3970,36 @@ use crate::test_harness::*;
             app.contact_moods.keys().collect::<Vec<_>>()
         );
         assert_eq!(
-            app.contact_moods.get(&alice).map(String::as_str),
+            app.contact_moods.get(&alice).map(|m| m.name.as_str()),
             Some("sad"),
             "новое настроение вытесняет прежнее, а не соседствует с ним"
+        );
+    }
+
+    /// Подпись `<text/>` обязана доживать до досье: `/whois` и заголовок чата
+    /// берут настроение из `contact_moods`, а прежний обработчик склеивал имя с
+    /// подписью в локальную строку журнала — в таблице оставалось голое
+    /// `happy`, и человек читал «mood: happy» там, где собеседник написал
+    /// «happy (кофе привёз)». Строке ростера при этом остаётся имя: подпись в
+    /// тесной колонке не место.
+    #[test]
+    fn test_mood_annotation_reaches_the_dossier_not_only_the_journal() {
+        let mut app = make_app();
+        let from: Jid = "alice@example.org/phone".parse().unwrap();
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from,
+            mood: "happy".into(),
+            text: Some("кофе привёз".into()),
+        });
+        let ctx = app.context_of("alice@example.org", crate::buffer::BufferKind::Chat);
+        assert_eq!(
+            ctx.mood.as_deref(),
+            Some("happy (кофе привёз)"),
+            "подпись потерялась по дороге из станцы в контекст"
+        );
+        assert_eq!(
+            app.contact_moods["alice@example.org"].name, "happy",
+            "ростер обязан брать имя, а не подпись"
         );
     }
 
@@ -6343,8 +6391,13 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
         check(&app);
         app.roster_collapsed.insert("Work".into());
         check(&app);
-        app.contact_moods
-            .insert("alice@example.org".into(), "задумался".into());
+        app.contact_moods.insert(
+            "alice@example.org".into(),
+            ContactMood {
+                name: "задумался".into(),
+                note: None,
+            },
+        );
         check(&app);
         app.current_target = Some("carol@work.example".into());
         check(&app);
