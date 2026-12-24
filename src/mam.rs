@@ -102,6 +102,14 @@ pub enum MamEvent {
     Progress { jid: String, message: String },
     /// Сессия полностью завершена.
     Complete { jid: String, message: String },
+    /// Сервер подтвердил пустоту интервала: сегмент был запрошен целиком
+    /// (`fin complete='true'`) и на него не пришло ни одной станции. App
+    /// заносит метку в базу и ставит в ленту строку-диапазон.
+    ///
+    /// Только подтверждённая пустота: ошибка транспорта и таймаут сюда не
+    /// приезжают никогда — «не ответили» не значит «там ничего нет», а цена
+    /// ложной метки выше цены одного лишнего запроса.
+    GapConfirmed { jid: String, from: i64, to: i64 },
     /// Сессия началась — App может запомнить длину буфера как базу для prepend.
     SessionStarted { jid: String },
     /// Сессия закончена — App может сбросить prepend-состояние.
@@ -143,6 +151,15 @@ impl MamResult {
     fn merge(mut self, other: MamResult) -> Self {
         self.events.extend(other.events);
         self.commands.extend(other.commands);
+        self
+    }
+    /// Поставить событие первым, если оно есть. Нужно для подтверждения
+    /// пустоты: `on_finished` возвращается из нескольких веток, а доказана
+    /// пустота ещё до разбора курсоров — не привязывать же её к одной ветке.
+    fn with_leading(mut self, event: Option<MamEvent>) -> Self {
+        if let Some(event) = event {
+            self.events.insert(0, event);
+        }
         self
     }
 }
@@ -280,6 +297,11 @@ pub struct MamEngine {
     /// только то, что ещё не спрашивали, иначе мёртвая дыра переопрашивается
     /// при каждой смене вкладки.
     query: HashMap<String, Vec<(i64, i64)>>,
+    /// Подмножество `query`: интервалы, где сервер подтвердил пустоту — те самые
+    /// дыры, что лежат метками в `mam_gaps`. В отличие от `query` они запрещают
+    /// переотпрос сегмента; интервал, откуда пришли данные, переспрашивать можно
+    /// (страница могла упереться в `max` и оставить строки неотданными).
+    empty: HashMap<String, Vec<(i64, i64)>>,
 }
 
 impl MamEngine {
@@ -290,6 +312,7 @@ impl MamEngine {
             exhausted_jids: HashSet::new(),
             page_spans: HashMap::new(),
             query: HashMap::new(),
+            empty: HashMap::new(),
         }
     }
 
@@ -420,10 +443,27 @@ impl MamEngine {
                     all.push(seg);
                 }
                 all.extend(remaining);
+                // Сегменты, про которые сервер уже сказал «пусто», не
+                // переотпрашиваются: метка в ленте затем и ставится, чтобы
+                // мёртвый интервал не всплывал при каждом `/mam fillgaps`.
+                // Сегменты, откуда приходили данные, переспрашиваются свободно
+                // — `is_gap_marked` знает только о подтверждённой пустоте.
+                // `--force` снимает реестр до вызова — и обход идёт целиком.
+                let covered = all
+                    .iter()
+                    .filter(|s| self.is_gap_marked(&jid_key, s.start, s.end))
+                    .count();
+                all.retain(|s| !self.is_gap_marked(&jid_key, s.start, s.end));
                 if all.is_empty() {
                     return MamResult::with_event(MamEvent::Complete {
                         jid: jid_key,
-                        message: "ℹ Пробел не найден.".into(),
+                        message: if covered > 0 {
+                            format!(
+                                "ℹ Сервер уже подтверждал пустоту этого интервала ({covered} сегм.) — спрашивать нечего; --force переспросит."
+                            )
+                        } else {
+                            "ℹ Пробел не найден.".into()
+                        },
                     });
                 }
                 let first = all.remove(0);
@@ -596,21 +636,33 @@ impl MamEngine {
             .filter(|sess| !sess.unstable)
             .map(|sess| (sess.mode.clone(), sess.current_segment.clone()));
         let span = self.page_spans.remove(&key);
-        let claim = match (info, span) {
-            (Some((MamMode::Latest { until: Some(u) }, _)), Some((_, mx))) => Some((mx, u)),
-            (Some((MamMode::Latest { until: None }, _)), Some((_, mx))) => Some((mx, now_ts())),
-            (Some((MamMode::Older { from }, _)), Some((_, mx))) => Some((mx, from)),
+        let (claim, empty) = match (info, span) {
+            (Some((MamMode::Latest { until: Some(u) }, _)), Some((_, mx))) => (Some((mx, u)), None),
+            (Some((MamMode::Latest { until: None }, _)), Some((_, mx))) => {
+                (Some((mx, now_ts())), None)
+            }
+            (Some((MamMode::Older { from }, _)), Some((_, mx))) => (Some((mx, from)), None),
             (Some((MamMode::FillGaps { .. }, Some(sg))), span)
             | (Some((MamMode::Expanding, Some(sg))), span) => match span {
-                Some((_, mx)) => Some((mx, sg.end)),
-                None if complete => Some((sg.start, sg.end)),
-                None => None,
+                Some((_, mx)) => (Some((mx, sg.end)), None),
+                // Ни одной станции на весь сегмент, а сегмент пройден до конца:
+                // это дыра, а не недоспрос. Только здесь метка и законна — у
+                // `Latest` нижней границы нет (просили «последние N», а не
+                // промежуток), поэтому пустой ответ на него пустотой архива не
+                // объявляет.
+                None if complete => (Some((sg.start, sg.end)), Some((sg.start, sg.end))),
+                None => (None, None),
             },
-            _ => None,
+            _ => (None, None),
         };
         if let Some(iv) = claim {
             self.record_queried(&key, iv);
         }
+        if let Some(iv) = empty {
+            self.record_empty(&key, iv);
+        }
+        let mut gap_event =
+            empty.map(|(from, to)| MamEvent::GapConfirmed { jid: key.clone(), from, to });
 
         let Some(sess) = self.sessions.get_mut(&key) else {
             return MamResult::default();
@@ -735,7 +787,8 @@ impl MamEngine {
                     message: msg,
                 },
                 cmd,
-            );
+            )
+            .with_leading(gap_event.take());
         }
 
         // Шаг 3: Expand — если не хватает сообщений, сигнализируем App
@@ -751,12 +804,14 @@ impl MamEngine {
                     jid: key.clone(),
                     message: format!("⚠ В буфере только {buf_msg_count} сообщений из {} — нужен ещё один раунд расширения.", self.config.min_messages),
                 }
-            );
+            )
+            .with_leading(gap_event.take());
         }
 
         // Шаг 4: финализация. До сюда доходит только `complete='true'`: все
         // ветки шага 1 возвращают раньше.
         self.finish_session(&key, Ending::Complete)
+            .with_leading(gap_event)
     }
 
     /// Сервер отверг запрос (условия — RFC 6120 §8.3.3): снять сессию, не объявляя архив
@@ -819,18 +874,57 @@ impl MamEngine {
     /// Спрошен ли уже у сервера интервал `(from, to]` целиком: по нему
     /// приходил ответ и пустота подтверждена.
     pub fn is_covered(&self, jid: &str, from: i64, to: i64) -> bool {
-        self.query
-            .get(jid)
+        Self::covers(&self.query, jid, from, to)
+    }
+
+    /// Подтвердил ли сервер, что в интервале `(from, to]` брать нечего. Только
+    /// такая метка запрещает переотпрос сегмента в `/mam fillgaps`: интервал,
+    /// откуда пришли данные, переспрашивать можно — страница могла упереться в
+    /// `max` и оставить строки неотданными.
+    pub fn is_gap_marked(&self, jid: &str, from: i64, to: i64) -> bool {
+        Self::covers(&self.empty, jid, from, to)
+    }
+
+    fn covers(
+        map: &HashMap<String, Vec<(i64, i64)>>,
+        jid: &str,
+        from: i64,
+        to: i64,
+    ) -> bool {
+        map.get(jid)
             .is_some_and(|ivs| ivs.iter().any(|(s, e)| *s <= from && *e >= to))
     }
 
-    /// Занести доказанный интервал в реестр, склеивая пересекающиеся и
+    /// Засеять реестр покрытия разговора — постоянными пустотами из
+    /// `History::all_mam_gaps` при старте и остатками базы после `--force`.
+    ///
+    /// Заменяет, а не дополняет: база — источник правды, а дописка сверху
+    /// оставила бы в памяти интервалы, которые человек только что велел
+    /// переспросить и которые из базы уже сняты.
+    pub fn set_coverage(&mut self, jid: &str, ranges: Vec<(i64, i64)>) {
+        self.query.remove(jid);
+        self.empty.remove(jid);
+        for iv in ranges {
+            self.record_queried(jid, iv);
+            self.record_empty(jid, iv);
+        }
+    }
+
+    /// Занести пройденный интервал в реестр покрытия, склеивая пересекающиеся и
     /// смежные: `(a, b]` и `(b, c]` — это один пройденный `(a, c]`.
     fn record_queried(&mut self, jid: &str, iv: (i64, i64)) {
+        Self::merge_interval(self.query.entry(jid.to_string()).or_default(), iv);
+    }
+
+    /// Занести подтверждённую пустоту — она же метка дыры в ленте и в `mam_gaps`.
+    fn record_empty(&mut self, jid: &str, iv: (i64, i64)) {
+        Self::merge_interval(self.empty.entry(jid.to_string()).or_default(), iv);
+    }
+
+    fn merge_interval(list: &mut Vec<(i64, i64)>, iv: (i64, i64)) {
         if iv.0 >= iv.1 {
             return;
         }
-        let list = self.query.entry(jid.to_string()).or_default();
         list.push(iv);
         list.sort_unstable();
         let mut merged: Vec<(i64, i64)> = Vec::with_capacity(list.len());

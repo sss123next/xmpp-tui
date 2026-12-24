@@ -7,6 +7,8 @@
 //! - `message_ids` — идентификаторы станз (XEP-0359) поверх `messages`: один
 //!   message ↔ несколько id, потому что одна и та же станза приходит к клиенту
 //!   несколькими дорогами и каждая копия несёт свой набор id
+//! - `mam_gaps` — интервалы архива, на которые сервер ответил пустотой: чтобы
+//!   мёртвая дыра не выпрашивалась заново после каждого перезапуска
 //!
 //! Дедупликация — по `message_ids`: MAM выкладывает архив заново на каждое
 //! переподключение, carbon-копия дублирует сообщение с чужого ресурса, а без
@@ -529,7 +531,30 @@ impl History {
                 key         TEXT PRIMARY KEY,
                 value       TEXT NOT NULL,
                 updated_at  INTEGER NOT NULL
-            );",
+            );
+
+            -- Пустоты, о которых сервер ответил сам: интервалы архива, на
+            -- которые MAM вернул ни одной станции. Отдельная таблица, а не
+            -- строка в `messages` — метка описывает ОТСУТСТВИЕ строк, и
+            -- вставить её в переписку значит соврать читателю, будто что-то
+            -- было сказано. Реестр покрытия в `MamEngine` живёт в памяти и
+            -- умирает вместе с процессом, поэтому мёртвый интервал после
+            -- перезапуска спрашивался заново; эти строки — его постоянная
+            -- часть. Создаются в общем батче, а не миграцией: `IF NOT EXISTS`
+            -- догоняет и старые базы, а `PRAGMA user_version` трогать нельзя —
+            -- он вновь включил бы `migrate_dedup`, которая на свежих данных
+            -- съедает законные повторы одного текста
+            -- (`test_insert_without_ids_never_dedups`).
+            CREATE TABLE IF NOT EXISTS mam_gaps (
+                jid          TEXT NOT NULL,
+                from_ts      INTEGER NOT NULL,
+                to_ts        INTEGER NOT NULL,
+                confirmed_at INTEGER NOT NULL,
+                PRIMARY KEY (jid, from_ts, to_ts)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mam_gaps_jid
+                ON mam_gaps(jid, from_ts);",
         )?;
 
         migrate_dedup(&conn)?;
@@ -957,11 +982,7 @@ impl History {
                         Direction::Incoming => "→",
                     };
                     // Формат: "┊ {arrow} [{HH:MM}] body"
-                    let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(ts) {
-                        format!("{:02}:{:02}", dt.hour(), dt.minute())
-                    } else {
-                        "--:--".into()
-                    };
+                    let hhmm = crate::xmpp::util::format_ts(ts);
                     format!("┊ {arrow} [{hhmm}] {body}")
                 })
                 .collect();
@@ -987,11 +1008,7 @@ impl History {
                         Direction::Outgoing => "←",
                         Direction::Incoming => "→",
                     };
-                    let hhmm = if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(*ts) {
-                        format!("{:02}:{:02}", dt.hour(), dt.minute())
-                    } else {
-                        "--:--".into()
-                    };
+                    let hhmm = crate::xmpp::util::format_ts(*ts);
                     format!("┊ {arrow} [{hhmm}] {body}")
                 })
                 .collect();
@@ -1257,6 +1274,139 @@ impl History {
             params![account],
         )?;
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Пустоты архива (MAM)
+    // -----------------------------------------------------------------------
+
+    /// Запомнить, что сервер подтвердил пустоту интервала `[from_ts, to_ts]`
+    /// в архиве `jid` — ни одной станции на весь запрошенный диапазон.
+    ///
+    /// Соседние и перекрывающиеся диапазоны сливаются при записи: обход дыры
+    /// идёт сегментами по сутки, и без слияния сутки молчания оставили бы
+    /// столько же меток, сколько сегментов, — то есть «нет данных» над каждой
+    /// стрелкой прогресса вместо одной над всей пустотой.
+    pub fn record_mam_gap(
+        &self,
+        jid: &str,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Пустой и вывернутый диапазон — не дыра, а шум: сервер вправе ответить
+        // пустотой на сегмент нулевой длины на границе «сейчас».
+        if to_ts <= from_ts {
+            return Ok(());
+        }
+        let mut ranges = self.stored_mam_gaps(jid)?;
+        ranges.push((from_ts, to_ts));
+        ranges.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        let now = {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM mam_gaps WHERE jid = ?1", params![jid])?;
+        {
+            let mut probe = tx.prepare(
+                "SELECT EXISTS(
+                     SELECT 1 FROM messages
+                      WHERE jid_remote = ?1 AND timestamp > ?2 AND timestamp < ?3)",
+            )?;
+            let mut stmt = tx.prepare(
+                "INSERT INTO mam_gaps (jid, from_ts, to_ts, confirmed_at) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (start, end) in &merged {
+                // Заодно и ревизия прежних меток: внутри интервала есть строка —
+                // значит, «пусто» устарело, и врать про него второй запуск нечем.
+                let has_rows: bool = probe.query_row(params![jid, start, end], |row| row.get(0))?;
+                if has_rows {
+                    continue;
+                }
+                stmt.execute(params![jid, start, end, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Подтверждённые пустоты одного разговора, хронологически.
+    ///
+    /// Пустота отдаётся только пока она пустота: интервал, внутрь которого
+    /// легла хоть одна строка, из ответа исключается. Проверка при чтении, а не
+    /// при вставке сообщений, потому что станций в разговор приходит на порядки
+    /// больше, чем меток, и платить `DELETE` за каждое сообщение — платить
+    /// за редкость, которая проверяется одним индексным поиском здесь.
+    pub fn mam_gaps(&self, jid: &str) -> Result<Vec<(i64, i64)>, Box<dyn std::error::Error>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_ts, to_ts FROM mam_gaps g
+              WHERE g.jid = ?1
+                AND NOT EXISTS (
+                    SELECT 1 FROM messages m
+                     WHERE m.jid_remote = g.jid
+                       AND m.timestamp > g.from_ts AND m.timestamp < g.to_ts)
+              ORDER BY g.from_ts",
+        )?;
+        let rows = stmt.query_map(params![jid], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// Все подтверждённые пустоты всех разговоров — одним запросом, чтобы
+    /// засеять реестр покрытия `MamEngine` на старте: сервер уже ответил на
+    /// эти интервалы, и выпрашивать ответ повторно после перезапуска — ровно
+    /// та нагрузка, ради которой метки и заводятся. Пустые интервалы
+    /// отсеиваются тем же `NOT EXISTS`, что и в [`Self::mam_gaps`].
+    pub fn all_mam_gaps(&self) -> Result<Vec<(String, i64, i64)>, Box<dyn std::error::Error>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT jid, from_ts, to_ts FROM mam_gaps g
+              WHERE NOT EXISTS (
+                    SELECT 1 FROM messages m
+                     WHERE m.jid_remote = g.jid
+                       AND m.timestamp > g.from_ts AND m.timestamp < g.to_ts)
+              ORDER BY g.jid, g.from_ts",
+        )?;
+        let rows = stmt.query_map(params![], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// Сырые строки таблицы разговора — без проверки на пустоту. Нужны
+    /// слиянию в [`Self::record_mam_gap`]: геометрию интервалов надо видеть
+    /// целиком, иначе просроченная метка разорвёт новое множество на куски.
+    fn stored_mam_gaps(&self, jid: &str) -> Result<Vec<(i64, i64)>, Box<dyn std::error::Error>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT from_ts, to_ts FROM mam_gaps WHERE jid = ?1 ORDER BY from_ts")?;
+        let rows = stmt.query_map(params![jid], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// Забыть пустоты, пересекающиеся с `[from_ts, to_ts]`, — и вернуть их
+    /// число.
+    ///
+    /// Повод один: `--force`, где человек явно просит переспросить. Остальные
+    /// метки разговора остаются на месте: снятие «всего сразу» обнулило бы
+    /// ответы сервера прошлых запусков и вернуло бы всю нагрузку целиком.
+    pub fn drop_mam_gaps_in(
+        &self,
+        jid: &str,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let removed = self.conn.execute(
+            "DELETE FROM mam_gaps WHERE jid = ?1 AND from_ts < ?2 AND to_ts > ?3",
+            params![jid, to_ts, from_ts],
+        )?;
+        Ok(removed)
     }
 
     /// Удалить все сообщения для контакта (jid_remote).
@@ -3308,6 +3458,116 @@ mod tests {
         }
     }
 
+    // -----------------------------------------------------------------
+    // Пустоты архива (П.4)
+    // -----------------------------------------------------------------
 
+    /// Метка описывает ОТСУТСТВУЮЩИЕ строки, поэтому соседние диапазоны
+    /// обязаны сливаться: обход дыры идёт сегментами по сутки, и без слияния
+    /// сутки молчания оставили бы тридцать «нет данных» вместо одной.
+    #[test]
+    fn test_метки_пустоты_склеиваются_и_лежат_по_разговорам() {
+        let (h, _d) = open_test_db("gaps");
+        h.record_mam_gap("a@b", 100, 200).unwrap();
+        // Пересекающийся — расширение прежнего, а не вторая запись.
+        h.record_mam_gap("a@b", 150, 300).unwrap();
+        // Касание границы — тот же непрерывный путь.
+        h.record_mam_gap("a@b", 300, 400).unwrap();
+        // Другой разговор при своих метках.
+        h.record_mam_gap("c@d", 10, 20).unwrap();
+        assert_eq!(h.mam_gaps("a@b").unwrap(), [(100, 400)]);
+        assert_eq!(h.mam_gaps("c@d").unwrap(), [(10, 20)]);
+        assert!(
+            h.mam_gaps("неведомый@тут").unwrap().is_empty(),
+            "разговора без меток не выдумываем"
+        );
 
+        // Пустой и вывернутый диапазон — не дыра, а шум на границе «сейчас»:
+        // такая метка запретила бы вопросы, которых никогда не было.
+        h.record_mam_gap("a@b", 200, 200).unwrap();
+        h.record_mam_gap("a@b", 300, 100).unwrap();
+        assert_eq!(h.mam_gaps("a@b").unwrap(), [(100, 400)]);
+
+        let mut all = h.all_mam_gaps().unwrap();
+        all.sort();
+        assert_eq!(
+            all,
+            vec![("a@b".to_string(), 100, 400), ("c@d".to_string(), 10, 20)],
+            "после перезапуска реестр покрытия засеивается именно этим списком"
+        );
+    }
+
+    /// Метка — слово сервера, а не догма: приехавшая в помеченный интервал
+    /// строка доказывает, что слово было неверно. Снимается она на ЧТЕНИИ —
+    /// писать при каждой вставке означало бы гонять проверка по таблице, где
+    /// строк на три порядка больше, чем меток.
+    #[test]
+    fn test_метка_пустоты_исчезает_когда_в_неё_приехали_данные() {
+        let (h, _d) = open_test_db("gap-stale");
+        h.record_mam_gap("a@b", 100, 200).unwrap();
+        h.record_mam_gap("c@d", 100, 200).unwrap();
+
+        h.insert("me@test", "a@b", "опоздавшая", Direction::Incoming, 150)
+            .unwrap();
+        assert!(
+            h.mam_gaps("a@b").unwrap().is_empty(),
+            "данные внутри метки — возражение против неё"
+        );
+        assert_eq!(
+            h.mam_gaps("c@d").unwrap(),
+            [(100, 200)],
+            "чужой разговор при этом не тронут"
+        );
+
+        // Границы — не «внутри»: метка отвечает за промежуток МЕЖДУ
+        // подтверждённым краем и строкой, а не за сам край.
+        h.record_mam_gap("e@f", 100, 200).unwrap();
+        h.insert("me@test", "e@f", "ровно на границе", Direction::Incoming, 200)
+            .unwrap();
+        assert_eq!(
+            h.mam_gaps("e@f").unwrap(),
+            [(100, 200)],
+            "строка на границе пустоту не отменяет"
+        );
+
+        // И запись новой метки туда, где данные уже есть, бессмысленна:
+        // сервeр бы ответил пустотой, а возразить ему нечем.
+        h.record_mam_gap("a@b", 100, 200).unwrap();
+        assert!(
+            h.stored_mam_gaps("a@b").unwrap().is_empty(),
+            "метка поверх известных данных не записывается"
+        );
+    }
+
+    /// `--force` снимает метки только в затронутом интервале; сами метки —
+    /// часть базы, а не памяти: иначе после каждого перезапуска клиент честно
+    /// переопрашивал бы ровно то, что уже выспросил.
+    #[test]
+    fn test_снятие_меток_по_диапазону_и_переживание_перезапуска() {
+        let (h, dir) = open_test_db("gap-force");
+        h.record_mam_gap("a@b", 100, 200).unwrap();
+        h.record_mam_gap("a@b", 300, 400).unwrap();
+        h.record_mam_gap("c@d", 100, 200).unwrap();
+
+        assert_eq!(h.drop_mam_gaps_in("a@b", 150, 250).unwrap(), 1);
+        assert_eq!(h.mam_gaps("a@b").unwrap(), [(300, 400)]);
+        assert_eq!(
+            h.mam_gaps("c@d").unwrap(),
+            [(100, 200)],
+            "переспрос одного разговора не амнезирует остальные"
+        );
+
+        drop(h);
+        let reopened = History::open_at(dir.path()).unwrap();
+        assert_eq!(
+            reopened.mam_gaps("a@b").unwrap(),
+            [(300, 400)],
+            "снятая метка не должна вернуться из базы"
+        );
+        assert_eq!(
+            reopened.mam_gaps("c@d").unwrap(),
+            [(100, 200)],
+            "а неснятая обязана пережить перезапуск"
+        );
+    }
 }

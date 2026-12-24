@@ -690,12 +690,29 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // Подкоманды управления MAM-архивом.
             let sub = args.trim();
             if sub.is_empty() {
-                active_chat_log_mut(app).push("ℹ Usage: /mam <history|more|fillgaps>".into());
+                active_chat_log_mut(app)
+                    .push("ℹ Usage: /mam <history|more|fillgaps> [jid] [--force]".into());
                 return;
             }
             let sub_parts: Vec<&str> = sub.splitn(2, ' ').collect();
             let sub_cmd = sub_parts[0];
-            let sub_args = sub_parts.get(1).copied().unwrap_or("");
+            let sub_args_raw = sub_parts.get(1).copied().unwrap_or("");
+            // Флаг `--force` относится к подкоманде, а не к цели, и может стоя́ть
+            // с любой стороны от адреса: `/mam fillgaps dev --force` и
+            // `/mam fillgaps --force dev` — одна команда. Разбор — обычный
+            // whitespace: флаги путь не содержат, а путь с пробелами к `/mam`
+            // и так не приезжает (в отличие от `/upload`, см. `crate::cmdline`).
+            let mut force = false;
+            let mut rest: Vec<&str> = Vec::new();
+            for token in sub_args_raw.split_whitespace() {
+                if token == "--force" || token == "-f" {
+                    force = true;
+                } else {
+                    rest.push(token);
+                }
+            }
+            let sub_args = rest.join(" ");
+            let sub_args = sub_args.as_str();
             match sub_cmd {
                 "history" => {
                     // /mam history [jid|N|--all] — показать/синхронизировать историю
@@ -753,8 +770,16 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         }
                     }
                     // По одному запросу на цель — не «всем сразу без `with`».
+                    let mut cleared = 0usize;
                     for jid in targets {
                         let groupchat = mam_archive_target_is_room(app, &jid);
+                        if force {
+                            // Команда ходит по всему архиву разговора, поэтому и
+                            // метки снимаются все: иначе движок не выпустил бы
+                            // покрытые сегменты, а флаг значил бы «ничего».
+                            let key = jid.to_bare().to_string();
+                            cleared += app.forget_mam_gaps(&key, 0, i64::MAX);
+                        }
                         let result = if full_sync {
                             app.mam_engine
                                 .handle_command(MamUserCmd::SyncAll { jid, groupchat })
@@ -777,6 +802,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             let _ = cmd_tx.send(cmd);
                         }
                     }
+                    if cleared > 0 {
+                        active_chat_log_mut(app)
+                            .push(format!("⟳ --force: снято меток пустоты: {cleared}."));
+                    }
                     if full_sync {
                         active_chat_log_mut(app).push("⚠ Полная синхронизация архива запущена, это может занять время...".into());
                     }
@@ -797,6 +826,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     const LIMIT: usize = 50;
                     let single = targets.len() == 1;
                     let mut no_local = 0usize;
+                    let mut cleared = 0usize;
                     for to in targets {
                         let key = to.to_bare().to_string();
                         let Some(idx) = app
@@ -829,6 +859,11 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             continue;
                         };
                         let groupchat = mam_archive_target_is_room(app, &to);
+                        if force {
+                            // Подгрузка листает архив вверх от самой старой
+                            // метки, то есть всюду, где метки пустоты и живут.
+                            cleared += app.forget_mam_gaps(&key, 0, i64::MAX);
+                        }
                         let result = app.mam_engine.handle_command(MamUserCmd::Older {
                             jid: to,
                             from: end,
@@ -853,6 +888,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             let _ = cmd_tx.send(cmd);
                         }
                     }
+                    if cleared > 0 {
+                        active_chat_log_mut(app)
+                            .push(format!("⟳ --force: снято меток пустоты: {cleared}."));
+                    }
                     if no_local > 0 {
                         active_chat_log_mut(app).push(format!(
                             "ℹ Разговоров без открытой вкладки: {no_local} — подгружать нечего."
@@ -873,9 +912,21 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     };
                     let now = time::OffsetDateTime::now_utc().unix_timestamp();
                     let single = targets.len() == 1;
+                    let mut cleared = 0usize;
                     for to in targets {
                         let groupchat = mam_archive_target_is_room(app, &to);
                         let oldest = mam_buffer_oldest(app, &to, groupchat);
+                        if force {
+                            // Обход идёт сегментами по окну `[oldest, now]` —
+                            // с него и снимаем; без верхней метки (буфера нет)
+                            // переспрашивается весь архив, там и метки все.
+                            let key = to.to_bare().to_string();
+                            let (from, top) = match oldest {
+                                Some(oldest_ts) => (oldest_ts, now),
+                                None => (0, i64::MAX),
+                            };
+                            cleared += app.forget_mam_gaps(&key, from, top);
+                        }
                         let result = match oldest {
                             Some(oldest_ts) => app
                                 .mam_engine
@@ -895,19 +946,26 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             }
                         };
                         mam_push_events(app, &result);
-                        if result.commands.is_empty() {
+                        // «Дыры нет» — только когда движок сам не сказал ничего:
+                        // у него уже есть точный ответ («пустоту подтверждал»,
+                        // «пробел не найден»), и врать сверху него нечем.
+                        if result.commands.is_empty() && result.events.is_empty() {
                             active_chat_log_mut(app).push(if oldest.is_some() {
                                 "ℹ Старшая метка >= сейчас — дыры нет.".into()
                             } else {
                                 "→ Запрашиваю последние сообщения…".into()
                             });
-                        } else if single {
+                        } else if single && !result.commands.is_empty() {
                             active_chat_log_mut(app)
                                 .push("→ Запрашиваю пропущенные сообщения…".into());
                         }
                         for cmd in result.commands {
                             let _ = cmd_tx.send(cmd);
                         }
+                    }
+                    if cleared > 0 {
+                        active_chat_log_mut(app)
+                            .push(format!("⟳ --force: снято меток пустоты: {cleared}."));
                     }
                 }
                 _ => {

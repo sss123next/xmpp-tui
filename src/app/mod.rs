@@ -1203,6 +1203,20 @@ impl App {
                 self.roster_collapsed = groups.into_iter().collect();
             }
         }
+
+        // Пустоты, которые сервер подтвердил в прошлый запуск. Реестр покрытия
+        // движка живёт в памяти и с процессом умирает, поэтому без этой
+        // пересадки мёртвый интервал после перезапуска спрашивался бы заново —
+        // ровно та лишняя нагрузка на сервер, ради меток и заводилась.
+        if let Ok(rows) = h.all_mam_gaps() {
+            let mut by_jid: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+            for (jid, from, to) in rows {
+                by_jid.entry(jid).or_default().push((from, to));
+            }
+            for (jid, ranges) in by_jid {
+                self.mam_engine.set_coverage(&jid, ranges);
+            }
+        }
     }
 
     /// Сохранить runtime-состояние в history (статус, настроение).
@@ -1868,6 +1882,11 @@ impl App {
             if let Ok(to) = jid.parse::<Jid>() {
                 let jid_key = to.to_bare().to_string();
                 let groupchat = self.buffers.buffers[idx].kind == BufferKind::Muc;
+                // Метки пустоты, подтверждённой сервером, — часть ленты: их
+                // надо показать до того, как мы решаем, есть ли где дыра. Сами
+                // они дыру не образуют (строка без метки времени), так что
+                // порядок с проверкой ниже не спорит.
+                self.render_gap_markers(idx, &jid_key);
                 let session_free = !self.mam_engine.has_session(&jid_key)
                     && !self.mam_engine.is_exhausted(&jid_key);
                 let mut hole = None;
@@ -2006,6 +2025,70 @@ impl App {
             };
         }
         (live, stamped)
+    }
+
+    /// Строка-маркер пустоты — `· · · 12:03 → 14:57 · нет данных`.
+    ///
+    /// Метки времени у строки НЕТ сознательно: датированная строка внутри
+    /// пустоты разрезала бы её пополам, и `window_hole` искала бы дыру уже по
+    /// частям — то есть отправляла бы запрос туда, где метка как раз и
+    /// запретила спрашивать. Время в тексте — только для человека.
+    fn gap_marker_line(&self, from: i64, to: i64) -> String {
+        format!(
+            "{}{} → {} · нет данных",
+            crate::buffer::GAP_MARKER_PREFIX,
+            self.format_stamp(from),
+            self.format_stamp(to)
+        )
+    }
+
+    /// Перерисовать метки пустоты разговора по базе: снять прежние, вставить
+    /// актуальные. Одна функция на три случая — старт (метки пережили
+    /// перезапуск), свежая подтверждённая пустота и `--force` (часть меток
+    /// снята): частичный разбор расходился бы с базой ровно там, где диапазоны
+    /// слились в один или умерли.
+    pub(crate) fn render_gap_markers(&mut self, buf_idx: usize, jid: &str) {
+        let Some(history) = self.history.clone() else {
+            return;
+        };
+        let ranges = match history::lock_history(&history) {
+            Some(h) => h.mam_gaps(jid).unwrap_or_default(),
+            None => return,
+        };
+        self.buffers.buffers[buf_idx].strip_gap_markers();
+        for (from, to) in ranges {
+            let line = self.gap_marker_line(from, to);
+            // Ориентир — ВЕРХ дыры: строки старше интервала должны остаться
+            // над маркером, строки новее — под ним.
+            let pos = self.buffers.buffers[buf_idx].find_insert_pos(to);
+            self.buffers.buffers[buf_idx].insert_at(pos, line, None);
+        }
+    }
+
+    /// `--force`: снять метки пустоты, пересекающиеся с `[from, to]`, и вернуть
+    /// их число.
+    ///
+    /// Снимать надо ДО запроса. Движок отбраковывает покрытые сегменты по тому
+    /// же реестру, поэтому с целыми метками флаг не сделал бы ничего; а маркер
+    /// в ленте обязан уйти до ответа, иначе «нет данных» осталось бы висеть над
+    /// приехавшими строками. Что снова окажется пустым, отметится заново —
+    /// метку ставит подтверждение сервера, а не флаг.
+    pub(crate) fn forget_mam_gaps(&mut self, jid: &str, from: i64, to: i64) -> usize {
+        let mut removed = 0usize;
+        let mut rest: Vec<(i64, i64)> = Vec::new();
+        if let Some(history) = self.history.clone() {
+            if let Some(h) = history::lock_history(&history) {
+                removed = h.drop_mam_gaps_in(jid, from, to).unwrap_or(0);
+                rest = h.mam_gaps(jid).unwrap_or_default();
+            }
+        }
+        // Реестр чистится и без базы: подтверждение живёт не только в ней, а
+        // `--force` обещает переспрос, а не «переспросить, если есть БД».
+        self.mam_engine.set_coverage(jid, rest);
+        if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
+            self.render_gap_markers(buf_idx, jid);
+        }
+        removed
     }
 
     pub(crate) fn load_history_since(&mut self, buf_idx: usize, jid: &str, minutes: u64) {

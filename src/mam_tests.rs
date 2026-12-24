@@ -514,15 +514,32 @@ use tempfile::TempDir;
             "MamFinished очищает fill-сессию"
         );
 
-        // После MamFinished новый /mam fillgaps снова работает
+        // После подтверждённой пустоты `/mam fillgaps` молчит (П.4: сервер уже
+        // ответил на этот вопрос), а `--force` переспрашивает — иначе флаг был
+        // бы декларацией о намерениях.
         let (cmd_tx3, mut cmd_rx3) = mpsc::unbounded_channel();
         handle_command("/mam fillgaps", &mut app, &cmd_tx3);
         let cmds3 = drain_commands(&mut cmd_rx3);
         assert!(
-            cmds3
+            !cmds3
                 .iter()
                 .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
-            "/mam fillgaps после MamFinished: {cmds3:?}"
+            "подтверждённо пустой сегмент нельзя переспрашивать без --force: {cmds3:?}"
+        );
+        let active = app.buffers.active().messages.join("\n");
+        assert!(
+            active.contains("подтверждал пустоту"),
+            "молчание надо объяснить: {active}"
+        );
+
+        let (cmd_tx4, mut cmd_rx4) = mpsc::unbounded_channel();
+        handle_command("/mam fillgaps --force", &mut app, &cmd_tx4);
+        let cmds4 = drain_commands(&mut cmd_rx4);
+        assert!(
+            cmds4
+                .iter()
+                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            "`--force` обязан переспросить подтверждённую пустоту: {cmds4:?}"
         );
     }
 
@@ -5470,4 +5487,212 @@ use tempfile::TempDir;
         // Сегмент исчерпан — обход переходит к следующему.
         let r = eng.on_finished(&jid, true, None, None, 12);
         assert_eq!(r.commands.len(), 1, "после сегмента — следующий");
+    }
+
+    // ---- П.4: метка подтверждённой пустоты --------------------------------
+
+    /// Движок обязан различать «сервер ответил пусто» и «мы не доспросили»:
+    /// метку ставит только первое — и только на пройденный сегмент.
+    #[test]
+    fn t_пустой_пройденный_сегмент_подтверждает_дыру() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            // Шаг заведомо больше окна — сегмент ровно один, границы предсказуемы.
+            gap_fill_step_days: 3650,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let oldest = now - 10 * 86_400;
+        let res = eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest,
+            now,
+            groupchat: false,
+        });
+        assert_eq!(res.commands.len(), 1, "сегмент уходит одним запросом");
+
+        let out = eng.on_finished(&jid, true, None, None, 0);
+        let gaps: Vec<(i64, i64)> = out
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                MamEvent::GapConfirmed { from, to, .. } => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1, "пустой сегмент — ровно одна метка: {out:?}");
+        let (from, to) = gaps[0];
+        assert!(
+            from >= oldest && to <= now && to > from,
+            "метка обязана лежать в запрошенном окне: {from}→{to}"
+        );
+        assert!(
+            eng.is_covered("bob@test", from, to),
+            "тот же интервал попадает в реестр покрытия"
+        );
+    }
+
+    /// На странице есть строки — пустоты нет, есть данные. Метка тут ни при
+    /// чём: иначе подтверждённой дырой объявлялся бы любой успешный ответ.
+    #[test]
+    fn t_страница_с_данными_дыру_не_отмечает() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 3650,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest: now - 10 * 86_400,
+            now,
+            groupchat: false,
+        });
+        eng.note_message_arrived("bob@test", Some(now - 5 * 86_400));
+        let out = eng.on_finished(&jid, true, None, None, 1);
+        assert!(
+            !out
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::GapConfirmed { .. })),
+            "на странице есть строки — отмечать нечего: {out:?}"
+        );
+    }
+
+    /// Сегмент, откуда пришли данные, переспрашивается: страница могла упереться
+    /// в `max` и оставить строки неотданными. Неотпрашивается только
+    /// подтверждённая пустота — иначе одна успешная страница закрывала бы весь
+    /// интервал для `/mam fillgaps`.
+    #[test]
+    fn t_сегмент_с_данными_переспрашивается() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 3650,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let oldest = now - 10 * 86_400;
+        let cmd = || MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest,
+            now,
+            groupchat: false,
+        };
+
+        eng.handle_command(cmd());
+        eng.note_message_arrived("bob@test", Some(now - 5 * 86_400));
+        eng.on_finished(&jid, true, None, None, 1);
+        let again = eng.handle_command(cmd());
+        assert_eq!(
+            again.commands.len(),
+            1,
+            "данные — не дыра, сегмент снова в работе: {again:?}"
+        );
+
+        // А здесь сервер сказал «пусто» — тот же вызов обязан промолчать и
+        // объяснить человеку, почему.
+        eng.on_finished(&jid, true, None, None, 0);
+        let third = eng.handle_command(cmd());
+        assert!(
+            third.commands.is_empty(),
+            "подтверждённую пустоту не переспрашиваем: {third:?}"
+        );
+        assert!(
+            third.events.iter().any(|e| matches!(
+                e,
+                MamEvent::Complete { message, .. } if message.contains("подтверждал пустоту")
+            )),
+            "молчание надо объяснить: {third:?}"
+        );
+    }
+
+    /// Обрыв соединения — молчание, а не ответ. Сервер ничего не сказал про
+    /// содержимое, и интервал обязан остаться переспрашиваемым.
+    #[test]
+    fn t_ошибка_транспорта_метку_не_ставит() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 3650,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let oldest = now - 10 * 86_400;
+        eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest,
+            now,
+            groupchat: false,
+        });
+        let out = eng.fail_session(&jid, "connection closed");
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, MamEvent::GapConfirmed { .. })),
+            "метку ставит подтверждение сервера, не обрыв: {out:?}"
+        );
+        assert!(
+            !eng.is_covered("bob@test", oldest, now),
+            "сорванный сегмент не считается пройденным"
+        );
+    }
+
+    /// «Дай последние N» не имеет нижней границы: пустой ответ на него — это
+    /// «новых нет», а не «архив пуст от начала времён».
+    #[test]
+    fn t_пустой_ответ_на_последнюю_страницу_пустоту_не_объявляет() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        eng.handle_command(MamUserCmd::Latest {
+            jid: jid.clone(),
+            until: None,
+            groupchat: false,
+        });
+        let out = eng.on_finished(&jid, true, None, None, 0);
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, MamEvent::GapConfirmed { .. })),
+            "у Latest нижней границы нет — отмечать нечего: {out:?}"
+        );
+    }
+
+    /// Реестр покрытия заменяется, а не дополняется: после `--force` в памяти
+    /// не должно оставаться интервалов, которые человек только что снял в базе.
+    #[test]
+    fn t_после_force_реестр_переписывается_целиком() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        eng.set_coverage("bob@test", vec![(100, 200), (300, 400)]);
+        assert!(eng.is_covered("bob@test", 150, 190));
+        assert!(eng.is_covered("bob@test", 350, 390));
+
+        eng.set_coverage("bob@test", vec![(300, 400)]);
+        assert!(
+            !eng.is_covered("bob@test", 150, 190),
+            "снятый интервал обязан переспрашиваться"
+        );
+        assert!(eng.is_covered("bob@test", 350, 390));
     }

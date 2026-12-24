@@ -9127,3 +9127,118 @@ fn test_the_popup_filter_puts_the_best_match_first() {
         assert!(lines[0].contains("(3)"), "счётчик показал три реплики: {lines:?}");
         assert!(lines[0].contains("три"), "в строке последнее слово: {lines:?}");
     }
+
+    // ---- пустоты архива в ленте (П.4) ----
+
+    fn gap_history(prefix: &str) -> (App, tempfile::TempDir) {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::TempDir::with_prefix(format!("xmpp-tui-{prefix}-")).unwrap();
+        let history = crate::history::History::open_at(dir.path()).expect("test history");
+        let mut app = make_app();
+        app.history = Some(Arc::new(Mutex::new(history)));
+        (app, dir)
+    }
+
+    /// Метка пустоты — строка в ленте, а не только запись в базе: без неё
+    /// «там ничего нет» выглядит как баг загрузки. Перерисовка идемпотентна —
+    /// диапазоны сливаются и умирают, поэтому маркеры снимаются целиком и
+    /// ставятся заново по базе.
+    #[test]
+    fn test_метка_пустоты_рисуется_в_ленте_один_раз() {
+        let (mut app, _dir) = gap_history("gap-feed");
+        {
+            let h = app.history.as_ref().unwrap().lock().unwrap();
+            h.record_mam_gap("bob@example.org", 2_000, 9_000).unwrap();
+            // Соседний диапазон сливается с этим в один — значит и маркеров
+            // обязан быть один, а не два рядом.
+            h.record_mam_gap("bob@example.org", 9_000, 12_000).unwrap();
+        }
+
+        let idx = app.buffers.get_or_create_chat("bob@example.org");
+        app.buffers.buffers[idx].push_stamped("до".into(), Some(1_000));
+        app.buffers.buffers[idx].push_stamped("после".into(), Some(20_000));
+
+        app.render_gap_markers(idx, "bob@example.org");
+        let lines = app.buffers.buffers[idx].messages.clone();
+        let marks: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with(crate::buffer::GAP_MARKER_PREFIX))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(marks.len(), 1, "слиянный диапазон — один маркер: {lines:?}");
+        assert!(
+            lines[marks[0]].contains("нет данных"),
+            "маркер обязан объясняться по-человечески: {lines:?}"
+        );
+        assert_eq!(marks[0], 1, "маркер стоит между строками: {lines:?}");
+        assert!(
+            app.buffers.buffers[idx].stamps[marks[0]].is_none(),
+            "у маркера нет своего времени: с меткой он создал бы собственную \
+             дыру в окне и был бы переспрошен"
+        );
+
+        app.render_gap_markers(idx, "bob@example.org");
+        assert_eq!(
+            app.buffers.buffers[idx]
+                .messages
+                .iter()
+                .filter(|l| l.starts_with(crate::buffer::GAP_MARKER_PREFIX))
+                .count(),
+            1,
+            "перерисовка не плодит двойных маркеров"
+        );
+    }
+
+    /// Мёртвый интервал переживает перезапуск — и в базе, и в реестре
+    /// покрытия: иначе после каждого запуска клиент честно переопрашивал бы у
+    /// сервера ровно то, на что сервер уже ответил.
+    #[test]
+    fn test_подтверждённая_пустота_не_переспрашивается_после_перезапуска() {
+        let (app, dir) = gap_history("gap-restart");
+        {
+            let h = app.history.as_ref().unwrap().lock().unwrap();
+            h.record_mam_gap("bob@example.org", 2_000, 9_000).unwrap();
+        }
+        drop(app);
+
+        use std::sync::{Arc, Mutex};
+        let history = crate::history::History::open_at(dir.path()).expect("reopen");
+        let mut fresh = make_app();
+        fresh.history = Some(Arc::new(Mutex::new(history)));
+        fresh.load_state();
+        assert!(
+            fresh.mam_engine.is_covered("bob@example.org", 3_000, 8_000),
+            "реестр покрытия обязан засеиваться из базы при старте"
+        );
+        let idx = fresh.buffers.get_or_create_chat("bob@example.org");
+        fresh.activate_buffer(idx);
+        assert!(
+            fresh.buffers.buffers[idx]
+                .messages
+                .iter()
+                .any(|l| l.starts_with(crate::buffer::GAP_MARKER_PREFIX)),
+            "метка видна сразу при активации вкладки: {:?}",
+            fresh.buffers.buffers[idx].messages
+        );
+
+        // `--force` разворачивает всё обратно: метки нет ни в базе, ни в
+        // реестре, ни в ленте — переспрос снова разрешён.
+        assert_eq!(
+            fresh.forget_mam_gaps("bob@example.org", 0, i64::MAX),
+            1,
+            "снят именно один диапазон"
+        );
+        assert!(
+            !fresh.mam_engine.is_covered("bob@example.org", 3_000, 8_000),
+            "после --force спрашивать можно"
+        );
+        assert!(
+            !fresh.buffers.buffers[idx]
+                .messages
+                .iter()
+                .any(|l| l.starts_with(crate::buffer::GAP_MARKER_PREFIX)),
+            "мёртвая строка не должна висеть над свежим запросом: {:?}",
+            fresh.buffers.buffers[idx].messages
+        );
+    }

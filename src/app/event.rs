@@ -1195,6 +1195,22 @@ impl App {
                         }
                     }
                 }
+                MamEvent::GapConfirmed { jid, from, to } => {
+                    // Единственный источник метки — ответ сервера: сюда движок
+                    // приводит пустой ДОКАЗАТЕЛЬНО сегмент. Ни ошибка
+                    // транспорта, ни таймаут метку не ставят (см. `fail_session`).
+                    tracing::info!("MAM: {jid} — пустота {from}→{to} подтверждена");
+                    if let Some(history) = self.history.clone() {
+                        if let Some(h) = crate::history::lock_history(&history) {
+                            if let Err(e) = h.record_mam_gap(jid, *from, *to) {
+                                tracing::warn!("MAM: метка пустоты не записана: {e}");
+                            }
+                        }
+                    }
+                    if let Some(buf_idx) = self.buffers.find_by_jid(jid) {
+                        self.render_gap_markers(buf_idx, jid);
+                    }
+                }
                 MamEvent::SessionDone { jid } => {
                     tracing::debug!("MAM session done: {jid}");
                 }

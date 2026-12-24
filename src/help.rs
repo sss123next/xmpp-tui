@@ -338,7 +338,7 @@ See also: /mam, search-syntax, archive",
         title: "MAM — Message Archive Management (XEP-0313)",
         summary: "mam   the server-side archive: backfill, /mam, gaps (XEP-0313)",
         body: "\
-Usage: /mam <history|more|fillgaps> [jid]
+Usage: /mam <history|more|fillgaps> [jid] [--force]
 
 What it does
    MAM is the server's copy of your message history. It is what lets a client
@@ -383,17 +383,35 @@ Where it goes on the wire
    `<result/>` from a conversation other than the one asked for is dropped with
    a warning instead of being written to a stranger's buffer.
 
+Empty ranges and the gap marker
+   When the server answers a range with nothing at all and `complete`, that is
+   not a hole — it is a confirmed absence. The range is remembered in the local
+   DB and drawn in the feed as a notice line:
+     · · · 12:03 → 14:57 · нет данных
+   The line carries no timestamp of its own, so it never becomes a hole itself.
+   Marks live in the DB, so they survive a restart: the next `/mam fillgaps`
+   will not ask about a range the server already confirmed empty. A range stops
+   being a gap on its own the moment a message with a stamp inside it lands in
+   the history — the mark is then dropped when it is read. Only confirmed
+   emptiness marks: a timeout or a transport error leaves the range unmarked.
+   `--force` (or `-f`) ignores the marks for one run: the ranges are wiped
+   first, so the server is asked again and the answer replaces the marks.
+
 Examples
    /mam history alice@example.org   load the archive with one contact
    /mam history --all               confirm, then run it again to fetch all
    /mam fillgaps dev                fuzzy: finds dev@host or dev@conf.example
    /mam more                        one page further back in this buffer
    /mam fillgaps                    look for what is missing between pages
+   /mam fillgaps dev --force        ignore the empty-range marks, ask again
 
 Gotchas
    MAM has to be enabled per account (`[account.mam] enabled = true` in the
    config, see /config) or nothing answers at all, and the silence looks
-   exactly like an empty archive. Not every server stores MUC traffic either,
+   exactly like an empty archive. A `· · · нет данных` line is the server's
+   own word that it has nothing for that range, not a client bug — and because
+   the client now believes it, `/mam fillgaps` stops asking; `--force` is the
+   way to distrust the memory. Not every server stores MUC traffic either,
    and XEP-0313 offers no way to ask 'what do you store'. Archive pages walk
    backwards in time, so 'more' means 'older', and a page that comes back
    empty is the server saying 'that is the beginning' — which is also what it
