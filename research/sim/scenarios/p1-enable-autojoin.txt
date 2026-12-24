@@ -1,7 +1,28 @@
-# П.1, вторая половина: авто-вход по закладке обязан идти под ником закладки.
-# Этим прогоном только включаем autojoin; сам авто-вход проверит следующий
-# запуск клиента (scenarios/p1-autojoin.txt), где мы не набираем ничего.
+# П.1, прогон 1 из 2 (Prosody) — заводим закладку с ником и autojoin.
+#
+# Сам авто-вход проверит СЛЕДУЮЩИЙ прогон (`p1-autojoin.txt`): drive.sh не
+# перезапускает клиента внутри одного прогона, а авто-вход живёт только на
+# подключении.
+#
+# Комната — `bots@muc.localhost`: компонент MUC у Prosody-стенда называется
+# `muc.localhost`, а `conference.localhost` — имя ejabberd. Прежде эта пара
+# публиковала закладку на чужой домен (вход в него Prosody честно отбивает
+# `host-unknown`), то есть прогон проверял вакуум.
+#
+# Запуск:
+#   SIM_JID=tester@localhost SIM_ROOT=$S bash research/sim/drive.sh \
+#        $S/sim-1.toml $S/runs/p1-enable-autojoin \
+#        research/sim/scenarios/p1-enable-autojoin.txt
+# Ожидание: `/bookmarks` печатает `bots@muc.localhost nick=bob`.
+
 wait-socket:30
-raw:/bookmark bots@conference.localhost --nick bob --autojoin yes
+pause:6
+cap:старт
+raw:/bookmark bots@muc.localhost --nick bob --autojoin yes
 ctl:Enter
 pause:5
+raw:/bookmarks
+ctl:Enter
+pause:4
+cap:закладки
+sh:grep -qa 'bots@muc.localhost nick=bob' "$R/pane-закладки.txt"

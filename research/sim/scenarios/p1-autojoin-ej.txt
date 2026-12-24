@@ -1,16 +1,27 @@
 # П.1 (ejabberd) — авто-вход по закладке после рестарта клиента (прогон 2 из 2).
 #
 # Клиент поднимается заново (drive.sh), закладка уже лежит на сервере
-# (`p1-enable-autojoin-ej.txt`): вкладка комнаты должна появиться САМА, без
-# единой клавиши. Это единственный сценарий матрицы, который проверяет путь
-# autojoin при подключении (на Prosody он не проходит — см. README, «Грабли
-# серверов»: ответ на `bookmarks-get-*` отбрасывает трекер `(from, id)`).
+# (`p1-enable-autojoin-ej.txt`): вкладка комнаты обязана появиться САМА, без
+# единой клавиши, и вход обязан быть подтверждён сервером.
 #
-# Перед прогоном: nothing (базу трогать не надо — закладка на сервере).
-# Ожидание: вкладка `#bots@conference.localhost` без команд ввода; в
-# `$R/авто-вход.txt` — ник occupants-панели (bob, не tester).
+# Одной вкладки мало: окно комнаты клиент создаёт и при отказе входа. Строка
+# `Joined MUC …` для доказательства не годится — она печатается в явной ветке
+# `/join` (mod.rs:1035) сразу после отправки станции, а авто-вход (mod.rs:1321)
+# её не выдаёт. Подтверждение участия — `MUC presence accepted: <комната> as
+# <ник>`: наша собственная presence с кодом 110 приходит только от пустившего
+# нас сервера.
+#
+# Журнал живым (`$SIM_ROOT/home/state/…`): `$R/client.log` появляется только
+# после последнего шага.
+#
+# Перед прогоном: ничего (базу трогать не надо — закладка на сервере).
+# Ожидание: вкладка `#bots@conference.localhost` без команд ввода +
+# `Auto-joined bookmark room bots@conference.localhost as bob` +
+# `MUC presence accepted: bots@conference.localhost as bob`.
 
 wait-socket:30
 wait-line:#bots@conference.localhost
-pause:3
+pause:4
 cap:авто-вход
+sh:grep -qa 'Auto-joined bookmark room bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+sh:grep -qa 'MUC presence accepted: bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"

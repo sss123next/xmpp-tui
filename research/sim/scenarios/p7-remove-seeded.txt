@@ -1,0 +1,62 @@
+# П.7 — подтверждение `/remove` на НАПОЛНЕННОМ ростере (посев вторым ресурсом).
+#
+# Прежний прогон (`p7-remove-confirm.txt`) был вакуумным: окно подтверждения
+# взводится только у контакта, который лежит в ростере
+# (`app.roster.contains_key(...)` в handle_command, src/app/commands.rs), а
+# засеять ростер на стенде было нечем — клиент ростер читает и удаляет, но не
+# добавляет (`/roster add` нет, входящий `subscribe` только печатается в Status,
+# approve'а нет). ghost@localhost и other@localhost в ростере не значились,
+# `/remove` шёл сразу по ветке «удаляем», и зелёный вердикт доказывал лишь это.
+#
+# Посев: `peer.py --mode roster` подключается ВТОРЫМ РЕСУРСОМ владельца
+# (`tester@localhost/seed`) и шлёт законный IQ-set ростера (RFC 6121 §2.3.3).
+# Сервер сохраняет запись и сам рассылает roster push остальным ресурсам —
+# живой клиент получает контакт без перезапуска. Работает на обоих серверах.
+#
+# Порт пира — `${SIM_PEER_PORT}` (5322 ejabberd / 5222 Prosody): `sh:` наследует
+# окружение запуска, поэтому один файл годится для обоих стендов.
+#
+# Запуск:
+#   SIM_PEER_PORT=5322 SIM_ROOT=$HOME/xmpp-srv bash research/sim/drive.sh \
+#        $HOME/xmpp-srv/sim-2.toml <каталог-артефактов> \
+#        research/sim/scenarios/p7-remove-seeded.txt
+# Ожидание: после посева в ростере появляется `peer`; первый `/remove` печатает
+# «…введите /remove peer@localhost ещё раз» и НЕ удаляет; второй удаляет
+# («Removing peer@localhost from roster and history…»).
+
+wait-socket:30
+pause:5
+cap:старт
+
+# Посев ростера (шаг блокирующий: пир живёт 15 с, серверу хватает).
+sh:cd /home/sss/git/xmpp-tui && timeout 60 nix-shell -p python313Packages.slixmpp --command "python -u research/sim/peer.py --jid tester@localhost/seed --port ${SIM_PEER_PORT:-5322} --mode roster --to peer@localhost --timeout 15" > "$R/посев-ростера.txt" 2>&1
+
+# Контакт обязан приехать ростер-пушем: на старте ростера слово `peer` на экране
+# нет вообще (вкладка `peer@localhost` появляется только из ростера).
+wait-line:peer
+pause:3
+cap:ростер-посеян
+
+# Вкладка контакта — чтобы предупреждение было где читать (лента пишет в
+# активный чат; без вкладки оно уехало бы в Status).
+raw:/open peer@localhost
+pause:1
+ctl:Enter
+wait-line:Input → peer@localhost
+pause:2
+
+# Первый вызов: только предупреждение.
+raw:/remove peer@localhost
+pause:1
+ctl:Enter
+pause:4
+cap:спрашивает-подтверждение
+sh:grep -qa 'ещё раз' "$R/pane-спрашивает-подтверждение.txt"
+
+# Второй вызов: удаляет.
+raw:/remove peer@localhost
+pause:1
+ctl:Enter
+pause:6
+cap:удалил-после-подтверждения
+sh:grep -qa 'Removing peer@localhost from roster' "$R/pane-удалил-после-подтверждения.txt"

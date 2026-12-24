@@ -12,6 +12,9 @@
   composing  — заранее набрать (XEP-0085) и отправить
   receipt    — отправить с запросом подтверждения доставки (XEP-0184)
   subscribe  — запросить подписку на присутствие
+  roster     — завести --to в ростере владельца: подключаться надо ВЛАДЕЛЬЦЕМ
+               (--jid tester@localhost/seed), сервер сам разошлёт roster push
+               по остальным ресурсам, включая живой клиент
   muc        — войти в комнату --to и отправить groupchat
   watch      — ничего не слать, только печатать входящее (--timeout секунд)
 
@@ -83,6 +86,7 @@ class Peer(slixmpp.ClientXMPP):
         self.add_event_handler("session_start", self.on_start)
         self.add_event_handler("message", self.on_message)
         self.add_event_handler("presence_subscription", self.on_presence)
+        self.add_event_handler("iq", self.on_iq)
 
     def on_start(self, event):
         self.send_presence()
@@ -94,6 +98,25 @@ class Peer(slixmpp.ClientXMPP):
         if a.mode == "subscribe":
             self.send_presence_subscription(pto=a.to, ptype="subscribe")
             print("ИСХОД: subscribe ->", a.to, flush=True)
+            return
+        if a.mode == "roster":
+            # Ростер клиента наполняется только сервером (клиент умеет читать и
+            # удалять, добавлять — нет), а `/remove` спрашивает подтверждение
+            # лишь у тех, кто в ростере лежит. Без посева сценарий П.7 проходил
+            # по ветке «сразу удалили», ничего не проверяя.
+            #
+            # IQ-set от собственного ресурса — законный путь (RFC 6121 §2.3.3):
+            # сервер сохраняет запись и сам рассылает roster push остальным
+            # ресурсам, так что живой клиент получает контакт не перезапускаясь.
+            # `send(str)` в slixmpp на провод не уходит (проверено 2026-12-24),
+            # здесь `send_raw` — он пишет байты прямо в транспорт.
+            name = a.nick or a.to.split("@")[0]
+            item = (f"<item jid='{a.to}' name='{name}'"
+                    f" subscription='{a.subscription}'/>")
+            self.send_raw("<iq type='set' id='seed-roster-1'>"
+                          f"<query xmlns='jabber:iq:roster'>{item}</query>"
+                          "</iq>")
+            print("ИСХОД: roster set ->", a.to, flush=True)
             return
         if a.mode == "muc":
             # slixmpp 1.17: `self["xep_0045"]` — deprecated-прокси, а метода
@@ -149,6 +172,21 @@ class Peer(slixmpp.ClientXMPP):
         state = msg.get("chat_state") if msg.get("chat_state") else ""
         print(f"ВХОД: {msg['from']} {state} {body!r}", flush=True)
 
+    def on_iq(self, iq):
+        # Ответ на посев ростера — единственное доказательство кроме панели
+        # клиента, что сервер запись принял (без `<query xmlns=roster>` станции
+        # не печатаем: в watch/muc-режимах лог остаётся про сообщения).
+        if "jabber:iq:roster" not in str(iq.xml):
+            return
+        print(f"IQ: {iq['type']} от={iq['from']} id={iq['id']}", flush=True)
+        if iq["type"] == "set":
+            # Ростер-пуш требует пустой result (RFC 6121 §2.6); без ответа
+            # slixmpp вернёт ошибку и сервер зальёт журнал ею.
+            try:
+                self.make_iq_result(ien=iq).send()
+            except Exception as e:
+                print(f"IQ: ответ не отправлен ({e})", flush=True)
+
     def on_presence(self, pres):
         err = pres["error"] if pres["type"] == "error" else None
         print(f"ПРИСУТСТВИЕ: {pres['type'] or 'available'} {pres['from']}"
@@ -170,6 +208,8 @@ def main():
     p.add_argument("--repeat", type=int, default=1, help="сколько раз повторить отправку (muc-режим)")
     p.add_argument("--no-configure", action="store_true",
                    help="не отправлять форму комнаты (muc-режим: оставить её залоченной)")
+    p.add_argument("--subscription", default="both",
+                   help="атрибут subscription у записи ростера (roster-режим)")
     a = p.parse_args()
 
     xmpp = Peer(a)
