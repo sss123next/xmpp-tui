@@ -4060,6 +4060,85 @@ use crate::test_harness::*;
         assert_eq!(chat_context_line(&ctx, 2), "⛔");
     }
 
+    /// Длинный статус в узком чате. Политика «целиком или ничего» съедала
+    /// сообщение человека ЦЕЛИКОМ: на восьмидесяти колонках budget сводки —
+    /// полсотни колонок, а люди пишут длинные статусы, и заголовок снова
+    /// выглядел так, будто клиент не показывает `<status/>`. Теперь у сообщения
+    /// есть отступное — обрезка; целым оно остаётся там, где для него хватает
+    /// места после того, как слово доступности уступило.
+    #[test]
+    fn test_a_long_status_is_cut_rather_than_thrown_away() {
+        let width = |s: &str| -> usize {
+            s.chars()
+                .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+                .sum()
+        };
+        let long = ChatContext {
+            presence: Some(RosterPresence::Dnd),
+            status: Some("не трогать: идёт рефакторинг ядра, срочное — в личное".into()),
+            mood: Some("happy".into()),
+            devices: 2,
+            ..Default::default()
+        };
+        let wide = chat_context_line(&long, WIDE);
+        assert!(wide.contains("do not disturb"), "пропало слово: {wide}");
+        assert!(
+            wide.contains("срочное — в личное»"),
+            "пропал конец сообщения: {wide}"
+        );
+
+        // Полсотни колонок: целому сообщению тут не место — оно доезжает
+        // обрезанным, в своих кавычках и без потерь для значка.
+        let tight = chat_context_line(&long, 55);
+        assert!(tight.starts_with("⛔"), "пропал значок: {tight}");
+        assert!(tight.contains("не трогать"), "сообщение исчезло: {tight}");
+        assert!(tight.ends_with('»'), "обрезка съела кавычку: {tight}");
+        assert!(width(&tight) <= 55, "сводка вылезла за бюджет: {tight}");
+
+        // А тут сообщения касалась бы только обрезка слева: после того как слово
+        // уступило, текст влезает ЦЕЛИКОМ — так и должно, обрезка не право
+        // первенства, а крайняя мера.
+        let short = ChatContext {
+            presence: Some(RosterPresence::Dnd),
+            status: Some("вернусь к 15:00".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            chat_context_line(&short, 25),
+            "⛔ · «вернусь к 15:00»",
+            "слово не уступило место сообщению"
+        );
+    }
+
+    /// То же живьём, а не в изолированной сводке: кадр шириной с настоящий
+    /// терминал. До обрезки-отступного такой заголовок показывал
+    /// `⛔ do not disturb` и ни одного слова из сообщения человека.
+    #[test]
+    fn test_a_long_status_reaches_the_frame_of_a_normal_terminal() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(chat);
+        app.handle_xmpp_event(presence_with_show_and_status(
+            "alice@example.org/laptop",
+            xmpp_parsers::presence::Show::Dnd,
+            "не трогать: идёт рефакторинг ядра, срочное — в личное",
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("не трогать"),
+            "сообщение статуса вытеснено из заголовка: {text}"
+        );
+        assert!(text.contains('⛔'), "доступность пропала: {text}");
+    }
+
 
     #[test]
     fn test_mood_shows_up_next_to_the_contact() {

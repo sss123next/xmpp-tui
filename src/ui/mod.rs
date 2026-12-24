@@ -3045,37 +3045,45 @@ fn push_part(parts: &mut Vec<String>, used: &mut usize, cols: usize, piece: Stri
 /// для человека, и каждая добавляется, только пока влезает целиком: сводка
 /// теряет часть целиком, а не `do not dis..`.
 ///
-/// Слово доступности — единственная часть с отступным. Развёрнутая сводка, из
-/// которой что-то вытеснено, пересобирается со значком вместо слова, и
-/// остаётся та, что уместила больше. `do not disturb` стоит четырнадцать
-/// колонок, а сообщение человека — ровно столько, сколько человек написал;
-/// когда обоим не хватает места, проигрывать должно слово. Прежняя слепая
-/// обрезка с правого края съедала `<status/>` ровно тогда, когда человек
-/// написал его первым: `⛔ do not disturb` забирал место, `«обед»` исчезал
-/// целиком, и сводка выглядела так, будто клиент сообщение не показывает.
+/// Уступок два, и оба иерархичны. Слово доступности выпадает первым:
+/// развёрнутая сводка, из которой что-то вытеснено, пересобирается со значком
+/// вместо слова, и остаётся та, где больше частей уместилось ЦЕЛИКОМ (при
+/// равенстве — вообще уместилось). Сообщение человека уступает только обрезкой:
+/// не влезло целиком — доезжает укороченным внутри кавычек
+/// (`«не трогать: идёт ре..»`), и лишь когда на него не осталось
+/// `MIN_STATUS_COLS` (четырёх) колонок — исчезает. `do not disturb` стоит
+/// четырнадцать колонок, а сообщение человека — ровно столько, сколько человек
+/// написал; когда обоим не хватает места, проигрывать должно слово, а
+/// молчаливое исчезновение сообщения — та самая жалоба «статусное сообщение не
+/// показывается»: прежняя слепая обрезка с правого края теряла его ровно тогда,
+/// когда человек написал его первым, и заголовок выглядел пустым при полностью
+/// исправной станции.
 pub fn chat_context_line(ctx: &ChatContext, cols: usize) -> String {
-    let (wordy, lost) = context_parts(ctx, cols, true);
-    if lost == 0 {
-        return wordy.join(CONTEXT_SEP);
-    }
-    let (compact, _) = context_parts(ctx, cols, false);
-    if compact.len() > wordy.len() {
+    let (wordy, w_whole, w_kept) = context_parts(ctx, cols, true);
+    let (compact, c_whole, c_kept) = context_parts(ctx, cols, false);
+    if (c_whole, c_kept) > (w_whole, w_kept) {
         compact.join(CONTEXT_SEP)
     } else {
         wordy.join(CONTEXT_SEP)
     }
 }
 
-/// Части сводки, втиснутые в `cols`, и сколько пришлось выкинуть. `wordy` —
-/// называть ли доступность словом (`⛔ do not disturb`) или значком (`⛔`).
-fn context_parts(ctx: &ChatContext, cols: usize, wordy: bool) -> (Vec<String>, usize) {
+/// Меньше четырёх колонок на сообщение не тратимся: `«.»` ничего человеку не
+/// скажет, а место в сводке займёт.
+const MIN_STATUS_COLS: usize = 4;
+
+/// Части сводки, втиснутые в `cols`, и два счётчика для выбора версии строки:
+/// сколько частей уместилось ЦЕЛИКОМ и сколько вообще попало в строку (обрезанная
+/// удержана, но не цела). `wordy` — называть ли доступность словом
+/// (`⛔ do not disturb`) или значком (`⛔`).
+fn context_parts(ctx: &ChatContext, cols: usize, wordy: bool) -> (Vec<String>, usize, usize) {
     let mut parts: Vec<String> = Vec::new();
     let mut used = 0;
-    let mut lost = 0usize;
+    let mut whole = 0usize;
     macro_rules! part {
         ($piece:expr) => {
-            if !push_part(&mut parts, &mut used, cols, $piece) {
-                lost += 1;
+            if push_part(&mut parts, &mut used, cols, $piece) {
+                whole += 1;
             }
         };
     }
@@ -3094,7 +3102,23 @@ fn context_parts(ctx: &ChatContext, cols: usize, wordy: bool) -> (Vec<String>, u
         });
     }
     if let Some(status) = &ctx.status {
-        part!(format!("«{status}»"));
+        // Сообщение человека — самая дорогая часть сводки: оно дороже слова
+        // доступности, настроения и счётчика девайсов вместе. Прежняя политика
+        // «целиком или ничего» съедала его целиком на восьмидесяти колонках при
+        // статусе длиннее тридцати знаков — ровно то «сообщение статуса не
+        // показывается», из-за которого вся эта механика и появилась. Теперь оно
+        // доезжает обрезанным: половину фразы прочитать можно, ничего — нет.
+        let piece = format!("«{status}»");
+        if push_part(&mut parts, &mut used, cols, piece) {
+            whole += 1;
+        } else {
+            let sep = if parts.is_empty() { 0 } else { title_cols(CONTEXT_SEP) };
+            let left = cols.saturating_sub(used + sep);
+            if left >= MIN_STATUS_COLS {
+                parts.push(format!("«{}»", truncate_cols(status, left - 2)));
+                used = cols;
+            }
+        }
     }
     if let Some(mood) = &ctx.mood {
         part!(format!("🎭{mood}"));
@@ -3104,7 +3128,8 @@ fn context_parts(ctx: &ChatContext, cols: usize, wordy: bool) -> (Vec<String>, u
     if ctx.devices > 1 {
         part!(format!("{} devices", ctx.devices));
     }
-    (parts, lost)
+    let kept = parts.len();
+    (parts, whole, kept)
 }
 
 /// Собрать заголовок рамки: фиксированная часть [`chat_title`], динамическая
