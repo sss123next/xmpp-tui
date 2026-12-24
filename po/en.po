@@ -1,0 +1,18 @@
+# English catalog. The source strings are Russian (`msgid` is Russian), and an
+# untranslated phrase prints as Russian — `/lang` reports how much of the
+# catalog is really filled in.
+#
+# Empty `msgstr` means "not translated" and is never printed; `#, fuzzy` marks
+# a guess that `msgmerge` produced and no translator has confirmed, and such a
+# record is skipped as well.
+#
+# Regenerate the phrase list with `cargo run --example pot-extract --
+# po/xmpp-tui.pot`, then merge it with `msgmerge po/en.po po/xmpp-tui.pot`.
+msgid ""
+msgstr ""
+"Project-Id-Version: xmpp-tui\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"

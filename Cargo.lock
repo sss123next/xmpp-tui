@@ -5259,6 +5259,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "smallvec",
+ "syn 3.0.10",
  "tempfile",
  "time",
  "tokio",

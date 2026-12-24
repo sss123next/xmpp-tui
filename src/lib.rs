@@ -14,6 +14,9 @@ pub mod fuzzy;
 /// Длинные справки: список тем для `/help` + Tab и страницы для `/help <key>`.
 pub mod help;
 pub mod history;
+/// Локализация печатаемых строк: ключ — сама русская строка, каталог — gettext
+/// `.po`, отсутствие перевода означает «напечатать ключ».
+pub mod i18n;
 pub mod mam;
 /// Пути хранения по аккаунтам: своя поддиректория на каждый bare JID.
 pub mod paths;
@@ -153,6 +156,11 @@ impl EnvGuard {
 // Общие хелперы для тестов (make_app, make_msg_event, …).
 #[cfg(test)]
 pub(crate) mod test_harness;
+
+// Локализация: разбор `.po`, плюральные формулы из заголовка, мини-форматтер и
+// обещание, что на исходном языке вывод не меняется.
+#[cfg(test)]
+mod i18n_tests;
 
 // Интеграционные тесты MAM (scroll, expand, dedup, …).
 #[cfg(test)]
