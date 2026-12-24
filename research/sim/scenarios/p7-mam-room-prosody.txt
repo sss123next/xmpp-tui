@@ -18,13 +18,20 @@
 # и на «group by body» выглядел бы как дубль клиента (2026-12-23 на этом
 # спалились, пока не посмотрели на время станций).
 #
+# Замеры — в `$R` (drive.sh создаёт его и экспортирует). Раньше путь был
+# захардкожен как `$SIM_ROOT/run-mam-room-pr`, каталога никто не создавал, и
+# редирект умирал с кодом 1 на каждом замере — вердикт при этом оставался OK
+# (ошибка `sh:`-шага — наблюдение, не провал), а base.txt/дубли.txt просто не
+# существовали (2026-12-24, прогон p7-mam-room-prosody: 2 внешних шага из 4 с
+# ошибкой, ни одного замера).
+#
 #Prosody 13.0.8 (:5222, muc_mam), sim-1.toml, tester@localhost;
 #SIM_CLIENT_ENV=RUST_LOG=debug; SIM_SERVER_LOG=лог Prosody задаётся в скрипте
 #запуска (иначе drive.sh tail'ит журнал ejabberd).
 wait-socket:30
 pause:6
 cap:старт
-sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python -u research/sim/peer.py --jid peer@localhost --port 5222 --mode muc --to muc-mam@muc.localhost --nick pal --text архивная-реплика-пира --timeout 150" > ${SIM_ROOT:-/tmp/xmpp-srv}/run-mam-room-pr/peer-в-комнате.txt 2>&1 < /dev/null &
+sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python -u research/sim/peer.py --jid peer@localhost --port 5222 --mode muc --to muc-mam@muc.localhost --nick pal --text архивная-реплика-пира --timeout 150" > "$R/peer-в-комнате.txt" 2>&1 < /dev/null &
 pause:26
 cap:пир-в-комнате
 raw:/join muc-mam@muc.localhost tester
@@ -39,6 +46,6 @@ raw:/mam history
 ctl:Enter
 pause:22
 cap:после-архива
-sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db "select id, jid_remote, sender_jid, sender_nick, direction, body from messages order by id" > ${SIM_ROOT:-/tmp/xmpp-srv}/run-mam-room-pr/base.txt 2>&1
-sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db 'select count(*), timestamp, body from messages group by jid_remote, body, timestamp having count(*) > 1' > ${SIM_ROOT:-/tmp/xmpp-srv}/run-mam-room-pr/дубли.txt 2>&1
+sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db "select id, jid_remote, sender_jid, sender_nick, direction, body from messages order by id" > "$R/base.txt" 2>&1
+sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db 'select count(*), timestamp, body from messages group by jid_remote, body, timestamp having count(*) > 1' > "$R/дубли.txt" 2>&1
 sh:pkill -f '[p]eer.py --jid peer@localhost --port 5222' > /dev/null 2>&1; true

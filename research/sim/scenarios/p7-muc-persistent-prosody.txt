@@ -29,4 +29,4 @@ raw:/mam history
 ctl:Enter
 pause:15
 cap:после-архива
-sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db "select id, timestamp, sender_jid, sender_nick, direction, body from messages order by id" > ${SIM_ROOT:-/tmp/xmpp-srv}/run-muc-persistent/base.txt 2>&1
+sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db "select id, timestamp, sender_jid, sender_nick, direction, body from messages order by id" > "$R/base.txt" 2>&1
