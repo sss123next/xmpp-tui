@@ -971,6 +971,42 @@ See also: /config, /notify",
         see_also: &["config", "notify"],
     },
     HelpTopic {
+        key: "lang",
+        title: "/lang — interface language, without restarting",
+        summary: "lang    interface language: ru, en, zh, auto (prints coverage)",
+        body: "\
+Usage: /lang [ru|en|zh|auto]
+
+What it does
+   Switches the interface language right now, for every tab: the strings the
+   client prints, the roster labels it draws itself, this help. With no
+   argument it lists the languages built into the binary and, beside each,
+   how many phrases of the template it really has a translation for — a
+   phrase with no translation is printed in the source language, so a partly
+   translated interface is the normal state of affairs, not a broken one.
+   `auto` means `ask the environment`: LANGUAGE, then LC_ALL, LC_MESSAGES,
+   LANG; `C` and `POSIX` ask for nothing and leave the source language.
+
+Examples
+   /lang                  what is active, and what is available
+   /lang en               English
+   /lang zh               中文
+   /lang auto             whatever the locale asks for
+
+Gotchas
+   Only languages compiled into the binary can be picked: a catalog dropped
+   somewhere on disk is not read at runtime, and a code that is not one of
+   them is answered with the list. The switch does not survive a restart — on
+   start the config wins again, so keep it by setting `[ui] language` there
+   (see /config). Text already on screen keeps the language
+   it was printed in: a string is translated when it is produced, not when it
+   is drawn. The coverage count is worth reading before you switch — switching
+   to a language with few phrases changes few of them.
+
+See also: /config, /theme",
+        see_also: &["config", "theme"],
+    },
+    HelpTopic {
         key: "notify",
         title: "/notify — desktop notifications, on and off",
         summary: "notify  desktop notifications on/off (toggles with no argument)",

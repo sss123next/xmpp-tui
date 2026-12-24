@@ -94,6 +94,13 @@ roster_width = 26
 # Color theme: "edge" (default), "dark", or "light".
 theme = "edge"
 
+# Interface language: "auto" (default, taken from the environment — LANGUAGE,
+# LC_ALL, LC_MESSAGES, LANG), or one of the catalogs built into the binary:
+# "ru" (the source language), "en", "zh".  A phrase with no translation is
+# printed in the source language, so a partly translated interface is normal.
+# /lang switches the language at runtime; on start this value wins again.
+language = "auto"
+
 # Send mood (XEP-0107) via /mood command.  Receiving works always.
 send_mood = false
 

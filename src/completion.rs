@@ -86,6 +86,17 @@ const STATUS_SHOWS: &[&str] = &["chat", "away", "dnd", "xa"];
 /// Имена встроенных тем для `/theme`.
 const THEME_NAMES: &[&str] = &["edge", "dark", "light"];
 
+/// Коды языков для `/lang`. Отдельного перечня нет: берём тот же
+/// `i18n::available()`, что печатает `/lang` без аргументов, и дописываем `auto`
+/// — языком он не является, но как аргумент команды легален.
+fn language_codes() -> Vec<String> {
+    crate::i18n::available()
+        .iter()
+        .map(|l| l.code.to_string())
+        .chain(std::iter::once("auto".to_string()))
+        .collect()
+}
+
 /// Имена настроений XEP-0107 для `/mood`.
 const MOOD_NAMES: &[&str] = &[
     "afraid", "amazed", "angry", "annoyed", "anxious", "aroused",
@@ -128,6 +139,9 @@ pub fn find_candidates(
             }
             if prefix.ends_with("/theme ") || prefix.ends_with("/theme\t") {
                 return Some(THEME_NAMES.iter().map(|c| c.to_string()).collect());
+            }
+            if prefix.ends_with("/lang ") || prefix.ends_with("/lang\t") {
+                return Some(language_codes());
             }
             if prefix.ends_with("/mood ") || prefix.ends_with("/mood\t") {
                 return Some(MOOD_NAMES.iter().map(|c| c.to_string()).collect());
@@ -257,6 +271,20 @@ pub fn find_candidates(
                 .iter()
                 .filter(|c| c.starts_with(word))
                 .map(|c| c.to_string())
+                .collect();
+            if !matches.is_empty() {
+                return Some(matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/lang ` дополняем коды языков
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/lang ") || prefix.ends_with("/lang\t") {
+            let matches: Vec<String> = language_codes()
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .cloned()
                 .collect();
             if !matches.is_empty() {
                 return Some(matches);

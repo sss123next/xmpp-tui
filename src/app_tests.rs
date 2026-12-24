@@ -8148,6 +8148,97 @@ fn test_rawxml_refuses_an_unreadable_argument() {
     );
 }
 
+// --- /lang: язык интерфейса ------------------------------------------------
+
+/// Список без аргумента обязан перечислить все собранные языки: человек
+/// выбирает из того, что напечатано, а не из того, что держал в голове автор.
+#[test]
+fn test_lang_without_an_argument_lists_the_built_in_languages() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let before = app.buffers.active().messages.len();
+
+    handle_command("/lang", &mut app, &cmd_tx);
+    let log = &app.buffers.active().messages[before..];
+    for lang in crate::i18n::available() {
+        assert!(
+            log.iter()
+                .any(|line| line.contains(lang.code) && line.contains(lang.native)),
+            "в списке нет языка `{}` ({}) — получил: {log:?}",
+            lang.code,
+            lang.native
+        );
+    }
+    assert!(
+        log.iter().any(|line| line.contains("[ui] language")),
+        "список обязан сказать, чем закрепить язык после перезапуска: {log:?}"
+    );
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "язык решает приложение — воркеру слать нечего"
+    );
+}
+
+#[test]
+fn test_lang_switches_the_language_without_touching_the_worker() {
+    let _guard = crate::i18n::lock_language();
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let before = crate::i18n::code();
+    assert_ne!(before, "en", "до вызова язык обязан быть не английский");
+
+    handle_command("/lang en", &mut app, &cmd_tx);
+    assert_eq!(crate::i18n::code(), "en", "команда обязана переключить язык");
+    let last = app.buffers.active().messages.last().unwrap().clone();
+    assert!(last.contains("en"), "отклик обязан назвать новый язык: {last}");
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "переключение языка не отправляет на сервер ничего"
+    );
+}
+
+/// `auto` — не язык, а «определи по локали». Отказ на него был бы отказом на
+/// значение, которое сама же подсказка и предлагает.
+#[test]
+fn test_lang_auto_asks_the_locale_instead_of_refusing() {
+    let _guard = crate::i18n::lock_language();
+    let mut app = make_app();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/lang auto", &mut app, &cmd_tx);
+    let last = app.buffers.active().messages.last().unwrap().clone();
+    assert!(
+        !last.contains("неизвестный"),
+        "`auto` — легальное значение, а получен отказ: {last}"
+    );
+    assert_eq!(
+        crate::i18n::code(),
+        crate::i18n::autodetect(),
+        "`auto` обязан взять язык из окружения"
+    );
+}
+
+/// Код, которого нет в сборке, не вправе менять язык молча: человек прочитал
+/// бы «ничего не произошло» без объяснения причины.
+#[test]
+fn test_lang_refuses_a_code_that_was_not_built_in() {
+    let _guard = crate::i18n::lock_language();
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let before = crate::i18n::code();
+
+    handle_command("/lang kk", &mut app, &cmd_tx);
+    assert_eq!(crate::i18n::code(), before, "неизвестный код не меняет язык");
+    assert!(cmd_rx.try_recv().is_err(), "на мусор команда не шлётся");
+    let last = app.buffers.active().messages.last().unwrap().clone();
+    for lang in crate::i18n::available() {
+        assert!(
+            last.contains(lang.code),
+            "отказ обязан перечислить доступные коды, а в ответе: {last}"
+        );
+    }
+}
+
 // --- /notify: тумблер OSC 777-тостов ---------------------------------------
 
 /// В отличие от `/rawxml` решение принимает само приложение: воркер тостом не

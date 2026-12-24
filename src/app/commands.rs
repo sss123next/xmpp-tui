@@ -398,6 +398,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
+        name: "lang",
+        usage: "/lang [ru|en|zh|auto]",
+        about: "show/set interface language",
+        requires_args: false,
+    },
+    CommandHelp {
         name: "notify",
         usage: "/notify [on|off]",
         about: "toggle desktop notifications for messages while unfocused",
@@ -1346,6 +1352,67 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     ));
                 }
             }
+        }
+        "/lang" => {
+            // Язык — состояние процесса, а не поле `App`: каталог читают и
+            // модули за пределами TUI. Конфиг команда не переписывает: после
+            // перезапуска действует `[ui] language`, и человек, ожидавший
+            // обратного, читает это же в подсказке внизу списка.
+            let requested = args.trim();
+            if requested.is_empty() {
+                let active = crate::i18n::code();
+                let (done, total) = crate::i18n::coverage(active);
+                active_chat_log_mut(app).push(format!(
+                    "ℹ {} — {}",
+                    crate::t!("язык интерфейса: {} ({})", active, crate::i18n::native(active)),
+                    crate::t!("переведено {} из {}", done, total)
+                ));
+                for lang in crate::i18n::available() {
+                    let (done, total) = crate::i18n::coverage(lang.code);
+                    let mark = if lang.code == active { "*" } else { " " };
+                    active_chat_log_mut(app).push(format!(
+                        "  {} {:<3} {:<9} {}/{}",
+                        mark, lang.code, lang.native, done, total
+                    ));
+                }
+                active_chat_log_mut(app).push(
+                    crate::t!("сменить: /lang <код> · после перезапуска действует [ui] language")
+                        .to_string(),
+                );
+                return;
+            }
+            // `auto` — не язык, а «определи по локали»: его понимает только
+            // автоопределение, поэтому сворачиваем до кода заранее.
+            let chosen = if requested.eq_ignore_ascii_case("auto") {
+                crate::i18n::autodetect()
+            } else {
+                requested
+            };
+            if !crate::i18n::set(chosen) {
+                let codes: Vec<&str> = crate::i18n::available()
+                    .iter()
+                    .map(|l| l.code)
+                    .chain(std::iter::once("auto"))
+                    .collect();
+                active_chat_log_mut(app).push(format!(
+                    "ℹ {}",
+                    crate::t!("неизвестный язык '{}', доступны: {}", requested, codes.join(", "))
+                ));
+                return;
+            }
+            // Текст меняет ширину строк, а значит и переносы: кэш высот,
+            // посчитанный старым языком, так же недостоверен, как посчитанный
+            // старой темой.
+            app.height_cache.borrow_mut().clear();
+            // Канонический код, а не набранный: `/lang EN` должен отрапортовать
+            // то имя, которое есть в сборке, а не эхо ввода.
+            let active = crate::i18n::code();
+            let (done, total) = crate::i18n::coverage(active);
+            active_chat_log_mut(app).push(format!(
+                "ℹ {} — {}",
+                crate::t!("язык интерфейса: {} ({})", active, crate::i18n::native(active)),
+                crate::t!("переведено {} из {}", done, total)
+            ));
         }
         "/notify" => {
             // В отличие от `/rawxml` команде уезжать некуда: тост решает

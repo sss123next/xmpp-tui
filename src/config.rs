@@ -101,6 +101,12 @@ pub struct UiConfig {
     /// Что делают жесты прокрутки: колесо и стрелки.
     #[serde(default)]
     pub keys: KeysConfig,
+    /// Язык интерфейса: `ru` (исходник), `en`, `zh` — или `auto`, тогда берётся
+    /// из переменных окружения (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`), а
+    /// если и там ничего знакомого — из `ru`. Неизвестное значение печатает
+    /// предупреждение и оставляет `auto`. Меняется на лету командой `/lang`.
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 /// Действие, назначаемое на жест прокрутки (`ui.keys.*`).
@@ -283,8 +289,15 @@ impl Default for UiConfig {
             status: StatusConfig::default(),
             mood: MoodConfig::default(),
             keys: KeysConfig::default(),
+            language: default_language(),
         }
     }
+}
+
+/// Язык по умолчанию — `auto`: пока человек не высказался, клиент слушает его
+/// собственную локаль, а не навязывает русский.
+fn default_language() -> String {
+    "auto".to_string()
 }
 
 fn default_input_expand_pct() -> u16 {

@@ -455,6 +455,13 @@ async fn main_async() -> color_eyre::Result<()> {
         xmpp_tui::theme::Theme::edge()
     });
 
+    // Язык интерфейса. `[ui] language = "auto"` означает «загляни в окружение»,
+    // поэтому применяется именно `configure`, а не голое `set`. Здесь, а не
+    // позже: каталог, подменённый между кадрами, оставил бы половину интерфейса
+    // на одном языке, а половину — на другом.
+    let language = xmpp_tui::i18n::configure(&cfg.ui.language);
+    tracing::info!("[ui] language = '{}' -> активен '{}'", cfg.ui.language, language);
+
     // Запуск TUI (блокирует до выхода)
     let history_for_tui = xmpp_client.history.clone();
     let res = tui::run_tui(

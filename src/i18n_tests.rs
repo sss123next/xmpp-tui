@@ -573,6 +573,35 @@ fn покрытие_каталога_не_выходит_за_размер_ша�
     assert_eq!(i18n::coverage("fr"), (0, total), "чужой код — ноль переводов");
 }
 
+/// Список языков растёт из `LANGUAGES`, а `usage` команды, строка списка тем и
+/// страница справки пишутся руками. Без этого сторожа четвёртый каталог
+/// появился бы в бинарнике и не появился бы в подсказке: человек не нашёл бы
+/// язык, который клиент на самом деле умеет.
+#[test]
+fn подсказка_команды_знает_все_собранные_языки() {
+    let command = crate::app::commands::COMMAND_HELP
+        .iter()
+        .find(|c| c.name == "lang")
+        .expect("`/lang` есть в справочнике команд");
+    let page = crate::help::find("lang").expect("страница справки `/lang` есть");
+    for code in i18n::available().iter().map(|l| l.code).chain(["auto"]) {
+        assert!(
+            command.usage.contains(code),
+            "в usage `{}` нет кода `{code}`",
+            command.usage
+        );
+        assert!(
+            page.summary.contains(code) && page.body.contains(code),
+            "на странице `/lang` нет кода `{code}`: {code} не увидят ни в списке тем, \
+             ни в теле страницы"
+        );
+    }
+    assert!(
+        page.body.contains("[ui] language"),
+        "страница обязана сказать, чем закрепить язык после перезапуска"
+    );
+}
+
 // --- Хранитель переменных локали -----------------------------------------
 
 const LOCALE_VARS: &[&str] = &["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"];
