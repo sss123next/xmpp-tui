@@ -733,11 +733,7 @@ impl History {
         )?;
         let row_id = tx.last_insert_rowid();
         for id in ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
-                 VALUES (?1, ?2, ?3)",
-                params![id.value, id.kind.as_str(), row_id],
-            )?;
+            put_id(&tx, id.value, id.kind, row_id)?;
         }
         tx.commit()?;
         Ok(Some(row_id))
@@ -814,11 +810,7 @@ impl History {
         kind: IdKind,
         message_id: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO message_ids (sid, kind, message_id) VALUES (?1, ?2, ?3)",
-            params![sid, kind.as_str(), message_id],
-        )?;
-        Ok(())
+        put_id(&self.conn, sid, kind, message_id)
     }
 
     /// Поиск по FTS5.
@@ -1795,6 +1787,40 @@ pub(crate) mod mock {
 // Миграция схемы
 // ---------------------------------------------------------------------------
 
+/// Зарегистрировать идентификатор станзы, привязав его к строке.
+///
+/// Одно число законно принадлежит сразу двум сортам: ejabberd выдаёт комнатное
+/// клеймо XEP-0359 (`<stanza-id by=room>`) тем же номером, что и ключ записи
+/// архива, — `mod_mam` пишет в обе метки один счётчик. А `message_ids.sid` —
+/// PRIMARY KEY, то есть на строку с таким ключом приходится одна запись, и
+/// занимает её тот, кто пришёл первым: живая комнатная реплика приходит раньше
+/// архивной выкладки и регистрирует число как `stanza`. Обычным
+/// `INSERT OR IGNORE` `result` при этом молча выбрасывался навсегда — а именно
+/// `result` есть единственный след того, что станза лежала в архиве (живой
+/// прогон `p4-muc-ejabberd-arch`, 2026-12-24: строка вечно стояла с
+/// `ids=origin,stanza`, хотя ejabberd выдал её из `mod_mam_archive`). Поэтому
+/// для `result` сорт ещё и апгрейдим: привязка (sid → строка) не меняется, а
+/// дедупликация смотрит только на `sid` — `kind` информационный.
+fn put_id(
+    conn: &rusqlite::Connection,
+    sid: &str,
+    kind: IdKind,
+    message_id: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    conn.execute(
+        "INSERT OR IGNORE INTO message_ids (sid, kind, message_id) VALUES (?1, ?2, ?3)",
+        params![sid, kind.as_str(), message_id],
+    )?;
+    if kind == IdKind::Result {
+        conn.execute(
+            "UPDATE message_ids SET kind = 'result'
+             WHERE sid = ?1 AND message_id = ?2 AND kind = 'stanza'",
+            params![sid, message_id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Дописать к уже сохранённой строке идентификаторы той же станции.
 ///
 /// Копия станции — не повод выбрасывать её id: `result` есть единственный след
@@ -1808,11 +1834,7 @@ fn attach_ids(
     ids: &[MessageId<'_>],
 ) -> Result<(), Box<dyn std::error::Error>> {
     for id in ids {
-        tx.execute(
-            "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
-             VALUES (?1, ?2, ?3)",
-            params![id.value, id.kind.as_str(), row_id],
-        )?;
+        put_id(tx, id.value, id.kind, row_id)?;
     }
     // Те же правила, что при вставке: в `stanza_id` — первый id не из архива,
     // в `mam_id` — id записи архива.
@@ -2311,6 +2333,89 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(history.count().unwrap(), 1);
+    }
+
+    /// ejabberd выдаёт комнатное клеймо XEP-0359 (`<stanza-id by=room>`) тем же
+    /// числом, что и ключ записи архива: одна строка `sid` законно принадлежит
+    /// двум сортам, а `sid` — PRIMARY KEY. Живая реплика комнаты занимает ключ
+    /// сортом `stanza` раньше выкладки — `result` при этом обязан выжить
+    /// (апгрейдом сорта), иначе строка навсегда останется без единственного
+    /// следа архива (живой прогон `p4-muc-ejabberd-arch`, 2026-12-24).
+    #[test]
+    fn test_комнатное_клеймо_равное_ключу_архива_не_съедает_result() {
+        let (history, _dir) = open_test_db("stamp_eq_key");
+        let now = 1_700_000_000;
+
+        // Отправляем свою фразу: на исходе известен только наш `@id`.
+        let sent = [MessageId::new("xtui-7", IdKind::Origin)];
+        let row_id = history
+            .insert_with_ids(
+                "me@t",
+                "room@conference.t",
+                "выкладка",
+                Direction::Outgoing,
+                now,
+                &sent,
+            )
+            .unwrap()
+            .expect("исходящая строка пишется");
+
+        // Комнатная реплика (XEP-0045 §7.4): тот же `@id` плюс клеймо комнаты,
+        // численно равное будущему ключу архива.
+        let echo = [
+            MessageId::new("xtui-7", IdKind::Origin),
+            MessageId::new("1798", IdKind::Stanza),
+        ];
+        assert!(history
+            .insert_with_ids(
+                "me@t",
+                "room@conference.t",
+                "выкладка",
+                Direction::Incoming,
+                now,
+                &echo,
+            )
+            .unwrap()
+            .is_none());
+
+        // `/mam fillgaps`: та же станция под обёрткой `<result>`, `@id`
+        // обёртки — то же число 1798.
+        let archived = [
+            MessageId::new("1798", IdKind::Result),
+            MessageId::new("xtui-7", IdKind::Origin),
+        ];
+        assert!(history
+            .insert_with_ids(
+                "me@t",
+                "room@conference.t",
+                "выкладка",
+                Direction::Incoming,
+                now + 12,
+                &archived,
+            )
+            .unwrap()
+            .is_none());
+        assert_eq!(history.count().unwrap(), 1, "одна станция — одна строка");
+
+        let kind: String = history
+            .conn
+            .query_row(
+                "SELECT kind FROM message_ids WHERE sid = '1798'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            kind, "result",
+            "выкладка обязана оставить сорт result, даже если ключ уже \
+             занят комнатным клеймом той же строки"
+        );
+        let row = history.get_by_id(row_id).unwrap().unwrap();
+        assert_eq!(
+            row.mam_id.as_deref(),
+            Some("1798"),
+            "колонка mam_id живёт в согласии с message_ids"
+        );
     }
 
     /// Исходящее сообщение опознаётся в архиве по `@id`, который мы поставили
