@@ -16,11 +16,14 @@
 # ещё пока пир поднимается.
 #
 #ejabberd 26.09, sim-2-solo.toml (:5322), SIM_JID=lonely@localhost; вторая
-#сторона — peer.py от stranger@localhost.
+#сторона — peer.py от stranger@localhost. Порт пира — `${SIM_PEER_PORT}`
+# (5322 ejabberd / 5222 Prosody), как в p7-remove-seeded.txt: сценарий переносим
+# на оба сервера, для Prosody нужен sim-1-solo.toml (тот же lonely@localhost на
+# :5222) и SIM_PEER_PORT=5222.
 wait-socket:30
 pause:6
 cap:старт-пустой-ростер
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to lonely@localhost --text 'одинокий, купите слонов партии C'" 2>&1 | tail -3
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to lonely@localhost --text 'одинокий, купите слонов партии C'" 2>&1 | tail -3
 wait-line:Strangers
 pause:1
 cap:незнакомец-при-пустом-ростере
@@ -29,7 +32,7 @@ ctl:Enter
 wait-line:▸ stranger@localhost
 pause:1
 cap:чат-стал-видимым-соло
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to lonely@localhost --text 'вторая реплика уже в чате соло партии D'" 2>&1 | tail -3
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to lonely@localhost --text 'вторая реплика уже в чате соло партии D'" 2>&1 | tail -3
 wait-line:вторая реплика уже в чате соло партии D
 pause:2
 cap:реплика-пришла-в-чат-соло

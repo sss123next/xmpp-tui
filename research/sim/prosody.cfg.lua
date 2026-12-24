@@ -32,20 +32,20 @@ plugin_paths = {}
 -- доступная учётная запись. Сервер слушает только 127.0.0.1.
 run_as_root = true
 
--- Документированная форма: logging = { files = { уровень = путь } }. Ключ `log`
--- с вложенным levels — синтаксис Prosody 0.9: у 13.0.8 он не вызывается, файл
--- не создавался, и диагностика терялась молча.
-logging = {
-   -- Уровень консоли задаёт `console`, а не `verbose`: последний ключ 13.0.8 не
-   -- распознаёт, и в stdout оставался только info — без входящих станций и без
-   -- причин отказов. Файлы логов в этом nix-билде не создаются вообще (каталог
-   -- logs остаётся пустым), поэтому консоль — единственный трассировщик.
-   console = "debug";
-   files = {
-      info = "/tmp/xmpp-srv/prosody/logs/prosody.log";
-      debug = "/tmp/xmpp-srv/prosody/logs/debug.log";
-      error = "/tmp/xmpp-srv/prosody/logs/error.log";
-   };
+-- Prosody 13 читает ПРАВИЛА из опции `log` (core/loggingmanager.lua:149:
+-- config.get("*", "log")), а не устаревший `logging = { console = ...; files = ... }`:
+-- старый блок не читался вовсе, и в stdout не попало ни одной debug-строки —
+-- молча, без ошибки в конфиге. Форма правила — массив таблиц { to = ...;
+-- levels = { min = ... } }. Каталог logs сервер не создаёт, нужен mkdir -p.
+-- Консоль оставлена на info: debug на 5222 засоряет stdout.log (его забирает
+-- drive.sh), подробный след пишется в debug.log — на него указывают прогоны
+-- Prosody через SIM_SERVER_LOG.
+log = {
+   { to = "console"; levels = { min = "info" } };
+   { to = "file"; levels = { min = "info" };
+     filename = "/tmp/xmpp-srv/prosody/logs/prosody.log"; timestamps = true };
+   { to = "file"; levels = { min = "debug" };
+     filename = "/tmp/xmpp-srv/prosody/logs/debug.log"; timestamps = true };
 }
 
 admins = { "admin@localhost" }
