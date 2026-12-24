@@ -1416,8 +1416,14 @@ impl App {
                     }
                     msg.bodies
                         .insert(xmpp_parsers::message::Lang::default(), body.clone());
-                    if let Ok(oob_el) = oob_xml.parse::<minidom::Element>() {
-                        msg.payloads.push(oob_el);
+                    match oob_xml.parse::<minidom::Element>() {
+                        Ok(oob_el) => msg.payloads.push(oob_el),
+                        // Ссылка уйдёт хотя бы телом, но молчать нельзя: без
+                        // OOB-элемента её не увидят как ссылку клиенты, знающие
+                        // XEP-0066, а причиной будет наша сборка станции.
+                        Err(e) => {
+                            tracing::warn!("OOB-элемент не собрался ({e}): {oob_xml}");
+                        }
                     }
                     let _ = cmd_tx.send(XmppCommand::SendStanza(msg.into()));
 

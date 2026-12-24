@@ -277,7 +277,11 @@ impl FtState {
 // HTTP Upload helpers
 // ---------------------------------------------------------------------------
 
-/// Экранирование XML-атрибута, взятого из чужой файловой системы.
+/// Экранирование XML-подстановки, взятой из чужих данных.
+///
+/// Работает и в позиции атрибута, и в позиции текста: `&`, `<` и `>` обязаны
+/// быть экранированы там и там, а `'` с `"` лишними в тексте не бывают —
+/// парсер раскодирует их обратно, и round-trip сохраняется.
 ///
 /// Имя файла уходит в станзу как есть (см. `build_slot_request`), а приходит из
 /// FS, где законен и `&`, и `<`, и кавычка. Атрибут ограничен одинарными
@@ -305,9 +309,13 @@ fn xml_escape_attr(s: &str) -> String {
 /// percent-encode на этом месте возвращал серверу другое имя (и просил положить
 /// в архив файл с именем вида `tr%C3%A8s%20cool.jpg`), а сервер, который всё же
 /// вставил имя в URL сырым, кодировал его второй раз. Экранируется только
-/// синтаксис XML. Размер — точный в байтах, content-type — MIME.
+/// синтаксис XML — и оба строковых атрибута, а не один: MIME выбирается по
+/// расширению, расширение берётся из того же чужого имени файла, так что
+/// кавычка в `content-type` стоит ровно тех же усилий, что и в `filename`, а
+/// закрывает она атрибут и дописывает рядом чужой. Размер — точный в байтах.
 pub fn build_slot_request(filename: &str, file_size: u64, mime_type: &str) -> String {
     let escaped = xml_escape_attr(filename);
+    let mime = xml_escape_attr(mime_type);
     format!(
         r#"<request xmlns='{ns}'
     filename='{escaped}'
@@ -316,7 +324,7 @@ pub fn build_slot_request(filename: &str, file_size: u64, mime_type: &str) -> St
         ns = NS_HTTP_UPLOAD,
         escaped = escaped,
         size = file_size,
-        mime = mime_type,
+        mime = mime,
     )
 }
 
@@ -599,8 +607,19 @@ pub fn conventional_upload_candidates(server: &str) -> Vec<Jid> {
 }
 
 /// Построить XML <x xmlns='jabber:x:oob'> для Out-of-Band Data (XEP-0066 §3.1).
+///
+/// Ссылку выдаёт upload-компонент, и на нашу сторону она уже прошла XML-парсер:
+/// `&`, `<` и кавычки в ней законны (на проводе они были экранированы). В нашей
+/// станции они печатались бы текстом элемента — голый `&` ронял разбор (станция
+/// не уходила вовсе, и вызывающий код терял OOB молча), а `</url>` дорисовывал
+/// произвольные элементы от нашего имени. Экранирование здесь не косметика:
+/// это граница «чужие данные → наша станция».
 pub fn build_oob_xml(url: &str) -> String {
-    format!(r#"<x xmlns='{ns}'><url>{url}</url></x>"#, ns = NS_OOB)
+    format!(
+        r#"<x xmlns='{ns}'><url>{url}</url></x>"#,
+        ns = NS_OOB,
+        url = xml_escape_attr(url),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -770,11 +789,23 @@ mod tests {
     }
 
     #[test]
-    fn test_размер_и_тип_уходят_числом_и_mime_без_экранирования() {
+    fn test_обычные_размер_и_mime_уходят_в_станзу_без_изменений() {
         let xml = build_slot_request("файл.bin", 4_294_967_296, "application/octet-stream");
         let elem: minidom::Element = xml.parse().expect("станза разбирается");
         assert_eq!(elem.attr("size"), Some("4294967296"));
         assert_eq!(elem.attr("content-type"), Some("application/octet-stream"));
+    }
+
+    #[test]
+    fn test_content_type_с_кавычкой_не_дорисовывает_атрибут() {
+        // `filename` экранировался, а `content-type` в той же станции — нет,
+        // хотя приходит из того же пути: имя файла диктует расширение, а
+        // расширение диктует MIME. Кавычка внутри закрывала атрибут и
+        // дописывала рядом чужой.
+        let mime = "text/plain' spoofed='x";
+        let xml = build_slot_request("отчёт.png", 10, mime);
+        let elem: minidom::Element = xml.parse().expect("станза разбирается");
+        assert_eq!(elem.attr("content-type"), Some(mime), "тип обрезан кавычкой:\n{xml}");
     }
 
     #[test]
@@ -1175,6 +1206,65 @@ mod tests {
             .find(|c| c.is("url", "jabber:x:oob"))
             .expect("should have <url> child");
         assert_eq!(url.text(), "https://download.example.org/file.jpg");
+    }
+
+    #[test]
+    fn test_ссылка_с_амперсандом_доезжает_в_oob_без_потерь() {
+        // URL строит upload-компонент, и `?token=…&exp=…` в нём законен. Без
+        // экранирования станза не разбирается, а вызывающий код теряет OOB
+        // -элемент молча: в чат уходит сообщение без ссылки.
+        let url = "https://upload.example.org/f/abc?token=1&exp=2";
+        let xml = build_oob_xml(url);
+        let elem: minidom::Element = xml
+            .parse()
+            .unwrap_or_else(|e| panic!("станза со ссылкой не разобрана ({e}):\n{xml}"));
+        assert_eq!(
+            elem.children()
+                .find(|c| c.is("url", NS_OOB))
+                .map(|c| c.text()),
+            Some(url.to_string()),
+            "ссылка исказилась в OOB"
+        );
+    }
+
+    #[test]
+    fn test_ссылка_не_закрывает_url_и_не_дорисовывает_элемент() {
+        // Текст из чужого ответа печатается в нашей исходящей станции — ровно
+        // класс CVE-2026-113867. Голый `</url>` превращает ответ компонента в
+        // произвольный XML, отправленный от нашего имени.
+        let xml = build_oob_xml("https://e/f</url><spoofed/>");
+        let elem: minidom::Element = xml
+            .parse()
+            .unwrap_or_else(|e| panic!("станза не разобрана ({e}):\n{xml}"));
+        assert_eq!(elem.children().count(), 1, "в <x> вырос чужой элемент:\n{xml}");
+    }
+
+    #[test]
+    fn test_любая_ссылка_из_ответа_компонента_не_ломает_станзу() {
+        // `get_url` пришёл из XML-атрибута, то есть это уже расшифрованный
+        // текст: `&`, `<`, `"` и кавычки в нём законны (на проводе они были бы
+        // экранированы), а управляющих символов нет вовсе — XML 1.0 их не
+        // пропускает. Значит разбор исходящей станции обязан удаваться для
+        // любого такого адреса, и предупреждение в вызывающем коде остаётся
+        // подстраховкой, а не штатной веткой.
+        for url in [
+            "https://u/f?a=1&b=2",
+            "https://u/f?t=<script>&x=\"y'z\"",
+            "https://u/файл #1.png",
+            "https://u/f?tok=%D1%82&",
+            "https://u/f/x</url></x><y/>",
+        ] {
+            let xml = build_oob_xml(url);
+            let elem: minidom::Element = xml
+                .parse()
+                .unwrap_or_else(|e| panic!("станза со ссылкой {url:?} не разобрана ({e}):\n{xml}"));
+            let urls: Vec<String> = elem
+                .children()
+                .filter(|c| c.is("url", NS_OOB))
+                .map(|c| c.text())
+                .collect();
+            assert_eq!(urls, vec![url.to_string()], "ссылка {url:?} исказилась");
+        }
     }
 
     // --- UploadSlotError Display ---
