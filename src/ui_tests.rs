@@ -3717,6 +3717,11 @@ use crate::test_harness::*;
     }
 
 
+    /// Широкий терминал: сводке есть где разлечься, и она обязана показать всё,
+    /// что знает. Узкие случаи — в
+    /// [`test_a_narrow_header_keeps_the_message_and_gives_up_the_word`].
+    const WIDE: usize = 200;
+
     /// Сводка об открытом разговоре не имеет права превращать заголовок в
     /// ёлку: один девайс — норма, а не сведение. Доступность же рисуется
     /// всегда, включая онлайн: прежняя молчаливость выворачивала смысл —
@@ -3732,12 +3737,12 @@ use crate::test_harness::*;
             ..Default::default()
         };
         assert_eq!(
-            chat_context_line(&online),
-            "●",
+            chat_context_line(&online, WIDE),
+            "● available",
             "живой собеседник обязан быть виден, а не молчать"
         );
         assert_eq!(
-            chat_context_line(&ChatContext::default()),
+            chat_context_line(&ChatContext::default(), WIDE),
             "",
             "пока нет ни одной станции — сказать нечего"
         );
@@ -3750,8 +3755,8 @@ use crate::test_harness::*;
             ..Default::default()
         };
         assert_eq!(
-            chat_context_line(&ctx),
-            "⛔ · «обед» · 🎭happy · 2 devices",
+            chat_context_line(&ctx, WIDE),
+            "⛔ do not disturb · «обед» · 🎭happy · 2 devices",
             "порядок и вид сводки поменялись"
         );
     }
@@ -3768,8 +3773,8 @@ use crate::test_harness::*;
             ..Default::default()
         };
         assert_eq!(
-            chat_context_line(&ctx),
-            "● · 🎭happy (кофе привёз)",
+            chat_context_line(&ctx, WIDE),
+            "● available · 🎭happy (кофе привёз)",
             "онлайн или подпись настроения потерялись из сводки"
         );
     }
@@ -3785,17 +3790,17 @@ use crate::test_harness::*;
             topic: Some("Пятница".into()),
             ..Default::default()
         };
-        assert_eq!(chat_context_line(&room), "👥 12 · «Пятница»");
+        assert_eq!(chat_context_line(&room, WIDE), "👥 12 · «Пятница»");
         let topic_only = ChatContext {
             topic: Some("Пятница".into()),
             ..Default::default()
         };
-        assert_eq!(chat_context_line(&topic_only), "«Пятница»");
+        assert_eq!(chat_context_line(&topic_only, WIDE), "«Пятница»");
         let empty_room = ChatContext {
             occupants: Some(0),
             ..Default::default()
         };
-        assert_eq!(chat_context_line(&empty_room), "👥 0");
+        assert_eq!(chat_context_line(&empty_room, WIDE), "👥 0");
     }
 
     /// Заголовок режется по экранным колонкам и всегда с правого края сводки:
@@ -4001,6 +4006,58 @@ use crate::test_harness::*;
             app.contact_moods["alice@example.org"].name, "happy",
             "ростер обязан брать имя, а не подпись"
         );
+    }
+
+
+    /// Приехавшая `<show>dnd</show><status>обед</status>` обязана отразиться в
+    /// заголовке словом и цитатой: `⛔` без слова различает только тот, кто эту
+    /// глифу нарисовал, а без текста `<status/>` заголовок молчит о том, что
+    /// человек написал о себе сам. Проверка идёт через станцию, а не через
+    /// готовый `ChatContext` — путь от XML до рамки тоже часть договора.
+    #[test]
+    fn test_the_header_words_the_show_and_shows_the_status_text() {
+        let mut app = make_app();
+        let from: Jid = "alice@example.org/phone".parse().unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Dnd);
+        pres.statuses
+            .insert(xmpp_parsers::message::Lang::default(), "обед".into());
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+        let ctx = app.context_of("alice@example.org", crate::buffer::BufferKind::Chat);
+        assert_eq!(
+            chat_context_line(&ctx, WIDE),
+            "⛔ do not disturb · «обед»",
+            "заголовок потерял слово или сообщение статуса"
+        );
+    }
+
+
+    /// Узкий чат: слово доступности стоит четырнадцать колонок, сообщение
+    /// человека — шесть. Не влезли оба — отступное даёт слово: значок остаётся,
+    /// `«обед»` остаётся, а `do not disturb` уступает. Прежняя обрезка с правого
+    /// края теряла сообщение ровно тогда, когда человек написал его первым, —
+    /// сводка выглядела так, будто клиент его не показывает.
+    #[test]
+    fn test_a_narrow_header_keeps_the_message_and_gives_up_the_word() {
+        let ctx = ChatContext {
+            presence: Some(RosterPresence::Dnd),
+            status: Some("обед".into()),
+            ..Default::default()
+        };
+        // С запасом на развёрнутую сводку: `⛔ do not disturb · «обед»`.
+        assert_eq!(
+            chat_context_line(&ctx, 30),
+            "⛔ do not disturb · «обед»",
+            "туда, где влезало, не влезло"
+        );
+        // На полстроки меньше: слово уходит, сообщение остаётся.
+        assert_eq!(
+            chat_context_line(&ctx, 12),
+            "⛔ · «обед»",
+            "слово вытеснило сообщение человека"
+        );
+        // Совсем узко: не влезает даже сообщение — тогда остаётся значок.
+        assert_eq!(chat_context_line(&ctx, 2), "⛔");
     }
 
 

@@ -320,7 +320,35 @@ use crate::test_harness::*;
         // Проверяем статус-буфер
         let status = &app.buffers.buffers[0];
         let last = status.messages.last().unwrap();
-        assert!(last.contains("is Away"), "статус-буфер: {last}");
+        assert!(last.contains("is away"), "статус-буфер: {last}");
+    }
+
+
+    /// Журнал присутствия называет доступность словом и приводит текст
+    /// `<status/>`. Прежде в строке стояло `Debug`-имя варианта (`Xa`), которое
+    /// на проводе зовётся `xa`, а сообщение человека в журнал не попадало
+    /// никогда: оставалось искать его в `/whois`, где к моменту поиска оно уже
+    /// могло смениться.
+    #[test]
+    fn test_the_presence_journal_words_the_show_and_keeps_the_message() {
+        let mut app = make_app();
+        let from = Jid::from_str("alice@example.org/Conversations~d4IM").unwrap();
+        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        pres.show = Some(xmpp_parsers::presence::Show::Xa);
+        pres.statuses
+            .insert(xmpp_parsers::message::Lang::default(), "вернусь к шести".into());
+        app.handle_xmpp_event(XmppEvent::Presence(pres, from));
+
+        let line = app.buffers.buffers[0].messages.last().unwrap().clone();
+        assert!(
+            line.contains("is extended away"),
+            "тип не назван словом: {line}"
+        );
+        assert!(
+            line.contains("вернусь к шести"),
+            "сообщение статуса потерялось: {line}"
+        );
+        assert!(!line.contains("Xa"), "в журнал уехало Debug-имя: {line}");
     }
 
 

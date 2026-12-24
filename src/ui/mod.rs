@@ -2985,6 +2985,46 @@ fn truncate_cols(s: &str, cols: usize) -> String {
     out
 }
 
+/// Разделитель частей сводки. Одна константа на сборку строки и на подсчёт
+/// колонок: разъехаться им — значит обрезать то, что по расчёту влезало.
+const CONTEXT_SEP: &str = " · ";
+
+/// Разделитель между фиксированной частью заголовка и сводкой.
+const TITLE_SEP: &str = " │ ";
+
+/// Правая половина заголовка рамки: сколько экранных колонок остаётся сводке
+/// после фиксированной части [`chat_title`] и счётчика поиска. Считается отсюда
+/// одним местом — сводка ужимается по тому же остатку, которым её потом режет
+/// [`fit_chat_title`], и не бывает «влезает по бюджету, обрезано по факту».
+pub fn context_room(fixed: &str, search: &str, cols: u16) -> usize {
+    (cols as usize)
+        .saturating_sub(title_cols(fixed) + title_cols(&title_search_part(search)))
+        .saturating_sub(title_cols(TITLE_SEP))
+}
+
+/// Хвост заголовка со счётчиком поиска (`  |  🔍 3/12`).
+fn title_search_part(search: &str) -> String {
+    if search.is_empty() {
+        String::new()
+    } else {
+        format!("  |  {search}")
+    }
+}
+
+/// Добавляет часть сводки, если она целиком влезает в остаток колонок. Возвращает
+/// `false` и ничего не меняет, когда не влезла: сводка обрывается на границе
+/// части, а не посередине `do not disturb`.
+fn push_part(parts: &mut Vec<String>, used: &mut usize, cols: usize, piece: String) -> bool {
+    let sep_cols = if parts.is_empty() { 0 } else { title_cols(CONTEXT_SEP) };
+    let need = *used + title_cols(&piece) + sep_cols;
+    if need > cols {
+        return false;
+    }
+    *used = need;
+    parts.push(piece);
+    true
+}
+
 /// Динамическая сводка об открытом разговоре — правая половина заголовка
 /// рамки чата: как доступен собеседник, что он написал о себе, его настроение
 /// и сколько у него живых девайсов; для комнаты — состав и тема.
@@ -2995,31 +3035,76 @@ fn truncate_cols(s: &str, cols: usize) -> String {
 /// человека, а молчание выворачивало смысл наизнанку: о контакте, которого
 /// никогда не видели, ростер знает хотя бы `–`, а живой и доступный не
 /// показывал в заголовке ничего, и пустая строка читалась как «оффлайн».
+/// Доступность называется словом вслед за значком (`◐ extended away`): `◐` от
+/// `○` отличает тот, кто эти глифы рисовал, а слово берётся то же, что печатает
+/// `/whois` — рамка чата и досье не вправе называть одно состояние по-разному.
 /// Пустая строка означает «сказать нечего»: до первого presence выдумывать
 /// значок хуже, чем молчать.
-pub fn chat_context_line(ctx: &ChatContext) -> String {
+///
+/// `cols` — остаток колонок от [`context_room`]. Части расставляются по цене
+/// для человека, и каждая добавляется, только пока влезает целиком: сводка
+/// теряет часть целиком, а не `do not dis..`.
+///
+/// Слово доступности — единственная часть с отступным. Развёрнутая сводка, из
+/// которой что-то вытеснено, пересобирается со значком вместо слова, и
+/// остаётся та, что уместила больше. `do not disturb` стоит четырнадцать
+/// колонок, а сообщение человека — ровно столько, сколько человек написал;
+/// когда обоим не хватает места, проигрывать должно слово. Прежняя слепая
+/// обрезка с правого края съедала `<status/>` ровно тогда, когда человек
+/// написал его первым: `⛔ do not disturb` забирал место, `«обед»` исчезал
+/// целиком, и сводка выглядела так, будто клиент сообщение не показывает.
+pub fn chat_context_line(ctx: &ChatContext, cols: usize) -> String {
+    let (wordy, lost) = context_parts(ctx, cols, true);
+    if lost == 0 {
+        return wordy.join(CONTEXT_SEP);
+    }
+    let (compact, _) = context_parts(ctx, cols, false);
+    if compact.len() > wordy.len() {
+        compact.join(CONTEXT_SEP)
+    } else {
+        wordy.join(CONTEXT_SEP)
+    }
+}
+
+/// Части сводки, втиснутые в `cols`, и сколько пришлось выкинуть. `wordy` —
+/// называть ли доступность словом (`⛔ do not disturb`) или значком (`⛔`).
+fn context_parts(ctx: &ChatContext, cols: usize, wordy: bool) -> (Vec<String>, usize) {
     let mut parts: Vec<String> = Vec::new();
+    let mut used = 0;
+    let mut lost = 0usize;
+    macro_rules! part {
+        ($piece:expr) => {
+            if !push_part(&mut parts, &mut used, cols, $piece) {
+                lost += 1;
+            }
+        };
+    }
     if let Some(n) = ctx.occupants {
-        parts.push(format!("👥 {n}"));
+        part!(format!("👥 {n}"));
     }
     if let Some(topic) = &ctx.topic {
-        parts.push(format!("«{topic}»"));
+        part!(format!("«{topic}»"));
     }
     if let Some(p) = ctx.presence {
-        parts.push(presence_icon(p).trim_end().to_string());
+        let icon = presence_icon(p).trim_end();
+        part!(if wordy {
+            format!("{icon} {}", presence_word(p))
+        } else {
+            icon.to_string()
+        });
     }
     if let Some(status) = &ctx.status {
-        parts.push(format!("«{status}»"));
+        part!(format!("«{status}»"));
     }
     if let Some(mood) = &ctx.mood {
-        parts.push(format!("🎭{mood}"));
+        part!(format!("🎭{mood}"));
     }
     // Один девайс — норма, а не сведение: «2 devices» интересно, «1 device»
     // только шумит. Полное перечисление с доступностью каждого печатает /whois.
     if ctx.devices > 1 {
-        parts.push(format!("{} devices", ctx.devices));
+        part!(format!("{} devices", ctx.devices));
     }
-    parts.join(" · ")
+    (parts, lost)
 }
 
 /// Собрать заголовок рамки: фиксированная часть [`chat_title`], динамическая
@@ -3029,24 +3114,19 @@ pub fn chat_context_line(ctx: &ChatContext) -> String {
 /// читают, а тема комнаты украшение, которое узнаётся и по первым словам. Если
 /// на сводку не осталось даже разделителя, она исчезает целиком — висящая
 /// посреди заголовка палочка без содержимого выглядит сломанной.
+///
+/// Обрезка здесь — страховка: сводку строят по [`context_room`] с теми же
+/// аргументами, и в норме она приходит уже по размеру.
 pub fn fit_chat_title(fixed: &str, info: &str, search: &str, cols: u16) -> String {
-    let search_part = if search.is_empty() {
-        String::new()
-    } else {
-        format!("  |  {search}")
-    };
+    let search_part = title_search_part(search);
     if info.is_empty() {
         return format!("{fixed}{search_part}");
     }
-    const SEP: &str = " │ ";
-    let sep_cols = title_cols(SEP);
-    let room = (cols as usize)
-        .saturating_sub(title_cols(fixed) + title_cols(&search_part))
-        .saturating_sub(sep_cols);
+    let room = context_room(fixed, search, cols);
     if room < 3 {
         return format!("{fixed}{search_part}");
     }
-    format!("{fixed}{SEP}{}{search_part}", truncate_cols(info, room))
+    format!("{fixed}{TITLE_SEP}{}{search_part}", truncate_cols(info, room))
 }
 
 /// Заголовок ростера: имя группы и счётчик «в сети / всего».
@@ -3622,7 +3702,10 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // строка съела бы клетку у ленты, а статус-буфер для этого слишком далеко
     // от глаз. Берётся активный буфер, а не `current_target`: показывать надо
     // то, что человек сейчас читает, а не то, куда уйдёт сообщение.
-    let chat_info = chat_context_line(&app.chat_context(active_idx));
+    let chat_info = chat_context_line(
+        &app.chat_context(active_idx),
+        context_room(&chat_header, &search_info, screen.chat_inner.width),
+    );
     let chat_block_title =
         fit_chat_title(&chat_header, &chat_info, &search_info, screen.chat_inner.width);
     let chat_block = Block::default()

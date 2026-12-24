@@ -476,20 +476,15 @@ impl App {
                         | xmpp_parsers::presence::Type::Unsubscribed
                         | xmpp_parsers::presence::Type::Unsubscribe
                 );
-                let show_str = if offline {
-                    "unavailable".into()
-                } else {
-                    match pres.show {
-                        Some(ref s) => format!("{s:?}"),
-                        None => "available".into(),
-                    }
-                };
                 // Без узла в JID остаётся только домен — иначе все сервера сворачиваются в «?».
                 let nick = from
                     .node()
                     .map(|n| n.as_ref().to_string())
                     .unwrap_or_else(|| from.domain().to_string());
-                let presence = if offline {
+                // Доступность этой станции — до агрегации по живым ресурсам:
+                // журнал описывает приехавший `<presence/>`, а не суммарный
+                // статус контакта (тот уедет в ростер).
+                let shown = if offline {
                     RosterPresence::Offline
                 } else {
                     match pres.show {
@@ -518,7 +513,7 @@ impl App {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let presence =
-                    self.presence_of(&nbare, resource, presence, status_text, offline);
+                    self.presence_of(&nbare, resource, shown, status_text, offline);
                 tracing::debug!(
                     "presence: bare={bare}, resource={resource}, type={:?}, show={:?}, \
                      offline={offline}, aggregated={presence:?}, roster_len={}",
@@ -582,8 +577,23 @@ impl App {
                 }
 
                 let ts = self.now_formatted();
-                self.buffers
-                    .push_message(status_idx, format!("[{ts}] {from} is {show_str}"));
+                // Доступность называется словом, как в `/whois`: `Debug`
+                // перечисления печатал `Dnd` и `Xa`, и в журнале это не читал
+                // никто, кроме того, кто эти варианты придумал. Текст `<status/>`
+                // сюда не попадал никогда — строка обрывалась на типе, а
+                // сообщение человека искали именно здесь, в момент, когда станция
+                // его привезла (в заголовке чата оно живёт, пока активно, а
+                // журнал — единственное место, где видно, ЧТО именно менялось).
+                let show_str = if offline {
+                    "unavailable"
+                } else {
+                    presence_word(shown)
+                };
+                let line = match status_text {
+                    Some(text) => format!("[{ts}] {from} is {show_str} — {text}"),
+                    None => format!("[{ts}] {from} is {show_str}"),
+                };
+                self.buffers.push_message(status_idx, line);
             }
             XmppEvent::StanzaLogged { stanza } => {
                 // Индекс считаем по виду, а не помним литералом: `/close`
