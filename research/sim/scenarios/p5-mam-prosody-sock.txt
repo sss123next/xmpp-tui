@@ -1,53 +1,43 @@
-# П.5, шаг 8 — Prosody 13.0.8 (:5222), команды через управляющий сокет.
+# П.5 (Prosody, socat-ножка) — управляющий сокет: живые команды и ERROR-ответ.
 #
-# Зачем не клавиатурой: в tmux-стенде Enter иногда НЕ отправляет строку — кадры
-# p5-mam-prosody.txt показали склейку (`Unknown: /status/mam.` в
-# pane-после-аргумента.txt): клавиатурная доставка в этом стенде НЕнадёжна, и
-# ножки аргумента/`--all` повисают. Управляющий сокет принимает слэш-команду
-# строкой и отвечает текстом — детерминированно; ответ сокета заодно
-# документирует предупреждение двойного подтверждения.
+# Сокет клиента знает РОВНО пять команд — /say|/msg, /join, /leave, /search,
+# /quit (parse_command в src/control.rs); UI-команды (/rawxml, /open, /mam,
+# /bookmark) он не разбирает исторически. До 2026-12-24 незнакомая строка
+# уходила в warn, соединение держалось до EOF, и socat получал пустой файл —
+# предыдущая версия этого сценария («/mam через сокет») проходила именно так:
+# пустой вывод при невыполненной команде. С 2026-12-24 сокет отвечает
+# «ERROR: …», и ножка становится осмысленной.
 #
-# ЛОВУШКА СОКЕТА: строка протокола кончается CRLF. С одним `\n` команда не
-# исполняется МОЛЧА — проверено 2026-12-23 (прогон run-p5prosody2): ноль
-# запросов на проводе, пустые ответы сокета, `wait-line` не дождался вкладки.
+# ЛОВУШКА СОКЕТА (в силе): строка протокола кончается CRLF. С одним `\n`
+# команда не исполняется МОЛЧА — проверено 2026-12-23 (run-p5prosody2).
 #
-# Проверяем то же, что на ejabberd:
-#   1. `/mam fillgaps` в чате пира — ровно ОДИН запрос, адресный
-#      (`with=peer@localhost` + окно `start`);
-#   2. `/mam fillgaps stranger` — аргумент перебивает вкладку;
-#   3. `/mam history --all` — первый раз только предупреждает (на проводе ни
-#      одного запроса), второй раз — по одному адресному запросу на разговор.
-#
-# ЛОВУШКИ СТЕНДА: локальную историю обнулять перед прогоном, архив насечивать
-# при выключенном клиенте (см. p5-mam-scope.txt).
-#
-#Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost; SIM_CLIENT_ENV=RUST_LOG=debug;
-#SIM_SERVER_LOG=/tmp/xmpp-srv/prosody/logs/debug.log; сокет —
-#/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket; артефакты —
-#/tmp/xmpp-srv/run-p5prosody3.
-wait-socket:30
-pause:8
-cap:старт
-sh:printf '/rawxml on\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-00-rawxml.txt 2>&1
+# Перед прогоном:
+#   pkill -f '[p]eer.py'
+#   SIM_ROOT=$HOME/xmpp-srv bash research/sim/fresh-history.sh tester@localhost
+#   bash /home/sss/xmpp-srv/refresh.sh
+# Артефакты: "$R/пира.log" (входящие у пира), "$R/sock-ошибка.txt".
+# Ожидание: сообщение доставлено пиру, ERROR на неизвестную команду, PONG.
+
+# Message-пир поднимается шагом: пишет входящие в "$R/пира.log" (R
+# экспортирован драйвером), живёт 60 с и переживает /quit клиента.
+sh:(sleep 3 && cd /home/sss/git/xmpp-tui && SIM_ROOT="$SIM_ROOT" timeout 60 python3 research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text 'привет из ножки' > "$R/пира.log" 2>&1 &) ; пир поднят
+wait-line:joined muc-mam@conference.localhost
 pause:2
-sh:printf '/open peer@localhost\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-01-open.txt 2>&1
-wait-line:▸ peer@localhost
-pause:12
-cap:чат-пира-открыт
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-0-до.txt
-sh:printf '/mam fillgaps\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-02-fillgaps.txt 2>&1
-pause:25
-cap:адресное-заполнение
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-1-после-адресного.txt
-sh:printf '/mam fillgaps stranger\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-03-аргумент.txt 2>&1
-pause:25
-cap:аргумент-stranger
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-2-после-аргумента.txt
-sh:printf '/mam history --all\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-04-all-первый.txt 2>&1
-pause:8
-cap:подтверждение-1
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-3-после-первого-all.txt
-sh:printf '/mam history --all\r\n' | socat - UNIX-CONNECT:/tmp/xmpp-srv/home/data/xmpp-tui/tester@localhost/socket > /tmp/xmpp-srv/run-p5prosody3/sock-05-all-второй.txt 2>&1
-pause:50
-cap:подтверждение-2
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody3/hist-4-после-второго-all.txt
+
+# Живая команда: /say peer@localhost … — сообщение должно дойти до пира.
+msg:peer@localhost сокет-проверка-1
+pause:3
+sh:grep -q 'сокет-проверка-1' "$R/пира.log" 2>/dev/null && echo 'доставлено' || echo 'НЕ доставлено'
+wait-line:доставлено
+
+# Неизвестная команда: сокет обязан ответить ERROR с причиной (было — молчание).
+# Ножка через socat: `msg:` драйвера всегда шлёт `/say …`, а нам нужна именно
+# неизвестная слэш-команда (файл с CRLF — см. ловушку выше).
+sh:printf '/нетаской\r\n' > /home/sss/xmpp-srv/badcmd-sock.txt; timeout 15 socat -t 3 - UNIX-CONNECT:/tmp/xmpp-srv/state/xmpp-tui/tester@localhost/control < /home/sss/xmpp-srv/badcmd-sock.txt > "$R/sock-ошибка.txt" 2>&1; grep -q '^ERROR:' "$R/sock-ошибка.txt" && echo 'сокет отвечает ERROR' || echo 'сокет молчит'
+wait-line:сокет отвечает ERROR
+
+msg:tester@localhost PONG
+wait-line:PONG
+key:/quit
+wait-line:exited
+pause:1

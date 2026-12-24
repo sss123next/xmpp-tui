@@ -41,4 +41,4 @@ pause:22
 cap:после-архива
 sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db "select id, jid_remote, sender_jid, sender_nick, direction, body from messages order by id" > ${SIM_ROOT:-/tmp/xmpp-srv}/run-mam-room-pr/base.txt 2>&1
 sh:sqlite3 ${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/tester@localhost/history.db 'select count(*), timestamp, body from messages group by jid_remote, body, timestamp having count(*) > 1' > ${SIM_ROOT:-/tmp/xmpp-srv}/run-mam-room-pr/дубли.txt 2>&1
-sh:pkill -f 'peer.py --jid peer@localhost --port 5222' > /dev/null 2>&1; true
+sh:pkill -f '[p]eer.py --jid peer@localhost --port 5222' > /dev/null 2>&1; true

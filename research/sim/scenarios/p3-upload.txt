@@ -10,6 +10,11 @@
 # <request> с СЫРЫМ filename (никакого %D0%BD...), PUT получает 201, в буфере
 # появляется ссылка, на диске — файл под своим именем.
 wait-socket:30
+# Источник загрузки создаёт сам прогон: `/tmp` — tmpfs, и после перезапуска
+# песочницы (2026-12-23) файла не стало, а сценарий этого не заметил: в буфере
+# было «⚠ File not found», а вердикт — зелёный. Путь фиксированный, не
+# зависит от SIM_ROOT: `raw:` печатает текст буквально, без раскрытия переменных.
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 8192 /dev/urandom > '/tmp/xmpp-srv/upload-src/снимок-трès.png'
 pause:6
 cap:старт
 raw:/join muc-mam@conference.localhost tester
@@ -19,6 +24,9 @@ raw:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
 ctl:Enter
 pause:14
 cap:загрузка
+# «Не нашёл файл» — не вердикт ни в красном, ни в зелёном прогоне: красный обязан
+# падать на сертификате, зелёный — отдавать ссылку.
+sh:! grep -qa "File not found" "$R/pane-загрузка.txt"
 raw:/echo шаг после загрузки
 ctl:Enter
 pause:3

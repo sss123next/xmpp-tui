@@ -34,15 +34,18 @@
 #      контакта нет — клиент честно отвечает «'stranger' не похоже на адрес и
 #      не находится среди контактов и комнат» и на провод ничего не кладёт.
 #      Вкладка, открытая выкладкой архива, в резолвере не участвует.
-#   3. Архив насечивать при выключенном клиенте и с обнулённой локальной
-#      историей, иначе connect-выкладка съедает все насечки и `fillgaps` честно
-#      не находит пробела (замер hist-*.txt тогда ничего не различает).
+#   3. Локальная база ДО прогона обязана быть пустой (`research/sim/fresh-history.sh
+#      tester@localhost` перед `drive.sh`): якорем обхода считается САМАЯ
+#      старая локальная строка, и если в базе остался клад П.9 за 2019 год,
+#      суточный обход `fillgaps` до сегодняшнего дня просто не доходит — прогон
+#      зелёный, а мерить нечем (так и было 2026-12-24: вердикт OK при
+#      одинаковых hist-*.txt, потому что насечка была ручной подготовкой и её
+#      никто не сделал).
 #
-# Насечка архива (клиент выключен, историю переместить, а не удалить):
-#   mv .../tester@localhost/history.db .../history.p5-до.db
-#   nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py \
-#     --jid peer@localhost --port 5222 --mode message \
-#     --to tester@localhost --text 'п5просоди-…'"
+# Насечка теперь делается самим сценарием (см. шаги после `cap:чат-пира-открыт`):
+# пачка `--repeat 10` приходит живьём в открытую вкладку, середина вырезается из
+# локальной базы, и `/mam fillgaps` обязан принести ровно вырезанное — проверка
+# лежит в `$R/возврат-насечки.txt` (ожидаем 10).
 #
 # Prosody 13.0.8 (:5222), sim-1.toml, tester@localhost;
 # SIM_CLIENT_ENV="SSL_CERT_FILE=/tmp/xmpp-srv/tls/ca.pem RUST_LOG=debug";
@@ -59,24 +62,39 @@ ctl:Enter
 wait-line:▸ peer@localhost
 pause:12
 cap:чат-пира-открыт
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-0-до.txt
+# НАСЕЧКА Архива — здесь, а не руками: пачка нумерованных станций приходит
+# живьём в открытую вкладку, значит ложится и в архив Prosody, и в локальную
+# базу. Середина пачки вырезается из локальной базы — получается пробел между
+# двумя живыми якорями, ровно тот, ради которого существует `/mam fillgaps`.
+# `.timeout` нужен потому, что база в WAL и клиент держит в ней свою транзакцию.
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text п5насечка --repeat 10 --timeout 14" 2>&1 | tail -3
+pause:6
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" ".timeout 4000" "delete from messages where body in ('п5насечка #2','п5насечка #3','п5насечка #4','п5насечка #5')"
+pause:2
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-0-до.txt"
 raw:/mam fillgaps
 ctl:Enter
 pause:25
 cap:адресное-заполнение
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-1-после-адресного.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-1-после-адресного.txt"
+# И вот теперь настоящий замер: из десяти пришедших станций четыре были
+# вырезаны, и `fillgaps` обязан вернуть именно их. До 2026-12-24 этот шаг
+# молчал — сравнение hist-*.txt ничего не различало, и зелёный вердикт ничего
+# не значил.
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select count(*) from messages where body like 'п5насечка%'" > "$R/возврат-насечки.txt"
+sh:[ "$(cat "$R/возврат-насечки.txt")" = 10 ]
 raw:/mam fillgaps stranger@localhost
 ctl:Enter
 pause:25
 cap:аргумент-stranger
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-2-после-аргумента.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-2-после-аргумента.txt"
 raw:/mam history --all
 ctl:Enter
 pause:8
 cap:подтверждение-1
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-3-после-первого-all.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-3-после-первого-all.txt"
 raw:/mam history --all
 ctl:Enter
 pause:50
 cap:подтверждение-2
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody/hist-4-после-второго-all.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-4-после-второго-all.txt"

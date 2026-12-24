@@ -59,18 +59,18 @@ ctl:Enter
 wait-line:▸ peer@localhost
 pause:10
 cap:чат-пира-открыт
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-0-до.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-0-до.txt"
 raw:/mam fillgaps
 ctl:Enter
 pause:30
 cap:адресное-заполнение
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-1-после-адресного.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-1-после-адресного.txt"
 ctl:C-u
 raw:/mam fillgaps lonely
 ctl:Enter
 pause:30
 cap:аргумент-lonely
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-2-после-аргумента.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-2-после-аргумента.txt"
 ctl:C-u
 raw:/mam fillgaps 
 ctl:Tab
@@ -87,7 +87,15 @@ ctl:C-u
 pause:1
 ctl:M-p
 ctl:M-p
-wait-line:▸ ℹHotlist
+ctl:M-p
+ctl:M-p
+# Игла была `▸ ℹHotlist` и не могла сработать никогда: у Hotlist на таб-баре
+# значок `≡`, а `ℹ` принадлежит Status (прогон 2026-12-24 — «НЕ ДОЖДАЛИСЬ» при
+# живом клиенте). Debug — тоже служебная вкладка (контакт не выбран ⇒ режим
+# глобальный), а `prev` цикличен, поэтому несколько нажатий доходят до него при
+# любой раскладке таб-бара — число вкладок зависит от того, был ли авто-вход по
+# закладке, то есть от предыдущих прогонов.
+wait-line:▸ ⚙Debug
 pause:2
 cap:служебная-вкладка
 ctl:C-u
@@ -95,16 +103,16 @@ raw:/mam fillgaps
 ctl:Enter
 pause:45
 cap:глобальное-заполнение
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-3-после-глобального.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-3-после-глобального.txt"
 ctl:C-u
 raw:/mam history --all
 ctl:Enter
 pause:8
 cap:подтверждение-1
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-4-после-первого-all.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-4-после-первого-all.txt"
 ctl:C-u
 raw:/mam history --all
 ctl:Enter
 pause:55
 cap:подтверждение-2
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5scope2/hist-5-после-второго-all.txt
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-5-после-второго-all.txt"

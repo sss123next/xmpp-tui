@@ -115,18 +115,31 @@ class Peer(slixmpp.ClientXMPP):
 
             asyncio.ensure_future(join_and_send())
             return
-        msg = self.Message(sto=a.to, stype="chat")
-        msg["body"] = a.text
         if a.mode == "composing":
+            msg = self.Message(sto=a.to, stype="chat")
+            msg["body"] = a.text
             msg["chat_state"] = "composing"
             msg.send()
             time.sleep(0.5)
             msg = self.Message(sto=a.to, stype="chat")
             msg["body"] = a.text
-        if a.mode == "receipt":
-            msg.enable("receipt")
-        msg.send()
-        print("ИСХОД:", a.mode, "->", a.to, repr(a.text), flush=True)
+            msg.send()
+            print("ИСХОД:", a.mode, "->", a.to, repr(a.text), flush=True)
+            return
+        # `--repeat` работает и в обычном режиме: П.5 набивает архив пачкой
+        # станций с нумерованными телами, чтобы потом вырезать из локальной
+        # истории середину пачки и проверить, что `/mam fillgaps` приносит
+        # именно её. Без номеров выборка «какие строки вырезали» невозможна.
+        n = max(1, a.repeat or 1)
+        for i in range(n):
+            msg = self.Message(sto=a.to, stype="chat")
+            msg["body"] = a.text if n == 1 else f"{a.text} #{i}"
+            if a.mode == "receipt":
+                msg.enable("receipt")
+            msg.send()
+            print("ИСХОД:", a.mode, "->", a.to, repr(msg["body"]), flush=True)
+            if n > 1:
+                time.sleep(0.3)
 
     def on_message(self, msg):
         if msg["type"] in ("error",):

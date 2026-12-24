@@ -42,28 +42,28 @@ ctl:Enter
 wait-line:▸ peer@localhost
 pause:12
 cap:чат-пира-открыт
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-0-до.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > $R/hist-0-до.txt
 raw:/mam fillgaps
 pause:1
 ctl:Enter
 pause:25
 cap:адресное-заполнение
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-1-после-адресного.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > $R/hist-1-после-адресного.txt
 raw:/mam fillgaps stranger
 pause:1
 ctl:Enter
 pause:25
 cap:аргумент-stranger
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-2-после-аргумента.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > $R/hist-2-после-аргумента.txt
 raw:/mam history --all
 pause:1
 ctl:Enter
 pause:8
 cap:подтверждение-1
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-3-после-первого-all.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > $R/hist-3-после-первого-all.txt
 raw:/mam history --all
 pause:1
 ctl:Enter
 pause:50
 cap:подтверждение-2
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select jid_remote, count(*) from messages group by 1 order by 1' > /tmp/xmpp-srv/run-p5prosody4/hist-4-после-второго-all.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > $R/hist-4-после-второго-all.txt

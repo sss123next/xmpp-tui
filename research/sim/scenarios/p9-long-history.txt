@@ -47,12 +47,12 @@ ctl:Enter
 wait-line:Архив загружен
 pause:4
 cap:mam-history
-sh:mkdir -p /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив; sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/01-history.txt
+sh:mkdir -p "$R"; sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/01-history.txt
 raw:/mam history 200
 ctl:Enter
 pause:25
 cap:mam-history-200
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/02-history-200.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/02-history-200.txt
 raw:/mam more
 ctl:Enter
 pause:12
@@ -78,25 +78,25 @@ raw:/mam more
 ctl:Enter
 pause:12
 cap:mam-more-8
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/03-more.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/03-more.txt
 raw:/mam fillgaps
 ctl:Enter
 wait-line:Сегмент
 pause:40
 cap:mam-fillgaps
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/04-fillgaps.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/04-fillgaps.txt
 raw:/mam history --all
 ctl:Enter
 wait-line:ещё раз
 pause:2
 cap:mam-all-без-подтверждения
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/05-all-без-подтверждения.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/05-all-без-подтверждения.txt
 raw:/mam history --all
 ctl:Enter
 wait-line:запущена
 pause:150
 cap:mam-all
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/06-all.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/06-all.txt
 raw:/mam more
 ctl:Enter
 pause:12
@@ -109,7 +109,7 @@ ctl:Enter
 wait-line:запущена
 pause:120
 cap:mam-все-повтор
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/07-all-повтор.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/07-all-повтор.txt
 raw:/search история-01
 ctl:Enter
 pause:6
@@ -120,10 +120,10 @@ raw:/mam fillgaps
 ctl:Enter
 pause:30
 cap:fillgaps-после-all
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/08-fillgaps-all.txt
-sh:sqlite3 -header /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select count(*) as дубли from (select jid_remote, body, timestamp, count(*) c from messages group by 1,2,3 having c>1);" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/09-дубли.txt
-sh:sqlite3 -header /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select direction, count(*) from messages group by 1; select 'без подписи='||count(*) from messages where sender_nick is null or sender_nick='';" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/10-подписи.txt
-sh:sqlite3 /home/sss/git/xmpp-tui/.qwen/tmp/srv/home/cfg/xmpp-tui/tester@localhost/history.db "select strftime('%Y-%m', timestamp, 'unixepoch') as месяц, count(*) from messages group by 1 order by 1;" > /home/sss/git/xmpp-tui/.qwen/tmp/srv/runs/p9-архив/11-по-месяцам.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select 'всего='||count(*) from messages; select 'разброс='||min(timestamp)||' .. '||max(timestamp) from messages;" > $R/08-fillgaps-all.txt
+sh:sqlite3 -header "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select count(*) as дубли from (select jid_remote, body, timestamp, count(*) c from messages group by 1,2,3 having c>1);" > $R/09-дубли.txt
+sh:sqlite3 -header "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select direction, count(*) from messages group by 1; select 'без подписи='||count(*) from messages where sender_nick is null or sender_nick='';" > $R/10-подписи.txt
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select strftime('%Y-%m', timestamp, 'unixepoch') as месяц, count(*) from messages group by 1 order by 1;" > $R/11-по-месяцам.txt
 raw:/status
 ctl:Enter
 pause:3

@@ -24,6 +24,10 @@
 #   bash research/sim/drive.sh /tmp/xmpp-srv/sim-1.toml <каталог-артефактов> \
 #        research/sim/scenarios/p3-upload-prosody.txt
 wait-socket:30
+# Источник загрузки создаёт сам прогон (тот же приём, что в p3-upload.txt):
+# /tmp — tmpfs, после перезапуска песочницы файла нет, а «⚠ File not found» в
+# буфере зелёного прогона не отличим от отказа сервера.
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 8192 /dev/urandom > '/tmp/xmpp-srv/upload-src/снимок-трès.png'
 pause:6
 cap:старт
 raw:/join muc-mam@muc.localhost tester

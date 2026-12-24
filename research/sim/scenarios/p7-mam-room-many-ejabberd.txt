@@ -9,7 +9,7 @@
 wait-socket:30
 pause:6
 cap:старт
-sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text архив-реплика --repeat 10 --timeout 10" > /tmp/xmpp-srv/run-mam-room-many/peer-вышел.txt 2>&1 < /dev/null &
+sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text архив-реплика --repeat 10 --timeout 10" > $R/peer-вышел.txt 2>&1 < /dev/null &
 pause:20
 cap:пир-вышел
 raw:/join bots@conference.localhost tester
@@ -20,5 +20,5 @@ raw:/mam history
 ctl:Enter
 pause:22
 cap:после-архива
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' "select id, jid_remote, sender_jid, sender_nick, direction, body from messages where jid_remote like '%conference%' order by id" > /tmp/xmpp-srv/run-mam-room-many/base.txt 2>&1
-sh:sqlite3 '/tmp/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db' 'select count(*), timestamp, body from messages group by jid_remote, body, timestamp having count(*) > 1' > /tmp/xmpp-srv/run-mam-room-many/дубли.txt 2>&1
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select id, jid_remote, sender_jid, sender_nick, direction, body from messages where jid_remote like '%conference%' order by id" > $R/base.txt 2>&1
+sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select count(*), timestamp, body from messages group by jid_remote, body, timestamp having count(*) > 1' > $R/дубли.txt 2>&1

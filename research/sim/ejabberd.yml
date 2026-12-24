@@ -80,6 +80,11 @@ api_permissions:
       - ejabberd_ctl
     who: all
     what: "*"
+  # `add_rosteritem`/`get_roster` здесь не появятся, даже если добавить
+  # `who: admin`: в ejabberd 26 эти команды вырезаны из реестра целиком
+  # (`ejabberdctl help 'rost*'` → «No tag or command matches», REST отвечает
+  # `unknown_command`), так что ростер стенда нечем засеять извне — см.
+  # «Ограничения стенда» в README и комментарий в p7-remove-confirm.txt.
 
 shaper:
   normal:
