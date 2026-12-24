@@ -18,5 +18,6 @@ cap:закладки
 # второй прогон пары судит по закладке, которой на сервере может и не быть
 # (2026-12-24: на этом держался «зелёный» П.1, где проверялось ровно ничего).
 # Игла сверена по панели прогона p1-nick-from-bookmark-ej.
-sh:grep -qa 'bots@conference.localhost nick=bob' "$R/pane-закладки.txt"
+# Маркер `[autojoin]` между адресом и ником — см. p1-enable-autojoin.txt.
+sh:grep -qa 'bots@conference.localhost \[autojoin\] nick=bob' "$R/pane-закладки.txt"
 
