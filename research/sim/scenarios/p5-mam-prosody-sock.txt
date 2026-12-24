@@ -28,14 +28,24 @@ wait-socket:30
 pause:4
 
 # Message-пир поднимается шагом (живёт 60 с, переживает остаток прогона).
-sh:(sleep 3 && cd /home/sss/git/xmpp-tui && SIM_ROOT="$SIM_ROOT" timeout 60 python3 research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text 'привет из ножки' > "$R/пира.log" 2>&1 &) ; пир поднят
+#
+# python3 в песочнице стенда НЕТ (`command -v python3` пусто) — голый вызов
+# превращал этот шаг в молчаливую пустышку: пир не поднимался, `привет из
+# ножки` не приходил, а ожидающая его проверка отваливалась по таймауту
+# (2026-12-24: прогон `p5-mam-prosody-sock` с `недождано=1` — единственный
+# красный в matrix П.5 — был именно этим, а не поломкой сокета). Общее для
+# стенда лечение — `nix-shell -p python313Packages.slixmpp`, как в остальных
+# сценариях с пиром; окружение поднимается десятки секунд, поэтому ожидание
+# доставки — не `sleep 2`, а цикл до минуты.
+sh:(sleep 3 && cd /home/sss/git/xmpp-tui && SIM_ROOT="$SIM_ROOT" setsid nohup timeout 300 nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text 'привет из ножки'" > "$R/пира.log" 2>&1 &) ; пир поднят
 pause:6
 
 # Живая команда сокета: /say peer@localhost …
 say:/say peer@localhost сокет-проверка-1
 pause:3
-# Доставка: пир обязан принять строку (код шага — в вердикте).
-sh:sleep 2; grep -q 'сокет-проверка-1' "$R/пира.log"
+# Доставка: пир обязан принять строку (код шага — в вердикте). Ждём терпеливо:
+# пир стартует внутри nix-shell, и первые секунды его лог обязан быть пуст.
+sh:for i in $(seq 12); do grep -q 'сокет-проверка-1' "$R/пира.log" && exit 0; sleep 5; done; echo "пир за минуту не принял строку, вот его лог:"; cat "$R/пира.log"; exit 1
 
 # Неизвестная команда: сокет обязан ответить ERROR с причиной (было — молчание).
 # `say:` тут не годится (он пишет ровно то, что ему дали, а нам нужна именно
