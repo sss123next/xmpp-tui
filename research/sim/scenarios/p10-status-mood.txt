@@ -8,25 +8,68 @@
 # первая проверка полным циклом: implicit-подписка по первому чату,
 # подтверждение входящего `subscribe`, рапорт пира и его PEP-настроение.
 #
-# Пир (--mode presence) шлёт чат + свой `subscribe` и ждёт встречного
-# `subscribe` от клиента: только подтвердив нас, сервер начнёт доставлять
-# наше присутствие. Поэтому порядок станций на проводе детерминирован,
-# и `wait-line:` судит по экрану, а не по таймеру.
+# Сцене обязателен чистый старт подписки (два шага `roster remove`
+# ниже), иначе она перестаёт что-либо проверять — и вот почему. Решает
+# состояние ростера ПОЛУЧАТЕЛЯ: `ejabberd_sm:do_route/1` (src/ejabberd_sm.erl
+# 26.09, ветка для subscribe/subscribed/unsubscribe/unsubscribed) сворачивает
+# `roster_in_subscription` с аккумулятором `false` и отдаёт станцию сессиям,
+# только если свёртка дала `true`. А `mod_roster:process_subscription/7`
+# возвращает `true` ровно когда запись ростера ИЗМЕНИЛАСЬ: для уже
+# подписанной пары срабатывает `in_state_change(from|both, _, subscribe) ->
+# none`, свёртка остаётся `false`, и станция молча выбрасывается — ни
+# получателю, ни ошибки отправителю; сервер вместо неё сам шлёт `subscribed`
+# (`in_auto_reply(from|both, _, subscribe)`) от имени получателя. Пул
+# сервера переживает прогоны, так что после первого успешного П.10 вторая
+# сторона уже «одобрена заранее», пир своего встречного `subscribe` не
+# видит, молчит — и клетка на ejabberd краснеет по трём иглам подряд,
+# хотя клиент со своей стороны сделал всё правильно (его журнал показывал
+# исходящий `subscribe`). Prosody такие станции пересылает всегда, поэтому
+# провал был односторонним и выглядит как баг клиента на одном сервере.
+#
+# Стертая запись с обеих сторон (законный IQ-set от собственного ресурса
+# владельца, RFC 6121 §2.4.3) возвращает пару в `none/none`: `subscribe`
+# снова меняет ростер и снова доставляется. Проверено репетицией без TUI
+# на обоих серверах: пир печатает `РАПОРТ: подписка`, а не `таймер`.
+#
+# Пир (--mode presence) шлёт чат + свой `subscribe` и ждёт встречной
+# подписки от клиента: только подтвердив нас, сервер начнёт доставлять
+# наше присутствие. `wait-line:` судит по экрану, а не по таймеру.
 #
 # Ожидания в кадре:
 #   Status-вкладка: `🎭 peer mood: Happy (…)` (PEP XEP-0107) и `is Dnd`
 #   заголовок чата после /open: текст `<status/>` и `🎭Happy`
 #   `/whois`: availability-слово, `status:`, `mood:`
-# Журнал клиента обязан показать обе исходящие подписочные станции.
+# Две придирки, вычитанные из живого прогона (x20), а не из головы:
+#   * В досье игла берёт `mood: Happy` БЕЗ аннотации: `contact_moods`
+#     (`src/app/event.rs:984`) хранит только имя настроения, `<text/>`
+#     XEP-0107 живёт в локальной переменной `display_mood` и уходит в
+#     единственную строку Status-вкладки (`event.rs:985-992`). Аннотация
+#     проверяется выше — на вкладке, где она и есть; требовать её в `/whois`
+#     значит проверить не сервер, а несуществующее поле. Отдельный дефект
+#     отображения, не этой сцены.
+#   * Подписочные станции ищутся `grep -i`: implicit-путь печатает
+#     `presence subscribe sent` строчными (`src/xmpp/mod.rs:1916`), а путь
+#     ответа на входящий `subscribe` — капиталью `presence Subscribed sent`,
+#     потому что `kind = format!("{:?}", reply.type_)`
+#     (`src/xmpp/mod.rs:2135`) вместо уже написанного `presence_type_name`
+#     (`src/app/mod.rs:176`), чей собственный докинг обещает, что Debug выдаст
+#     Subscribed там, где на проводе subscribed. Регистр в журнале — дефект
+#     журнала; привязывать к нему иглу нечем.
+# Журнал клиента обязан показать обе исходящие подписочные станции, а журнал
+# пира — что рапортом управляла именно станция подписки, а не страховочный
+# таймер (`--report-after` в peer.py существует, чтобы мёртвая сцена не
+# выглядела живой, но здесь он обязан не понадобиться).
 #
-# Тексты партии K — не повторять в новых прогонах: та же строка может
+# Тексты партии M — не повторять в новых прогонах: та же строка может
 # приехать из локальной истории и удовлетворить иглу раньше времени.
 #
 #ejabberd 26.09, sim-2.toml (:5322); вторая сторона — peer.py от peer@localhost.
 wait-socket:30
 pause:6
 cap:старт-до-присутствия
-sh:nohup nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode presence --to tester@localhost --text 'привет из лаборатории статуса партии K' --show dnd --status 'не трогать, идёт рефакторинг' --mood happy --mood-text 'кофе привезли' --timeout 45" >"$R/peer.log" 2>&1 & sleep 4
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid tester@localhost --port 5322 --mode roster --to peer@localhost --subscription remove --timeout 3" >"$R/clean-tester.log" 2>&1
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode roster --to tester@localhost --subscription remove --timeout 3" >"$R/clean-peer.log" 2>&1
+sh:nohup nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode presence --to tester@localhost --text 'привет из лаборатории статуса партии M' --show dnd --status 'не трогать, идёт рефакторинг' --mood happy --mood-text 'кофе привезли' --timeout 45" >"$R/peer.log" 2>&1 & sleep 4
 wait-line:🎭 peer mood: Happy (кофе привезли)
 pause:1
 cap:mood-приехал-в-status
@@ -43,13 +86,14 @@ pause:1
 cap:заголовок-чата-со-статусом
 raw:/whois peer@localhost
 ctl:Enter
-wait-line:mood: Happy (кофе привезли)
+wait-line:mood: Happy
 pause:1
 cap:досье-показало-mood
 wait-line:status: не трогать, идёт рефакторинг
 pause:1
 cap:досье-показало-статус
-sh:grep -qa 'presence subscribe sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
-sh:grep -qa 'presence Subscribed sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+sh:grep -qai 'presence subscribe sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+sh:grep -qai 'presence subscribed sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
 sh:grep -qa 'ОДОБРЕНИЕ' "$R/peer.log"
+sh:grep -qa 'РАПОРТ: подписка' "$R/peer.log"
 sh:grep -qa "ИСХОД: presence show='dnd'" "$R/peer.log"

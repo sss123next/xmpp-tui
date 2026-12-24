@@ -12,13 +12,26 @@
   composing  — заранее набрать (XEP-0085) и отправить
   receipt    — отправить с запросом подтверждения доставки (XEP-0184)
   subscribe  — запросить подписку на присутствие
-  presence   — чат + запрос подписки; когда КЛИЕНТ ответит `subscribed` на
-               наш встречный `subscribe` (implicit-подписка клиента), пир
-               рапортует присутствие `--show`/`--status` и публикует
-               настроение `--mood`/`--mood-text` через PEP (XEP-0107)
+  presence   — чат + запрос подписки; пир рапортует присутствие
+               `--show`/`--status` и публикует настроение `--mood`/`--mood-text`
+               через PEP (XEP-0107). Триггер — ПЕРВОЕ из двух: встречная
+               подписка клиента (`subscribe`/`subscribed` на проводе) либо
+               таймер `--report-after`. Таймер — страховка, чтобы мёртвая
+               сцена не выглядела живой: подписочная станция доходит ровно
+               пока она МЕНЯЕТ ростер получателя. ejabberd 26 при неизменном
+               ростере выбрасывает её молча (`ejabberd_sm:do_route/1`
+               сворачивает `roster_in_subscription` с аккумулятором `false`,
+               а `in_state_change(from|both, _, subscribe) -> none`), поэтому
+               второй прогон той же сцены мёртв по построению — пул сервера
+               переживает прогоны. Решает накопленный ростер, а не имя
+               сервера (подробности — README, «Грабли серверов»); отсюда и
+               `roster remove` с обеих сторон перед сценой.
   roster     — завести --to в ростере владельца: подключаться надо ВЛАДЕЛЬЦЕМ
                (--jid tester@localhost/seed), сервер сам разошлёт roster push
-               по остальным ресурсам, включая живой клиент
+               по остальным ресурсам, включая живой клиент;
+               `--subscription remove` — наоборот, стереть запись: сценарию
+               нужно известное состояние подписки, а спул сервера переживает
+               прогоны (см. про `both` выше)
   muc        — войти в комнату --to и отправить groupchat
   watch      — ничего не слать, только печатать входящее (--timeout секунд)
 
@@ -99,7 +112,17 @@ class Peer(slixmpp.ClientXMPP):
         self.reported = False
         self.add_event_handler("session_start", self.on_start)
         self.add_event_handler("message", self.on_message)
-        self.add_event_handler("presence_subscription", self.on_presence)
+        # Событие называется `presence_<type>` (slixmpp/basexmpp.py:830-831),
+        # `presence_subscription` — имя метода `send_presence_subscription`,
+        # а не событие; `add_event_handler` (xmlstream.py:1028) принимает любое
+        # имя молча, поэтому с прошлым именем обработчик не звался НИ РАЗУ: пир
+        # не подтвержал подписку и не рапортовал присутствие/mood, и П.10
+        # падал на обоих серверах, хотя их debug-логи показывали станции
+        # клиента доставленными на сокет пира. Рапорт нужен сразу после
+        # встречной подписки, берём обе ветки (`subscribe` — нас просят,
+        # `subscribed` — нас подтвердили); `reported` не даст отработать дважды.
+        self.add_event_handler("presence_subscribe", self.on_presence)
+        self.add_event_handler("presence_subscribed", self.on_presence)
         self.add_event_handler("iq", self.on_iq)
 
     def on_start(self, event):
@@ -117,15 +140,27 @@ class Peer(slixmpp.ClientXMPP):
             # Сцена для проверки статуса и настроения контакта: сообщение
             # открывает клиенту возможность implicit-подписаться (RFC 6121
             # §3.2), а своя просьба `subscribe` даёт клиенту повод нас
-            # подтверждать. Рапорт presence+mood отложен до встречного
-            # `subscribe` от клиента (см. on_presence) — до него сервер не
-            # стал бы доставлять наше присутствие.
+            # подтверждать. Рапорт presence+mood отложен до встречной подписки
+            # от клиента (см. on_presence) — до него сервер не стал бы
+            # доставлять наше присутствие.
             msg = self.Message(sto=a.to, stype="chat")
             msg["body"] = a.text
             msg.send()
             print("ИСХОД: chat ->", a.to, repr(a.text), flush=True)
             self.send_presence_subscription(pto=a.to, ptype="subscribe")
             print("ИСХОД: subscribe ->", a.to, flush=True)
+            # Страховка, а не основной путь: на стендовом ejabberd станции
+            # подписки до нас могут не дойти (см. docstring режима), и без
+            # таймера сцена висела бы мёртвой — не из-за клиента, а из-за
+            # молчания сервера. Основным путём остаётся on_presence: он
+            # срабатывает на порядок раньше, а таймер лишь не даёт сцене
+            # задохнуться, когда подписочного обмена на проводе нет.
+            if a.report_after > 0:
+                async def late_report():
+                    await asyncio.sleep(a.report_after)
+                    self.report_back("таймер")
+
+                asyncio.ensure_future(late_report())
             return
         if a.mode == "roster":
             # Ростер клиента наполняется только сервером (клиент умеет читать и
@@ -139,8 +174,14 @@ class Peer(slixmpp.ClientXMPP):
             # `send(str)` в slixmpp на провод не уходит (проверено 2026-12-24),
             # здесь `send_raw` — он пишет байты прямо в транспорт.
             name = a.nick or a.to.split("@")[0]
-            item = (f"<item jid='{a.to}' name='{name}'"
-                    f" subscription='{a.subscription}'/>")
+            if a.subscription == "remove":
+                # RFC 6121 §2.4.3: у удаляемой записи кроме jid обязан быть
+                # только subscription — `name` в ивенте лишний, серверы на него
+                # не смотрят, но и молча проигнорировать могут.
+                item = f"<item jid='{a.to}' subscription='remove'/>"
+            else:
+                item = (f"<item jid='{a.to}' name='{name}'"
+                        f" subscription='{a.subscription}'/>")
             self.send_raw("<iq type='set' id='seed-roster-1'>"
                           f"<query xmlns='jabber:iq:roster'>{item}</query>"
                           "</iq>")
@@ -224,19 +265,23 @@ class Peer(slixmpp.ClientXMPP):
             # — не человек, спрашивать некого.
             self.send_presence_subscription(pto=pres["from"], ptype="subscribed")
             print(f"ОДОБРЕНИЕ: subscribe от {pres['from']} → subscribed", flush=True)
-            self.report_back()
+        self.report_back("подписка")
 
-    def report_back(self):
+    def report_back(self, why="подписка"):
         """Рапорт присутствия и настроения — после встречной подписки клиента.
 
         Держимся за `subscribed`: до него сервер не пересылает нашему
         подписчику ничего, и станция ушла бы в пустоту (ровно та причина,
         по которой статус контакта не работал и у настоящего клиента).
+        Причина рапорта печатается в журнал: `подписка` означает, что станция
+        дошла, `таймер` — что сервер её проглотил (на стендовом ejabberd так
+        бывает при уже подписанном ростере) и сцену вытащил страховочный путь.
         """
         if self.args.mode != "presence" or self.reported:
             return
         self.reported = True
         a = self.args
+        print(f"РАПОРТ: {why}", flush=True)
         self.send_presence(pto=a.to, pshow=a.show or None, pstatus=a.status or None)
         print(f"ИСХОД: presence show={a.show!r} status={a.status!r} -> {a.to}",
               flush=True)
@@ -287,6 +332,9 @@ def main():
                    help="имя настроения XEP-0107 для presence-режима (напр. happy)")
     p.add_argument("--mood-text", default="",
                    help="произвольный текст настроения")
+    p.add_argument("--report-after", type=float, default=5.0,
+                   help="страховочная задержка рапорта в presence-режиме, сек "
+                        "(0 — рапортовать только по подписочной станции)")
     a = p.parse_args()
 
     xmpp = Peer(a)
