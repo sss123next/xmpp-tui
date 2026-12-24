@@ -20,7 +20,7 @@
 wait-socket:30
 pause:6
 cap:старт
-sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text архивная-реплика-пира --timeout 150" > $R/peer-в-комнате.txt 2>&1 < /dev/null &
+sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python '$REPO/research/sim/peer.py' --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text архивная-реплика-пира --timeout 150" > $R/peer-в-комнате.txt 2>&1 < /dev/null &
 pause:26
 cap:пир-в-комнате
 raw:/join bots@conference.localhost tester

@@ -22,7 +22,7 @@ cap:старт
 raw:/join bots@conference.localhost tester
 ctl:Enter
 pause:10
-sh:nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text 'реплика пира на ejabberd' --timeout 14" > $R/peer-в-комнату.txt 2>&1
+sh:nix-shell -p python313Packages.slixmpp --command "python '$REPO/research/sim/peer.py' --jid peer@localhost --port 5322 --mode muc --to bots@conference.localhost --nick pal --text 'реплика пира на ejabberd' --timeout 14" > $R/peer-в-комнату.txt 2>&1
 pause:10
 cap:живая-реплика-пира
 sh:sqlite3 "${SIM_ROOT:-/tmp/xmpp-srv}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select id, jid_remote, sender_jid, sender_nick, direction, body from messages where jid_remote like '%conference%' order by id" > $R/base.txt 2>&1

@@ -29,7 +29,7 @@
 wait-socket:30
 pause:6
 cap:старт
-sh:nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5222 --mode muc --to muc-mam@muc.localhost --nick pal --text 'реплика пира до нашего входа' --timeout 14" > $R/peer-до-входа.txt 2>&1
+sh:nix-shell -p python313Packages.slixmpp --command "python '$REPO/research/sim/peer.py' --jid peer@localhost --port 5222 --mode muc --to muc-mam@muc.localhost --nick pal --text 'реплика пира до нашего входа' --timeout 14" > $R/peer-до-входа.txt 2>&1
 pause:6
 raw:/join muc-mam@muc.localhost tester
 ctl:Enter
