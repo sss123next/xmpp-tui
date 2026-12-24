@@ -1738,6 +1738,37 @@ use crate::test_harness::*;
     }
 
 
+    /// Без параметров `/mood` показывает и текущее значение, и синтаксис разом:
+    /// раньше команда ограничивалась чем-то одним.
+    #[test]
+    fn test_cmd_mood_no_args_shows_value_and_usage() {
+        let mut app = make_app();
+        app.ui.send_mood = true;
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        handle_command("/mood happy", &mut app, &cmd_tx);
+        handle_command("/mood", &mut app, &cmd_tx);
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("Current mood: happy"), "значение не показано: {log}");
+        assert!(log.contains("Usage: /mood"), "usage не показан: {log}");
+    }
+
+
+    /// То же для `/status`: значение (включая текст) и подсказка рядом.
+    #[test]
+    fn test_cmd_status_no_args_shows_value_and_usage() {
+        let mut app = make_app();
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        handle_command("/status away обед", &mut app, &cmd_tx);
+        handle_command("/status", &mut app, &cmd_tx);
+
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("away"), "show не показан: {log}");
+        assert!(log.contains("обед"), "текст статуса не показан: {log}");
+        assert!(log.contains("Usage: /status"), "usage не показан: {log}");
+    }
+
+
     #[test]
     fn test_cmd_mood_set() {
         let mut app = make_app();

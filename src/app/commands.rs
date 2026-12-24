@@ -1457,9 +1457,14 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 // Показать текущее настроение
                 let msg = match &app.own_mood {
                     Some(m) => format!("🎭 Current mood: {m}"),
-                    None => "🎭 No mood set. Use /mood <name> [text]".into(),
+                    None => "🎭 No mood set.".into(),
                 };
                 active_chat_log_mut(app).push(msg);
+                // Значение и синтаксис разом: без аргументов команда раньше либо
+                // только показывала, что есть, либо — при пустом значении — только
+                // объясняла usage. Одно без другого заставляло гадать о втором.
+                active_chat_log_mut(app)
+                    .push("ℹ Usage: /mood <name> [text] · /mood none — clear".into());
                 if !app.ui.send_mood {
                     active_chat_log_mut(app).push(
                         "ℹ Mood sending is disabled. Set [ui] send_mood = true in config.".into(),
@@ -1510,6 +1515,12 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         "● Status: {show_str}"
                     )),
                 }
+                // Синтаксис рядом со значением (2026-12-23): без аргументов
+                // команда показывала только одно из двух — либо значение, либо
+                // подсказку; теперь показывает и то, и другое. Значение локальное:
+                // сервер его обратно не отдаёт (см. /help status).
+                active_chat_log_mut(app)
+                    .push("ℹ Usage: /status [chat|away|dnd|xa] [message]".into());
             } else {
                 let parts: Vec<&str> = args.splitn(2, ' ').collect();
                 let show_arg = parts[0];
