@@ -134,9 +134,14 @@ async fn handle_connection(
     stream: tokio::net::UnixStream,
     cmd_tx: mpsc::UnboundedSender<XmppCommand>,
 ) {
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let mut reader = BufReader::new(stream).lines();
+    // Обратная половина нужна, чтобы отказ не оставался в журнале процесса:
+    // скрипт, написавший в сокет `/mam fillgaps` (команды сокет не знает),
+    // получал пустой вывод и считал команду принятой — на этом заблуждении
+    // построен провалившийся прогон `p5-mam-prosody-sock`.
+    let (read_half, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(read_half).lines();
     loop {
         match reader.next_line().await {
             Ok(Some(line)) => {
@@ -157,6 +162,13 @@ async fn handle_connection(
                     }
                     Err(e) => {
                         tracing::warn!("Control socket: invalid command: {e}");
+                        // Отправителю — ту же причину: без неё отказ неотличим
+                        // от успешно принятой команды.
+                        let reply = format!("ERROR: {e}\n");
+                        if writer.write_all(reply.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        let _ = writer.flush().await;
                     }
                 }
             }
@@ -526,6 +538,59 @@ mod tests {
     // -----------------------------------------------------------------------
     // Socket integration test (требует tokio)
     // -----------------------------------------------------------------------
+
+    /// Команда, которой у сокета нет, раньше исчезала молча: `tracing::warn!`
+    /// видел только журнал клиента, а отправитель — пустой вывод `socat`. По
+    /// этому сценарий `p5-mam-prosody-sock` отправлял в сокет `/mam fillgaps`
+    /// (команды сокета её не знают), считал её принятой и 60 с ждал вкладку,
+    /// которую никто не открывал. Отказ обязан возвращаться той же строкой.
+    #[tokio::test]
+    async fn test_неизвестная_команда_возвращается_отправителю() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let socket_path = tmp.path().join("ctl.sock");
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let srv_path = socket_path.clone();
+        let srv = tokio::spawn(async move {
+            let _ = ControlServer::listen(&srv_path, cmd_tx).await;
+        });
+
+        let stream = loop {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                tokio::net::UnixStream::connect(&socket_path),
+            )
+            .await
+            {
+                Ok(Ok(s)) => break s,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        };
+        // Соединение по контракту держится открытым (можно писать несколько
+        // строк), поэтому ждём не EOF, а ровно одну строку отказа.
+        let (mut reader, mut writer) = stream.into_split();
+        writer
+            .write_all(b"/mam fillgaps\n")
+            .await
+            .expect("запись в сокет");
+        writer.flush().await.ok();
+
+        let mut answer = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            BufReader::new(&mut reader).read_line(&mut answer),
+        )
+        .await
+        .expect("отказ обязан прийти, а не раствориться в журнале клиента")
+        .expect("чтение строки");
+        assert!(
+            answer.starts_with("ERROR:") && answer.contains("/mam fillgaps"),
+            "отказ должен называть непонятную команду, получено: {answer:?}"
+        );
+
+        srv.abort();
+    }
 
     /// Сокет принимает команды от любого, у кого есть право на запись в файл,
     /// а `UnixListener::bind` выдаёт `0777 & ~umask`: при umask 002 этого
