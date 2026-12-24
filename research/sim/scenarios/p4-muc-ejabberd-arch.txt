@@ -29,4 +29,4 @@ cap:докачан
 # и сделана постоянной. `origin` тут же — проверка, что дедуп узнаёт наш id.
 # Панель для этого прогона не игла: фраза в снятой панели не появляется вообще
 # (проверено по артефактам), а в базе строка лежит.
-sh:DB="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; n=$(sqlite3 -cmd "pragma busy_timeout=8000" "$DB" "select count(*) from messages where body like '%выкладка из архива%'"); k=$(sqlite3 -cmd "pragma busy_timeout=8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body like '%выкладка из архива%')"); echo "строк=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa result
+sh:DB="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body like '%выкладка из архива%'"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body like '%выкладка из архива%')"); echo "строк=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa result

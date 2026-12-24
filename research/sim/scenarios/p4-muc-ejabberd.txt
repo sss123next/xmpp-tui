@@ -29,4 +29,4 @@ cap:докачан
 # Список всех привязанных родов id печатаем в журнал: по нему видно, появились
 # ли `stanza`/`result` (утверждать это не будем до пересъёмки — на момент
 # написания прогона id-набор не был замерен, а выдумывать ожидаемое незачем).
-sh:DB="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; n=$(sqlite3 -cmd "pragma busy_timeout=8000" "$DB" "select count(*) from messages where body like '%архивная дорога%'"); k=$(sqlite3 -cmd "pragma busy_timeout=8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body like '%архивная дорога%')"); echo "строк=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa origin
+sh:DB="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body like '%архивная дорога%'"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body like '%архивная дорога%')"); echo "строк=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa origin

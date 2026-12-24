@@ -20,4 +20,4 @@ cap:отправлено
 # прямо из шага: клиент жив, но WAL-читатель его не блокирует. Игла — уникальная
 # фраза прогона, а не общее число строк: каталог состояния общий на оба сервера,
 # и остатки чужих прогонов оседают в базе (см. README, «Каталог состояния»).
-sh:n=$(sqlite3 -cmd "pragma busy_timeout=8000" "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select count(*) from messages where body like '%привет из диагностики%'"); echo "строк с фразой: $n"; [ "$n" = 1 ]
+sh:n=$(sqlite3 -cmd ".timeout 8000" "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select count(*) from messages where body like '%привет из диагностики%'"); echo "строк с фразой: $n"; [ "$n" = 1 ]
