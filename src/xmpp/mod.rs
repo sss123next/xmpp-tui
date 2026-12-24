@@ -11,7 +11,7 @@ pub mod util;
 pub mod ox;
 
 // Ре-экспорт ключевых утилит для обратной совместимости.
-pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, default_jid, format_ts, format_rfc3339, is_own, extract_iq_error_text, stanza_error_reason};
+pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, default_jid, format_ts, format_rfc3339, is_own, archived_peer, extract_iq_error_text, stanza_error_reason};
 pub use ox::{OxState, OxKeyCache};
 
 use futures::stream::StreamExt;
@@ -35,8 +35,8 @@ use crate::xep_0363::{self, FtCommand, FtEvent};
 use crate::xep_0334::{payloads_no_store, stanza_no_store};
 use crate::xep_0441::{parse_prefs, prefs_get_xml};
 use crate::xep_0313::{
-    mam_fin_page, mam_query_to, mam_query_xml, mam_start, stores_in_history,
-    MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
+    is_mam_local_copy_id, mam_fin_page, mam_query_to, mam_query_xml, mam_start,
+    should_ask_local_copy, stores_in_history, MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
 };
 use crate::history::{
     Author, Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem,
@@ -1570,21 +1570,12 @@ async fn handle_event(
                             no_store,
                             queryid,
                         } = archived;
-                        let groupchat =
-                            type_ == xmpp_parsers::message::MessageType::Groupchat;
-                        let mine = !groupchat && is_own(&from, local_jid);
-                        // Собеседник, к которому относится архивная строка: комната
-                        // для groupchat, получатель — для моего сообщения (автор в
-                        // архиве — мой же JID), автор — для чужого.
-                        let peer = if groupchat {
-                            from.to_bare().to_string()
-                        } else if mine {
-                            to.as_ref()
-                                .map(|j| j.to_string())
-                                .unwrap_or_else(|| from.to_string())
-                        } else {
-                            from.to_string()
-                        };
+                        // Собеседник и направление архивной строки — в
+                        // `archived_peer`: там разобран и коварный случай реплики
+                        // моей комнатной станции из личного архива (`type='groupchat'`
+                        // при моём `from`), которую П.3 приносит второй запрос.
+                        let (peer, mine, groupchat) =
+                            archived_peer(&from, to.as_ref(), &type_, local_jid);
                         // Разговор, который просили: `queryid` обёртки — id того
                         // `<iq/>`, на который сервер отвечает (XEP-0313 §6.3), а
                         // `mam_targets` помнит цель запроса под этим id. Реплика
@@ -2136,14 +2127,27 @@ async fn handle_event(
                                         "MAM archive replay finished ({id}): {} rsm_after={:?} rsm_first={:?}",
                                         page.status, page.rsm_after, page.rsm_first
                                     );
-                                    let target = mam_targets.remove(id.as_str());
-                                    let _ = event_tx.send(XmppEvent::MamFinished {
-                                        complete: page.complete,
-                                        target,
-                                        rsm_after: page.rsm_after,
-                                        rsm_first: page.rsm_first,
-                                        stable: page.stable,
-                                    });
+                                    // Финиш добавочного запроса (локальная
+                                    // копия архива) в приложение не уходит:
+                                    // на этом JID движок ведёт комнатную
+                                    // сессию, и чужое «complete» докончило бы
+                                    // её досрочно — со всеми выводами о пустоте
+                                    // интервала. Свои строки запрос уже принёс.
+                                    if is_mam_local_copy_id(id) {
+                                        tracing::debug!(
+                                            "MAM archive replay finished ({id}): локальная копия, движку не сообщаем"
+                                        );
+                                        mam_targets.remove(id.as_str());
+                                    } else {
+                                        let target = mam_targets.remove(id.as_str());
+                                        let _ = event_tx.send(XmppEvent::MamFinished {
+                                            complete: page.complete,
+                                            target,
+                                            rsm_after: page.rsm_after,
+                                            rsm_first: page.rsm_first,
+                                            stable: page.stable,
+                                        });
+                                    }
                                 }
                             }
 
@@ -2153,7 +2157,17 @@ async fn handle_event(
                             // сервер ничего не отдал, и объявлять архив
                             // загруженным (и исчерпанным) — врать пользователю.
                             if let Iq::Error { id, error, .. } = &other {
-                                if id.starts_with("mam-") {
+                                // Отказ от локальной копии архива — не событие
+                                // для пользователя: личного архива комнаты
+                                // может не быть вовсе (сервер не хранит MUC), и
+                                // ворчать на каждый `/mam more` нельзя.
+                                if is_mam_local_copy_id(id) {
+                                    tracing::debug!(
+                                        "MAM local copy unavailable ({id}): {}",
+                                        stanza_error_reason(error)
+                                    );
+                                    mam_targets.remove(id.as_str());
+                                } else if id.starts_with("mam-") {
                                     let reason = stanza_error_reason(error);
                                     let msg = format!("⚠ MAM error ({id}): {reason}");
                                     tracing::warn!("{msg}");
@@ -2941,7 +2955,9 @@ async fn retry_nick(
 ///
 /// **MUC MAM**: `groupchat = true` — IQ уходит на `target` (bare-JID комнаты;
 /// §3.3 обязывает сервер отдавать её архив именно там), и отвечает станзами
-/// этой комнаты.
+/// этой комнаты. Вторым пакетом за ним уходит тот же запрос, обращённый к
+/// своему серверу с `with=<комната>` — локальная копия архива (см.
+/// `should_ask_local_copy`); её финиш и отказ в приложение не поднимаются.
 ///
 /// **Личный архив**: `groupchat = false` — IQ уходит на bare-JID самого
 /// пользователя (`server` — тот же §3.3), а `target` указывает в
@@ -2995,6 +3011,59 @@ async fn request_mam_for_jid(
     let iq = Iq::assemble(header, IqPayload::Set(query));
     client.send_stanza(iq.into()).await?;
     tracing::info!("MAM query sent for {target} (groupchat={groupchat}, start={start:?}, end={end:?})");
+
+    // Комнатный архив существует только если на самой комнате включён
+    // `mod_mam_muc`; в s2s-комнате с молчаливым модулем история нередко лежит
+    // в ЛИЧНОМ архиве нашего сервера — он копирует пропущенный к нам трафик.
+    // Поэтому вслед за комнатным IQ уходит второй: на свой сервер, с
+    // `with=<комната>` и тем же окном (см. `should_ask_local_copy`).
+    //
+    // Это добавка, а не второй обход: его `<fin/>` в приложение не уходит, и
+    // движок его не увидит. Иначе пустой ответ личного архива завершил бы
+    // сессию комнатного и поставил метку пустоты ровно там, где комната как раз
+    // молчит. В `mam_targets` id всё же попадает — не для корреляции финиша, а
+    // ради scope-проверки строк: сервер, проигнорировавший `with=<комната>`, не
+    // должен раскладывать чужие разговоры по чужим вкладкам.
+    if should_ask_local_copy(groupchat, rsm_before, rsm_after) {
+        let aux_id = format!(
+            "mamloc-{}",
+            PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        mam_targets.insert(aux_id.clone(), target.clone());
+        let aux_xml = mam_query_xml(&MamQuery {
+            target,
+            start,
+            end,
+            max,
+            // Личный архив: без `with` сервер принёс бы всю переписку за окно.
+            groupchat: false,
+            no_with_filter: false,
+            rsm_before,
+            rsm_after: None,
+            queryid: Some(&aux_id),
+        });
+        match aux_xml.parse::<minidom::Element>() {
+            Ok(payload) => {
+                let aux_iq = Iq::assemble(
+                    IqHeader {
+                        from: None,
+                        to: Some(mam_query_to(false, target, server)),
+                        id: aux_id.clone(),
+                    },
+                    IqPayload::Set(payload),
+                );
+                match client.send_stanza(aux_iq.into()).await {
+                    Ok(_) => tracing::info!(
+                        "MAM: копия архива {target} запрошена у своего сервера ({aux_id})"
+                    ),
+                    Err(e) => {
+                        tracing::debug!("копия архива {target} не запрошена: {e}")
+                    }
+                }
+            }
+            Err(e) => tracing::debug!("MAM local-copy parse error: {e}"),
+        }
+    }
     Ok(())
 }
 

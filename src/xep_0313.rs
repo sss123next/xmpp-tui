@@ -220,6 +220,31 @@ pub fn mam_query_to(groupchat: bool, target: &Jid, server: &BareJid) -> Jid {
     }
 }
 
+/// Надо ли к комнатному запросу добавить второй — в личный архив своего
+/// сервера с `with=<комната>`.
+///
+/// Комната на чужом хосте отвечает архивом только если там включён
+/// `mod_mam_muc`; у нас же пропущенный через себя трафик нередко лежит в
+/// личном архиве (`XEP-0313`), и для s2s-комнаты это единственный способ
+/// увидеть историю. Окно при этом берётся то же самое — добавка догружает
+/// именно запрошенный промежуток.
+///
+/// Курсор не передаём никогда: `<before/>`/`<after/>` — идентификатор из
+/// набора результатов конкретного архива, в чужом архиве такой станции нет
+/// (сервер ответит `item-not-found`). Пустой `<before/>` — не курсор, а форма
+/// XEP-0059 §2.5 «последняя страница», она осмысленна и в другом архиве.
+pub fn should_ask_local_copy(groupchat: bool, rsm_before: Option<&str>, rsm_after: Option<&str>) -> bool {
+    groupchat && rsm_after.is_none() && rsm_before.map_or(true, |b| b.is_empty())
+}
+
+/// Идентификатор вспомогательного запроса локальной копии. Отказ своего
+/// сервера — не событие для пользователя: личного архива комнаты может не
+/// быть вовсе, а в движок этот ответ всё равно не идёт (см.
+/// `request_mam_for_jid`).
+pub fn is_mam_local_copy_id(id: &str) -> bool {
+    id.starts_with("mamloc-")
+}
+
 
 /// С какой даты просить MAM-архив (поле `start`, XEP-0082).
 pub fn mam_start(cfg: &MamConfig, last_seen: Option<i64>, now: i64) -> Option<String> {
@@ -378,5 +403,78 @@ mod tests {
         let page = mam_fin_page(&odd).expect("<fin/>");
         assert!(!page.complete, "не `'true'` — не полная страница");
         assert!(page.stable, "не `'false'` — не нестабильная");
+    }
+
+    /// Комната на чужом хосте может архив не отдавать вовсе, а его копия —
+    /// лежать в личном архиве нашего сервера. Поэтому комнатный запрос
+    /// заводит и второй — но только пока не перешёл на чужие курсоры.
+    #[test]
+    fn t_комнатный_запрос_зовёт_локальную_копию_архива() {
+        // Первая страница по времени окна — просим и локальную копию.
+        assert!(should_ask_local_copy(true, None, None));
+        // Пустой `<before/>` — форма «дай последнюю страницу» (XEP-0059 §2.5),
+        // а не курсор: в другом архиве она значит то же самое.
+        assert!(should_ask_local_copy(true, Some(""), None));
+        // Настоящий курсор принадлежит набору результатов конкретного архива:
+        // в чужом такой станции нет, сервер ответит item-not-found.
+        assert!(
+            !should_ask_local_copy(true, Some("uid-42"), None),
+            "курсор комнатного архива нельзя показывать личному"
+        );
+        assert!(!should_ask_local_copy(true, None, Some("uid-7")));
+        // Личный архив сам себе дубль не нужен.
+        assert!(!should_ask_local_copy(false, None, None));
+    }
+
+    /// Локальная копия — это запрос личного архива: адресатом обязан быть
+    /// свой сервер, а `with` — комната. Иначе сервер принесёт всю переписку за
+    /// окно, и строки чужих людей лягут в комнатную ленту.
+    #[test]
+    fn t_локальная_копия_идёт_на_свой_сервер_с_фильтром_по_комнате() {
+        let room: Jid = "dev@conf.example".parse().unwrap();
+        let server: BareJid = "example.org".parse().unwrap();
+
+        assert_eq!(
+            mam_query_to(false, &room, &server).to_string(),
+            "example.org",
+            "личный архив отдаётся на bare-JID пользователя (§3.3)"
+        );
+
+        let xml = mam_query_xml(&MamQuery {
+            target: &room,
+            start: Some("2020-01-01T00:00:00Z"),
+            end: Some(T2020 + DAY),
+            max: 50,
+            groupchat: false,
+            no_with_filter: false,
+            rsm_before: Some(""),
+            rsm_after: None,
+            queryid: Some("mamloc-1"),
+        });
+        assert!(
+            xml.contains("<field var='with'><value>dev@conf.example</value></field>"),
+            "без `with` это был бы весь архив за окно: {xml}"
+        );
+        assert!(
+            xml.contains("<field var='start'>") && xml.contains("<field var='end'>"),
+            "копия обязана брать то же окно, а не «всё, что есть»: {xml}"
+        );
+        assert!(
+            xml.contains("<before/>"),
+            "форма «последняя страница» передаётся и в копии: {xml}"
+        );
+    }
+
+    /// id добавочного запроса опознаётся по префиксу — по нему отсекаются и
+    /// финиш, и отказ. `mam-` с `mamloc-` путаться не вправе: первый на
+    /// отказ поднимает предупреждение в статус-буфер, второй — молчит.
+    #[test]
+    fn t_добавочный_запрос_узнаётся_по_префиксу_не_путаясь_с_основным() {
+        assert!(is_mam_local_copy_id("mamloc-3"));
+        assert!(
+            !is_mam_local_copy_id("mam-3"),
+            "основной запрос обязан по-прежнему доходить до движка"
+        );
+        assert!(!"mam-3".starts_with("mamloc-"));
     }
 }

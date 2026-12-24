@@ -23,6 +23,36 @@ pub fn is_own(from: &Jid, local_jid: &str) -> bool {
     from.to_bare().to_string() == bare_key(local_jid)
 }
 
+/// Куда ложится архивная станция XEP-0313 и чья она — `(peer, mine, groupchat)`.
+///
+/// Три дороги у одной строки: комната — для группового чата (`from` там
+/// `комната/ник`), получатель — для моей станции (автор в архиве — мой же JID),
+/// автор — для чужой.
+///
+/// `type='groupchat'`, приехавший от моего же JID, — не комнатная реплика, а моя
+/// собственная станция, сохранённая в ЛИЧНОМ архиве: он отвечает и на
+/// `with=<комната>` (в s2s-комнате с молчаливым `mod_mam_muc` история нередко
+/// лежит только там), и в такой записи комната — получатель, а не отправитель.
+/// Без этого разворота моя реплика легла бы в буфер «разговора с самим собой».
+pub fn archived_peer(
+    from: &Jid,
+    to: Option<&Jid>,
+    type_: &xmpp_parsers::message::MessageType,
+    local_jid: &str,
+) -> (String, bool, bool) {
+    let mine = is_own(from, local_jid);
+    let groupchat =
+        type_ == &xmpp_parsers::message::MessageType::Groupchat && !mine;
+    let peer = if groupchat {
+        from.to_bare().to_string()
+    } else if mine {
+        to.map(|j| j.to_string()).unwrap_or_else(|| from.to_string())
+    } else {
+        from.to_string()
+    };
+    (peer, mine, groupchat)
+}
+
 /// Оригинальная дата станции из `<delay xmlns='urn:xmpp:delay'>` (XEP-0203).
 ///
 /// Три дороги несут сообщение позже, чем оно было отправлено: MAM-выкладка,
@@ -234,6 +264,75 @@ mod tests {
     fn test_parse_xep0082_stamp_invalid() {
         assert!(parse_xep0082_stamp("not-a-date").is_none());
         assert!(parse_xep0082_stamp("").is_none());
+    }
+
+    fn jid(s: &str) -> Jid {
+        Jid::from_str(s).unwrap()
+    }
+
+    const GC: &xmpp_parsers::message::MessageType =
+        &xmpp_parsers::message::MessageType::Groupchat;
+    const CHAT: &xmpp_parsers::message::MessageType =
+        &xmpp_parsers::message::MessageType::Chat;
+
+    /// Комнатная реплика принадлежит комнате — притом голой её части: буферы
+    /// ключуются по bare-JID, а `from` в архиве всегда с ником.
+    #[test]
+    fn t_архивная_групповая_станция_принадлежит_комнате() {
+        let (peer, mine, groupchat) = archived_peer(
+            &jid("room@conf.example/nick"),
+            Some(&jid("me@example.org/Console")),
+            GC,
+            "me@example.org",
+        );
+        assert_eq!(peer, "room@conf.example");
+        assert!(!mine, "реплику ника нельзя выдавать за свою");
+        assert!(groupchat);
+    }
+
+    /// Коварный случай П.3: личный архив отвечает на `with=<комната>` и моими
+    /// же станциями, где `type='groupchat'`, а `from` — мой JID. Без разворота
+    /// строка уехала бы в буфер «разговора с собой».
+    #[test]
+    fn t_своя_групповая_станция_из_личного_архива_идёт_в_комнату() {
+        let (peer, mine, groupchat) = archived_peer(
+            &jid("me@example.org/Console"),
+            Some(&jid("room@conf.example")),
+            GC,
+            "me@example.org/Console",
+        );
+        assert_eq!(peer, "room@conf.example", "комната — получатель, не автор");
+        assert!(mine, "это моя реплика, она должна быть исходящей");
+        assert!(!groupchat, "ник из моего ресурса выдумывать незачем");
+    }
+
+    /// В личном архиве автор моей строки — я сам, поэтому собеседник —
+    /// получатель.
+    #[test]
+    fn t_архивная_строка_от_меня_кладётся_к_получателю() {
+        let (peer, mine, groupchat) = archived_peer(
+            &jid("me@example.org"),
+            Some(&jid("alice@example.org")),
+            CHAT,
+            "me@example.org",
+        );
+        assert_eq!(peer, "alice@example.org");
+        assert!(mine);
+        assert!(!groupchat);
+    }
+
+    /// Чужая строка остаётся при своём авторе.
+    #[test]
+    fn t_чужая_архивная_строка_остаётся_при_авторе() {
+        let (peer, mine, groupchat) = archived_peer(
+            &jid("alice@example.org"),
+            Some(&jid("me@example.org")),
+            CHAT,
+            "me@example.org",
+        );
+        assert_eq!(peer, "alice@example.org");
+        assert!(!mine);
+        assert!(!groupchat);
     }
 
     #[test]
