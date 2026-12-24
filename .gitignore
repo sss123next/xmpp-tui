@@ -7,6 +7,11 @@ research/clients/
 research/code/
 research/xeps/
 
+# Сырые дампы веб-расследования по CVE (232 файла, ~31M): HTML/JSON-копии
+# страниц, TSV-дайджесты. Воспроизводимость держится в sources.md (URL +
+# уровень конвейера), а не в дампах.
+research/cve-xmpp/raw/
+
 
 # Added by cargo
 
