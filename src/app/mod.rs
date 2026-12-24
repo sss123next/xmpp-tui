@@ -4332,6 +4332,24 @@ async fn run_loop(
                                 // Shift+Tab — тоже открытие
                                 app.handle_tab(true);
                             }
+                            // Ctrl+U — очистить поле ввода (readline-овское
+                            // «kill line»). Без отдельной ветки байт 0x15 — а
+                            // crossterm декодирует его именно как `Char('u')` с
+                            // CONTROL — уходил в catch-all, textarea его молча
+                            // глотала, и следующий ввод печатался поверх
+                            // залипшего текста: tmux-стенд собирал из четырёх
+                            // команд одну (`/mam fillgaps/mam fillgaps lonely/…`)
+                            // и прогон падал на недодождавшейся вкладке.
+                            // Фильтр fzf-попапа чистится Ctrl+U выше, по своему
+                            // пути; сюда попап уже не доходит.
+                            KeyCode::Char('u')
+                                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                            {
+                                app.completion_popup = None;
+                                app.tab_state = None;
+                                app.input.clear();
+                                app.on_typed(&xmpp_cmd_tx);
+                            }
                             // Всё остальное → textarea
                             _ => {
                                 app.completion_popup = None;
