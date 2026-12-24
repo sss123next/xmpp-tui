@@ -55,9 +55,15 @@ wait-socket:30
 pause:8
 cap:старт
 raw:/rawxml on
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:2
 raw:/open peer@localhost
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 wait-line:▸ peer@localhost
 pause:12
@@ -69,10 +75,19 @@ cap:чат-пира-открыт
 # `.timeout` нужен потому, что база в WAL и клиент держит в ней свою транзакцию.
 sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text п5насечка --repeat 10 --timeout 14" 2>&1 | tail -3
 pause:6
-sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" ".timeout 4000" "delete from messages where body in ('п5насечка #2','п5насечка #3','п5насечка #4','п5насечка #5')"
+# Дыра вырезается ИЗ ОБОИХ таблиц. Дедупликация истории идёт по `message_ids`
+# (src/history.rs:13), и вырезка только из `messages` оставляет в `message_ids`
+# ссылки на несуществующие строки: клиент честно отправляет запрос (в прогоне
+# `p5-mam-prosody-fresh` ушло 8 MAM-запросов), получает выкладку и молча
+# отбрасывает каждую станцию как уже известную — `возврат-насечки.txt` остался
+# равным 6 при ожидаемых 10 (2026-12-24). Дыра обязана быть настоящей.
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" ".timeout 4000" "delete from message_ids where message_id in (select id from messages where body in ('п5насечка #2','п5насечка #3','п5насечка #4','п5насечка #5')); delete from messages where body in ('п5насечка #2','п5насечка #3','п5насечка #4','п5насечка #5')"
 pause:2
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-0-до.txt"
 raw:/mam fillgaps
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:25
 cap:адресное-заполнение
@@ -84,16 +99,25 @@ sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.d
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select count(*) from messages where body like 'п5насечка%'" > "$R/возврат-насечки.txt"
 sh:[ "$(cat "$R/возврат-насечки.txt")" = 10 ]
 raw:/mam fillgaps stranger@localhost
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:25
 cap:аргумент-stranger
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-2-после-аргумента.txt"
 raw:/mam history --all
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:8
 cap:подтверждение-1
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-3-после-первого-all.txt"
 raw:/mam history --all
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:50
 cap:подтверждение-2

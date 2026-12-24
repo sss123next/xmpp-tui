@@ -24,6 +24,10 @@ raw:/join muc-mam@muc.localhost tester
 ctl:Enter
 pause:8
 raw:станция из журнала
+pause:1
+ctl:Enter
+pause:2
+ctl:Enter
 pause:12
 cap:отправлено
 ctl:M-p

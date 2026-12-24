@@ -37,7 +37,7 @@ pause:4
 # стенда лечение — `nix-shell -p python313Packages.slixmpp`, как в остальных
 # сценариях с пиром; окружение поднимается десятки секунд, поэтому ожидание
 # доставки — не `sleep 2`, а цикл до минуты.
-sh:(sleep 3 && cd /home/sss/git/xmpp-tui && SIM_ROOT="$SIM_ROOT" setsid nohup timeout 300 nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text 'привет из ножки'" > "$R/пира.log" 2>&1 &) ; пир поднят
+sh:(sleep 3 && cd /home/sss/git/xmpp-tui && SIM_ROOT="$SIM_ROOT" setsid nohup timeout 300 nix-shell -p python313Packages.slixmpp --command "python research/sim/peer.py --jid peer@localhost --port 5222 --mode message --to tester@localhost --text 'привет из ножки'" > "$R/пира.log" 2>&1 &) # пир поднят. Ярлык обязан быть комментарием: прежде здесь стояло `; пир поднят` без решётки, bash считал слово «пир» программой, и шаг честно возвращал 127 (прогон p5-sock-fixed2) — сам пир при этом поднимался, и следующий шаг доставку подтвердил, то есть красный был чистым шумом замера.
 pause:6
 
 # Живая команда сокета: /say peer@localhost …

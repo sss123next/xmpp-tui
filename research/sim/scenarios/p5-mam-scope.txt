@@ -48,10 +48,18 @@
 # поведение «без вкладки ⇒ глобально» держится тестом
 # `test_без_выбранного_контакта_режим_глобальный`.
 #
-# ВНИМАНИЕ: `cmd:` ниже местами терял Enter — tmux-стенд склеивает печать
-# текста и Enter в одну вспышку, текст следующей команды дописывается к прежней
-# строке (`Unknown: /status/mam.` в кадрах run-p5prosody). Надёжный способ —
-# `raw:<текст>` + `pause:1` + `ctl:Enter`, он отработан в
+# ВНИМАНИЕ: `cmd:` ниже местами терял Enter — текст следующей команды
+# дописывался к прежней строке (`Unknown: /status/mam.` в кадрах run-p5prosody).
+# Диагноз «tmux склеивает печать текста и Enter в одну вспышку», записанный здесь
+# прежде, ОВЕРГНУТ: пауза между текстом и Enter потери не лечит (2026-12-24,
+# `runs/p8-offline-fixed2` — `pause:1` стоял перед каждым Enter, Enter всё
+# равно ушёл). Настоящая причина — Enter, израсходованный НЕ на отправку: в
+# search-буфере он прыгает к реплике напротив середины ленты
+# (src/app/mod.rs:4137-4153), в Hotlist открывает пункт (mod.rs:4084-4092), а
+# черновик при таком переходе не стирается. Лечение — второй `ctl:Enter` подряд
+# (`submit_input` на пустом вводе молчит, src/app/commands.rs:203-214), рецепт
+# расписан в шапке p8-offline-no-server.txt. Здесь же пока остаётся
+# `raw:<текст>` + `pause:1` + `ctl:Enter`, отработан в
 # p5-mam-prosody-keys.txt. Артефакты run-p5scope2 сняты именно этим файлом как
 # есть; спорные ножки размётаны по кадрам и журналу, вывод — в плане П.5, шаг 8.
 #
@@ -60,21 +68,47 @@ wait-socket:30
 pause:8
 cap:старт
 raw:/rawxml on
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:2
 raw:/open peer@localhost
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 wait-line:▸ peer@localhost
 pause:10
 cap:чат-пира-открыт
+# ПОСЕВ. Без него прогон вакуумен: в свип-прогоне `runs/p5-mam-scope-ej`
+# (2026-12-24) все шесть `hist-*.txt` вышли нулевой длины — семейство П.5 гоняли
+# после `fresh tester@localhost`, а сеятеля в этом сценарии не было вовсе, то
+# есть «до» и «после» сравнивали пустоту с пустотой при полностью исправном
+# клиенте и зелёном вердикте. Пачка приходит живьём в уже открытую вкладку,
+# значит ложится и в архив сервера, и в локальную базу; середина вырезается ИЗ
+# ОБОИХ таблиц — дедуп истории идёт по `message_ids` (src/history.rs:13), и
+# дыра, вырезанная только из `messages`, клиентом не видится (расписано в шапке
+# p5-mam-prosody.txt). Префикс тела — `п5скоуп`: каталог состояния общий на оба
+# сервера, насечка П.5-prosody из базы никуда бы не делась и попалась бы в иглу.
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --text п5скоуп --repeat 10 --timeout 14" 2>&1 | tail -3
+pause:6
+sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" ".timeout 4000" "delete from message_ids where message_id in (select id from messages where body in ('п5скоуп #2','п5скоуп #3','п5скоуп #4','п5скоуп #5')); delete from messages where body in ('п5скоуп #2','п5скоуп #3','п5скоуп #4','п5скоуп #5')"
+pause:2
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-0-до.txt"
 raw:/mam fillgaps
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:30
 cap:адресное-заполнение
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-1-после-адресного.txt"
 ctl:C-u
 raw:/mam fillgaps lonely
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:30
 cap:аргумент-lonely
@@ -110,18 +144,27 @@ pause:2
 cap:служебная-вкладка
 ctl:C-u
 raw:/mam fillgaps
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:45
 cap:глобальное-заполнение
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-3-после-глобального.txt"
 ctl:C-u
 raw:/mam history --all
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:8
 cap:подтверждение-1
 sh:sqlite3 "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" 'select jid_remote, count(*) from messages group by 1 order by 1' > "$R/hist-4-после-первого-all.txt"
 ctl:C-u
 raw:/mam history --all
+pause:1
+ctl:Enter
+pause:2
 ctl:Enter
 pause:55
 cap:подтверждение-2

@@ -13,20 +13,42 @@
 wait-socket:30
 pause:6
 cap:старт
+# Отсечка прогона: всё, что добавится в базу после этого id, относится
+# именно к этому прогону. Нужна потому, что каталог состояния общий на
+# оба сервера и все прогоны, а временное окно не спасает (см. комментарий
+# у иглы в конце файла).
+sh:sqlite3 -cmd ".timeout 8000" "${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db" "select ifnull(max(id),0) from messages" > "$R/база-id-до.txt"
 raw:/join p4arch@conference.localhost tester
 ctl:Enter
 pause:10
 raw:выкладка из архива комнаты
+pause:1
+ctl:Enter
+pause:2
+ctl:Enter
 pause:12
 cap:отправлено
 raw:/mam fillgaps
 ctl:Enter
 pause:18
 cap:докачан
-# Утверждение (2026-12-24): одна строка и обязательно с `result`-id — ключом
-# архивной записи. Без `result` доказана только живая реплика (прогон C), а
-# архивная дорога остаётся недоказанной; ради этого прогона комната `p4arch`
-# и сделана постоянной. `origin` тут же — проверка, что дедуп узнаёт наш id.
-# Панель для этого прогона не игла: фраза в снятой панели не появляется вообще
-# (проверено по артефактам), а в базе строка лежит.
-sh:DB="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body like '%выкладка из архива%'"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body like '%выкладка из архива%')"); echo "строк=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa result
+# ОТРЕЗКА ПРОГОНА. Фраза оседает в общей базе навсегда, а прогоны одного
+# сценария идут ближе, чем через 15 минут: 2026-12-24 `p4-muc-ejabberd5` дал
+# `строк=2 ids=origin,stanza` — строки текущего и предыдущего прогонов
+# разошлись всего на 12 минут (`xtui-3352239-6` и `xtui-3346056-6`). Значит
+# окно `timestamp >= now-900` годилось лишь для того, чтобы честно насчитать
+# мусор. Считаем строго строки после id, снятого до входа в комнату
+# (`база-id-до.txt`).
+#
+# Тело сравниваем ТОЧНО (`body =`), а не `like`: `drive.sh:141` выходит
+# `/quit`, не стирая черновика, и непоставленный ввод уезжает в комнату
+# (в базе уже висят `привет из диагностики/quit` и
+# `дубликат не пришёл/mam fillgaps`) — `like` считал бы такой мусор
+# попаданием. Расписано в README, «Грабли прогона».
+#
+# Род `message_ids.kind` у исходящей строки: `origin` — авторство подтвердил
+# сервер (отметка XEP-0334 в эхе MUC), `stanza` — подтвердили сами из
+# отправленной станции. Без MAM-модуля на ejabberd `origin` дожидается
+# ответа архива (то есть `/mam fillgaps`); с mod_mam_archive и на Prosody
+# отметка приходит в эхе сразу.
+sh:DB="${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db"; B=$(cat "$R/база-id-до.txt"); n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body = 'выкладка из архива комнаты' and id > $B"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body = 'выкладка из архива комнаты' and id > $B order by id desc limit 1)"); echo "строк фразы в этом прогоне (после id $B)=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa result
