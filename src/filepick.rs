@@ -177,7 +177,18 @@ pub fn word_under_cursor(line: &str, col: usize) -> Option<String> {
         .skip(consumed)
         .filter(|token| !token.starts_with('-'))
         .count();
-    (positional == 0).then(|| line[start..end].to_string())
+    if positional != 0 {
+        return None;
+    }
+    // Значение со снятыми кавычками: пикеру нужен путь, а не его запись. Пустой
+    // span (каретка на пустом месте после пробела) — как раньше, пустое слово.
+    Some(
+        crate::cmdline::tokens_with_spans(line)
+            .into_iter()
+            .find(|(span, _)| *span == (start, end))
+            .map(|(_, value)| value)
+            .unwrap_or_default(),
+    )
 }
 
 /// Имена команд, чей аргумент — файл (ради сторожа над справочником).
@@ -369,5 +380,39 @@ mod tests {
     #[test]
     fn test_a_path_is_one_word() {
         assert_eq!(word("/upload /etc/hos"), Some("/etc/hos".to_string()));
+    }
+
+    /// Кавычки склеивают путь в одно слово, но пикеру нужно значение без кавычек:
+    /// с ними [`split`] искал бы каталог с кавычкой в имени. Незакрытая кавычка —
+    /// это состояние набора, и она тоже снимается.
+    #[test]
+    fn test_a_quoted_word_is_one_path_without_its_quotes() {
+        assert_eq!(
+            word("/upload '/tmp/my file'"),
+            Some("/tmp/my file".to_string())
+        );
+        assert_eq!(
+            word(r#"/upload "/tmp/my file""#),
+            Some("/tmp/my file".to_string())
+        );
+        assert_eq!(
+            word("/upload '/tmp/my fi"),
+            Some("/tmp/my fi".to_string()),
+            "незакрытая кавычка — середина набора, не ошибка"
+        );
+    }
+
+    /// Путь через пробел читается с диска: слово со снятыми кавычками раскрывается
+    /// в `split` и каталог находится целиком.
+    #[test]
+    fn test_a_quoted_directory_with_a_space_lists_its_contents() {
+        let root = tmp("spaced");
+        let dir = root.path().join("my dir");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("one file.txt"), b"x").unwrap();
+
+        let target = split(&word(&format!("/upload '{}'", format!("{}/", dir.display()))).unwrap());
+        assert_eq!(target.dir, dir);
+        assert_eq!(names(&target), vec!["one file.txt".to_string()]);
     }
 }

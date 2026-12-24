@@ -50,23 +50,12 @@ const SEPARATORS: [char; 3] = [' ', '\t', '\n'];
 /// подаёт всю вводную зону одной строкой (`lines().join("\n")`). Без `\n` слово
 /// на второй строке тянулось через перевод до первой — и дополнялось то, что
 /// давно уехало из-под каретки.
+///
+/// Кавычки склеивают слово ([`crate::cmdline`]): путь с пробелом — один токен,
+/// иначе пикер резал `'/tmp/my file.txt'` пополам. Для ввода без кавычек и escape
+/// разбиение побайтово прежнее.
 pub fn word_bounds(line: &str, col: usize) -> (usize, usize) {
-    let chars = line.chars().count();
-    if line.is_empty() || col > chars {
-        return (0, 0);
-    }
-    // Символы → байты: дальше строка режется только по границам символов.
-    let col = line
-        .char_indices()
-        .nth(col)
-        .map(|(i, _)| i)
-        .unwrap_or(line.len());
-    // Идём назад от col до разделителя
-    let start = line[..col].rfind(SEPARATORS).map(|i| i + 1).unwrap_or(0);
-    // Идём вперёд от col до разделителя
-    let after = &line[col..];
-    let end = col + after.find(SEPARATORS).unwrap_or(after.len());
-    (start, end)
+    crate::cmdline::token_span(line, col)
 }
 
 /// Субкоманды `/mam`.

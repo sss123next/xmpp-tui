@@ -5475,6 +5475,28 @@ use crate::test_harness::*;
         );
     }
 
+    /// Единственный кандидат с пробелом в имени подставляется в кавычках: без
+    /// них строка перестаёт быть одним словом, и следующий Tab или сама команда
+    /// прочтут два аргумента вместо пути.
+    #[test]
+    fn test_completion_quotes_a_path_with_a_space() {
+        let root = tempfile::TempDir::with_prefix("xmpp-tui-pick-tab-").unwrap();
+        std::fs::create_dir(root.path().join("my dir")).unwrap();
+
+        let mut app = make_app();
+        // Слово уже в кавычках — их снял пикер, и список строится по настоящему пути.
+        let line = format!("/upload '{}/'", root.path().display());
+        app.input.set_lines(vec![line.clone()], (0, line.chars().count()));
+
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_none(), "кандидат один — окно не нужно");
+        assert_eq!(
+            app.input.lines(),
+            [format!("/upload '{}/'", root.path().join("my dir").display())],
+            "путь с пробелом обязан приехать в кавычках"
+        );
+    }
+
     #[test]
     fn test_popup_cancel_completion() {
         let mut app = make_app();

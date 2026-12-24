@@ -1,5 +1,7 @@
 pub mod app;
 pub mod buffer;
+/// Разбор строки ввода на аргументы: кавычки и escape для путей с пробелами.
+pub mod cmdline;
 pub mod completion;
 pub mod config;
 pub mod control;

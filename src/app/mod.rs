@@ -2735,7 +2735,7 @@ impl App {
                 return;
             }
             let suffix = line[bounds.1..].to_string();
-            self.apply_candidate(&prefix, &suffix, &candidates[0]);
+            self.apply_candidate(&prefix, &suffix, &candidates[0], mode == PopupMode::Files);
             return;
         }
         self.completion_popup = Some(CompletionPopup {
@@ -2769,7 +2769,12 @@ impl App {
         }
         // Каталог — не ответ, а шаг внутрь.
         let drills = popup.mode == PopupMode::Files && candidate.ends_with('/');
-        self.apply_candidate(&popup.prefix, &popup.suffix, &candidate);
+        self.apply_candidate(
+            &popup.prefix,
+            &popup.suffix,
+            &candidate,
+            popup.mode == PopupMode::Files,
+        );
         // Выбранный каталог тут же раскрывается: иначе спуск в `~/Загрузки/2026`
         // стоил бы «Enter, Tab» на каждый уровень, а не один Enter.
         if drills {
@@ -2787,10 +2792,15 @@ impl App {
         match source {
             BrowseSource::Topics => {
                 let key = help::topic_of_candidate(candidate);
-                self.apply_candidate(&popup.prefix, &popup.suffix, key);
+                self.apply_candidate(&popup.prefix, &popup.suffix, key, popup.mode == PopupMode::Files);
             }
             BrowseSource::Args(command, _) => {
-                self.apply_candidate(&format!("/{command} "), "", help::topic_of_candidate(candidate));
+                self.apply_candidate(
+                    &format!("/{command} "),
+                    "",
+                    help::topic_of_candidate(candidate),
+                    false,
+                );
             }
         }
     }
@@ -2798,7 +2808,15 @@ impl App {
     /// Подставить кандидата вместо дополняемого слова и оставить каретку на
     /// его конце. Общий путь для выбора из попапа и для единственного
     /// кандидата, ради которого попап не открывается.
-    fn apply_candidate(&mut self, prefix: &str, suffix: &str, candidate: &str) {
+    fn apply_candidate(&mut self, prefix: &str, suffix: &str, candidate: &str, quote: bool) {
+        // Путь с пробелом в кавычках — иначе его не прочесть ни токенизатору команд,
+        // ни следующему Tab: без котирования он перестанет быть одним словом. Флаг
+        // решает вызывающий (только файловый режим); JID-строки остаются как есть.
+        let candidate = if quote {
+            crate::cmdline::quote_arg(candidate)
+        } else {
+            candidate.to_string()
+        };
         let final_line = format!("{prefix}{candidate}{suffix}");
         let head = format!("{prefix}{candidate}");
         self.input.clear();

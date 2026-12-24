@@ -1211,20 +1211,20 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             let mut target_jid: Option<String> = None;
             let mut mime_override: Option<String> = None;
 
-            let tokens: Vec<&str> = args.split_whitespace().collect();
+            let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
             let mut i = 0;
             while i < tokens.len() {
-                match tokens[i] {
+                match tokens[i].as_str() {
                     "--jid" | "-j" => {
                         i += 1;
                         if i < tokens.len() {
-                            target_jid = Some(tokens[i].to_string());
+                            target_jid = Some(tokens[i].clone());
                         }
                     }
                     "--mime" | "-m" => {
                         i += 1;
                         if i < tokens.len() {
-                            mime_override = Some(tokens[i].to_string());
+                            mime_override = Some(tokens[i].clone());
                         }
                     }
                     token if filepath.is_empty() => {
@@ -1360,16 +1360,16 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
         "/ibb" => {
             // /ibb <file> [--jid JID]. Адресат по умолчанию — открытый
             // разговор; историческая форма `/ibb <jid> <file>` цела.
-            let tokens: Vec<&str> = args.split_whitespace().collect();
+            let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
             let mut jid_override: Option<String> = None;
             let mut positional: Vec<String> = Vec::new();
             let mut i = 0;
             while i < tokens.len() {
-                match tokens[i] {
+                match tokens[i].as_str() {
                     "--jid" | "-j" => {
                         i += 1;
                         if i < tokens.len() {
-                            jid_override = Some(tokens[i].to_string());
+                            jid_override = Some(tokens[i].clone());
                         }
                     }
                     token => positional.push(token.to_string()),
@@ -2120,6 +2120,36 @@ mod tests {
         assert!(
             drain_commands(&mut rx).is_empty(),
             "после сброса снова не шлёт RosterRemove"
+        );
+    }
+
+    /// Путь с пробелом — единый аргумент: раньше он обрывался на первом пробеле,
+    /// и команда читала несуществующий файл. Кавычки снимаются токенизатором
+    /// ([`crate::cmdline`]), имя доходит до запроса слота целым.
+    #[test]
+    fn test_upload_reads_a_quoted_path_with_a_space() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-up-").unwrap();
+        std::fs::write(dir.path().join("my file.txt"), b"payload").unwrap();
+
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/upload '{}'", dir.path().join("my file.txt").display()),
+            &mut app,
+            &tx,
+        );
+
+        let cmds = drain_commands(&mut rx);
+        let filename = cmds.iter().find_map(|c| match c {
+            XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot { filename, .. }) => {
+                Some(filename.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(
+            filename.as_deref(),
+            Some("my file.txt"),
+            "аргумент обрезал путь: {cmds:?}"
         );
     }
 
