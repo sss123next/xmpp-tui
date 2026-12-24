@@ -3717,6 +3717,153 @@ use crate::test_harness::*;
     }
 
 
+    /// Сводка об открытом разговоре не имеет права превращать заголовок в
+    /// ёлку: доступность — только когда она не `chat` (онлайн не отличие),
+    /// один девайс — норма, а не сведение. Порядок частей зафиксирован:
+    /// «кто → что о себе написал → как настроен → чем пользуется».
+    #[test]
+    fn test_the_context_line_is_silent_about_the_ordinary() {
+        let online = ChatContext {
+            presence: Some(RosterPresence::Online),
+            devices: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            chat_context_line(&online),
+            "",
+            "онлайн и один девайс молчат"
+        );
+        assert_eq!(
+            chat_context_line(&ChatContext::default()),
+            "",
+            "пока нет ни одной станции — сказать нечего"
+        );
+
+        let ctx = ChatContext {
+            presence: Some(RosterPresence::Dnd),
+            status: Some("обед".into()),
+            mood: Some("happy".into()),
+            devices: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            chat_context_line(&ctx),
+            "⛔ · «обед» · 🎭happy · 2 devices",
+            "порядок и вид сводки поменялись"
+        );
+    }
+
+    /// Комната отличается от чата тем, что известно о ней самой: состав и тема.
+    /// Тема прилетает раньше состава (`<subject/>` приходит при входе), поэтому
+    /// каждая часть живёт сама по себе, а `👥 0` — честное «в комнате пока
+    /// никого не видно», а не отсутствие данных.
+    #[test]
+    fn test_the_context_line_of_a_room_leads_with_occupants_and_topic() {
+        let room = ChatContext {
+            occupants: Some(12),
+            topic: Some("Пятница".into()),
+            ..Default::default()
+        };
+        assert_eq!(chat_context_line(&room), "👥 12 · «Пятница»");
+        let topic_only = ChatContext {
+            topic: Some("Пятница".into()),
+            ..Default::default()
+        };
+        assert_eq!(chat_context_line(&topic_only), "«Пятница»");
+        let empty_room = ChatContext {
+            occupants: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(chat_context_line(&empty_room), "👥 0");
+    }
+
+    /// Заголовок режется по экранным колонкам и всегда с правого края сводки:
+    /// `↑N ↓M` и `🔍 k/n` — то, по чему читают, а тема комнаты украшение,
+    /// которое узнаётся и по первым словам. Не хватило места и на разделитель —
+    /// сводка исчезает целиком, иначе посреди заголовка висит сломанная палочка.
+    #[test]
+    fn test_the_title_gives_its_columns_to_the_counters_not_the_summary() {
+        let cols = |s: &str| -> usize {
+            s.chars()
+                .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+                .sum()
+        };
+        let fixed = " Chat ● ↑3 ↓0 ";
+        let info = "👥 12 · «Пятница вечером»";
+
+        let wide = fit_chat_title(fixed, info, "", 80);
+        assert_eq!(wide, format!("{fixed} │ {info}"), "места хватает — всё на месте");
+
+        let mid = fit_chat_title(fixed, info, "", 30);
+        assert!(mid.contains("↑3 ↓0"), "счётчики не режутся: {mid}");
+        assert!(mid.ends_with(".."), "обрезается конец сводки: {mid}");
+        assert!(cols(&mid) <= 30, "заголовок влезает в 30 колонок: {mid}");
+
+        let search = "🔍 3/12";
+        let tight = fit_chat_title(fixed, info, search, 40);
+        assert!(tight.ends_with(search), "счётчик поиска цел: {tight}");
+        assert!(tight.contains("↑3"), "счётчик прокрутки цел: {tight}");
+        assert!(cols(&tight) <= 40, "заголовок влезает в 40 колонок: {tight}");
+
+        let tiny = fit_chat_title(fixed, info, "", 16);
+        assert_eq!(tiny, fixed, "на сводку не осталось места: {tiny}");
+    }
+
+    /// Считать заголовок по символам — значит резать его рамкой: `🎭` занимает
+    /// две клетки терминала. Проверяется на одних эмодзи, где «символов
+    /// меньше, чем осталось места» при полностью вываленной строке.
+    #[test]
+    fn test_the_title_is_measured_in_screen_columns() {
+        let fixed = " Chat ● ↑0 ↓0 ";
+        let info = "🎭🎭🎭🎭🎭";
+        let cols = |s: &str| -> usize {
+            s.chars()
+                .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+                .sum()
+        };
+        let drawn = fit_chat_title(fixed, info, "", 23);
+        assert!(
+            cols(&drawn) <= 23,
+            "по символам сюда влезло бы всё: {drawn} ({} колонок)",
+            cols(&drawn)
+        );
+        assert!(drawn.ends_with(".."), "сводка укорочена: {drawn}");
+        assert_eq!(
+            drawn.matches('🎭').count(),
+            2,
+            "две маски по 2 колонки + `..` = ровно отведённое место: {drawn}"
+        );
+    }
+
+    /// Досье должно доезжать до экрана, а не лежать в таблице, о которой
+    /// знает только код: доступность и статусный текст собеседника стоят в
+    /// заголовке рамки чата.
+    #[test]
+    fn test_what_is_known_about_a_contact_reaches_the_frame() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(chat);
+        app.handle_xmpp_event(presence_with_show_and_status(
+            "alice@example.org/laptop",
+            xmpp_parsers::presence::Show::Dnd,
+            "обед",
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("обед"),
+            "статусный текст не в заголовке: {text}"
+        );
+        assert!(text.contains('⛔'), "доступность не в заголовке: {text}");
+    }
+
     #[test]
     fn test_typing_mark_reaches_the_frame() {
         let mut app = make_app();

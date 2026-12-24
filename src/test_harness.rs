@@ -132,6 +132,30 @@ pub(crate) fn presence_with_show(
     XmppEvent::Presence(pres, from.parse::<Jid>().expect("valid test JID"))
 }
 
+/// Presence-станция с `<status/>` — текстом доступности. В xmpp-parsers это не
+/// поле, а карта «язык → текст», поэтому тест обязан писать в `statuses`:
+/// читатель (`App::handle_xmpp_event`) берёт запись без языка, а при её
+/// отсутствии первую попавшуюся.
+pub(crate) fn presence_with_status(from: &str, status: &str) -> XmppEvent {
+    let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+    pres.statuses
+        .insert(xmpp_parsers::message::Lang::default(), status.to_string());
+    XmppEvent::Presence(pres, from.parse::<Jid>().expect("valid test JID"))
+}
+
+/// То же плюс `show` — станции с `dnd` и текстом приходят вместе чаще всего.
+pub(crate) fn presence_with_show_and_status(
+    from: &str,
+    show: xmpp_parsers::presence::Show,
+    status: &str,
+) -> XmppEvent {
+    let mut pres = presence_with_status(from, status);
+    if let XmppEvent::Presence(ref mut p, _) = pres {
+        p.show = Some(show);
+    }
+    pres
+}
+
 /// `<error/>` внутри presence-станции: в `Presence` отдельного поля для
 /// ошибки нет, сервер кладёт её в `payloads`.
 pub(crate) fn presence_error_payload(condition: &str, text: &str) -> minidom::Element {

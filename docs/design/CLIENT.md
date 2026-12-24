@@ -1488,6 +1488,45 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 > не разбирается нигде) и groupchat-отказ пустую строку в буфер комнаты всё ещё
 > приносят. Чинится на уровне разбора станции, а не показа.
 
+> **Реальность (2026-12-24, `src/app/mod.rs`, `src/ui/mod.rs`).** Заголовок
+> рамки чата показывает не только статику — в нём живёт и динамика по открытому
+> контакту: доступность, текст `<status/>`, настроение (XEP-0107), число живых
+> девайсов, а для комнаты — состав и тема. Раньше это жило только в лентах
+> (`***` о теме, presence-строки), то есть уезжало в скроллбэк ровно тогда,
+> когда человеку нужно взглянуть на собеседника.
+>
+> Сборщик один — `App::context_of` (`ChatContext`), и из него кормятся и
+> заголовок (`chat_context_line` + `fit_chat_title`), и `/whois`: две дороги не
+> расходятся ни в чём, включая «чего мы не видели». Онлайн не рисуется вовсе
+> (как `occupant_show_icon`), девайсы — только если их больше одного, иначе
+> заголовок кричит на каждую обычную минуту.
+>
+> Место в узкой рамке дороже, чем текст сводки: `fit_chat_title` сначала
+> отдаёт колонки счётчикам `↑N ↓M` и поиску `🔍 k/n`, сводка сжимается со
+> своего правого края (`..`), а не хватит и трёх колонок — исчезает целиком.
+> Ширина меряется в экранных колонках (`unicode_width`), не в чарах: эмодзи
+> доступности на два слота шире, чем выглядит в `chars().count()`, и
+> посимвольная арифметика резала бы рамку.
+>
+> Ключи таблиц вынесены в один инвариант: `contact_resources`/`contact_moods`
+> и ростер — под `roster_key(bare)`, комнатные `room_occupants`/`room_nicks`/
+> `room_topics` — под тем адресом комнаты, что дал сервер. Смешанный регистр в
+> contact-адресе больше не роняет presence в таблицу, которую заголовок не
+> читает. Тема комнаты — карточка комнаты: `/leave` и `/close` стирают её
+> вместе с составом, иначе `/whois` приписывал комнате, из которой мы вышли, её
+> прошлую тему.
+>
+> Тесты: `test_the_context_line_is_silent_about_the_ordinary`,
+> `test_the_context_line_of_a_room_leads_with_occupants_and_topic`,
+> `test_the_title_gives_its_columns_to_the_counters_not_the_summary`,
+> `test_the_title_is_measured_in_screen_columns`,
+> `test_what_is_known_about_a_contact_reaches_the_frame` (рисует кадр —
+> заголовок живёт в нём, а не в юните сборщика),
+> `test_the_status_text_of_a_presence_reaches_the_dossier`,
+> `test_presence_under_a_mixed_case_address_is_found_by_the_chat`,
+> `test_the_room_topic_outlives_its_line_in_the_tape`,
+> `test_leaving_a_room_forgets_its_topic`.
+
 ### 7.4 Команды — сохранение mcabber-стиля
 
 38 команд mcabber → редуцированный, но совместимый набор. **Что остаётся:**
@@ -1525,6 +1564,7 @@ I/O-колбэки кладут событие в mpsc-канал. Renderer — 
 | `/topic <text>` | ✅ с 2026-12-09: уходит станция XEP-0045 §8.1 — `<message to='room' type='groupchat'><subject/></message>` (`room_topic_message`, `send_room_topic`). До этого команда не слала ничего: тема писалась в `Buffer::title` с префиксом ` 📋`, комната о ней не узнавала, а чужие смены темы терялись и в обратную сторону — `<subject/>` не разбирался нигде. Теперь `<subject/>` комнаты → `XmppEvent::RoomTopic` → строка `*** nick changed the topic to: …` в буфере комнаты; в заголовок тема не лезет, его режет `tab_max_title`. Вне комнаты — «Not a MUC room», без аргумента — usage (`test_cmd_topic_reaches_the_connection`, `test_cmd_topic_outside_a_room_refuses`, `test_cmd_topic_without_args_shows_usage`, `test_room_topic_event_lands_in_the_room_buffer`) |
 | `/muc <join\|leave\|nick\|topic\|occupants\|bookmark\|bookmarks>` | ✅ с 2026-12-21: комнатные команды собраны в раздел по образцу `/mam` — одна строка в `COMMAND_HELP`, разбор `split_once(' ')` на `sub_cmd`/`sub_args` с нормализацией пробелов (делегированная ветка режет аргументы по первому пробелу: `/muc  join  room@conf` без трима отдал бы пустую комнату). Своей реализации у префикса нет и быть не должно — ветка зовёт `handle_command` с голым написанием, а сторож сверяет не «уехала ли нужная станция», а весь слепок: отправленные станции и все строки всех буферов (`test_muc_prefix_does_exactly_what_the_bare_verb_does`). Голое написание осталось основной формой — внутри комнаты `/nick`, `/topic`, `/occupants` и `/leave` без аргумента действуют на комнату активной вкладки; в `COMMAND_ALIASES` оно не записано, потому что алиас здесь означает «короткое имя вместо», а голое написание — не короткое имя (к тому же таблица ждёт одно слово без аргументов). Голый `/muc` печатает usage из справочника (`command_without_args`), неизвестная подкоманда отвергается по имени и не уезжает в общий `Unknown` (`test_muc_without_a_subcommand_lists_them`, `test_an_unknown_muc_subcommand_is_refused_by_name`). Принимаемые подкоманды — один список `MUC_SUBCOMMANDS`, он же печатается в отказе (второй перечень отдельно от ветки расходится с ней молча); перечень в usage живёт отдельной строкой, и ровно поэтому висит сторож `test_every_subcommand_named_in_the_muc_usage_is_dispatched`: каждая обещанная `/help` позиция обязана приниматься диспатчером. Tab-дополнение получило те же два контекста, что были у `/mam` и `/join` (пустое слово и частичное), и не получила второго списка подкоманд: `MUC_SUBCOMMANDS` стал `pub` — ровно для этого, а собственные `MAM_SUBCOMMANDS`/`OX_SUBCOMMANDS` в `src/completion.rs` и есть те дубликаты, что расходятся молча. Контекст комнат дописан отдельной формой `/muc join `: `ends_with("/join ")` к префиксу `"/muc join "` не подходит — перед глаголом стоит пробел, а не слэш (`test_find_candidates_muc_prefix_offers_subcommands`, `test_find_candidates_muc_subcommand_offers_rooms`) |
 | `/occupants`, `/who` | ✅ список комнаты с `@affiliation`, `role`, доступностью (`show`, XEP-0045 §7.7 — печатается словом протокола с 2026-12-20) и JID участника (`Occupant`, `src/app/mod.rs`); в 1-на-1 чате — «Not a MUC room», в комнате без presence — «No occupant info available» (обе ветки в `handle_command`; первая закрыта `test_cmd_occupants_in_private_chat_says_not_a_room` и `test_cmd_who_is_alias_of_occupants`). С 2026-12-21 аргумент-комната читается, а не игнорируется: раньше `/occupants other@conf` рисовал состав **активной** вкладки, и отличить одно от другого было нельзя. Теперь комната называется и в заголовке (`👥 N occupants of <room>:`), и в отказе («No occupant info available for <room>»), неразборный адрес получает «not a JID», личный чат — «Not a MUC room», а не чужой список (`test_occupants_of_a_named_room_reads_that_room`, `test_occupants_refuses_a_room_argument_that_is_not_a_jid`, `test_occupants_of_a_personal_jid_says_it_is_not_a_room`) |
+| `/whois [jid]` | ✅ с 2026-12-24: досье на открытого собеседника (или на адрес-аргумент) из того, что клиент уже видел, — **ни одной станции на сервер**. Печатает доступность, текст `<status/>`, настроение (XEP-0107), живые девайсы с их собственным `<show/>` и статусом, последний блок подписи и отпечаток OpenPGP-ключа; для комнаты — состав, тему и наш ник с ролью. Адрес в шапке — голый: аргумент режется `canonical_bare_jid`, а resource-адреса живут отдельным списком девайсов (`test_cmd_whois_prints_only_what_the_client_actually_saw`). Всё, чего клиент не видел, печатается как `—`/«no presence seen», а не выдумывается (`test_cmd_whois_invents_nothing_about_a_contact_it_never_saw`); неразборный аргумент получает «not a JID», а не пустой профиль (`test_cmd_whois_refuses_an_argument_that_is_not_a_jid`). Тему комната держит до `/leave`/`/close` — карточки комнаты стираются вместе с её составом (`test_leaving_a_room_forgets_its_topic`) |
 | `/search <query>` | ✅ FTS5 → search-буфер самого запроса (`search:<query>`); без аргумента — подсказка по использованию; кавычки, `NOT`, `OR`, дефис и URL в тексте запроса не ломают поиск (`fts5_expression`). Ответ целиком собирается в `search_history_lines`, и отказ (сорванный запрос, отравленный замок истории) — та же строка с `⚠` в том же буфере, а не паника задачи XMPP (`test_a_poisoned_history_lock_answers_instead_of_killing_the_client`) |
 | `/history [jid]` | ✅ с 2026-12-10: MAM-запрос архива для адресата (текущий буфер, если JID не задан). Работает для комнаты (MUC MAM, IQ на комнату), 1-на-1 и привата участника (IQ на сервер с `<field var='with'>`, фильтр `with` — XEP-0313 §4.1). RSM-лимит — 50 станз; повторный запрос без JID использует `end` = `oldest_stamp` буфера (пагинация «ещё раньше»). При старте сессии запросы летят и на каждую уже присоединённую комнату. `end` форматируется как RFC 3339, а не Unix-секунды; `start` опускается при пагинации — иначе граница `now-24h` блокирует старые сообщения |
 | `/theme <name>` | ✅ edge/dark/light, переключение на лету |

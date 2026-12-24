@@ -386,6 +386,12 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: false,
     },
     CommandHelp {
+        name: "whois",
+        usage: "/whois [jid]",
+        about: "what is known about a contact: presence, status text, mood, devices (room: occupants, topic)",
+        requires_args: false,
+    },
+    CommandHelp {
         name: "theme",
         usage: "/theme <name>",
         about: "switch color theme",
@@ -604,6 +610,9 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             if let Some(room) = room.filter(|_| is_muc) {
                 let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: room.clone() });
                 app.room_occupants.remove(&room);
+                // Тема — такая же карточка комнаты, что и состав: без её снятия
+                // она осталась бы висеть в заголовке вкладки, из которой вышли.
+                app.room_topics.remove(&room);
                 active_chat_log_mut(app).push(format!("→ Leaving {room}"));
             } else {
                 let cmd = command_without_args("/leave");
@@ -623,6 +632,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     // строке `/leave ROOM@conf.test` записи не находил, и
                     // собранный в прошлый вход список переживал выход.
                     app.room_occupants.remove(&room);
+                    app.room_topics.remove(&room);
                     active_chat_log_mut(app).push(format!("→ Leaving {room}"));
                 }
             }
@@ -1012,6 +1022,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 if is_muc {
                     if let Some(room) = room_jid {
                         app.room_occupants.remove(&room);
+                        app.room_topics.remove(&room);
                         let _ = cmd_tx.send(XmppCommand::LeaveRoom { room });
                     }
                 }
@@ -1196,6 +1207,118 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     };
                     active_chat_log_mut(app).push(format!("  • {}{}", o.nick, suffix));
                 }
+            }
+        }
+        "/whois" => {
+            // Досье собирается только из того, что уже приехало само:
+            // presence, PEP-настроение (XEP-0107), MUC-состав и тема. На провод
+            // /whois не отправляет ни одной станции — vCard и disco здесь ни при
+            // чём, поэтому команда отвечает мгновенно, работает без соединения и
+            // не плодит трафик, о котором не просили. Чего в этой памяти нет,
+            // то и печатается как «нет данных», а не как «человек молчит».
+            let named = args.trim();
+            let subject = if named.is_empty() {
+                match app.buffers.active().jid.clone() {
+                    Some(jid) => jid,
+                    None => {
+                        active_chat_log_mut(app)
+                            .push("ℹ Nothing is open — /whois <jid>".into());
+                        return;
+                    }
+                }
+            } else {
+                match canonical_bare_jid(named) {
+                    Ok(jid) => jid,
+                    Err(reason) => {
+                        active_chat_log_mut(app).push(format!(
+                            "⚠ Cannot look up '{named}' ({reason}) — not a JID"
+                        ));
+                        return;
+                    }
+                }
+            };
+            // Ответ собирается в вектор заранее: `active_chat_log_mut` одалживает
+            // `app` надолго, а читать ростер и таблицы presence надо из него же.
+            let kind = app.jid_kind(&subject);
+            let ctx = app.context_of(&subject, kind);
+            let mut lines: Vec<String> = Vec::new();
+            if kind == BufferKind::Muc {
+                lines.push(match ctx.occupants {
+                    Some(n) => format!("🔎 {subject} — room, {n} occupant(s) known"),
+                    None => format!("🔎 {subject} — room, no occupants seen yet"),
+                });
+                lines.push(format!(
+                    "   topic: {}",
+                    ctx.topic.unwrap_or_else(|| "none".into())
+                ));
+                lines.push(match (&ctx.my_nick, &ctx.my_role) {
+                    (Some(nick), Some(role)) => format!("   you are: {nick} ({role})"),
+                    (Some(nick), None) => format!("   you are: {nick}"),
+                    _ => "   you are: not in the room".into(),
+                });
+                lines.push("ℹ /occupants lists the participants one by one".into());
+            } else {
+                let bare = crate::xmpp::util::bare_key(&subject);
+                let entry = app.roster.get(&roster_key(&bare));
+                let named_by = entry.and_then(|e| e.roster_name.clone());
+                let availability = match ctx.presence {
+                    Some(p) => presence_word(p).to_string(),
+                    None => "no presence seen".to_string(),
+                };
+                lines.push(match named_by {
+                    Some(name) => format!("🔎 {name} <{subject}> — {availability}"),
+                    None => format!("🔎 {subject} — {availability}"),
+                });
+                lines.push(format!(
+                    "   status: {}",
+                    ctx.status.unwrap_or_else(|| "—".into())
+                ));
+                lines.push(format!(
+                    "   mood: {}",
+                    ctx.mood.unwrap_or_else(|| "—".into())
+                ));
+                let devices = app
+                    .contact_resources
+                    .get(&roster_key(&bare))
+                    .cloned()
+                    .unwrap_or_default();
+                if devices.is_empty() {
+                    lines.push("   devices: none seen (bare address only)".into());
+                } else {
+                    lines.push(format!("   devices: {}", devices.len()));
+                    for d in &devices {
+                        let text = d
+                            .status
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        lines.push(match text {
+                            Some(s) => format!(
+                                "     • {} — {} — {s}",
+                                d.name,
+                                presence_word(d.show)
+                            ),
+                            None => format!("     • {} — {}", d.name, presence_word(d.show)),
+                        });
+                    }
+                }
+                if let Some(valid) = app.ox_sig_status.get(&bare).copied() {
+                    lines.push(format!(
+                        "   last signature: {}",
+                        if valid { "verified" } else { "INVALID" }
+                    ));
+                }
+                if let Some((_, fpr)) = app
+                    .ox_cached_keys
+                    .iter()
+                    .find(|(j, _)| crate::xmpp::util::bare_key(j) == bare)
+                {
+                    lines.push(format!("   openpgp key: {fpr}"));
+                }
+            }
+            let log = active_chat_log_mut(app);
+            for line in lines {
+                log.push(line);
             }
         }
         "/theme" if !args.is_empty() => {

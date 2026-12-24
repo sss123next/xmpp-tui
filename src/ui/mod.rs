@@ -2950,6 +2950,101 @@ pub fn chat_title(connected: bool, above: usize, scroll: usize, typing: bool) ->
     }
 }
 
+/// Экранные колонки строки: эмодзи и восточные иероглифы занимают две клетки,
+/// управляющие символы — ни одной. Считать заголовок по символам нельзя:
+/// 🎭 стоит три байта, одну или две клетки в зависимости от терминала, и
+/// «влезает по символам» означало бы «обрезан рамкой».
+fn title_cols(s: &str) -> usize {
+    s.chars()
+        .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+        .sum()
+}
+
+/// Обрезать строку по экранным колонкам, оставив на конце `..` — тот же знак,
+/// что у [`truncate_chars`], чтобы две обрезки одного заголовка выглядели
+/// одинаково.
+fn truncate_cols(s: &str, cols: usize) -> String {
+    if title_cols(s) <= cols {
+        return s.to_string();
+    }
+    if cols <= 2 {
+        return ".".repeat(cols);
+    }
+    let budget = cols - 2;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in s.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        out.push(c);
+    }
+    out.push_str("..");
+    out
+}
+
+/// Динамическая сводка об открытом разговоре — правая половина заголовка
+/// рамки чата: как доступен собеседник, что он написал о себе, его настроение
+/// и сколько у него живых девайсов; для комнаты — состав и тема.
+///
+/// Онлайн рисуется молча, как в списке участников (см. [`occupant_show_icon`]):
+/// значок у каждого доступного contact превратил бы ленту в ёлку, а разницы не
+/// сообщил бы никакой. Пустая строка — «сказать нечего»: до первого presence
+/// выдумывать значок хуже, чем молчать.
+pub fn chat_context_line(ctx: &ChatContext) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(n) = ctx.occupants {
+        parts.push(format!("👥 {n}"));
+    }
+    if let Some(topic) = &ctx.topic {
+        parts.push(format!("«{topic}»"));
+    }
+    if let Some(p) = ctx.presence.filter(|p| *p != RosterPresence::Online) {
+        parts.push(presence_icon(p).trim_end().to_string());
+    }
+    if let Some(status) = &ctx.status {
+        parts.push(format!("«{status}»"));
+    }
+    if let Some(mood) = &ctx.mood {
+        parts.push(format!("🎭{mood}"));
+    }
+    // Один девайс — норма, а не сведение: «2 devices» интересно, «1 device»
+    // только шумит. Полное перечисление с доступностью каждого печатает /whois.
+    if ctx.devices > 1 {
+        parts.push(format!("{} devices", ctx.devices));
+    }
+    parts.join(" · ")
+}
+
+/// Собрать заголовок рамки: фиксированная часть [`chat_title`], динамическая
+/// сводка и счётчик поиска — ужатые в `cols` колонок (`chat_inner.width`).
+///
+/// Обрезается всегда сводка и всегда с конца: `↑N ↓M` и `🔍 3/12` — то, по чему
+/// читают, а тема комнаты украшение, которое узнаётся и по первым словам. Если
+/// на сводку не осталось даже разделителя, она исчезает целиком — висящая
+/// посреди заголовка палочка без содержимого выглядит сломанной.
+pub fn fit_chat_title(fixed: &str, info: &str, search: &str, cols: u16) -> String {
+    let search_part = if search.is_empty() {
+        String::new()
+    } else {
+        format!("  |  {search}")
+    };
+    if info.is_empty() {
+        return format!("{fixed}{search_part}");
+    }
+    const SEP: &str = " │ ";
+    let sep_cols = title_cols(SEP);
+    let room = (cols as usize)
+        .saturating_sub(title_cols(fixed) + title_cols(&search_part))
+        .saturating_sub(sep_cols);
+    if room < 3 {
+        return format!("{fixed}{search_part}");
+    }
+    format!("{fixed}{SEP}{}{search_part}", truncate_cols(info, room))
+}
+
 /// Заголовок ростера: имя группы и счётчик «в сети / всего».
 ///
 /// «В сети» — любой живой статус, то есть всё кроме `Offline`: `away`/`xa`/`dnd`
@@ -3420,8 +3515,6 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
         .jid
         .as_deref()
         .is_some_and(|jid| app.is_typing(jid, Instant::now()));
-    let mut chat_header = chat_title(app.connected, chat_above, scroll, typing);
-
     // Строим Lines с гиперссылками для URL
     // Если активен поиск, подсвечиваем совпадающие строки.
     let search_info = if app.search_active && !app.search_matches.is_empty() {
@@ -3518,12 +3611,14 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // После `chat_viewport` chat_start мог измениться.
     // Пересчитываем заголовок, чтобы ↑N показывал правильное число.
     chat_above = chat_start;
-    chat_header = chat_title(app.connected, chat_above, scroll, typing);
-    let chat_block_title = if search_info.is_empty() {
-        chat_header
-    } else {
-        format!("{}  |  {}", chat_header, search_info)
-    };
+    let chat_header = chat_title(app.connected, chat_above, scroll, typing);
+    // Сводка собеседника/комнаты дописывается в тот же заголовок: отдельная
+    // строка съела бы клетку у ленты, а статус-буфер для этого слишком далеко
+    // от глаз. Берётся активный буфер, а не `current_target`: показывать надо
+    // то, что человек сейчас читает, а не то, куда уйдёт сообщение.
+    let chat_info = chat_context_line(&app.chat_context(active_idx));
+    let chat_block_title =
+        fit_chat_title(&chat_header, &chat_info, &search_info, screen.chat_inner.width);
     let chat_block = Block::default()
         .borders(Borders::ALL)
         .title(chat_block_title)

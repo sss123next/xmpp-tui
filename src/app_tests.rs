@@ -1470,6 +1470,283 @@ use crate::test_harness::*;
     }
 
 
+    // ── Досье об открытом разговоре (заголовок рамки + `/whois`) ──────
+
+    /// `<status/>` лежит в станции, но до человека никогда не доезжал: в
+    /// заголовке чата не было ничего, кроме счётчиков прокрутки. Теперь текст
+    /// живёт у того ресурса, который его принёс, и читается в сводку.
+    #[test]
+    fn test_the_status_text_of_a_presence_reaches_the_dossier() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_with_show_and_status(
+            "alice@example.org/laptop",
+            xmpp_parsers::presence::Show::Dnd,
+            "обед",
+        ));
+        assert_eq!(
+            app.peer_status_of("alice@example.org"),
+            Some("обед"),
+            "текст станции должен найтись по голому адресу"
+        );
+        let idx = app.buffers.get_or_create_chat("alice@example.org");
+        let ctx = app.chat_context(idx);
+        assert_eq!(ctx.status.as_deref(), Some("обед"));
+        assert_eq!(ctx.presence, Some(RosterPresence::Dnd));
+        assert_eq!(ctx.devices, 1);
+        // Личный чат — не комната: состав и тема сюда приехать не могут.
+        assert_eq!(ctx.occupants, None);
+        assert_eq!(ctx.topic, None);
+    }
+
+
+    /// Новая станция с того же ресурса описывает его состояние целиком
+    /// (RFC 6121 §4.4.1): пришёл без `<status/>` — человек текст снял. Но
+    /// молчание одного девайса не имеет права затереть текст другого, иначе
+    /// «обед» исчезал бы от любого ping'а с телефона.
+    #[test]
+    fn test_a_resource_that_clears_its_status_leaves_the_other_one() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_with_status(
+            "dave@example.org/laptop",
+            "обед",
+        ));
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org/phone",
+            xmpp_parsers::presence::Type::None,
+        ));
+        assert_eq!(app.peer_status_of("dave@example.org"), Some("обед"));
+
+        app.handle_xmpp_event(presence_event(
+            "dave@example.org/laptop",
+            xmpp_parsers::presence::Type::None,
+        ));
+        assert_eq!(
+            app.peer_status_of("dave@example.org"),
+            None,
+            "тот же ресурс без `<status/>` — текст снят"
+        );
+
+        app.handle_xmpp_event(presence_with_status(
+            "dave@example.org/phone",
+            "в дороге",
+        ));
+        assert_eq!(app.peer_status_of("dave@example.org"), Some("в дороге"));
+        assert_eq!(app.contact_resources["dave@example.org"].len(), 2);
+    }
+
+
+    /// Ключ таблиц presence — нормализованный голый адрес, как у строки
+    /// ростера. `Alice@Example.ORG` — валидный JID, и без нормализации
+    /// presence завёл бы ресурсы под одним регистром, а заголовок чата и
+    /// `/whois` искали бы их под другим: досье оказалось бы пустым там, где
+    /// данные есть.
+    #[test]
+    fn test_presence_under_a_mixed_case_address_is_found_by_the_chat() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_with_show_and_status(
+            "Alice@Example.ORG/Laptop",
+            xmpp_parsers::presence::Show::Away,
+            "кофе",
+        ));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: "Alice@Example.ORG/Laptop".parse().unwrap(),
+            mood: "happy".into(),
+            text: None,
+        });
+        let ctx = app.context_of("alice@example.org", BufferKind::Chat);
+        assert_eq!(ctx.status.as_deref(), Some("кофе"), "статус по регистру");
+        assert_eq!(ctx.mood.as_deref(), Some("happy"), "настроение по регистру");
+        assert_eq!(ctx.devices, 1, "девайсы по регистру");
+        assert_eq!(ctx.presence, Some(RosterPresence::Away));
+    }
+
+
+    /// Комната шлёт `<subject/>` при входе и на смене — строка `***` уползает
+    /// вверх через десять реплик, и тема исчезала из вида, хотя сервер её не
+    /// менял. Теперь она лежит рядом с составом участников.
+    #[test]
+    fn test_the_room_topic_outlives_its_line_in_the_tape() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        let idx = app.buffers.find_by_jid("room@conf.test").expect("вкладка комнаты");
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "  Вечер Rust  ".into(),
+        });
+        assert_eq!(
+            app.chat_context(idx).topic.as_deref(),
+            Some("Вечер Rust"),
+            "обрамляющие пробелы теме не принадлежат"
+        );
+
+        // Сброс темы наблюдателю неотличим от её отсутствия — запись уходит.
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "   ".into(),
+        });
+        assert_eq!(app.chat_context(idx).topic, None);
+    }
+
+
+    /// Выход из комнаты снимает её карточки: `/leave` выбрасывал состав
+    /// участников, а тема оставалась висеть в заголовке вкладки, из которой мы
+    /// уже ушли, — то есть комната выглядела живее, чем была.
+    #[test]
+    fn test_leaving_a_room_forgets_its_topic() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "Вечер Rust".into(),
+        });
+        assert!(app.room_topics.contains_key("room@conf.test"));
+        handle_command("/leave room@conf.test", &mut app, &cmd_tx);
+        assert!(
+            !app.room_topics.contains_key("room@conf.test"),
+            "тема комнаты, которую покинули: {:?}",
+            app.room_topics
+        );
+        assert_eq!(
+            app.context_of("room@conf.test", BufferKind::Muc).topic,
+            None
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_whois_prints_only_what_the_client_actually_saw() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let idx = app.buffers.get_or_create_chat("alice@example.org");
+        app.buffers.activate(idx);
+        app.handle_xmpp_event(presence_with_show_and_status(
+            "alice@example.org/laptop",
+            xmpp_parsers::presence::Show::Dnd,
+            "обед",
+        ));
+        app.handle_xmpp_event(presence_event(
+            "alice@example.org/phone",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(XmppEvent::MoodReceived {
+            from: "alice@example.org/laptop".parse().unwrap(),
+            mood: "happy".into(),
+            text: None,
+        });
+        drain_commands(&mut cmd_rx);
+
+        handle_command("/whois", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("do not disturb"),
+            "доступность словом протокола: {log}"
+        );
+        assert!(log.contains("status: обед"), "текст: {log}");
+        assert!(log.contains("mood: happy"), "настроение: {log}");
+        assert!(log.contains("devices: 2"), "число девайсов: {log}");
+        assert!(
+            log.contains("• laptop") && log.contains("• phone"),
+            "девайсы поимённо: {log}"
+        );
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "`/whois` не имеет права отправлять на сервер ни одной станции"
+        );
+    }
+
+
+    /// Пустое досье должно выглядеть пустым: `—` и «no presence seen» вместо
+    /// выдуманного «человек молчит». Пока сервер не ответил, отсутствие данных
+    /// — про клиента, а не про собеседника.
+    #[test]
+    fn test_cmd_whois_invents_nothing_about_a_contact_it_never_saw() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/whois stranger@example.org", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "вопросов на сервер команда не задаёт"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("no presence seen"), "доступности нет: {log}");
+        assert!(log.contains("status: —"), "текста нет: {log}");
+        assert!(log.contains("mood: —"), "настроения нет: {log}");
+        assert!(
+            log.contains("devices: none seen"),
+            "ресурсов не видно: {log}"
+        );
+    }
+
+
+    #[test]
+    fn test_cmd_whois_of_a_room_reports_topic_and_my_role() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        app.handle_xmpp_event(XmppEvent::RoomNick {
+            room: "room@conf.test".into(),
+            nick: "bob".into(),
+        });
+        app.handle_xmpp_event(room_join_event("room@conf.test", "bob", Some("participant")));
+        app.handle_xmpp_event(room_join_event("room@conf.test", "alice", Some("moderator")));
+        app.handle_xmpp_event(XmppEvent::RoomTopic {
+            room: "room@conf.test".into(),
+            nick: "alice".into(),
+            topic: "Вечер Rust".into(),
+        });
+
+        handle_command("/whois room@conf.test", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("room,"), "комната называется комнатой: {log}");
+        assert!(log.contains("2 occupant"), "состав: {log}");
+        assert!(log.contains("topic: Вечер Rust"), "тема: {log}");
+        assert!(
+            log.contains("you are: bob (participant)"),
+            "своя роль, а не роль модератора: {log}"
+        );
+    }
+
+
+    /// Роль своя ищется по нашему нику: взять первую попавшуюся означало бы
+    /// напечатать `moderator` тому, кто в комнате обычный участник.
+    #[test]
+    fn test_cmd_whois_of_a_room_without_us_says_so() {
+        let mut app = make_app();
+        let (cmd_tx, _) = mpsc::unbounded_channel();
+        handle_command("/join room@conf.test bob", &mut app, &cmd_tx);
+        handle_command("/whois room@conf.test", &mut app, &cmd_tx);
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("no occupants seen yet"),
+            "состава ещё не было: {log}"
+        );
+        assert!(log.contains("you are: not in the room"), "мы вне: {log}");
+    }
+
+
+    #[test]
+    fn test_cmd_whois_refuses_an_argument_that_is_not_a_jid() {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/whois https://example.org/x", &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "отказ не имеет права ничего отправлять"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("not a JID"), "отказ обязан назвать причину: {log}");
+        assert!(
+            log.contains("https://example.org/x"),
+            "и назвать то, что не понял: {log}"
+        );
+    }
+
+
     #[test]
     fn test_handle_error() {
         let mut app = make_app();
@@ -5571,7 +5848,7 @@ use crate::test_harness::*;
     }
 
     /// Слово, уже написанное после `/help `, не имеет права пропадать: Tab
-    /// продолжает набирать его, а не показывает все 40 тем. Косая черта —
+    /// продолжает набирать его, а не показывает все 42 темы. Косая черта —
     /// украшение, фильтром она быть не может.
     #[test]
     fn test_tab_after_help_keeps_the_typed_word_as_the_filter() {

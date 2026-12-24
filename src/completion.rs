@@ -492,7 +492,12 @@ mod tests {
             find_candidates("/occupants", &jids, &[], None).unwrap(),
             vec!["/occupants"]
         );
-        assert_eq!(find_candidates("/who", &jids, &[], None).unwrap(), vec!["/who"]);
+        assert_eq!(
+            // `/whois` начинается с `/who`, поэтому префикс отдаёт обе команды:
+            // список Tab обязан показывать всё, что диспетчер примет с клавиатуры.
+            find_candidates("/who", &jids, &[], None).unwrap(),
+            vec!["/whois", "/who"]
+        );
         assert_eq!(
             find_candidates("/occ", &jids, &[], None).unwrap(),
             vec!["/occupants"]

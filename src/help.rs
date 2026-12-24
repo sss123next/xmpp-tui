@@ -610,6 +610,47 @@ See also: /muc, /join, presence",
         see_also: &["muc", "join", "presence"],
     },
     HelpTopic {
+        key: "whois",
+        title: "/whois — what this client knows about a contact",
+        summary: "whois  dossier on a contact: presence, status text, mood, devices, room topic",
+        body: "\
+Usage: /whois [jid]
+
+What it does
+   Prints what the client has learned about the contact in the current tab, or
+   about the one you name: availability, the free text of their `<status/>`,
+   their mood (XEP-0107), and every live resource (device) with its own
+   availability and status text. Called in a room tab it prints the room
+   instead: how many participants are known, the topic, and the nick and role
+   the room gave you. The same summary, shortened, stands in the title of the
+   chat frame.
+
+Where it goes on the wire
+   Nowhere. `/whois` asks no questions: it reads the presences, moods and room
+   traffic that already arrived. That is why it answers instantly, works while
+   disconnected, and says `no presence seen` rather than inventing an answer —
+   a vCard or a disco lookup would have to ask the server first, and an offline
+   server answers nothing.
+
+Examples
+   /whois                       the contact or room of the current tab
+   /whois alice@example.org     any contact, open in a tab or not
+   /whois room@conf.example     a room you are in, or were in today
+
+Gotchas
+   Absence of a line means absence of data, not absence of a person: a contact
+   who has not sent a presence since you reconnected shows no devices at all,
+   and the client cannot tell that from a contact with no devices. Status text
+   belongs to a resource: the next presence from that same resource replaces it
+   (arriving without `<status/>` means the text was cleared), and a presence
+   from a different device never touches it. The mood is the last one received
+   and is dropped when the last device goes offline. This is not a directory
+   lookup: nothing here comes from a public profile.
+
+See also: /occupants, /status, /mood, presence",
+        see_also: &["occupants", "status", "mood", "presence"],
+    },
+    HelpTopic {
         key: "bookmarks",
         title: "/bookmarks — the list of rooms you keep",
         summary: "bookmarks  open the bookmark list (XEP-0402)",

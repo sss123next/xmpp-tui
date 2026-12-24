@@ -112,19 +112,27 @@ impl App {
         bare: &str,
         resource: &str,
         station: RosterPresence,
+        status: Option<&str>,
         offline: bool,
     ) -> RosterPresence {
+        // Ключ — нормализованный голый JID, тот же, что у строки ростера: с
+        // `Alice@example.org` presence завёл бы ресурсы под одним регистром, а
+        // заголовок чата спрашивал бы их под другим и не нашёл бы ничего.
         let live = self.contact_resources.entry(bare.to_string()).or_default();
         if resource.is_empty() {
             live.clear();
         } else {
-            live.retain(|(r, _)| r != resource);
+            live.retain(|r| r.name != resource);
         }
         if !offline {
-            live.push((resource.to_string(), station));
+            live.push(ContactResource {
+                name: resource.to_string(),
+                show: station,
+                status: status.map(str::to_string),
+            });
         }
         live.iter()
-            .map(|(_, p)| *p)
+            .map(|r| r.show)
             .max()
             .unwrap_or(RosterPresence::Offline)
     }
@@ -492,8 +500,21 @@ impl App {
                 // девайс контакта заводилась бы своя строка ростера. В лог
                 // строка уходит полным JID — там ресурс как раз интересен.
                 let bare = from.to_bare().to_string();
+                let nbare = roster_key(&bare);
                 let resource = from.resource().map_or("", |r| r.as_str());
-                let presence = self.presence_of(&bare, resource, presence, offline);
+                // Текст `<status/>` берётся для языка по умолчанию; станция без
+                // него снимает прежний текст этого ресурса (RFC 6121 §4.7.2
+                // заменяет availability-state ресурса целиком), так что `None`
+                // здесь — «человек молчит», а не «данных не было».
+                let status_text = pres
+                    .statuses
+                    .get(&xmpp_parsers::message::Lang::default())
+                    .or_else(|| pres.statuses.values().next())
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let presence =
+                    self.presence_of(&nbare, resource, presence, status_text, offline);
                 tracing::debug!(
                     "presence: bare={bare}, resource={resource}, type={:?}, show={:?}, \
                      offline={offline}, aggregated={presence:?}, roster_len={}",
@@ -509,10 +530,9 @@ impl App {
                 // агрегату: живой девайс держит настроение, даже если телефон,
                 // приславший его, уже отвалился.
                 if presence == RosterPresence::Offline {
-                    self.contact_moods.remove(&bare);
+                    self.contact_moods.remove(&nbare);
                 }
                 // Определяем отображаемое имя: roster_name > JID node
-                let nbare = roster_key(&bare);
                 // Логируем ключи для отладки — удалить после фикса
                 tracing::debug!(
                     "presence: bare='{bare}' nbare='{nbare}' existing={} roster_keys={:?}",
@@ -676,6 +696,21 @@ impl App {
                 // Тема — не реплика, а событие комнаты: в лог она идёт строкой
                 // `***`, как входы и выходы. Заголовок буфера не трогаем: его
                 // режет tab bar, и тема в нем только мешает.
+                //
+                // Отдельно от ленты тема запоминается затем, чтобы её было
+                // видно, когда строка `***` уползёт: комната присылает
+                // `<subject/>` при входе и на смене, то есть молчание о теме
+                // длилось ровно до первых десяти реплик. Ключ — тот же, что у
+                // `room_occupants` (голый адрес комнаты как его дал сервер):
+                // заголовок читает обе таблицы по JID буфера. Пустая тема
+                // снимает запись — для наблюдателя «сбросили» и «не было»
+                // неразличимы.
+                if topic.trim().is_empty() {
+                    self.room_topics.remove(&room);
+                } else {
+                    self.room_topics
+                        .insert(room.clone(), topic.trim().to_string());
+                }
                 let ts = self.now_formatted();
                 let line = format!("[{ts}] [{room}] *** {nick} changed the topic to: {topic}");
                 let buf_idx = self.buffers.get_or_create_muc(&room);
@@ -916,7 +951,12 @@ impl App {
                 // ключуется по голому JID. Под полным JID отметка была бы
                 // недостижима для ростера и заводилась бы на каждый девайс.
                 let bare = from.to_bare().to_string();
-                let old = self.contact_moods.insert(bare.clone(), mood.clone());
+                // Ключ — нормализованный голый JID: ростер и заголовок чата
+                // ищут настроение по строке ростера (`RosterEntry::jid` =
+                // `roster_key`), а `Alice@example.org` оставил бы отметку,
+                // которую никто не умеет спросить.
+                let key = roster_key(&bare);
+                let old = self.contact_moods.insert(key, mood.clone());
                 let display_mood = match &text {
                     Some(t) if !t.is_empty() => format!("{mood} ({t})"),
                     _ => mood.clone(),

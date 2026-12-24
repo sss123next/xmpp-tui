@@ -145,6 +145,19 @@ pub fn presence_icon(p: RosterPresence) -> &'static str {
     }
 }
 
+/// Доступность словом на языке протокола — для `/whois`: `◐` читается не
+/// всяким терминалом, а `Debug` перечисления выдал бы `Xa` там, где на проводе
+/// `xa`.
+pub fn presence_word(p: RosterPresence) -> &'static str {
+    match p {
+        RosterPresence::Online => "available",
+        RosterPresence::Away => "away",
+        RosterPresence::Xa => "extended away",
+        RosterPresence::Dnd => "do not disturb",
+        RosterPresence::Offline => "offline",
+    }
+}
+
 /// Значок доступности участника комнаты — та же глифа, что в ростере, но без
 /// пробела и только для «ненормальной» доступности: `chat` и её отсутствие
 /// значка не получают, иначе список выглядел бы так, будто вся комната
@@ -259,6 +272,62 @@ pub struct Occupant {
     pub affiliation: Option<String>,
     pub role: Option<String>,
     pub show: Option<String>,
+}
+
+/// Один живой ресурс (девайс) контакта: имя ресурса из JID, его `show` и текст
+/// `<status/>`, приехавший тем же стэнзом. Текст хранится рядом с `show`, а не
+/// в общей копилке на контакт: «телефон: dnd» и «телефон: dnd, в машине» —
+/// разные вещи, а `/whois` обязан показать, кто из девайсов что о себе сказал.
+/// Стэнз без `<status/>` снимает текст этого ресурса (RFC 6121 §4.7.2:
+/// availability-state одного ресурса заменяется целиком), поэтому текст
+/// переживает только те обновления доступности, которые его не затирают.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactResource {
+    pub name: String,
+    pub show: RosterPresence,
+    pub status: Option<String>,
+}
+
+/// Динамическая сводка об открытом разговоре: её печатает заголовок рамки чата
+/// и ею же питается `/whois` — одна сборка на два места, иначе они разошлись
+/// бы первыми же днями.
+///
+/// `None` означает «данных нет», а не «данных нет и не предвидится»: серый
+/// значок там, где сервер ничего не сказал, выглядел бы утверждением, что
+/// собеседник недоступен. Пустая сводка — молчание, и это единственный
+/// честный ответ до первого presence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatContext {
+    /// Агрегированная доступность собеседника — максимум по живым ресурсам
+    /// (см. порядок [`RosterPresence`]).
+    pub presence: Option<RosterPresence>,
+    /// Текст `<status/>` самого свежего живого ресурса, написавшего что-то.
+    pub status: Option<String>,
+    /// Настроение контакта (XEP-0107).
+    pub mood: Option<String>,
+    /// Сколько живых ресурсов (девайсов) у контакта.
+    pub devices: usize,
+    /// Комната: сколько участников известно.
+    pub occupants: Option<usize>,
+    /// Комната: тема (`<subject/>`).
+    pub topic: Option<String>,
+    /// Комната: ник, под которым в ней стоим мы.
+    pub my_nick: Option<String>,
+    /// Комната: наша роль и постоянная связь с нею (`participant`/`none`).
+    pub my_role: Option<String>,
+}
+
+impl ChatContext {
+    /// Есть ли что сказать вовсе — иначе к заголовку нельзя приклеивать
+    /// разделитель: пустая сводка показала бы висящую палочку.
+    pub fn is_empty(&self) -> bool {
+        self.presence.is_none()
+            && self.status.is_none()
+            && self.mood.is_none()
+            && self.devices == 0
+            && self.occupants.is_none()
+            && self.topic.is_none()
+    }
 }
 
 /// Элемент контекстного меню. Подпись — `String`, а не `&'static str`: пункт
@@ -619,12 +688,21 @@ pub struct App {
     /// Настроения контактов (XEP-0107). Ключ — голый JID, как у
     /// `RosterEntry::jid`: `mood` приходит с ресурсом, а настроение у
     /// человека одно, и ростер ищет именно по голому адресу.
-    /// Живые ресурсы контактов: голый JID → список `(ресурс, состояние)` в
-    /// порядке прихода. Ростер ключуется голым JID, а presence приходит с
-    /// ресурсом — без этой таблицы уход одного девайса гасил контакт целиком,
-    /// а `show` умершего ресурса вечно висел на строке. См. [`App::presence_of`].
-    pub contact_resources: std::collections::HashMap<String, Vec<(String, RosterPresence)>>,
+    /// Живые ресурсы контактов: голый JID → список ресурсов в порядке
+    /// последнего упоминания (самый свежий — последним). Ростер ключуется голым
+    /// JID, а presence приходит с ресурсом — без этой таблицы уход одного
+    /// девайса гасил контакт целиком, а `show` умершего ресурса вечно висел на
+    /// строке. См. [`App::presence_of`].
+    pub contact_resources:
+        std::collections::HashMap<String, Vec<ContactResource>>,
     pub contact_moods: std::collections::HashMap<String, String>,
+    /// Тема комнаты по её голому JID (`<subject/>`, XEP-0045 §8.1). Раньше тема
+    /// жила единственной строкой в ленте — `*** nick changed the topic to: …`,
+    /// которая уползала вверх за десять реплик, и человек, вернувшийся во
+    /// вкладку через час, не узнавал, о чём комната. Пустая тема не хранится:
+    /// её сброс выглядит для наблюдателя так же, как её отсутствие, а
+    /// различать эти два случая негде и незачем.
+    pub room_topics: std::collections::HashMap<String, String>,
     /// Текущее собственное настроение (XEP-0107).
     pub own_mood: Option<String>,
     /// Текущий собственный статус (presence show).
@@ -825,6 +903,7 @@ impl App {
             muc_candidates: Vec::new(),
             contact_resources: std::collections::HashMap::new(),
             contact_moods: std::collections::HashMap::new(),
+            room_topics: std::collections::HashMap::new(),
             own_mood: None,
             own_status_show: Some("chat".to_string()),
             own_status_text: None,
@@ -2648,6 +2727,80 @@ impl App {
     pub fn now_formatted(&self) -> String {
         let ts = time::OffsetDateTime::now_utc().unix_timestamp();
         self.format_stamp(ts)
+    }
+
+    /// Текст `<status/>` собеседника — самый свежий непустой среди живых
+    /// ресурсов. Спрашивается именно у живых, а не из отдельной копилки на
+    /// контакт: текст телефона, умершего час назад, висел бы в заголовке, когда
+    /// человек давно вернулся к клавиатуре с другого девайса.
+    pub fn peer_status_of(&self, bare: &str) -> Option<&str> {
+        self.contact_resources
+            .get(bare)?
+            .iter()
+            .rev()
+            .find_map(|r| r.status.as_deref().filter(|s| !s.is_empty()))
+    }
+
+    /// Сводка об открытом разговоре — по буферу `idx`. Одни и те же данные
+    /// читают заголовок рамки чата и `/whois`.
+    pub fn chat_context(&self, idx: usize) -> ChatContext {
+        let Some(buf) = self.buffers.buffers.get(idx) else {
+            return ChatContext::default();
+        };
+        match buf.jid.as_deref() {
+            Some(jid) => self.context_of(jid, buf.kind),
+            None => ChatContext::default(),
+        }
+    }
+
+    /// То же по адресу, а не по вкладке: `/whois <jid>` спрашивает про контакт,
+    /// который может нигде не открыт, — данные о нём всё равно лежат в ростере
+    /// и таблицах presence, и молчать из-за отсутствия вкладки значит врать,
+    /// что ничего не известно.
+    pub fn context_of(&self, jid: &str, kind: crate::buffer::BufferKind) -> ChatContext {
+        if kind == crate::buffer::BufferKind::Muc {
+            let live = self.room_occupants.get(jid);
+            let my_nick = self.room_nicks.get(jid).cloned();
+            // Роль своя — та, что сервер прислал про станцию с кодом 110, то
+            // есть про ник, под которым стоим мы, а не про первого попавшегося.
+            let my_role = live
+                .zip(my_nick.as_deref())
+                .and_then(|(people, me)| {
+                    people.iter().find(|o| o.nick == me).and_then(|o| o.role.clone())
+                });
+            return ChatContext {
+                occupants: live.map(|v| v.len()),
+                topic: self.room_topics.get(jid).cloned().filter(|t| !t.is_empty()),
+                my_nick,
+                my_role,
+                ..Default::default()
+            };
+        }
+        let bare = roster_key(&crate::xmpp::util::bare_key(jid));
+        ChatContext {
+            presence: self.roster.get(&bare).map(|e| e.presence),
+            status: self.peer_status_of(&bare).map(str::to_owned),
+            mood: self.contact_moods.get(&bare).cloned(),
+            devices: self.contact_resources.get(&bare).map_or(0, |v| v.len()),
+            ..Default::default()
+        }
+    }
+
+    /// Вид адреса для [`App::context_of`]: комнатой считается и то, что открыто
+    /// в кладке как комната, и то, о чём есть MUC-данные при отсутствии вкладки
+    /// (человек мог выйти, а досье на комнату оставаться).
+    pub fn jid_kind(&self, jid: &str) -> crate::buffer::BufferKind {
+        if let Some(idx) = self.buffers.find_by_jid(jid) {
+            return self.buffers.buffers[idx].kind;
+        }
+        if self.room_occupants.contains_key(jid)
+            || self.room_nicks.contains_key(jid)
+            || self.room_topics.contains_key(jid)
+        {
+            crate::buffer::BufferKind::Muc
+        } else {
+            crate::buffer::BufferKind::Chat
+        }
     }
 
     /// Добавить сообщение в историю (без дубликатов, макс. 50).
