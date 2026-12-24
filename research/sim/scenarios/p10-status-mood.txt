@@ -1,0 +1,55 @@
+# П.10: статус и настроение контакта доживают до экрана.
+#
+# Разбор presence (show, `<status/>`, mood) в TUI жил и юнит-тестировался,
+# но до живого стенда ни одна станция доступности не доходила НИ РАЗУ:
+# клиент не вёл обмен подписками (RFC 6121 §3.2) — ни `subscribe` контакту,
+# ни `subscribed` в ответ. Сервер честно не слал чужое presence, и заголовок
+# чата, ростер и `/whois` вечно показывали «нечего сказать». Здесь это
+# первая проверка полным циклом: implicit-подписка по первому чату,
+# подтверждение входящего `subscribe`, рапорт пира и его PEP-настроение.
+#
+# Пир (--mode presence) шлёт чат + свой `subscribe` и ждёт встречного
+# `subscribe` от клиента: только подтвердив нас, сервер начнёт доставлять
+# наше присутствие. Поэтому порядок станций на проводе детерминирован,
+# и `wait-line:` судит по экрану, а не по таймеру.
+#
+# Ожидания в кадре:
+#   Status-вкладка: `🎭 peer mood: Happy (…)` (PEP XEP-0107) и `is Dnd`
+#   заголовок чата после /open: текст `<status/>` и `🎭Happy`
+#   `/whois`: availability-слово, `status:`, `mood:`
+# Журнал клиента обязан показать обе исходящие подписочные станции.
+#
+# Тексты партии K — не повторять в новых прогонах: та же строка может
+# приехать из локальной истории и удовлетворить иглу раньше времени.
+#
+#ejabberd 26.09, sim-2.toml (:5322); вторая сторона — peer.py от peer@localhost.
+wait-socket:30
+pause:6
+cap:старт-до-присутствия
+sh:nohup nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode presence --to tester@localhost --text 'привет из лаборатории статуса партии K' --show dnd --status 'не трогать, идёт рефакторинг' --mood happy --mood-text 'кофе привезли' --timeout 45" >"$R/peer.log" 2>&1 & sleep 4
+wait-line:🎭 peer mood: Happy (кофе привезли)
+pause:1
+cap:mood-приехал-в-status
+wait-line:is Dnd
+pause:1
+cap:presence-приехало
+raw:/open peer@localhost
+ctl:Enter
+wait-line:▸ peer@localhost
+pause:2
+cap:чат-открыт
+wait-line:🎭Happy
+pause:1
+cap:заголовок-чата-со-статусом
+raw:/whois peer@localhost
+ctl:Enter
+wait-line:mood: Happy (кофе привезли)
+pause:1
+cap:досье-показало-mood
+wait-line:status: не трогать, идёт рефакторинг
+pause:1
+cap:досье-показало-статус
+sh:grep -qa 'presence subscribe sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+sh:grep -qa 'presence Subscribed sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+sh:grep -qa 'ОДОБРЕНИЕ' "$R/peer.log"
+sh:grep -qa "ИСХОД: presence show='dnd'" "$R/peer.log"

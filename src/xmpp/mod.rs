@@ -472,6 +472,56 @@ fn nick_change_presence(to: Jid) -> Presence {
     pres
 }
 
+/// Ответ на входящий `presence type='subscribe'` (RFC 6121 §3.2.1):
+/// подтверждаем (`subscribed`) и просим подписку взамен (`subscribe`) —
+/// без встречной подписки мы сами никогда не увидим присутствие пира.
+/// Запросы, приехавшие на собственный адрес (со второго ресурса аккаунта),
+/// игнорируются: сервер разбирается с ними сам.
+fn subscription_replies(pres: &Presence, from: &Jid, local_jid: &str) -> Vec<Presence> {
+    if pres.type_ != PresenceType::Subscribe {
+        return Vec::new();
+    }
+    if from.to_bare().to_string() == local_jid {
+        return Vec::new();
+    }
+    let mut yes = Presence::new(PresenceType::Subscribed);
+    yes.to = Some(from.clone());
+    let mut back = Presence::new(PresenceType::Subscribe);
+    back.to = Some(from.to_bare().into());
+    vec![yes, back]
+}
+
+/// Implicit-подписка на присутствие (RFC 6121 §3.2): первый личный чат от
+/// контакта — достаточный повод попросить его presence: `/subscribe` у
+/// клиента нет, а без подписки сервер не присылает ни `show`, ни `<status/>`.
+/// Только `chat`/`normal` станции (комнаты и PEP-заголовки — не собеседники)
+/// и не чаще одной просьбы на bare-адрес: отметка живёт до `unsubscribed`.
+fn implicit_subscribe(
+    msg: &Message,
+    from: &Jid,
+    local_jid: &str,
+    wanted: &mut HashSet<String>,
+) -> Option<Presence> {
+    if !matches!(
+        msg.type_,
+        xmpp_parsers::message::MessageType::Chat
+            | xmpp_parsers::message::MessageType::Normal
+    ) {
+        return None;
+    }
+    from.node()?;
+    let bare = from.to_bare();
+    if bare.to_string() == local_jid {
+        return None;
+    }
+    if !wanted.insert(bare.to_string()) {
+        return None;
+    }
+    let mut pres = Presence::new(PresenceType::Subscribe);
+    pres.to = Some(bare.into());
+    Some(pres)
+}
+
 // ---------------------------------------------------------------------------
 // XmppClient — публичный интерфейс
 // ---------------------------------------------------------------------------
@@ -798,6 +848,11 @@ async fn run(
         // Комнаты, в которые входили в этой сессии. Запасной опознователь
         // MUC-присутствия на случай сервера, который не приложил `muc#user`.
         let mut joined_rooms: HashSet<BareJid> = HashSet::new();
+        // Bare-адреса контактов, на присутствие которых мы подписаны (сами
+        // послали `subscribe` или сервер подтвердил `subscribed`). Держит
+        // implicit-подписку от превращения каждого входящего чата в новый
+        // `subscribe`; переживает реконнект — подписка живёт на сервере.
+        let mut presence_wanted: HashSet<String> = HashSet::new();
         // Состояние ника в каждой комнате: стоим ли в ней и сколько автоповторов
         // уже отправлено (XEP-0045 §7.6). Живёт вместе с `joined_rooms` — это
         // состояние одной сессии воркера.
@@ -822,7 +877,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -1427,6 +1482,7 @@ async fn handle_event(
     bookmarks_config: &crate::config::BookmarksConfig,
     ox_state: &mut OxState,
     joined_rooms: &mut HashSet<BareJid>,
+    presence_wanted: &mut HashSet<String>,
     nick_states: &mut std::collections::HashMap<BareJid, NickState>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
     bookmark_engine: &mut crate::xep_0402::BookmarkEngine,
@@ -1845,6 +1901,22 @@ async fn handle_event(
                         let from = msg.from.clone()
                             .unwrap_or_else(default_jid);
 
+                        // Implicit subscription (RFC 6121 §3.2): приехал личный
+                        // чат от контакта, на присутствие которого мы не
+                        // подписаны, — просим подписку сами. Без этого шага
+                        // сервер не шлёт presence контакта вообще: ни `show`,
+                        // ни `<status/>` — заголовок чата и ростер навсегда
+                        // остаются в «ничего не видно».
+                        if let Some(sub) =
+                            implicit_subscribe(&msg, &from, local_jid, presence_wanted)
+                        {
+                            if let Err(e) = client.send_stanza(sub.into()).await {
+                                tracing::warn!("presence subscribe to {from} failed: {e}");
+                            } else {
+                                tracing::info!("presence subscribe sent to {}", from.to_bare());
+                            }
+                        }
+
                         // XEP-0373: контакт опубликовал публичный ключ. Это
                         // единственный источник, из которого клиент узнаёт чужой
                         // ключ: пока станция не разбиралась, `ox_key_cache` был
@@ -1868,6 +1940,21 @@ async fn handle_event(
                                 .cloned()
                                 .collect();
                             let _ = event_tx.send(XmppEvent::BookmarksUpdated { items });
+                            return true;
+                        }
+
+                        // XEP-0107: настроение, опубликованное через PEP
+                        // (`<message type='headline'>` с pubsub-событием на
+                        // узел mood). Так его рассылают реальные клиенты;
+                        // legacy-форма «mood внутри каждого чата» разбирается
+                        // ниже, в основной ветке. Станция без тела — глотаем
+                        // её здесь, иначе пустое сообщение завело бы буфер.
+                        if let Some((variant, text)) = extract_pep_mood(&msg) {
+                            let _ = event_tx.send(XmppEvent::MoodReceived {
+                                from: from.clone(),
+                                mood: format!("{variant:?}"),
+                                text,
+                            });
                             return true;
                         }
 
@@ -2038,6 +2125,37 @@ async fn handle_event(
                 Stanza::Presence(pres) => {
                     let from = pres.from.clone()
                         .unwrap_or_else(default_jid);
+
+                    // RFC 6121 §3.2.1/§3.3: на входящий `subscribe` отвечаем
+                    // `subscribed` и просим подписку взамен. Клиент не умеет
+                    // спрашивать человека про подписку, а без подтверждения
+                    // сервер не доставлял нам ни одно последующее присутствие
+                    // контакта — статус и настроение в UI не появлялись никогда.
+                    for reply in subscription_replies(&pres, &from, local_jid) {
+                        let kind = format!("{:?}", reply.type_);
+                        let to = match reply.to.clone() {
+                            Some(t) => t.to_string(),
+                            None => String::new(),
+                        };
+                        if let Err(e) = client.send_stanza(reply.into()).await {
+                            tracing::warn!("presence {kind} to {to} failed: {e}");
+                        } else {
+                            tracing::info!("presence {kind} sent to {to}");
+                        }
+                    }
+                    // `subscribed` — сервер открыл доставку: запоминаем, чтобы
+                    // implicit-подписка не просила то же повторно. Отписка —
+                    // снимаем отметку: следующий чат от контакта восстановит
+                    // подписку, если человек её не запрещал.
+                    match pres.type_ {
+                        PresenceType::Subscribed => {
+                            presence_wanted.insert(from.to_bare().to_string());
+                        }
+                        PresenceType::Unsubscribe | PresenceType::Unsubscribed => {
+                            presence_wanted.remove(&from.to_bare().to_string());
+                        }
+                        _ => {}
+                    }
 
                     match room_presence_signal(&pres, &from, joined_rooms) {
                         Some(ev) => {
@@ -2461,31 +2579,70 @@ async fn handle_event(
     }
 }
 
-/// Извлечь настроение из payload-элементов сообщения (XEP-0107).
+/// Извлечь настроение из payload-элементов сообщения (XEP-0107, legacy-форма:
+/// `<mood>` приложен к каждому чату).
 /// Возвращает `Some((MoodVariant, optional_text))` если найден `<mood>` с MoodEnum-дочерним элементом.
 /// Пустой `<mood/>` (сброс) возвращает `None` — TUI может очистить отображение при следующем событии.
 fn extract_mood(msg: &Message) -> Option<(MoodVariant, Option<String>)> {
+    msg.payloads.iter().find_map(mood_from_element)
+}
+
+/// Разобрать содержимое `<mood xmlns='http://jabber.org/protocol/mood'>`:
+/// дочерний MoodEnum и опциональный `<text/>`. Общая разборка для legacy-
+/// формы ([`extract_mood`]) и PEP-уведомления ([`extract_pep_mood`]).
+fn mood_from_element(payload: &minidom::Element) -> Option<(MoodVariant, Option<String>)> {
+    if !payload.is("mood", ns::MOOD) {
+        return None;
+    }
+    // <mood> — может быть пустым (сброс) или содержать MoodEnum + опц. <text>
+    let mut mood_variant: Option<MoodVariant> = None;
+    let mut mood_text: Option<String> = None;
+
+    for child in payload.children() {
+        // Попробовать распарсить как MoodEnum
+        if let Ok(mood) = MoodVariant::try_from(child.clone()) {
+            mood_variant = Some(mood);
+        } else if child.is("text", ns::MOOD) {
+            if let Ok(t) = MoodText::try_from(child.clone()) {
+                mood_text = Some(t.0);
+            }
+        }
+    }
+
+    // Если есть variant — возвращаем, иначе пустой <mood/> игнорируем
+    mood_variant.map(|m| (m, mood_text))
+}
+
+/// Настроение (XEP-0107) в PEP-уведомлении: `<message type='headline'>` с
+/// pubsub-событием на узел mood — так его рассылают реальные клиенты
+/// (Gajim, Movim). Внутри — тот же `<mood>`, что и в legacy-форме.
+/// Разбор сырыми элементами, не через `pubsub::Event`: узел mood неперсистентный,
+/// его payload лежит в `<items/>` напрямую, без обёртки `<item/>`.
+fn extract_pep_mood(msg: &Message) -> Option<(MoodVariant, Option<String>)> {
     for payload in &msg.payloads {
-        if !payload.is("mood", ns::MOOD) {
+        if !payload.is("event", ns::PUBSUB_EVENT) {
             continue;
         }
-        // <mood> — может быть пустым (сброс) или содержать MoodEnum + опц. <text>
-        let mut mood_variant: Option<MoodVariant> = None;
-        let mut mood_text: Option<String> = None;
-
-        for child in payload.children() {
-            // Попробовать распарсить как MoodEnum
-            if let Ok(mood) = MoodVariant::try_from(child.clone()) {
-                mood_variant = Some(mood);
-            } else if child.is("text", ns::MOOD) {
-                if let Ok(t) = MoodText::try_from(child.clone()) {
-                    mood_text = Some(t.0);
+        for items in payload.children() {
+            if !items.is("items", ns::PUBSUB_EVENT)
+                || items.attr("node") != Some(ns::MOOD)
+            {
+                continue;
+            }
+            for inner in items.children() {
+                // Персистентные узлы оборачивают payload в `<item/>`.
+                if let Some(mood) = mood_from_element(inner) {
+                    return Some(mood);
+                }
+                if inner.is("item", ns::PUBSUB_EVENT) {
+                    for wrapped in inner.children() {
+                        if let Some(mood) = mood_from_element(wrapped) {
+                            return Some(mood);
+                        }
+                    }
                 }
             }
         }
-
-        // Если есть variant — возвращаем, иначе пустой <mood/> игнорируем
-        return mood_variant.map(|m| (m, mood_text));
     }
     None
 }
@@ -6273,6 +6430,111 @@ mod tests {
     fn test_mood_extract_no_mood() {
         let msg = Message::new(Some(Jid::from_str("test@example").unwrap()));
         assert!(extract_mood(&msg).is_none());
+    }
+
+    #[test]
+    fn test_extract_pep_mood_reads_direct_items_child() {
+        // Неперсистентный узел: payload лежит в `<items/>` без обёртки `<item/>`.
+        let el: minidom::Element = format!(
+            "<event xmlns='{ev}'><items node='{mood}'>\
+             <mood xmlns='{mood}'><happy/>\
+             <text xmlns='{mood}'>кофе привезли</text></mood>\
+             </items></event>",
+            ev = ns::PUBSUB_EVENT,
+            mood = ns::MOOD,
+        )
+        .parse()
+        .unwrap();
+        let mut msg = Message::new(Some(Jid::from_str("friend@example.org").unwrap()));
+        msg.payloads.push(el);
+        let (variant, text) = extract_pep_mood(&msg).expect("PEP-mood должен разбираться");
+        assert_eq!(variant, MoodVariant::Happy);
+        assert_eq!(text.as_deref(), Some("кофе привезли"));
+    }
+
+    #[test]
+    fn test_extract_pep_mood_ignores_foreign_nodes() {
+        // Букмарки и прочие PEP-узлы к настроению отношения не имеют.
+        let el: minidom::Element = format!(
+            "<event xmlns='{ev}'><items node='urn:xmpp:bookmarks:1'>\
+             <item id='room@conf.example.org'><conference xmlns='urn:xmpp:bookmarks:1'/></item>\
+             </items></event>",
+            ev = ns::PUBSUB_EVENT,
+        )
+        .parse()
+        .unwrap();
+        let mut msg = Message::new(None);
+        msg.payloads.push(el);
+        assert!(extract_pep_mood(&msg).is_none());
+    }
+
+    #[test]
+    fn test_subscription_replies_confirm_and_mirror() {
+        let mut pres = Presence::new(PresenceType::Subscribe);
+        let from = Jid::from_str("alice@example.org/телефон").unwrap();
+        pres.from = Some(from.clone());
+        let replies = subscription_replies(&pres, &from, "me@example.org");
+        assert_eq!(replies.len(), 2, "subscribed + встречный subscribe");
+        assert_eq!(replies[0].type_, PresenceType::Subscribed);
+        assert_eq!(
+            replies[0].to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("alice@example.org/телефон"),
+            "подтверждение — отправителю станции, с ресурсом"
+        );
+        assert_eq!(replies[1].type_, PresenceType::Subscribe);
+        assert_eq!(
+            replies[1].to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("alice@example.org"),
+            "встречная подписка — на bare-адрес"
+        );
+    }
+
+    #[test]
+    fn test_subscription_replies_silent_on_availability_and_self() {
+        // Обычное присутствие — не просьба подписки.
+        let avail = Presence::new(PresenceType::None);
+        let from = Jid::from_str("alice@example.org").unwrap();
+        assert!(subscription_replies(&avail, &from, "me@example.org").is_empty());
+        // `subscribe` нам же от нашего второго ресурса — решает сервер.
+        let mut own = Presence::new(PresenceType::Subscribe);
+        let own_from = Jid::from_str("me@example.org/ноутбук").unwrap();
+        own.from = Some(own_from.clone());
+        assert!(subscription_replies(&own, &own_from, "me@example.org").is_empty());
+    }
+
+    #[test]
+    fn test_implicit_subscribe_asks_once_per_bare() {
+        let mut msg = Message::new(Some(Jid::from_str("me@example.org").unwrap()));
+        msg.type_ = xmpp_parsers::message::MessageType::Chat;
+        let from = Jid::from_str("alice@example.org/телефон").unwrap();
+        let mut wanted: HashSet<String> = HashSet::new();
+        let first = implicit_subscribe(&msg, &from, "me@example.org", &mut wanted)
+            .expect("персональный чат запрашивает подписку");
+        assert_eq!(first.type_, PresenceType::Subscribe);
+        assert_eq!(
+            first.to.as_ref().map(|j| j.to_string()).as_deref(),
+            Some("alice@example.org")
+        );
+        assert!(
+            implicit_subscribe(&msg, &from, "me@example.org", &mut wanted).is_none(),
+            "сообщение от уже подписанного контакта — молчание"
+        );
+    }
+
+    #[test]
+    fn test_implicit_subscribe_skips_rooms_and_self() {
+        let mut wanted: HashSet<String> = HashSet::new();
+        // Комната — не собеседник.
+        let mut gc = Message::new(None);
+        gc.type_ = xmpp_parsers::message::MessageType::Groupchat;
+        let room = Jid::from_str("room@conference.example.org/nick").unwrap();
+        assert!(implicit_subscribe(&gc, &room, "me@example.org", &mut wanted).is_none());
+        // Личный чат от собственного второго ресурса.
+        let mut own = Message::new(None);
+        own.type_ = xmpp_parsers::message::MessageType::Chat;
+        let own_jid = Jid::from_str("me@example.org/ноутбук").unwrap();
+        assert!(implicit_subscribe(&own, &own_jid, "me@example.org", &mut wanted).is_none());
+        assert!(wanted.is_empty(), "отметок о подписке остаться не должно");
     }
 
     #[test]

@@ -12,11 +12,18 @@
   composing  — заранее набрать (XEP-0085) и отправить
   receipt    — отправить с запросом подтверждения доставки (XEP-0184)
   subscribe  — запросить подписку на присутствие
+  presence   — чат + запрос подписки; когда КЛИЕНТ ответит `subscribed` на
+               наш встречный `subscribe` (implicit-подписка клиента), пир
+               рапортует присутствие `--show`/`--status` и публикует
+               настроение `--mood`/`--mood-text` через PEP (XEP-0107)
   roster     — завести --to в ростере владельца: подключаться надо ВЛАДЕЛЬЦЕМ
                (--jid tester@localhost/seed), сервер сам разошлёт roster push
                по остальным ресурсам, включая живой клиент
   muc        — войти в комнату --to и отправить groupchat
   watch      — ничего не слать, только печатать входящее (--timeout секунд)
+
+Входящий `subscribe` пир всегда подтверждает сам — без этого живой клиент
+не получал бы нашего присутствия даже после своей подписки на нас.
 
 Стандартный вывод пригоден для grep: строки вида `ВХОД: <от> <тело>`.
 """
@@ -26,6 +33,10 @@ import sys
 import time
 
 import slixmpp
+from slixmpp.xmlstream import ET
+
+MOOD_NS = "http://jabber.org/protocol/mood"
+PUBSUB_EVENT_NS = "http://jabber.org/protocol/pubsub#event"
 
 
 async def configure_room(plugin, room):
@@ -83,6 +94,9 @@ class Peer(slixmpp.ClientXMPP):
         self.register_plugin("xep_0045")
         self.register_plugin("xep_0085")
         self.register_plugin("xep_0184")
+        # Рапорт присутствия в режиме presence — ровно один раз, на первое
+        # встречное подтверждение.
+        self.reported = False
         self.add_event_handler("session_start", self.on_start)
         self.add_event_handler("message", self.on_message)
         self.add_event_handler("presence_subscription", self.on_presence)
@@ -96,6 +110,20 @@ class Peer(slixmpp.ClientXMPP):
             print("ГОТОВ: сессия", flush=True)
             return
         if a.mode == "subscribe":
+            self.send_presence_subscription(pto=a.to, ptype="subscribe")
+            print("ИСХОД: subscribe ->", a.to, flush=True)
+            return
+        if a.mode == "presence":
+            # Сцена для проверки статуса и настроения контакта: сообщение
+            # открывает клиенту возможность implicit-подписаться (RFC 6121
+            # §3.2), а своя просьба `subscribe` даёт клиенту повод нас
+            # подтверждать. Рапорт presence+mood отложен до встречного
+            # `subscribe` от клиента (см. on_presence) — до него сервер не
+            # стал бы доставлять наше присутствие.
+            msg = self.Message(sto=a.to, stype="chat")
+            msg["body"] = a.text
+            msg.send()
+            print("ИСХОД: chat ->", a.to, repr(a.text), flush=True)
             self.send_presence_subscription(pto=a.to, ptype="subscribe")
             print("ИСХОД: subscribe ->", a.to, flush=True)
             return
@@ -191,6 +219,47 @@ class Peer(slixmpp.ClientXMPP):
         err = pres["error"] if pres["type"] == "error" else None
         print(f"ПРИСУТСТВИЕ: {pres['type'] or 'available'} {pres['from']}"
               + (f" ОТКАЗ: {err}" if err is not None else ""), flush=True)
+        if pres["type"] == "subscribe":
+            # Автоматическое подтверждение (RFC 6121 §3.2.1): скриптуемый пир
+            # — не человек, спрашивать некого.
+            self.send_presence_subscription(pto=pres["from"], ptype="subscribed")
+            print(f"ОДОБРЕНИЕ: subscribe от {pres['from']} → subscribed", flush=True)
+            self.report_back()
+
+    def report_back(self):
+        """Рапорт присутствия и настроения — после встречной подписки клиента.
+
+        Держимся за `subscribed`: до него сервер не пересылает нашему
+        подписчику ничего, и станция ушла бы в пустоту (ровно та причина,
+        по которой статус контакта не работал и у настоящего клиента).
+        """
+        if self.args.mode != "presence" or self.reported:
+            return
+        self.reported = True
+        a = self.args
+        self.send_presence(pto=a.to, pshow=a.show or None, pstatus=a.status or None)
+        print(f"ИСХОД: presence show={a.show!r} status={a.status!r} -> {a.to}",
+              flush=True)
+        if a.mood:
+            self.send_mood_pep(a.to, a.mood, a.mood_text)
+
+    def send_mood_pep(self, to, mood, text=""):
+        """XEP-0107 через PEP: headline с pubsub-событием на узел mood.
+
+        Неперсистентный узел — payload (`<mood>`) лежит в `<items/>` напрямую,
+        без обёртки `<item/>`; так это делают Gajim и Movim.
+        """
+        inner = f"<{mood} xmlns='{MOOD_NS}'/>"
+        if text:
+            inner += f"<text xmlns='{MOOD_NS}'>{text}</text>"
+        xml = (f"<event xmlns='{PUBSUB_EVENT_NS}'>"
+               f"<items node='{MOOD_NS}'>"
+               f"<mood xmlns='{MOOD_NS}'>{inner}</mood>"
+               "</items></event>")
+        msg = self.Message(sto=to, stype="headline")
+        msg.append(ET.fromstring(xml))
+        msg.send()
+        print(f"ИСХОД: mood PEP {mood} ({text!r}) -> {to}", flush=True)
 
 
 def main():
@@ -210,6 +279,14 @@ def main():
                    help="не отправлять форму комнаты (muc-режим: оставить её залоченной)")
     p.add_argument("--subscription", default="both",
                    help="атрибут subscription у записи ростера (roster-режим)")
+    p.add_argument("--show", default="",
+                   help="presence show для presence-режима (chat|away|xa|dnd)")
+    p.add_argument("--status", default="",
+                   help="текст <status/> для presence-режима")
+    p.add_argument("--mood", default="",
+                   help="имя настроения XEP-0107 для presence-режима (напр. happy)")
+    p.add_argument("--mood-text", default="",
+                   help="произвольный текст настроения")
     a = p.parse_args()
 
     xmpp = Peer(a)
