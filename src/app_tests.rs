@@ -5416,17 +5416,10 @@ use crate::test_harness::*;
         // Не должно паниковать: handle_xmpp_event создаёт новый буфер через get_or_create_chat
         app.handle_xmpp_event(XmppEvent::Message(msg, from, Some(9999)));
 
-        // Новый буфер должен быть создан
+        // Новый буфер не создаётся: закрытый разговор архивная страница
+        // поднимает только если его открыли — здесь же строка остаётся в базе.
         let new_idx = app.buffers.find_by_jid("bob@test");
-        assert!(new_idx.is_some(), "buffer must be re-created after close");
-        if let Some(idx) = new_idx {
-            let msgs = &app.buffers.buffers[idx].messages;
-            assert!(
-                msgs.iter().any(|m| m.contains("after close")),
-                "MAM message after close must appear: {:?}",
-                msgs
-            );
-        }
+        assert!(new_idx.is_none(), "архив поднял закрытую вкладку");
     }
 
 
@@ -8992,9 +8985,12 @@ fn test_the_popup_filter_puts_the_best_match_first() {
         msg.bodies
             .insert(xmpp_parsers::message::Lang::default(), "из журнала".into());
         app.handle_xmpp_event(XmppEvent::Message(msg, jid, Some(1_700_000_000)));
+        // В парк реплика из архива не идёт — это главное. А вкладку под неё
+        // заводил сам человек: закрытый разговор архивная страница не поднимает,
+        // строки остаются в базе и при открытии доезжают оттуда.
         assert!(
-            app.buffers.find_by_jid("bot@spam.ru").is_some(),
-            "выкладку из архива просил сам человек — прятать её в список нельзя"
+            app.buffers.find_by_jid("bot@spam.ru").is_none(),
+            "архивная реплика сама завела вкладку"
         );
         assert!(strangers_buffer(&app).is_none());
     }

@@ -219,9 +219,10 @@ impl App {
                 // `incoming_route`, здесь только данные для неё: ростер ключуется
                 // нормализованным голым JID, «чат открыт» — наличие буфера с
                 // этим ключом, «свой» — совпадение голого JID с нашим.
+                let has_open_buffer = self.buffers.find_by_jid(&key).is_some();
                 let route = crate::strangers::incoming_route(
                     self.roster.contains_key(&roster_key(&bare_from)),
-                    self.buffers.find_by_jid(&key).is_some(),
+                    has_open_buffer,
                     bare_from == crate::xmpp::bare_key(&self.jid.clone()),
                     stamp.is_some(),
                     // Пока сервер не принёс ростер, пустой список контактов
@@ -237,6 +238,30 @@ impl App {
                     if let Some((title, text)) = self.personal_notification(&nick, body, false) {
                         notify_osc777(&title, &text);
                     }
+                    return;
+                }
+                // Архивная страница разговора, который никто не открывал: строки
+                // уже лежат в SQLite — их пишет воркер соединения до того, как
+                // станция доходит сюда. Заводить вкладку ради них значит плодить
+                // её из `/mam --all` по всем контактам подряд (живой прогон П.9).
+                // Молча выбрасывать тоже нельзя: движок ведёт по штампам пагинацию
+                // и доказывает пустоту интервалов, поэтому `note_message_arrived`
+                // остаётся, а буфер — нет. Живые реплики (`stamp == None`) правило
+                // не касается; под него попадают и доставленные с `<delay/>`
+                // сообщения из офлайн-храна — они того же сорта: были сохранены
+                // сервером, а не сказаны сейчас.
+                if stamp.is_some() && !has_open_buffer {
+                    // Bookkeeping движка обязана остаться: `note_message_arrived`
+                    // кормит forward-fill, `clear_exhausted` снимает флаг «архив
+                    // исчерпан» — без него закрытый разговор застрял бы в этом
+                    // состоянии, хотя сервер ему только что ответил.
+                    if let Some(ts_i) = stamp {
+                        self.mam_engine.note_message_arrived(&key, Some(ts_i));
+                    }
+                    self.mam_engine.clear_exhausted(&key);
+                    tracing::debug!(
+                        "MAM: «{body}» от {bare_from} в базе, вкладку не заводим"
+                    );
                     return;
                 }
                 let buf_idx = self.buffers.get_or_create_chat(&key);
@@ -325,6 +350,18 @@ impl App {
                 let ox_prefix = if self.ox_active { "🔑 " } else { "" };
                 let line = format!("[{ts}] {prefix}{ox_prefix}<me> {body}");
                 let key = conversation_key(&self.buffers, &peer);
+                // То же правило, что в ветке `Message`: архивная копия разговора,
+                // который не открыт, уже лежит в SQLite — вкладку ради неё не
+                // заводим. Живой carbon (`stamp == None`) по-прежнему рисует себя:
+                // это настоящее событие текущей сессии, а не страница архива.
+                if stamp.is_some() && self.buffers.find_by_jid(&key).is_none() {
+                    // Состояние движка — как в ветке `Message`: копия уже лежит в
+                    // SQLite, вкладку не заводим, но флаг исчерпания снимаем.
+                    self.mam_engine.note_message_arrived(&key, None);
+                    self.mam_engine.clear_exhausted(&key);
+                    tracing::debug!("OwnMessage: {peer} — копия в базе, вкладку не заводим");
+                    return;
+                }
                 let buf_idx = self.buffers.get_or_create_chat(&key);
                 // Буфер могла завести именно эта копия: до SQLite по этой дороге
                 // никто не доходил, и локальный хвост — сообщения, написанные до

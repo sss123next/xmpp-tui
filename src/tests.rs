@@ -1109,22 +1109,10 @@ use tempfile::TempDir;
         );
         app.handle_xmpp_event(XmppEvent::Message(msg2, from.clone(), Some(101)));
 
-        // Новый буфер создан
+        // Новый буфер не создаётся: закрытый разговор архивная страница не
+        // поднимает — событие ограничивается bookkeeping движка и не паникует.
         let new_idx = app.buffers.find_by_jid("remove@test");
-        assert!(new_idx.is_some(), "new buffer must be created after remove");
-        if let Some(idx) = new_idx {
-            let msgs = &app.buffers.buffers[idx].messages;
-            // Сообщение "before remove" потеряно (было в старом буфере)
-            // "after remove" — в новом
-            assert!(
-                !msgs.iter().any(|m| m.contains("before remove")),
-                "message from old buffer not in new buffer"
-            );
-            assert!(
-                msgs.iter().any(|m| m.contains("after remove")),
-                "message after remove must appear in new buffer"
-            );
-        }
+        assert!(new_idx.is_none(), "архив поднял закрытую вкладку");
     }
 
     // ===================================================================
@@ -1151,18 +1139,13 @@ use tempfile::TempDir;
             stamp: Some(200),
         });
 
+        // Закрытый разговор carbon не поднимает: копия остаётся в базе, событие
+        // заканчивается на bookkeeping движка (паники нет).
         let new_idx = app.buffers.find_by_jid("friend@test");
         assert!(
-            new_idx.is_some(),
-            "buffer must be re-created for OwnMessage"
+            new_idx.is_none(),
+            "копия собственной реплики подняла закрытую вкладку"
         );
-        if let Some(idx) = new_idx {
-            let msgs = &app.buffers.buffers[idx].messages;
-            assert!(
-                msgs.iter().any(|m| m.contains("carbon after reopen")),
-                "OwnMessage must appear in new buffer"
-            );
-        }
     }
 
     // ===================================================================

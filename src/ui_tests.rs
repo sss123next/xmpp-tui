@@ -3930,6 +3930,8 @@ fn test_mam_render_live_message_appears() {
 fn test_mam_render_mam_message_in_chat() {
     let mut app = make_app();
     let jid: Jid = "friend@example.org".parse().unwrap();
+    // Вкладку открывает человек: архивная страница закрытый разговор не поднимает.
+    app.buffers.get_or_create_chat("friend@example.org");
     app.handle_xmpp_event(make_mam_msg(&jid, "mam hello", 1000));
     let idx = app.buffers.find_by_jid("friend@example.org").unwrap();
     app.activate_buffer(idx);
@@ -3944,6 +3946,8 @@ fn test_mam_render_mam_message_in_chat() {
 fn test_mam_render_older_mam_then_live() {
     let mut app = make_app();
     let jid: Jid = "friend@example.org".parse().unwrap();
+    // Разговор открыт — иначе архивная строка осталась бы только в базе.
+    app.buffers.get_or_create_chat("friend@example.org");
     // MAM-сообщение старше
     app.handle_xmpp_event(make_mam_msg(&jid, "mam old", 500));
     // Live-сообщение
@@ -4225,7 +4229,7 @@ fn test_mam_render_massive_batch() {
     assert!(rows.iter().any(|r| r.contains('↑')), "scroll indicator visible");
 }
 
-// --- Закрытие буфера + MAM reopen не падает при рендере ---
+// --- Закрытый чат: архивная реплика его не поднимает, рендер не падает ---
 
 #[test]
 fn test_mam_render_close_reopen() {
@@ -4235,16 +4239,17 @@ fn test_mam_render_close_reopen() {
     app.buffers.buffers[idx].push("before close".into());
     // Закрываем
     app.buffers.remove(idx);
-    // MAM приходит после закрытия — буфер пересоздаётся
+    // MAM приходит после закрытия: строки остаются там, где лежали (в базе),
+    // вкладку под них не заводят — иначе `/mam --all` засадил бы её у каждого
+    // контакта подряд.
     app.handle_xmpp_event(make_mam_msg(&jid, "after close", 5000));
-    let new_idx = app.buffers.find_by_jid("carol@test").unwrap();
-    app.activate_buffer(new_idx);
-    let rows = render(&app, 60, 20);
-    let all = rows.join("\n");
     assert!(
-        all.contains("after close"),
-        "MAM after reopen visible: {all}"
+        app.buffers.find_by_jid("carol@test").is_none(),
+        "архивная реплика подняла закрытую вкладку"
     );
+    // И рендерингу не падает: активным стал соседний буфер.
+    let rows = render(&app, 60, 20);
+    assert!(!rows.is_empty(), "пустой кадр после закрытия вкладки");
 }
 
 // --- Status message не ломает stamped order визуально ---

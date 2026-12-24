@@ -1543,10 +1543,11 @@ mod history_chain {
         );
     }
 
-    /// Тот же шаг 4, но до открытия разговора успевает приехать выкладка
-    /// архива (MAM отвечает на запрос другой вкладки, карбон `<sent/>` с
-    /// другого клиента, presence). Буфер уже непустой — и именно это раньше
-    /// снимало загрузку SQLite: «пустой буфер» был единственным условием.
+    /// Выкладка в закрытый разговор вкладку не заводит: строки остаются там, где
+    /// им место (в базе), а буфер под них плодит открытие. Но когда человек до
+    /// вкладки всё-таки доходит, локальный хвост обязан приехать целиком — раньше
+    /// именно этот тест ловил случай, когда «пустой буфер» был единственным
+    /// условием загрузки SQLite.
     #[test]
     fn t_the_local_tail_survives_an_archive_that_arrived_first() {
         let dir = TempDir::with_prefix("xmpp-tui-chain-racedb-").unwrap();
@@ -1560,11 +1561,11 @@ mod history_chain {
         for i in 0..4 {
             app.handle_xmpp_event(make_mam_msg(&bob, &format!("old{i}"), now - 400 + i));
         }
-        let idx = app.buffers.get_or_create_chat("bob@test");
         assert!(
-            !app.buffers.buffers[idx].messages.is_empty(),
-            "выкладка не создала буфер — тест не о гонке"
+            app.buffers.find_by_jid("bob@test").is_none(),
+            "выкладка в закрытый разговор завела вкладку"
         );
+        let idx = app.buffers.get_or_create_chat("bob@test");
         app.activate_buffer(idx);
 
         let lines = rows(&app, idx);
@@ -1575,10 +1576,12 @@ mod history_chain {
                  «{body}», лента {lines:?}"
             );
         }
+        // Строки выкладки доезжают из базы ровно по одному разу: событие о
+        // закрытом разговоре их не рисует, открытие приносит их же из SQLite.
         assert_eq!(
             lines.iter().filter(|l| l.ends_with("old0")).count(),
             1,
-            "выкладка продублировала строку, уже взятую из базы: {lines:?}"
+            "выкладка dup: {lines:?}"
         );
     }
 
@@ -1617,12 +1620,11 @@ mod history_chain {
         }
     }
 
-    /// Разговор создаёт не читатель, а сама выкладка: собственные сообщения
-    /// приезжают `OwnMessage` (carbon/MAM), и именно они первыми заводят
-    /// буфер — `activate_buffer` при этом не было вовсе: пользователь ещё не
-    /// доходил до вкладки.
+    /// Собственная архивная копия (carbon/MAM) больше не заводит вкладку: её
+    /// место в базе. Разговор создаёт открытие — и при открытии локальный хвост
+    /// обязан приехать целиком, как и в тесте про выкладку, приехавшую первой.
     #[test]
-    fn t_a_buffer_born_from_our_own_archived_copy_still_loads_the_local_tail() {
+    fn t_our_own_archived_copy_does_not_open_a_tab_and_the_local_tail_loads_on_open() {
         let dir = TempDir::with_prefix("xmpp-tui-chain-own-").unwrap();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let fresh = seed_a_conversation(dir.path(), now);
@@ -1635,18 +1637,20 @@ mod history_chain {
             body: "old-copy".into(),
             stamp: Some(now - 401),
         });
-        let idx = app.buffers.get_or_create_chat("bob@test");
         assert!(
-            !app.buffers.buffers[idx].messages.is_empty(),
-            "буфер не создан собственной копией — тест не о том"
+            app.buffers.find_by_jid("bob@test").is_none(),
+            "собственная архивная копия завела вкладку"
         );
+
+        let idx = app.buffers.get_or_create_chat("bob@test");
+        app.activate_buffer(idx);
 
         let lines = rows(&app, idx);
         for body in &fresh {
             assert!(
                 has_body(&lines, body),
-                "буфер заведен нашей архивной копией, и локальный хвост в него \
-                 не приехал: нет «{body}», лента {lines:?}"
+                "разговор открыли вручную, и локальный хвост в него не приехал: \
+                 нет «{body}», лента {lines:?}"
             );
         }
     }
