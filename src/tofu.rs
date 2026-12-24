@@ -59,6 +59,107 @@ impl fmt::Display for PinMismatchError {
 impl std::error::Error for PinMismatchError {}
 
 // ---------------------------------------------------------------------------
+// Pin decision
+// ---------------------------------------------------------------------------
+
+/// Что ответил пин-сторед при проверке сертификата. Только факт: решением
+/// занимается [`tofu_gate`], иначе «пропускать или нет» расплывается по веткам
+/// вызывающего кода — именно так и появилось молчаливое `Ok` при ошибке БД.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinState {
+    /// Сохранённый отпечаток совпал с присланным.
+    Match,
+    /// В хранилище лежит другой отпечаток — сертификат сменился.
+    Mismatch { expected: String, got: String },
+    /// Хоста в хранилище не было, отпечаток записан — первый вход.
+    Stored,
+    /// Хоста не было, и записать отпечаток не удалось.
+    StoreFailed { reason: String },
+    /// Хранилище не читается: read-only ФС, полный диск, залоченная БД.
+    LookupFailed { reason: String },
+}
+
+/// Почему TOFU отказал соединению. Текст один и тот же, где бы его ни показали:
+/// статус-буфер при отказе probe или журнал при отказе рукопожатия.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TofuFailure {
+    Mismatch {
+        host: String,
+        expected: String,
+        got: String,
+    },
+    StoreUnavailable {
+        host: String,
+        stage: &'static str,
+        reason: String,
+    },
+}
+
+impl fmt::Display for TofuFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // Формулировка оставлена прежней (`PinMismatchError`): по ней
+            // ориентируется и человек, и разбор ошибки в UI.
+            TofuFailure::Mismatch { expected, got, .. } => {
+                write!(f, "server certificate fingerprint mismatch: got {got}")?;
+                write!(f, ", expected {expected}")
+            }
+            TofuFailure::StoreUnavailable { host, stage, reason } => write!(
+                f,
+                "TOFU: pin store unavailable for {host} ({stage}): {reason}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TofuFailure {}
+
+impl TofuFailure {
+    /// В ошибку rustls. Несовпадение остаётся `InvalidCertificate` — так его
+    /// отличают от транспорта; отказ хранилища — общий отказ рукопожатия.
+    pub fn into_rustls(self) -> rustls::Error {
+        match self {
+            TofuFailure::Mismatch { expected, got, .. } => {
+                rustls::Error::InvalidCertificate(rustls::CertificateError::Other(
+                    rustls::OtherError(Arc::new(PinMismatchError {
+                        expected: vec![expected],
+                        got,
+                    })),
+                ))
+            }
+            other => rustls::Error::General(other.to_string()),
+        }
+    }
+}
+
+/// Решение по факту из пин-стора. Возвращает `Err` — рукопожатие обязано
+/// оборваться.
+pub fn tofu_gate(state: &PinState, host: &str) -> Result<(), TofuFailure> {
+    match state {
+        PinState::Match | PinState::Stored => Ok(()),
+        PinState::Mismatch { expected, got } => Err(TofuFailure::Mismatch {
+            host: host.to_owned(),
+            expected: expected.clone(),
+            got: got.clone(),
+        }),
+        // Отказ хранилища — не «проверка прошла». В этот момент TOFU просто
+        // не существует: на read-only ФС, забитом диске или залоченной БД
+        // подмена сертификата оставалась бы непроверяемой, а молчаливое `Ok`
+        // делало это нормой (F2, класс CVE-2012-5524).
+        PinState::LookupFailed { reason } => Err(TofuFailure::StoreUnavailable {
+            host: host.to_owned(),
+            stage: "read",
+            reason: reason.clone(),
+        }),
+        PinState::StoreFailed { reason } => Err(TofuFailure::StoreUnavailable {
+            host: host.to_owned(),
+            stage: "write",
+            reason: reason.clone(),
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Custom verifier
 // ---------------------------------------------------------------------------
 
@@ -372,37 +473,33 @@ impl ServerCertVerifier for TofuCertVerifier {
             base64::engine::general_purpose::STANDARD.encode(hash)
         );
 
-        // 3. TOFU check / store.
-        let history = self
-            .history
-            .lock()
-            .map_err(|_| rustls::Error::General("TOFU: history lock poisoned".into()))?;
+        // 3. TOFU check / store. Здесь только факты, решение — в `tofu_gate`.
+        let history = self.history.lock().map_err(|_| {
+            TofuFailure::StoreUnavailable {
+                host: self.host.clone(),
+                stage: "lock",
+                reason: "history lock poisoned".into(),
+            }
+            .into_rustls()
+        })?;
 
-        match history.get_tls_pin(&self.host) {
-            Ok(Some(stored)) if stored == fp => {
-                // OK — fingerprint matches
-            }
-            Ok(Some(stored)) => {
-                // Fingerprint mismatch! Server cert changed.
-                return Err(rustls::Error::InvalidCertificate(
-                    rustls::CertificateError::Other(rustls::OtherError(Arc::new(
-                        PinMismatchError {
-                            expected: vec![stored],
-                            got: fp,
-                        },
-                    ))),
-                ));
-            }
-            Ok(None) => {
-                // First connection — store fingerprint.
-                if let Err(e) = history.set_tls_pin(&self.host, &fp) {
-                    tracing::warn!("TOFU: failed to store pin for {}: {e}", self.host);
-                }
-            }
-            Err(e) => {
-                tracing::warn!("TOFU: DB error for {}: {e}", self.host);
-                // DB error — still allow connection but log warning.
-            }
+        let state = match history.get_tls_pin(&self.host) {
+            Ok(Some(stored)) if stored == fp => PinState::Match,
+            Ok(Some(stored)) => PinState::Mismatch {
+                expected: stored,
+                got: fp.clone(),
+            },
+            Ok(None) => match history.set_tls_pin(&self.host, &fp) {
+                Ok(()) => PinState::Stored,
+                Err(e) => PinState::StoreFailed { reason: e.to_string() },
+            },
+            Err(e) => PinState::LookupFailed { reason: e.to_string() },
+        };
+        if let Err(failure) = tofu_gate(&state, &self.host) {
+            // Рукопожатие рвётся — человек увидит это как отказ соединения, но
+            // причину обязан называть и журнал.
+            tracing::error!("{failure}");
+            return Err(failure.into_rustls());
         }
 
         Ok(rustls::client::danger::ServerCertVerified::assertion())
@@ -767,4 +864,126 @@ pub async fn tofu_probe_fingerprint(
     drop(tls_stream);
 
     Ok(fp)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "jabber.example.org";
+
+    fn mismatch() -> PinState {
+        PinState::Mismatch {
+            expected: "sha256:СТАРЫЙ".into(),
+            got: "sha256:НОВЫЙ".into(),
+        }
+    }
+
+    #[test]
+    fn test_ошибка_чтения_хранилища_пинов_отвергает_соединение() {
+        let state = PinState::LookupFailed {
+            reason: "attempt to write a readonly database".into(),
+        };
+        assert!(
+            tofu_gate(&state, HOST).is_err(),
+            "недоступное пин-хранилище — это «мы не проверяли», а не «всё в порядке»"
+        );
+    }
+
+    #[test]
+    fn test_ошибка_записи_пина_отвергает_соединение() {
+        let state = PinState::StoreFailed {
+            reason: "database or disk is full".into(),
+        };
+        assert!(
+            tofu_gate(&state, HOST).is_err(),
+            "незапомненный отпечаток означает, что следующая подмена пройдёт незамеченной"
+        );
+    }
+
+    #[test]
+    fn test_отказ_хранилища_называет_хост() {
+        let state = PinState::LookupFailed { reason: "disk full".into() };
+        let err = tofu_gate(&state, HOST).unwrap_err();
+        assert!(
+            err.to_string().contains(HOST),
+            "по тексту отказа должно быть понятно, какому серверу не запомнили пин: {err}"
+        );
+    }
+
+    #[test]
+    fn test_отказ_записи_отличается_от_отказа_чтения() {
+        let read = tofu_gate(
+            &PinState::LookupFailed { reason: "text".into() },
+            HOST,
+        )
+        .unwrap_err()
+        .to_string();
+        let write = tofu_gate(&PinState::StoreFailed { reason: "text".into() }, HOST)
+            .unwrap_err()
+            .to_string();
+        assert_ne!(
+            read, write,
+            "читать или писать не удаётся — разные причины и разные чинилки: {read} / {write}"
+        );
+    }
+
+    #[test]
+    fn test_совпавший_пин_принимает_сертификат_как_раньше() {
+        assert!(
+            tofu_gate(&PinState::Match, HOST).is_ok(),
+            "совпавший пин — штатный путь, отказывать он не вправе"
+        );
+    }
+
+    #[test]
+    fn test_первый_увиденный_пин_записан_и_принят() {
+        assert!(
+            tofu_gate(&PinState::Stored, HOST).is_ok(),
+            "первое подключение (отпечаток записан) — штатный путь TOFU"
+        );
+    }
+
+    #[test]
+    fn test_несовпадение_пина_называет_ожидаемый_отпечаток() {
+        let err = tofu_gate(&mismatch(), HOST).unwrap_err();
+        assert!(
+            err.to_string().contains("sha256:СТАРЫЙ"),
+            "человек сравнивает сертификат с тем, что помнили: {err}"
+        );
+    }
+
+    #[test]
+    fn test_несовпадение_пина_называет_фактический_отпечаток() {
+        let err = tofu_gate(&mismatch(), HOST).unwrap_err();
+        assert!(
+            err.to_string().contains("sha256:НОВЫЙ"),
+            "без присланного отпечатка нечем сравнить: {err}"
+        );
+    }
+
+    #[test]
+    fn test_несовпадение_остаётся_ошибкой_сертификата() {
+        let err = tofu_gate(&mismatch(), HOST)
+            .unwrap_err()
+            .into_rustls();
+        assert!(
+            matches!(err, rustls::Error::InvalidCertificate(_)),
+            "UI различает подмену и транспортную ошибку по типу: {err}"
+        );
+    }
+
+    #[test]
+    fn test_отказ_хранилища_не_притворяется_ошибкой_сертификата() {
+        let state = PinState::LookupFailed { reason: "disk full".into() };
+        let err = tofu_gate(&state, HOST).unwrap_err().into_rustls();
+        assert!(
+            !matches!(err, rustls::Error::InvalidCertificate(_)),
+            "сломанный диск — не подмена; сваливать их в один тип нельзя: {err}"
+        );
+    }
 }

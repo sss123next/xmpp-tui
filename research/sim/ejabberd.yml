@@ -37,6 +37,19 @@ listen:
     shaper: c2s_shaper
     access: c2s
     starttls_required: false
+  # Второй c2s — с обязательным STARTTLS. Первый незашифрован намеренно
+  # (функциональным проверкам не должен мешать УЦ стенда), но из-за этого
+  # TOFU на стенде не проверялся никогда: шифрования, в котором есть что
+  # проверять, просто не было. Здесь рукопожатие обязано состояться, а
+  # сертификат выдаёт собственный CA из tls/ — см. sim-tofu.toml.
+  -
+    port: 5323
+    ip: "127.0.0.1"
+    module: ejabberd_c2s
+    max_stanza_size: 262144
+    shaper: c2s_shaper
+    access: c2s
+    starttls_required: true
   -
     port: 5380
     ip: "127.0.0.1"

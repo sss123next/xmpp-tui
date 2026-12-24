@@ -11,11 +11,12 @@ slixmpp и TLS на собственном УЦ — ровно те услови
 | Файл | Назначение |
 |---|---|
 | `mk-tls.sh` | свой УЦ + серверный сертификат с SAN (`upload.localhost` и др.) |
-| `ejabberd.yml` | конфиг ejabberd 26.09: c2s `127.0.0.1:5322`, HTTPS `:5380` (`/upload`, `/api`), MAM `default: always`, MUC с `mam: true` |
+| `ejabberd.yml` | конфиг ejabberd 26.09: c2s `127.0.0.1:5322` (plaintext) и `:5323` (`starttls_required` — для TOFU, см. `sim-tofu.toml`), HTTPS `:5380` (`/upload`, `/api`), MAM `default: always`, MUC с `mam: true` |
 | `prosody.cfg.lua` | Prosody 13.0.8: c2s `:5222`, `muc.localhost`, `upload.localhost`, MAM, bookmarks, carboncopies, smacks; `run_as_root = true` — неизбежно в песочнице без uid-маппинга |
 | `ejabctl.sh` | `ejabberdctl` с каталогами стенда; `start` поднимает демон |
 | `prosody-run.sh` | Prosody в foreground (для фонового процесса) |
 | `sim-ejabberd.toml`, `sim-prosody.toml` | конфиги клиента под каждый сервер |
+| `sim-tofu.toml` | конфиг клиента для `:5323` (`tls = "required"`, `tls_tofu = true`); прогон обязан задавать `SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem"`, иначе проверяется отказ УЦ, а не пин |
 | `drive.sh` | прогон клиента в tmux по сценарию, снимки экранов + логи |
 | `peer.py` | вторая сторона: сообщения, chat states, receipts, подписки, комната |
 | `mk-long-history.py` | надувает комнатный архив Prosody до 2000 станций за 2019→2026 с дырами от 6 часов до 2,2 лет (см. «Длинная история с дырами») |
@@ -116,6 +117,38 @@ nix-shell -p python313Packages.slixmpp --command \
 
 ## Грабли серверов
 
+* **Начинка для второго c2s и как ломать пин-сторед.** До 2026-12-25 у ejabberd
+  был один c2s и тот незашифрованный, поэтому TOFU на стенде не проверялся
+  никогда — проверяли бы отказ УЦ там, где речь про отпечаток. Добавлено ровно
+  зеркало первого слушателя (`:5323`, `starttls_required: true`), на том же
+  `certfiles`; SAN сертификата стенда уже накрывал `localhost` и `127.0.0.1`,
+  так что `mk-tls.sh` трогать не пришлось (`openssl s_client -starttls xmpp` →
+  `Verify return code: 0`, TLS 1.3). Ключ пина — **домен JID** (`localhost`), а
+  не `server` из конфига (`127.0.0.1`): перепутав их, проверяешь несуществующую
+  строку.
+* **Сломать хранилище пинов правами нельзя.** `chmod 000`/`500` на
+  `history.db` — любимая грабля Ш1 — здесь бесполезно: SQLite держит открытый
+  дескриптор, а POSIX больше не смотрит на биты доступа. `DROP TABLE tls_pins` —
+  тоже мимо: `CREATE TABLE IF NOT EXISTS` в миграции пересоздаёт её при старте,
+  и клиент честно видит пустое, но живое хранилище. Работает порча **схемы**,
+  которую миграция чинить не обязана:
+  `ALTER TABLE tls_pins RENAME COLUMN fingerprint TO fingerprint_spoiled` —
+  `prepare` падает «no such column: fingerprint», то есть настоящей ошибкой БД
+  (прогон `p16-tofu-broken.txt` делает обратный RENAME последним шагом).
+* **Проверено 2026-12-25** (`scenarios/p16-tofu.txt`, `p16-tofu-second.txt`,
+  `p16-tofu-broken.txt`, артефакты `$S/run-p16-*`): первый вход — челлендж и
+  принятый пин в `tls_pins`; повторный — вход без вопроса; мёртвое хранилище —
+  отказ рукопожатия с текстом `pin store unavailable for localhost (read)`, а
+  не вход «как будто совпало» (F2).
+* **Кавычки в `sqlite3` и живой журнал.** Начиная с sqlite3 3.4x двойные кавычки
+  в пакетном режиме — идентификатор, не строка: `where host="localhost"` даёт
+  `Parse error: no such column: "localhost"`, и фикстура/проверка молча
+  расходятся. SQL — в двойных кавычках bash, литерал в одинарных, вывод через
+  `-list` (иначе новые sqlite3 рисуют табличку с палочками, и `grep` по ней
+  свой собственный). И помним про `p1-autojoin`: `$R/client.log` — копия
+  журнала, которая уезжает в артефакты ПОСЛЕ шагов, в середине прогона её нет,
+  `grep` отвечает кодом 2; среди шагов читаем
+  `$S/home/state/xmpp-tui/xmpp-tui.log`.
 * **Лок комнаты на Prosody.** Prosody 13.0.8 лочит комнату, рождённую первым
   join'ом, на её создателя: `muc/lock.lib.lua` при создании ставит лок
   (`muc_room_locking` по умолчанию `true`, `muc_room_lock_timeout` — 5 минут), а

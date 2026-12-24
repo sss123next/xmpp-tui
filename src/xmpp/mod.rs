@@ -732,14 +732,30 @@ async fn run(
             if !tofu_needs_confirm {
                 false // не-TOFU — не блокируем
             } else {
-                let known = history
-                    .lock()
-                    .ok()
-                    .and_then(|h| h.get_tls_pin(&jid_domain).ok())
-                    .flatten()
-                    .is_some();
+                // «пина нет» и «хранилище не читается» — разные ответы. Во
+                // втором случае TOFU не работает вовсе, а спрашивать человека,
+                // не чем ли этот отпечаток, — перекладывать на него отказ
+                // клиента (F2: раньше ошибка БД выглядела как первый вход).
+                let mut known = false;
+                let mut store_failure: Option<String> = None;
+                match history.lock() {
+                    Ok(h) => match h.get_tls_pin(&jid_domain) {
+                        Ok(pin) => known = pin.is_some(),
+                        Err(e) => store_failure = Some(e.to_string()),
+                    },
+                    Err(_) => store_failure = Some("history lock poisoned".to_owned()),
+                }
 
-                if known {
+                if let Some(reason) = store_failure {
+                    let failure = crate::tofu::TofuFailure::StoreUnavailable {
+                        host: jid_domain.clone(),
+                        stage: "read",
+                        reason,
+                    };
+                    tracing::error!("{failure}");
+                    let _ = event_tx.send(XmppEvent::Error(failure.to_string()));
+                    true // пин-стор недоступен — не подключаемся наугад
+                } else if known {
                     false // уже есть pin — не спрашиваем
                 } else {
                     match crate::tofu::tofu_probe_fingerprint(

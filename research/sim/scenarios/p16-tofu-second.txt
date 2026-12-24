@@ -1,0 +1,13 @@
+# П.16б (F2): повторный вход — тот же сертификат, тот же пин → вопроса быть не
+# должно. Обратная сторона TOFU: если клиент спрашивает каждый запуск, человек
+# учится жать «y» не глядя, и защита превращается в ритуал.
+#
+# Идёт ВТОРЫМ прогоном после `p16-tofu.txt` и использует пин, оставленный им:
+# фикстура — пин в `tls_pins`, который никто не трогает.
+#
+# Ответ «✓ certificate accepted» из предыдущего прогона в этом окне не появится
+# — панель поднята заново, `grep` идёт по кадру этого же запуска.
+wait-line:Connected as tester@localhost
+cap:вход
+check:! grep -qa "TOFU: New TLS certificate" "$R/pane-вход.txt"
+check:p=$(sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select fingerprint from tls_pins where host='localhost'"); echo "пин на месте: $p"; [ -n "$p" ]

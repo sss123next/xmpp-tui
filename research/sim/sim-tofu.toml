@@ -1,0 +1,40 @@
+# TOFU-прогон: клиент против ejabberd 26.09 на втором c2s-слушателе стенда
+# (127.0.0.1:5323, `starttls_required: true`). Первый слушатель (:5322)
+# незашифрован, и пока стенд знал только его, TOFU не проверялся вживую ни
+# разу: шифрования, в котором есть что проверять, на стенде не существовало.
+#
+# Сертификат :5323 выдаёт собственный УЦ стенда (tls/ca.pem), поэтому прогон
+# обязан запускаться с ним в доверии — иначе штатная проверка цепочки
+# (внутри TOFU-верификатора она осталась) оборвёт рукопожатие раньше, чем
+# дело дойдёт до пина, и проверяли бы мы отказ УЦ, а не TOFU:
+#
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=$SIM_ROOT/tls/ca.pem"
+#
+# MAM выключен: прогон проверяет рукопожатие, а выгрузка архива только шумит
+# в журнале и добавляет секунд к каждому из трёх прогонов.
+#
+# Каталог аккаунта и база — общие для стенда (XDG задаёт drive.sh):
+# home/cfg/xmpp-tui/tester@localhost/history.db, пин лежит в таблице
+# `tls_pins` под ключом «localhost» (домен JID, не server из конфига).
+
+[[account]]
+jid = "tester@localhost"
+password_command = ["/run/current-system/sw/bin/echo", "секрет123"]
+
+  [account.network]
+  server = "127.0.0.1"
+  port = 5323
+  tls = "required"
+  tls_tofu = true
+
+  [account.mam]
+  enabled = false
+
+  [account.upload]
+  enabled = false
+
+[ui]
+roster_width = 24
+
+[control]
+enabled = true
