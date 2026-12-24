@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{MouseButton, MouseEventKind};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
     buffer::{CellDiffOption, CellWidth},
     layout::{Constraint, Direction, Layout, Margin, Position, Rect},
@@ -178,16 +178,8 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
                     app.activate_buffer(buf_idx);
                 }
             }
-            MouseEventKind::ScrollDown => {
-                app.exit_search();
-                app.buffers.next(false);
-                app.current_target = app.buffers.active().jid.clone();
-            }
-            MouseEventKind::ScrollUp => {
-                app.exit_search();
-                app.buffers.prev(false);
-                app.current_target = app.buffers.active().jid.clone();
-            }
+            MouseEventKind::ScrollDown => switch_buffer(app, true),
+            MouseEventKind::ScrollUp => switch_buffer(app, false),
             _ => {}
         }
         return;
@@ -255,32 +247,24 @@ pub fn handle_mouse(m: crossterm::event::MouseEvent, app: &mut App, area: Rect) 
             MouseEventKind::Down(MouseButton::Right) if app.ui.mouse.right_click_menu => {
                 show_context_menu(m.column, m.row, app, area);
             }
-            // Скролл в области чата. При фокусе на поле ввода колесо принадлежит
-            // полю: оно листает историю ввода, а не ленту. Дело не во вкусе, а в
-            // tmux — с выключенным `mouse` (да и голый xterm) он не передаёт
-            // приложению колесо вовсе, а конвертирует его в стрелки ↑/↓; стрелки
-            // же при фокусе на вводе — прогулка по истории ввода. Пока колесо
-            // скроллило ленту, один и тот же жест в двух терминалах делал разное,
-            // и человек, крутящий архив, молча терял набранное: ↑ прятала
-            // черновик и подставляла отправленное ранее (жалоба 2026-12-23).
-            // Лента остаётся колесу, стоит увести фокус `Esc` на ростер, и пока
-            // листать историю нечего (ничего не отправлено) или над чатом стоит
-            // окно Tab — жест всё равно расходуется на ленту.
+            // Колесо над лентой чата. Жест принадлежит ленте всегда: человек,
+            // крутящий архив, не обязан знать, на чём стоит фокус, и тем более
+            // уводить его `Esc`, чтобы колесо начало листать чат. Прогулка по
+            // истории ввода переехала на Ctrl+колесо и осталась на ↑/↓ — её
+            // назначает `ui.keys.*`, там же её можно вернуть на голое колесо
+            // (под tmux без `mouse` колесо и есть ↑/↓, см. docs/design/OPTIONS.md).
             k @ (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) if in_chat => {
-                let walks_history = app.focus == FocusTarget::Input
-                    && !app.input_history.is_empty()
-                    && app.completion_popup.is_none();
-                if walks_history {
-                    match k {
-                        MouseEventKind::ScrollUp => app.history_previous(),
-                        _ => app.history_next(),
-                    }
-                } else if let Some(delta) = chat_scroll_delta(k, scroll_lines) {
-                    scroll_chat(app, &screen, delta);
-                    if k == MouseEventKind::ScrollUp {
-                        app.try_auto_load_more(Some(screen.chat_inner.height as usize));
-                    }
-                }
+                let action = if m.modifiers.contains(KeyModifiers::CONTROL) {
+                    app.ui.keys.ctrl_wheel
+                } else {
+                    app.ui.keys.wheel
+                };
+                let dir = if k == MouseEventKind::ScrollUp {
+                    ScrollDir::Up
+                } else {
+                    ScrollDir::Down
+                };
+                run_scroll_action(app, Some(&screen), action, dir, scroll_lines);
             }
             // Скролл в правой панели (ростер или участники)
             MouseEventKind::ScrollDown if in_roster => {

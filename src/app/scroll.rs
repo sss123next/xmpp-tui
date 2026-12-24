@@ -34,19 +34,90 @@ pub fn app_screen(
     ))
 }
 
-/// Знак прокрутки чата от события колеса мыши.
+/// Направление жеста прокрутки. `Up` — «в историю»: колесо вверх, PageUp, ↑.
 ///
-/// `scroll` чата — смещение **от нового конца**, а `roster_offset` ростера —
-/// смещение от начала, поэтому знак для того же жеста обратный. Раньше чат
-/// его не инвертировал: колесо вниз опускало чат в историю, поднимая при этом
-/// ростер, — один жест в двух панелях одного экрана двигал содержимое в
-/// разные стороны.
-pub fn chat_scroll_delta(kind: MouseEventKind, lines: usize) -> Option<isize> {
-    match kind {
-        MouseEventKind::ScrollUp => Some(lines as isize),
-        MouseEventKind::ScrollDown => Some(-(lines as isize)),
-        _ => None,
+/// Знак живёт здесь, а не в конфиге: пара «`page_up = chat`,
+/// `page_down = history`» означала бы, что один жест уводит в архив, а
+/// противоположный подставляет черновик, — разъехаться такой настройке стоило
+/// бы одного символа, а чинить её пришлось бы по описанию симптома.
+///
+/// Для ленты `Up` — это **плюс** к `scroll`: смещение отмеряется от нового
+/// конца, тогда как `roster_offset` ростера отмеряется от начала, и один и тот
+/// же жест в двух панелях обязан двигать содержимое в разные стороны (прежний
+/// чат не инвертировал знак: колесо вниз опускало ленту в историю, поднимая
+/// ростер).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDir {
+    Up,
+    Down,
+}
+
+/// Чем закончился жест: съеден или принадлежит полю ввода.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollOutcome {
+    Done,
+    /// Действие `caret` — клавишу надо отдать textarea, и делает это сам
+    /// вызывающий: только у него есть `KeyEvent` и канал, нужный `on_typed`.
+    PassToInput,
+}
+
+/// Делает то, что назначено на жест прокрутки (`ui.keys.*`).
+///
+/// `lines` — величина хода в **строках экрана**: страница несёт высоту панели,
+/// колесо — `ui.mouse.scroll_lines`, стрелка — единицу. `screen` может
+/// отсутствовать (нет живого терминала): действие над лентой тогда нечего
+/// применять, а прогулка по истории ввода и смена вкладки от размера окна не
+/// зависят.
+pub fn run_scroll_action(
+    app: &mut App,
+    screen: Option<&Screen>,
+    action: ScrollAction,
+    dir: ScrollDir,
+    lines: usize,
+) -> ScrollOutcome {
+    let up = dir == ScrollDir::Up;
+    match action {
+        ScrollAction::Chat => {
+            let Some(screen) = screen else {
+                return ScrollOutcome::Done;
+            };
+            let delta = if up { lines as isize } else { -(lines as isize) };
+            scroll_chat(app, screen, delta);
+            if up {
+                app.try_auto_load_more(Some(screen.chat_inner.height as usize));
+            }
+            ScrollOutcome::Done
+        }
+        ScrollAction::History => {
+            if up {
+                app.history_previous();
+            } else {
+                app.history_next();
+            }
+            ScrollOutcome::Done
+        }
+        ScrollAction::Buffer => {
+            switch_buffer(app, !up);
+            ScrollOutcome::Done
+        }
+        ScrollAction::Caret => ScrollOutcome::PassToInput,
+        ScrollAction::None => ScrollOutcome::Done,
     }
+}
+
+/// Переключение вкладки жестом прокрутки.
+///
+/// `current_target` едет за вкладкой обязательно: цель ответа живёт отдельно от
+/// активного буфера, и жест, сменивший чат, но не сменивший цель, отправил бы
+/// следующее сообщение в прежнюю комнату.
+pub fn switch_buffer(app: &mut App, next: bool) {
+    app.exit_search();
+    if next {
+        app.buffers.next(false);
+    } else {
+        app.buffers.prev(false);
+    }
+    app.current_target = app.buffers.active().jid.clone();
 }
 
 /// Хватает ли над панелью строк экрана, чтобы она осталась полной, когда окно

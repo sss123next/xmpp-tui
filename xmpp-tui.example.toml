@@ -177,6 +177,26 @@ history_gap_fill_step_days = 1
   #   url_open_cmd = ["xdg-open"]
   # url_open_cmd = []
 
+  [ui.keys]
+  # What each scroll gesture does.  Actions: "chat" (scroll the chat),
+  # "history" (walk own sent messages), "buffer" (switch tab), "caret" (hand
+  # the key to the input field — arrows only), "none".
+  # Wheel over the chat: the chat itself, whatever has the focus.  "history"
+  # restores the old behaviour — the tmux escape hatch, where a wheel without
+  # `mouse` arrives as plain arrows anyway.
+  wheel = "chat"
+  # Wheel with Ctrl held: the input-history walk, which no longer steals the
+  # plain wheel from the chat.
+  ctrl_wheel = "history"
+  # PageUp / PageDown.  Ctrl+PageUp/PageDown stay "switch buffer" and are not
+  # configurable.
+  page = "chat"
+  # Up arrow.  Under tmux without `mouse = true` the wheel reaches the client
+  # as arrows, so "chat" here is how you give the wheel back to the chat.
+  up = "history"
+  # Down arrow.
+  down = "history"
+
   [ui.spelling]
   # Enable spell-checking in the input area (requires hunspell dictionaries).
   enabled = false

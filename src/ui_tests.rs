@@ -1606,25 +1606,6 @@ use crate::test_harness::*;
 
 
     #[test]
-    fn test_chat_wheel_direction_matches_the_roster() {
-        assert_eq!(
-            chat_scroll_delta(MouseEventKind::ScrollUp, 3),
-            Some(3),
-            "колесо вверх — в историю, то есть увеличивать `scroll`"
-        );
-        assert_eq!(
-            chat_scroll_delta(MouseEventKind::ScrollDown, 3),
-            Some(-3),
-            "колесо вниз — к новым сообщениям"
-        );
-        assert_eq!(
-            chat_scroll_delta(MouseEventKind::Down(MouseButton::Left), 3),
-            None
-        );
-    }
-
-
-    #[test]
     fn test_scroll_chat_is_clamped_at_both_ends() {
         let mut app = make_app();
         for i in 0..40 {
@@ -6263,15 +6244,14 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
         assert!(!app.visual_tick_due(t0, t0));
     }
 
-    /// Колесо над чатом при фокусе на поле ввода листает историю ввода, а не
-    /// ленту. Причина не вкусовая: tmux с выключенным `mouse` (как и голый
-    /// xterm) не передаёт приложению колесо вовсе, а конвертирует его в стрелки
-    /// ↑/↓ — а стрелки при фокусе на вводе гуляют именно по истории ввода. Пока
-    /// колесо скроллило ленту, один и тот же жест в двух терминалах делал
-    /// разное, и человек, крутящий архив, молча терял набранное: ↑ прятала
-    /// черновик и подставляла отправленное ранее (жалоба 2026-12-23).
+    /// Колесо над чатом листает ленту — при любом фокусе и при любой истории
+    /// ввода. Прежняя передержка этого жеста истории ввода (2026-12-23) стоила
+    /// человеку архива: крутишь колесо, а вместо прокрутки подставляются
+    /// отправленные сообщения, и черновик уходит под них. Свою прогулку по
+    /// истории ввода колесо получило под Ctrl — tmux его не конвертирует в
+    /// стрелки, и с лентой он не спорит.
     #[test]
-    fn test_wheel_over_the_chat_walks_the_input_history_while_typing() {
+    fn test_wheel_over_the_chat_scrolls_the_chat_whatever_has_the_focus() {
         let mut app = make_app();
         app.ui.mouse.enabled = true;
         app.ui.mouse.scroll_lines = 3;
@@ -6290,56 +6270,67 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
             app.input_height(30),
         )
         .chat_inner;
-        let wheel = |kind| event::MouseEvent {
+        let wheel = |kind, modifiers| event::MouseEvent {
             kind,
             column: chat.x + 2,
             row: chat.y + 1,
-            modifiers: KeyModifiers::NONE,
+            modifiers,
         };
         let field = |app: &App| app.input.lines().join(" ");
 
+        // Голые щелчки — ленте, хоть фокус и на вводе, хоть есть что листать.
         let scroll = app.buffers.active().scroll;
-        handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
-        assert_eq!(
-            field(&app),
-            "второе",
-            "колесо вверх при фокусе на вводе = стрелка вверх"
-        );
-        handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
-        assert_eq!(field(&app), "первое");
-        assert_eq!(
-            app.buffers.active().scroll, scroll,
-            "лента не сдвинулась ни на строку"
-        );
-
-        handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
-        assert_eq!(field(&app), "второе", "колесо вниз = стрелка вниз");
-        handle_mouse(wheel(MouseEventKind::ScrollDown), &mut app, area);
-        assert!(
-            field(&app).is_empty(),
-            "за краем истории возвращается припаркованный черновик, а не пустота"
-        );
-
-        // Фокус уведён с ввода (Esc) — то же колесо возвращается ленте.
-        app.focus = FocusTarget::Roster;
-        handle_mouse(wheel(MouseEventKind::ScrollUp), &mut app, area);
+        handle_mouse(wheel(MouseEventKind::ScrollUp, KeyModifiers::NONE), &mut app, area);
         assert!(
             app.buffers.active().scroll > scroll,
-            "вне поля ввода колесо по-прежнему скроллит чат"
+            "колесо вверх — в историю ленты"
         );
+        assert!(
+            field(&app).is_empty(),
+            "черновик не подменяется ранее отправленным"
+        );
+
+        let scrolled = app.buffers.active().scroll;
+        handle_mouse(wheel(MouseEventKind::ScrollDown, KeyModifiers::NONE), &mut app, area);
+        assert!(
+            app.buffers.active().scroll < scrolled,
+            "колесо вниз — к новым сообщениям"
+        );
+
+        // Ctrl+колесо — прогулка по истории ввода: тот же жест, другой модификатор.
+        handle_mouse(
+            wheel(MouseEventKind::ScrollUp, KeyModifiers::CONTROL),
+            &mut app,
+            area,
+        );
+        assert_eq!(field(&app), "второе", "Ctrl+колесо вверх = ↑ по истории");
+        handle_mouse(
+            wheel(MouseEventKind::ScrollUp, KeyModifiers::CONTROL),
+            &mut app,
+            area,
+        );
+        assert_eq!(field(&app), "первое");
+        handle_mouse(
+            wheel(MouseEventKind::ScrollDown, KeyModifiers::CONTROL),
+            &mut app,
+            area,
+        );
+        assert_eq!(field(&app), "второе", "Ctrl+колесо вниз = ↓ по истории");
     }
 
-    /// Пока листать историю нечего — колесо над чатом отдаётся ленте: жест не
-    /// должен упираться в пустой список и лишать человека скролла в чате, где
-    /// он ещё ничего не отправлял.
+    /// Куда уходит жест, решает `ui.keys.wheel`: `history` возвращает прежнюю
+    /// прогулку (это tmux-люк — без `mouse` tmux превращает колесо в ↑/↓, и
+    /// ленту проще позвать на колесо, чем переучивать руки), `buffer`
+    /// переключает вкладки, `none` не делает ничего.
     #[test]
-    fn test_wheel_over_the_chat_scrolls_the_chat_until_there_is_input_history() {
+    fn test_wheel_over_the_chat_does_what_the_config_says() {
         let mut app = make_app();
         app.ui.mouse.enabled = true;
         app.ui.mouse.scroll_lines = 3;
         for i in 0..40 {
             app.buffers.push_message(0, format!("l{i}"));
         }
+        app.push_history("первое");
         let area = Rect::new(0, 0, 100, 30);
         let chat = screen_layout(
             area,
@@ -6348,18 +6339,108 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
             app.input_height(30),
         )
         .chat_inner;
-        handle_mouse(
-            event::MouseEvent {
-                kind: MouseEventKind::ScrollUp,
-                column: chat.x + 2,
-                row: chat.y + 1,
-                modifiers: KeyModifiers::NONE,
-            },
-            &mut app,
-            area,
+        let wheel = |kind, modifiers| event::MouseEvent {
+            kind,
+            column: chat.x + 2,
+            row: chat.y + 1,
+            modifiers,
+        };
+        let field = |app: &App| app.input.lines().join(" ");
+
+        app.ui.keys.wheel = ScrollAction::History;
+        let scroll = app.buffers.active().scroll;
+        handle_mouse(wheel(MouseEventKind::ScrollUp, KeyModifiers::NONE), &mut app, area);
+        assert_eq!(
+            field(&app),
+            "первое",
+            "`wheel = \"history\"` возвращает колесо истории ввода"
         );
+        assert_eq!(app.buffers.active().scroll, scroll, "лента стоит на месте");
+        app.cancel_history_walk();
+
+        app.ui.keys.wheel = ScrollAction::None;
+        handle_mouse(wheel(MouseEventKind::ScrollUp, KeyModifiers::NONE), &mut app, area);
+        assert_eq!(app.buffers.active().scroll, scroll, "`wheel = \"none\"` не листает ленту");
+        assert!(field(&app).is_empty(), "`wheel = \"none\"` не трогает ввод");
+
+        let chat_idx = app.buffers.get_or_create_chat("other@example.org");
+        app.activate_buffer(chat_idx);
+        let before = app.buffers.active().jid.clone();
+        app.ui.keys.wheel = ScrollAction::Buffer;
+        handle_mouse(wheel(MouseEventKind::ScrollUp, KeyModifiers::NONE), &mut app, area);
+        assert_ne!(
+            app.buffers.active().jid, before,
+            "`wheel = \"buffer\"` листает вкладки"
+        );
+        assert_eq!(
+            app.current_target,
+            app.buffers.active().jid,
+            "жест обязан увести и цель ответа за вкладкой"
+        );
+    }
+
+    /// Таблица действий `ui.keys.*` обязана делать ровно то, что обещает:
+    /// разбор клавиш в цикле событий не проверяем ничем (нужен живой
+    /// терминал), так что за контракт отвечает сам резолвер.
+    #[test]
+    fn test_scroll_action_table_does_what_it_promises() {
+        let mut app = make_app();
+        app.ui.mouse.enabled = true;
+        for i in 0..40 {
+            app.buffers.push_message(0, format!("l{i}"));
+        }
+        app.push_history("первое");
+        let area = Rect::new(0, 0, 100, 30);
+        let screen = screen_layout(
+            area,
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(30),
+        );
+        let page = screen.chat_inner.height as usize;
+        let field = |app: &App| app.input.lines().join(" ");
+
+        // Страница в ленту = высота панели, а не «10 строк».
+        let before = app.buffers.active().scroll;
+        run_scroll_action(&mut app, Some(&screen), ScrollAction::Chat, ScrollDir::Up, page);
+        let after = app.buffers.active().scroll;
+        assert!(after > before, "ход в историю");
         assert!(
-            app.buffers.active().scroll > 0,
-            "пустая история ввода не должна отбирать у колеса скролл ленты"
+            after - before <= page,
+            "не дальше одной страницы: {before} → {after} при панели {page}"
+        );
+
+        assert_eq!(
+            run_scroll_action(&mut app, None, ScrollAction::History, ScrollDir::Up, 1),
+            ScrollOutcome::Done
+        );
+        assert_eq!(field(&app), "первое", "ход вверх подставляет отправленное");
+        assert_eq!(
+            app.buffers.active().scroll, after,
+            "история ввода не трогает ленту"
+        );
+
+        let chat_idx = app.buffers.get_or_create_chat("other@example.org");
+        app.activate_buffer(chat_idx);
+        let before = app.buffers.active().jid.clone();
+        run_scroll_action(&mut app, None, ScrollAction::Buffer, ScrollDir::Down, 1);
+        assert_ne!(app.buffers.active().jid, before, "ход вниз — следующая вкладка");
+        assert_eq!(
+            app.current_target,
+            app.buffers.active().jid,
+            "смена вкладки обязана сменить и цель ответа"
+        );
+
+        // `caret` — не действие резолвера, а сигнал отдать клавишу полю ввода:
+        // у резолвера нет ни `KeyEvent`, ни канала, нужного `on_typed`.
+        assert_eq!(
+            run_scroll_action(&mut app, Some(&screen), ScrollAction::Caret, ScrollDir::Up, 1),
+            ScrollOutcome::PassToInput
+        );
+        // Ленте без терминала нечем мерить шаг — жест просто ничего не делает.
+        assert_eq!(
+            run_scroll_action(&mut app, None, ScrollAction::Chat, ScrollDir::Up, 5),
+            ScrollOutcome::Done,
+            "нет панели — нет и прокрутки, но и паники"
         );
     }

@@ -4,7 +4,7 @@
 
 use crate::buffer::{BufferKind, BufferManager};
 use crate::completion::{self, TabState};
-use crate::config::{NewlineModifier, UiConfig};
+use crate::config::{NewlineModifier, ScrollAction, UiConfig};
 use crate::filepick;
 use crate::help::{self, BrowseSource};
 use crate::history::{self, History};
@@ -4082,23 +4082,42 @@ async fn run_loop(
                                 app.buffers.prev(false);
                                 app.current_target = app.buffers.active().jid.clone();
                             }
-                            // Скролл
-                            KeyCode::PageUp => {
-                                let chat_height = if let Some(screen) = app_screen(terminal, app) {
-                                    // Страница = высота панели: прокрутка
-                                    // отмеряется строками экрана, а прежние
-                                    // «10 строк» на рваной истории листали
-                                    // полэкрана или два.
-                                    scroll_chat(app, &screen, screen.chat_inner.height as isize);
-                                    Some(screen.chat_inner.height as usize)
+                            // Страница и стрелки — жесты прокрутки, а что
+                            // именно они делают, решает `ui.keys.*`: под tmux
+                            // стрелки — единственное, что долетает до клиента
+                            // вместо колеса, и человек настраивает их в ленту,
+                            // не переписывая разбор клавиш.
+                            KeyCode::PageUp
+                            | KeyCode::PageDown
+                            | KeyCode::Up
+                            | KeyCode::Down => {
+                                let (action, dir) = match key.code {
+                                    KeyCode::PageUp => (app.ui.keys.page, ScrollDir::Up),
+                                    KeyCode::PageDown => (app.ui.keys.page, ScrollDir::Down),
+                                    KeyCode::Up => (app.ui.keys.up, ScrollDir::Up),
+                                    _ => (app.ui.keys.down, ScrollDir::Down),
+                                };
+                                let page = matches!(key.code, KeyCode::PageUp | KeyCode::PageDown);
+                                // Панель нужна только ленте: прогулка по истории
+                                // ввода и смена вкладки от неё не зависят.
+                                let screen = if action == ScrollAction::Chat {
+                                    app_screen(terminal, app)
                                 } else {
                                     None
                                 };
-                                app.try_auto_load_more(chat_height);
-                            }
-                            KeyCode::PageDown => {
-                                if let Some(screen) = app_screen(terminal, app) {
-                                    scroll_chat(app, &screen, -(screen.chat_inner.height as isize));
+                                // Страница = высота панели: прокрутка отмеряется
+                                // строками экрана, а прежние «10 строк» на рваной
+                                // истории листали полэкрана или два.
+                                let lines = match screen.as_ref() {
+                                    Some(s) if page => s.chat_inner.height as usize,
+                                    _ => 1,
+                                };
+                                let outcome = run_scroll_action(app, screen.as_ref(), action, dir, lines);
+                                if outcome == ScrollOutcome::PassToInput {
+                                    app.completion_popup = None;
+                                    app.tab_state = None;
+                                    app.input.input(key);
+                                    app.on_typed(&xmpp_cmd_tx);
                                 }
                             }
                             // Home/End — прыжок в начало/конец буфера
@@ -4112,13 +4131,6 @@ async fn run_loop(
                             }
                             KeyCode::End => {
                                 app.go_to_the_newest();
-                            }
-                            // Навигация по истории ввода
-                            KeyCode::Up => {
-                                app.history_previous();
-                            }
-                            KeyCode::Down => {
-                                app.history_next();
                             }
                             // Esc — сначала отменить прогулку по истории
                             // (вернуть припаркованный черновик), и только если

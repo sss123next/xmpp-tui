@@ -8,7 +8,7 @@ pub use crate::app::*;
 
 // Re-exports for tests
 pub use crate::buffer::BufferKind;
-pub use crate::config::UiConfig;
+pub use crate::config::{ScrollAction, UiConfig};
 pub use crate::mam::{MamEvent, MamUserCmd};
 pub use crate::terminal::{render_with_sync, TerminalCapabilities};
 pub use crate::theme::Theme;

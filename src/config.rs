@@ -98,6 +98,85 @@ pub struct UiConfig {
     /// Настройки настроения (XEP-0107).
     #[serde(default)]
     pub mood: MoodConfig,
+    /// Что делают жесты прокрутки: колесо и стрелки.
+    #[serde(default)]
+    pub keys: KeysConfig,
+}
+
+/// Действие, назначаемое на жест прокрутки (`ui.keys.*`).
+///
+/// Список конечный и нарочно короткий: полный keymap с парсером клавиш
+/// потребовал бы разбора `C-S-PgUp` в конфиге и обещал бы человеку связки,
+/// которые терминал физически не передаёт (xterm не различает `Shift+Enter` и
+/// `Enter`, tmux без `mouse` не передаёт колесо вовсе). Здесь же конфиг
+/// отвечает ровно на вопрос «что делает этот жест», а жестов, у которых есть
+/// осмысленный выбор, ровно пять.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollAction {
+    /// Лента чата: страница — на высоту панели, стрелки и колесо — построчно.
+    Chat,
+    /// Прогулка по собственной истории ввода (↑ подставляет ранее отправленное).
+    History,
+    /// Переключение вкладок.
+    Buffer,
+    /// Отдать жест полю ввода — каретка ходит по строкам черновика.
+    /// Понятно только стрелкам; колесу означает то же, что `none`.
+    Caret,
+    /// Ничего: жест съедается и не двигает интерфейс.
+    None,
+}
+
+/// Куда уходит жест прокрутки. Знак (вверх/вниз, PageUp/PageDown) берётся из
+/// самого жеста — в конфиге он только удваивал бы записи и плодил рассогласования
+/// («PageUp в историю, PageDown в ленту»).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeysConfig {
+    /// Колесо мыши над лентой чата, без модификаторов.
+    #[serde(default = "default_keys_wheel")]
+    pub wheel: ScrollAction,
+    /// Колесо мыши над лентой чата с зажатым Ctrl.
+    #[serde(default = "default_keys_ctrl_wheel")]
+    pub ctrl_wheel: ScrollAction,
+    /// PageUp / PageDown без модификаторов (`Ctrl+PageUp/PageDown` — всегда
+    /// вкладки, этой настройкой не переопределяются).
+    #[serde(default = "default_keys_page")]
+    pub page: ScrollAction,
+    /// Стрелка ↑.
+    #[serde(default = "default_keys_up")]
+    pub up: ScrollAction,
+    /// Стрелка ↓.
+    #[serde(default = "default_keys_down")]
+    pub down: ScrollAction,
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        Self {
+            wheel: default_keys_wheel(),
+            ctrl_wheel: default_keys_ctrl_wheel(),
+            page: default_keys_page(),
+            up: default_keys_up(),
+            down: default_keys_down(),
+        }
+    }
+}
+
+fn default_keys_wheel() -> ScrollAction {
+    ScrollAction::Chat
+}
+fn default_keys_ctrl_wheel() -> ScrollAction {
+    ScrollAction::History
+}
+fn default_keys_page() -> ScrollAction {
+    ScrollAction::Chat
+}
+fn default_keys_up() -> ScrollAction {
+    ScrollAction::History
+}
+fn default_keys_down() -> ScrollAction {
+    ScrollAction::History
 }
 
 /// Модификатор для вставки новой строки в поле ввода.
@@ -203,6 +282,7 @@ impl Default for UiConfig {
             newline_modifier: NewlineModifier::default(),
             status: StatusConfig::default(),
             mood: MoodConfig::default(),
+            keys: KeysConfig::default(),
         }
     }
 }
@@ -894,6 +974,62 @@ tls = "super-duper"
         }
         let w: W = toml::from_str("[ui]").expect("ui defaults");
         assert!(w.ui.tab_bar.enabled);
+    }
+
+    /// Дефолты жестов: колесо — лента, Ctrl+колесо и стрелки — история ввода.
+    /// Дефолт обязан совпасть с тем, что код делает и без конфига: человек, не
+    /// читавший OPTIONS.md, не должен получить один жест в примере конфига и
+    /// другой — в живом клиенте.
+    #[test]
+    fn test_scroll_key_defaults() {
+        let ui = UiConfig::default();
+        assert_eq!(ui.keys.wheel, ScrollAction::Chat, "колесо — ленте");
+        assert_eq!(
+            ui.keys.ctrl_wheel,
+            ScrollAction::History,
+            "прогулка по истории ввода — под Ctrl"
+        );
+        assert_eq!(ui.keys.page, ScrollAction::Chat);
+        assert_eq!(ui.keys.up, ScrollAction::History);
+        assert_eq!(ui.keys.down, ScrollAction::History);
+    }
+
+    #[test]
+    fn test_scroll_key_actions() {
+        #[derive(Deserialize)]
+        struct W {
+            ui: UiConfig,
+        }
+        let w: W = toml::from_str(
+            r#"
+        [ui]
+        [ui.keys]
+        wheel = "buffer"
+        ctrl_wheel = "none"
+        page = "chat"
+        up = "caret"
+        down = "caret"
+        "#,
+        )
+        .expect("keys config");
+        assert_eq!(w.ui.keys.wheel, ScrollAction::Buffer);
+        assert_eq!(w.ui.keys.ctrl_wheel, ScrollAction::None);
+        assert_eq!(w.ui.keys.page, ScrollAction::Chat);
+        assert_eq!(w.ui.keys.up, ScrollAction::Caret);
+        assert_eq!(w.ui.keys.down, ScrollAction::Caret);
+    }
+
+    /// Выдуманное действие обязано быть ошибкой, а не молчаливым дефолтом:
+    /// `wheel = "hist"` иначе означало бы «лента» вместо задуманного, и человек
+    /// узнавал бы об этом, только намучившись с поведением.
+    #[test]
+    fn test_unknown_scroll_action_is_rejected() {
+        #[derive(Deserialize)]
+        struct W {
+            ui: UiConfig,
+        }
+        let w: Result<W, toml::de::Error> = toml::from_str("[ui.keys]\nwheel = \"hist\"\n");
+        assert!(w.is_err(), "неизвестное действие отвергнуто не было");
     }
 
     #[test]
