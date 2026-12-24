@@ -7528,12 +7528,46 @@ fn test_remove_first_call_warns_and_changes_nothing() {
     );
 }
 
+/// Цель отправки обязана переезжать за видимым чатом: закрыли активную вкладку —
+/// набранное должно уходить тому, что осталось на экране, а не исчезнувшему
+/// собеседнику.
+#[test]
+fn test_closing_the_active_tab_moves_the_recipient_with_it() {
+    let mut app = make_app();
+    add_roster_contact(&mut app, "alice@t.org");
+    add_roster_contact(&mut app, "bob@t.org");
+    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    let bob = app.buffers.get_or_create_chat("bob@t.org");
+
+    // Активная — bob: цель у него ещё по старому правилу activate_buffer.
+    app.activate_buffer(bob);
+    assert_eq!(app.current_target.as_deref(), Some("bob@t.org"));
+
+    // Закрываем активную: видимым становится сосед, и цель обязана переехать.
+    app.close_buffer(bob);
+    let visible = app.buffers.active().jid.clone();
+    assert_ne!(visible.as_deref(), Some("bob@t.org"), "закрытая вкладка осталась активной");
+    assert_eq!(
+        app.current_target.as_deref(),
+        visible.as_deref(),
+        "цель не переехала за видимым чатом"
+    );
+
+    // Закрытие фонового буфера экран не меняет — цель остаётся там же.
+    let before = app.current_target.clone();
+    if alice != app.buffers.active_index() {
+        app.close_buffer(alice);
+        assert_eq!(app.current_target, before, "цель уехала без смены экрана");
+    }
+}
+
 /// Повтор той же команды за тот же jid удаляет; флаг снимается, чтобы третье
 /// `/remove alice@t.org` снова спросило, а не ударило молча.
 #[test]
 fn test_remove_second_call_same_jid_removes() {
     let mut app = make_app();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    add_roster_contact(&mut app, "alice@t.org");
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.activate_buffer(alice);
 

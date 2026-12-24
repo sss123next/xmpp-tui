@@ -1821,11 +1821,16 @@ impl App {
     ///
     /// Сверяется `Buffer::id`, а не индекс: удаление вкладки слева сдвигает
     /// индексы, не трогая сам разговор.
+    ///
+    /// Цель отправки (`current_target`) едет за видимой перепиской тем же ходом,
+    /// что и у [`App::activate_buffer`]: закрыл активный чат — экран уже показывает
+    /// соседа, и набранное должно уходить ему, а не вкладке, которой больше нет.
     pub fn close_buffer(&mut self, idx: usize) -> bool {
         let visible_before = self.buffers.active().id;
         let removed = self.buffers.remove(idx);
         if removed && self.buffers.active().id != visible_before {
             self.exit_search();
+            self.current_target = self.buffers.active().jid.clone();
         }
         removed
     }
