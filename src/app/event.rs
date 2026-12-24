@@ -280,20 +280,24 @@ impl App {
                 if let Some(ts_i) = stamp {
                     // Дедуп: проверяем, нет ли уже в буфере сообщения
                     // от того же отправителя с тем же телом (MAM vs SQLite).
-                    {
+                    let dup = {
                         let buf = &self.buffers.buffers[buf_idx];
-                        if buf.messages.iter().any(|m| {
+                        buf.messages.iter().any(|m| {
                             line_to_message_key(m)
                                 .map_or(false, |(b, bod)| b == bare_from && bod == *body)
-                        }) {
-                            tracing::debug!("MAM dedup: пропускаем «{body}» от {bare_from}");
-                            return;
-                        }
-                    }
+                        })
+                    };
                     // Отмечаем получение сообщения для forward-fill (если
                     // активно) и заводим штамп страницы: по нему движок
-                    // докажет пустоту интервала над страницей.
+                    // докажет пустоту интервала над страницей. Движок кормим
+                    // и на дубле — вернуться раньше значило объявить пустым
+                    // интервал, на который сервер как раз ответил.
                     self.mam_engine.note_message_arrived(&key, Some(ts_i));
+                    self.mam_engine.clear_exhausted(&key);
+                    if dup {
+                        tracing::debug!("MAM dedup: пропускаем «{body}» от {bare_from}");
+                        return;
+                    }
                     // MAM/carbon: вставляем по метке, сохраняя хронологию.
                     // Обновляем oldest_stamp до вставки — find_insert_pos
                     // опирается на stamps соседних сообщений, а oldest_stamp
@@ -656,6 +660,15 @@ impl App {
                         })
                     };
                     if dup {
+                        // Показывать нечего, а движок кормить надо: реплика
+                        // пришла с архивной страницы, и её штамп —
+                        // доказательство, что интервал над страницей не пуст.
+                        // Без этого страница, целиком собранная из уже
+                        // известных строк, объявлялась пустотой (прогон
+                        // `p4-muc-ejabberd-arch`: «пустота … подтверждена»
+                        // там, где ejabberd ответил двумя станциями).
+                        self.mam_engine.note_message_arrived(&room, Some(ts_i));
+                        self.mam_engine.clear_exhausted(&room);
                         tracing::debug!("MUC: копия реплики {nick} в {room} пропущена");
                         return;
                     }
@@ -691,6 +704,17 @@ impl App {
                 if let Some((title, text)) = self.room_notification(&room, &body) {
                     notify_osc777(&title, &text);
                 }
+            }
+            XmppEvent::MamRowKnown { chat, stamp } => {
+                // Один bookkeeping без ленты и без базы: сервер выдал на этот
+                // запрос строку, которую мы уже знаем. Штамп нужен движку как
+                // доказательство, что интервал над страницей не пуст
+                // (`MamEngine::on_finished`), а `clear_exhausted` снимает флаг
+                // «архив исчерпан» — ответ ведь пришёл.
+                if let Some(ts_i) = stamp {
+                    self.mam_engine.note_message_arrived(&chat, Some(ts_i));
+                }
+                self.mam_engine.clear_exhausted(&chat);
             }
             XmppEvent::RoomTopic { room, nick, topic } => {
                 // Тема — не реплика, а событие комнаты: в лог она идёт строкой

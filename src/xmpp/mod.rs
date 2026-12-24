@@ -121,6 +121,15 @@ pub enum XmppEvent {
     /// когда станза уходила участнику комнаты (`room@conf/nick`) — это другой
     /// разговор, а не чужое устройство того же контакта.
     OwnMessage { peer: Jid, body: String, stamp: Option<i64> },
+    /// Строка архивной страницы, которая уже лежит в истории: показать нечего,
+    /// но движок MAM обязан узнать, что сервер на запрос ответил — именно по
+    /// штампам строк он доказывает, что интервал над страницей не пуст
+    /// (`MamEngine::on_finished`). Молча выбросить такой `<result/>` на уровне
+    /// воркера значило объявить «пустоту» там, где архив честно ответил
+    /// (живой прогон `p4-muc-ejabberd-arch`, 2026-12-24). `chat` — ключ
+    /// разговора ровно тот, что у живых строк: комната для groupchat,
+    /// собеседник для личного.
+    MamRowKnown { chat: String, stamp: Option<i64> },
     Presence(Presence, Jid),
     Iq(Iq),
     RoomMessage { room: String, nick: String, body: String, stamp: Option<i64> },
@@ -1592,6 +1601,13 @@ async fn handle_event(
                         let out_of_scope = asked.is_some();
                         // В TUI — только новое: выкладка архива после рестарта
                         // иначе прокрутила бы недавний разговор вторично.
+                        // Причина «не показывать» бывает трёх сортов, и лишь
+                        // один из них обязан кормить движок MAM: чужой разговор
+                        // — ответ про другой интервал, `<no-store/>` — станция,
+                        // которой для нас не существует, а вот дубль из
+                        // истории — строка, которую сервер выдал именно на этот
+                        // запрос.
+                        let mut known_in_history = false;
                         let fresh = if let Some(asked) = asked {
                             tracing::warn!(
                                 "MAM: реплика от {peer} не относится к запрошенному \
@@ -1617,7 +1633,7 @@ async fn handle_event(
                             // выкладка удвоит показанное.
                             let author_jid = from.to_string();
                             let author_nick = groupchat.then(|| split_muc_from(&from).1);
-                            store_message(
+                            let shown = store_message(
                                 history,
                                 local_jid,
                                 &peer,
@@ -1627,13 +1643,27 @@ async fn handle_event(
                                 &ids,
                                 &Author::new(author_jid, author_nick.as_deref()),
                             )
-                            .show()
+                            .show();
+                            known_in_history = !shown;
+                            shown
                         } else {
                             // `log_muc = false`: в базу комнатное не пишем,
                             // дедуплицировать нечем — показываем всё.
                             true
                         };
                         if !fresh {
+                            if known_in_history {
+                                // Станция уже в ленте и в базе, показывать
+                                // нечего — но сервер выдал её на ЭТОТ запрос, и
+                                // движок обязан это увидеть, иначе страница из
+                                // одних дублей будет объявлена пустотой.
+                                let chat = if groupchat {
+                                    split_muc_from(&from).0
+                                } else {
+                                    peer.clone()
+                                };
+                                let _ = event_tx.send(XmppEvent::MamRowKnown { chat, stamp });
+                            }
                             if !out_of_scope {
                                 tracing::debug!("MAM: такая станза уже в истории, показ пропускаем");
                             }

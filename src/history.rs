@@ -674,8 +674,16 @@ impl History {
                 .ok();
             let Some(row_id) = seen else { continue };
             if id.kind != IdKind::Origin {
-                // Ничего не записали — транзакция закроется откатом сама.
-                drop(tx);
+                // Копия той же станции, подтверждённая серверным id. Строку не
+                // плодим, но идентификаторы этой станции дописываем к найденной
+                // строке — как в `origin`-ветке ниже. Раньше отсюда шли прямо
+                // на откат транзакции, и `result` (ключ записи в архиве) не
+                // попадал в базу никогда: станция опознаётся по `stanza`-id, а
+                // ключ архива выбрасывался вместе с транзакцией. Живой прогон
+                // `p4-muc-ejabberd-arch` (2026-12-24): строка вечно стояла с
+                // `ids=origin,stanza`, хотя ejabberd выдал её из mod_mam_archive.
+                attach_ids(&tx, row_id, ids)?;
+                tx.commit()?;
                 return Ok(None);
             }
             let same: bool = tx
@@ -702,13 +710,7 @@ impl History {
             // к ней. Иначе база так и не узнает про выкладку, и MAM будет
             // приносить это сообщение на каждом запуске — id архива тем и
             // полезен, что живёт в строке.
-            for id in ids {
-                tx.execute(
-                    "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
-                     VALUES (?1, ?2, ?3)",
-                    params![id.value, id.kind.as_str(), row_id],
-                )?;
-            }
+            attach_ids(&tx, row_id, ids)?;
             tx.commit()?;
             return Ok(None);
         }
@@ -1793,6 +1795,42 @@ pub(crate) mod mock {
 // Миграция схемы
 // ---------------------------------------------------------------------------
 
+/// Дописать к уже сохранённой строке идентификаторы той же станции.
+///
+/// Копия станции — не повод выбрасывать её id: `result` есть единственный след
+/// того, что станза лежала в архиве, а `message_ids` к тому же кормит дедуп
+/// следующих выкладок. Колонки `stanza_id`/`mam_id` держим в согласии с
+/// таблицей id (см. `set_stanza_id`): заполняем пустую, прежний id не
+/// перебиваем — `INSERT OR IGNORE` к чужому `sid` строку не перепривязывает.
+fn attach_ids(
+    tx: &rusqlite::Transaction<'_>,
+    row_id: i64,
+    ids: &[MessageId<'_>],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for id in ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO message_ids (sid, kind, message_id)
+             VALUES (?1, ?2, ?3)",
+            params![id.value, id.kind.as_str(), row_id],
+        )?;
+    }
+    // Те же правила, что при вставке: в `stanza_id` — первый id не из архива,
+    // в `mam_id` — id записи архива.
+    if let Some(value) = ids.iter().find(|m| m.kind != IdKind::Result).map(|m| m.value) {
+        tx.execute(
+            "UPDATE messages SET stanza_id = ?1 WHERE id = ?2 AND stanza_id IS NULL",
+            params![value, row_id],
+        )?;
+    }
+    if let Some(value) = ids.iter().find(|m| m.kind == IdKind::Result).map(|m| m.value) {
+        tx.execute(
+            "UPDATE messages SET mam_id = ?1 WHERE id = ?2 AND mam_id IS NULL",
+            params![value, row_id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Версия схемы в `PRAGMA user_version`. Ноль значится и за старыми базами
 /// (с данными), и за свежесозданными (без данных): ни одна версия программы
 /// отметку не выставляла. Различает их число строк.
@@ -2557,6 +2595,51 @@ mod tests {
         assert!(
             history.knows_id("uid-9").unwrap(),
             "id архива обязан привязаться к строке, а не быть выброшенным вместе со станцией"
+        );
+    }
+
+    /// Комната вернула мою же станцию, и опознаём мы её по `stanza`-id, а не по
+    /// `origin`. Ветка «совпало серверное клеймо» обязана дописать и `result`:
+    /// раньше она уходила прямо на откат транзакции, и ключ архивной записи
+    /// терялся — в `p4-muc-ejabberd-arch` (2026-12-24, ejabberd 26.09) строка
+    /// вечно стояла с `ids=origin,stanza`, хотя mod_mam_archive выдал её с
+    /// ключом.
+    #[test]
+    fn test_room_echo_matched_by_stanza_id_still_gets_the_result_id() {
+        let (history, _dir) = open_test_db("attach_ids_stanza");
+        history
+            .insert_with_ids(
+                "me@test",
+                "room@conference.test",
+                "выкладка из архива комнаты",
+                Direction::Outgoing,
+                1_000,
+                &[
+                    MessageId::new("xtui-1-6", IdKind::Origin),
+                    MessageId::new("room-uid-1", IdKind::Stanza),
+                ],
+            )
+            .unwrap();
+        let copy = history
+            .insert_with_ids(
+                // Направление другое, и это нормально: комната обязана вернуть
+                // автору его же станцию (XEP-0045 §7.4).
+                "me@test",
+                "room@conference.test",
+                "выкладка из архива комнаты",
+                Direction::Incoming,
+                1_000,
+                &[
+                    MessageId::new("mam-42", IdKind::Result),
+                    MessageId::new("room-uid-1", IdKind::Stanza),
+                ],
+            )
+            .unwrap();
+        assert!(copy.is_none(), "комнатная копия — та же станция");
+        assert_eq!(history.count().unwrap(), 1, "строка не удвоена");
+        assert!(
+            history.knows_id("mam-42").unwrap(),
+            "`result` обязан привязаться к строке и на копии, опознанной по `stanza`-id"
         );
     }
 
