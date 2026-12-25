@@ -1654,4 +1654,210 @@ mod history_chain {
             );
         }
     }
+
+    /// Открытие буфера на ЖИРНОЙ базе с подтверждёнными пустотами обязано
+    /// укладываться в потолок времени.
+    ///
+    /// Это граница Ш18: «клиент перестаёт рисовать сразу после `/open`» —
+    /// userspace-цикл на одном ядре с нулём системных вызовов (ни `strace`, ни
+    /// вайды против него бесполезны). Триггером оказалось накопленное
+    /// состояние, а не сама команда: 99+ строк одного разговора и непустая
+    /// `mam_gaps`. Здесь воспроизводится ровно та форма: 99 строк целевого
+    /// разговора с дырами ~3 суток, 23 строки посторонних, 49 подтверждённых
+    /// пустот и гигантская реплика в 131 КиБ самой свежей строкой — чтобы она
+    /// гарантированно попала и в первую страницу, и в видимое окно.
+    ///
+    /// Замер 2026-12-25 (один тест, `--exact --nocapture`): вся цепочка —
+    /// раскладка, `activate_buffer`, метки дыр, страница архива, перенос ленты,
+    /// видимое окно, автодозагрузка и полный кадр настоящим `ui` — 0,48 с
+    /// (худший шаг, кадр, 0,32 с). Вечный цикл, который вешает боевого клиента,
+    /// живёт НЕ в этой цепочке; тест остаётся как граница двух сортов: шаг
+    /// дольше потолка — это регрессия по времени, а шаг, который не кончается,
+    /// не даст завершиться всему прогону (watchdog печатает имя замершего шага и
+    /// выходит кодом 97 — иначе зависший тест молча вешает `cargo test`).
+    ///
+    /// Потолки НЕ обещают «ровно столько»: в общем параллельном наборе те же
+    /// шаги замерялись 1,24 с (перенос) и 2,10 с (кадр) — в 7–8 раз дороже
+    /// изолированного замера, потому что debug-сборка делит ядра со всеми
+    /// остальными тестами. Ассерт, натянутый на изолированный замер, краснел бы
+    /// от конкуренции за CPU и перестал бы отличать регрессию от шума — ровно
+    /// тот класс врущего оракула, из-за которого переписывались Ш11 и Ш18b.
+    /// Отсюда запас ×3 от худшего наблюдения (шаги 12 с, цепочка 30 с): вечный
+    /// цикл не укладывается ни в какой потолок, а регрессия на порядок —
+    /// укладывается.
+    #[test]
+    fn test_открытие_буфера_на_жирной_базе_с_пустотами_в_потолке_времени() {
+        use crate::ui::screen_layout;
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        static STAGE: AtomicUsize = AtomicUsize::new(0);
+        const STAGES: [&str; 8] = [
+            "раскладка",
+            "activate_buffer",
+            "render_gap_markers",
+            "загрузка страниц",
+            "перенос ленты",
+            "окно видимого",
+            "попытка дозагрузиться",
+            "полный кадр настоящим рендерером",
+        ];
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(60));
+            let i = STAGE.load(Ordering::Relaxed);
+            println!(
+                "Ш18: ВИСНУЛО на шаге {} ({})",
+                i,
+                STAGES.get(i).copied().unwrap_or("?")
+            );
+            std::io::stdout().flush().ok();
+            std::process::exit(97);
+        });
+
+        let day = 86_400i64;
+        let base = 1_700_000_000i64;
+        let (mut app, _dir) = app_with_history();
+        let idx = setup_buffer_no_mam(&mut app, "bob@test");
+        // 99 строк целевого разговора с дырами ~3 суток: ровно та картина,
+        // которую оставляет прогон, проживший несколько недель с `/mam history`.
+        let step = (300 * day) / 99;
+        let mut marks = Vec::with_capacity(99);
+        for i in 0..99i64 {
+            let ts = base + i * step;
+            marks.push(ts);
+            put(&app, "bob@test", &format!("строка {i:03}"), Direction::Incoming, ts);
+        }
+        // Посторонние разговоры — база прогона никогда не бывает однотактовой.
+        for i in 0..23i64 {
+            put(
+                &app,
+                "alice@test",
+                &format!("посторонняя {i}"),
+                Direction::Incoming,
+                base + i * day,
+            );
+        }
+        // Подтверждённые пустоты — обязательная часть триггера: по одной в
+        // каждую вторую дыру, ни одна не сливается (между ними живые строки).
+        {
+            let h = app.history.as_ref().unwrap().lock().unwrap();
+            for k in (0..98usize).step_by(2) {
+                h.record_mam_gap("bob@test", marks[k] + 60, marks[k + 1] - 60)
+                    .unwrap();
+            }
+            println!(
+                "Ш18: пустот в базе {}",
+                h.mam_gaps("bob@test").unwrap().len()
+            );
+        }
+        // Гигант — САМОЙ СВЕЖЕЙ строкой, чтобы наверняка попасть и в первую
+        // страницу, и в видимое окно (то самое «ГИГАНТ-ПАРТИЯ» из П.3).
+        put(
+            &app,
+            "bob@test",
+            &format!("ГИГАНТ-ПАРТИЯ {}", "ы".repeat(65_515)),
+            Direction::Incoming,
+            base + 400 * day,
+        );
+        println!("Ш18: база наполнена, строк в буфере {}", rows(&app, idx).len());
+        std::io::stdout().flush().ok();
+
+        macro_rules! stage {
+            ($n:expr) => {{
+                STAGE.store($n, Ordering::Relaxed);
+                Instant::now()
+            }};
+        }
+        macro_rules! done {
+            ($n:expr, $t:expr, $($arg:tt)*) => {{
+                let el = $t.elapsed();
+                println!(
+                    "шаг {} ({}) — {:?} {}",
+                    $n,
+                    STAGES[$n],
+                    el,
+                    format_args!($($arg)*)
+                );
+                std::io::stdout().flush().ok();
+                assert!(
+                    el < Duration::from_secs(12),
+                    "шаг {} ({}) шёл {:?} при потолке 12 с — это регрессия Ш18: \
+                     userspace-цикл не делает системных вызовов и не гребуется \
+                     ни на каком шаге цепочки `/open`",
+                    $n,
+                    STAGES[$n],
+                    el
+                );
+            }};
+        }
+
+        let t_all = Instant::now();
+        let t = stage!(0);
+        let s = screen_layout(
+            ratatui::layout::Rect::new(0, 0, 140, 40),
+            app.tab_visible(),
+            app.roster_width(),
+            app.input_height(40),
+        );
+        done!(0, t, "chat_inner {}x{}", s.chat_inner.width, s.chat_inner.height);
+
+        let t = stage!(1);
+        app.activate_buffer(idx);
+        let lines = rows(&app, idx);
+        done!(1, t, "строк в ленте {}", lines.len());
+
+        let h = s.chat_inner.height as usize;
+        let t = stage!(2);
+        app.render_gap_markers(idx, "bob@test");
+        let markers = rows(&app, idx)
+            .iter()
+            .filter(|l| l.starts_with(crate::buffer::GAP_MARKER_PREFIX))
+            .count();
+        done!(2, t, "меток дыр {markers}");
+        assert!(
+            markers > 0,
+            "на базе с подтверждёнными пустотами меток дыр в ленте нет ни одной"
+        );
+
+        let t = stage!(3);
+        app.load_archive_page("bob@test", idx, 50, None);
+        done!(3, t, "строк после страницы {}", rows(&app, idx).len());
+
+        let t = stage!(4);
+        let mut total = 0usize;
+        for line in rows(&app, idx).iter() {
+            total += crate::wrap::wrap_lines(
+                std::slice::from_ref(&ratatui::text::Line::from(line.as_str())),
+                100,
+            )
+            .len();
+        }
+        done!(4, t, "строк переноса {total}");
+
+        let t = stage!(5);
+        let (st, en) = app.buffers.active().visible_window(h);
+        done!(5, t, "окно {st}..{en}");
+
+        let t = stage!(6);
+        for _ in 0..5 {
+            app.try_auto_load_more(Some(h));
+        }
+        done!(6, t, "строк после дозагрузки {}", rows(&app, idx).len());
+
+        // Шаг 7 — полный кадр настоящим рендерером (`ui`), а не только
+        // переносчиком: Ш18 исключил перенос, но не разметку маркеров дыры и
+        // гиганта внутри видимого окна.
+        let t = stage!(7);
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|f| crate::ui::ui(f, &app)).unwrap();
+        done!(7, t, "кадр: {} строк", frame_rows(&terminal).len());
+
+        let total = t_all.elapsed();
+        println!("вся цепочка /open — {total:?}");
+        assert!(
+            total < Duration::from_secs(30),
+            "вся цепочка `/open` заняла {total:?} при потолке 30 с — Ш18"
+        );
+    }
 }
