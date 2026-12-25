@@ -37,7 +37,7 @@ use crate::xep_0334::{payloads_no_store, stanza_no_store};
 use crate::xep_0441::{parse_prefs, prefs_get_xml};
 use crate::xep_0313::{
     is_mam_local_copy_id, mam_fin_page, mam_query_to, mam_query_xml, mam_start,
-    should_ask_local_copy, stores_in_history, MamQuery, MAM_FIRST_RUN_WINDOW_SECS,
+    should_ask_local_copy, stores_in_history, MamQuery,
 };
 use crate::history::{
     Author, Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem,

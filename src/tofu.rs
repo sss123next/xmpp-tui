@@ -792,7 +792,6 @@ pub async fn tofu_probe_fingerprint(
     timeouts: Timeouts,
 ) -> Result<String, Error> {
     use base64::Engine;
-    use tokio::io::AsyncWriteExt;
     use xmpp_parsers::starttls::{Nonza, Proceed, Request};
 
     // 1. TCP + DNS.

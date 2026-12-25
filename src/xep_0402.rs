@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use minidom::Element;
 use xmpp_parsers::{
     bookmarks2::Conference,
-    iq::{Iq, IqHeader, IqPayload},
+    iq::Iq,
     jid::BareJid,
     ns,
     pubsub::{self, pubsub as pubsub_elem},

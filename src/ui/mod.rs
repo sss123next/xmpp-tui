@@ -3,7 +3,6 @@
 //! Выделено из `app/mod.rs` в ходе рефакторинга.
 //! Импортирует `App` и другие типы из `crate::app`.
 
-use std::collections::HashMap;
 use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
@@ -1863,7 +1862,7 @@ pub fn parse_inline_md(
     let mut plain = String::new();
     let mut chars = text.chars().peekable();
 
-    let mut flush = |plain: &mut String, spans: &mut Vec<Span<'static>>, style: Style| {
+    let flush = |plain: &mut String, spans: &mut Vec<Span<'static>>, style: Style| {
         if !plain.is_empty() {
             spans.push(Span::styled(std::mem::take(plain), style));
         }

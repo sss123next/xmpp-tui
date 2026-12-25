@@ -4279,7 +4279,7 @@ fn test_mam_render_older_mam_then_live() {
 fn test_mam_render_batch_order() {
     let mut app = make_app();
     let jid: Jid = "bob@test".parse().unwrap();
-    let idx = setup_mam_buffer(&mut app, "bob@test");
+    let _idx = setup_mam_buffer(&mut app, "bob@test");
     // Три MAM-сообщения с возрастающими stamp
     insert_mam_batch(&mut app, &jid, 100, 3, "msg");
     let rows = render(&app, 60, 20);
@@ -4417,14 +4417,14 @@ fn test_mam_render_overflow_drains_old() {
 #[test]
 fn test_mam_render_unread_count() {
     let mut app = make_app();
-    let jid: Jid = "alice@test".parse().unwrap();
+    let _jid: Jid = "alice@test".parse().unwrap();
     setup_mam_buffer(&mut app, "alice@test");
     // MAM-сообщение для неактивного буфера
-    let idx2 = app.buffers.get_or_create_chat("bob@test");
+    let _idx2 = app.buffers.get_or_create_chat("bob@test");
     let jid2: Jid = "bob@test".parse().unwrap();
     // MAM-сообщение для bob@test (буфер не активен, т.к. active — alice)
     app.handle_xmpp_event(make_mam_msg(&jid2, "unread msg", 2000));
-    let rows = render(&app, 60, 20);
+    let _rows = render(&app, 60, 20);
     // На active буфере нет unread (MAM не инкрементит unread)
     assert_eq!(app.buffers.active().unread, 0);
     // Сообщение в буфере bob@test
@@ -4439,9 +4439,9 @@ fn test_mam_render_unread_count() {
 fn test_mam_render_message_without_body() {
     let mut app = make_app();
     let jid: Jid = "bob@test".parse().unwrap();
-    let idx = setup_mam_buffer(&mut app, "bob@test");
+    let _idx = setup_mam_buffer(&mut app, "bob@test");
     // Пустое MAM-сообщение (без тела)
-    let mut msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
+    let msg = xmpp_parsers::message::Message::new(Some(jid.clone()));
     // Не добавляем bodies
     app.handle_xmpp_event(XmppEvent::Message(msg, jid.clone(), Some(3000)));
     // Не должно падать
@@ -5128,7 +5128,7 @@ fn test_live_message_visible_in_active_buffer() {
     use crate::test_harness::*;
     let mut app = make_app();
     app.ui.tab_bar.enabled = false;
-    let jid: Jid = "bob@test".parse().unwrap();
+    let _jid: Jid = "bob@test".parse().unwrap();
     let idx = app.buffers.get_or_create_chat("bob@test");
     app.activate_buffer(idx);
 
@@ -5152,7 +5152,7 @@ fn test_live_message_with_ox_prefix_visible() {
     let mut app = make_app();
     app.ui.tab_bar.enabled = false;
     app.ox_active = true;
-    let jid: Jid = "bob@test".parse().unwrap();
+    let _jid: Jid = "bob@test".parse().unwrap();
     let idx = app.buffers.get_or_create_chat("bob@test");
     app.activate_buffer(idx);
 
@@ -5177,7 +5177,7 @@ fn test_live_message_visible_after_activate() {
     use crate::test_harness::*;
     let mut app = make_app();
     app.ui.tab_bar.enabled = false;
-    let jid: Jid = "bob@test".parse().unwrap();
+    let _jid: Jid = "bob@test".parse().unwrap();
     let idx = app.buffers.get_or_create_chat("bob@test");
     // НЕ активируем — сообщение придёт в фоновый буфер
 
@@ -5213,7 +5213,7 @@ fn test_first_message_loads_history_and_stays_visible() {
     app.history = Some(Arc::new(Mutex::new(hist)));
 
     // Первое сообщение от bob — буфер пуст, load_history_if_empty загрузит 0 сообщений
-    let jid: Jid = "bob@test".parse().unwrap();
+    let _jid: Jid = "bob@test".parse().unwrap();
     let ev = make_msg_event("first message", "bob@test");
     app.handle_xmpp_event(ev);
 
@@ -5234,7 +5234,7 @@ fn test_multiple_live_messages_visible() {
     use crate::test_harness::*;
     let mut app = make_app();
     app.ui.tab_bar.enabled = false;
-    let jid: Jid = "bob@test".parse().unwrap();
+    let _jid: Jid = "bob@test".parse().unwrap();
     let idx = app.buffers.get_or_create_chat("bob@test");
     app.activate_buffer(idx);
 

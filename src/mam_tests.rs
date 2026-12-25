@@ -30,7 +30,7 @@ use tempfile::TempDir;
     #[test]
     fn test_mam_finished_incomplete_sends_next_request() {
         let mut app = make_app();
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         app.cmd_tx = Some(cmd_tx);
 
         let idx = app.buffers.get_or_create_chat("friend@example.org");
@@ -839,7 +839,7 @@ use tempfile::TempDir;
         let seg_count = 7;
         for seg_idx in 0..seg_count {
             let seg_start = oldest_latest - (seg_count - seg_idx) as i64 * 86400;
-            let seg_end = oldest_latest - (seg_count - 1 - seg_idx) as i64 * 86400;
+            let _seg_end = oldest_latest - (seg_count - 1 - seg_idx) as i64 * 86400;
 
             // По 3 сообщения на сегмент (все < page_size)
             for msg_in_seg in 0..3 {
@@ -1501,7 +1501,7 @@ use tempfile::TempDir;
     #[test]
     fn test_status_messages_dont_break_stamped_order() {
         use crate::history::{self, History, IdKind, MessageId};
-        use crate::mam::{MamConfig, MamUserCmd};
+        use crate::mam::MamUserCmd;
 
         let dir = TempDir::with_prefix("xmpp-tui-status-order-").unwrap();
         let history = Arc::new(Mutex::new(
@@ -3056,7 +3056,7 @@ use tempfile::TempDir;
         app.ui.tab_bar.enabled = false;
         app.mam_engine.set_min_messages(0);
 
-        let jid: Jid = "bob@test".parse().unwrap();
+        let _jid: Jid = "bob@test".parse().unwrap();
         let buf_idx = app.buffers.get_or_create_chat("bob@test");
 
         // max_lines = 10 для буфера (обходим MIN_BUFFER_LINES=100)
@@ -3467,7 +3467,7 @@ use tempfile::TempDir;
         app.ui.tab_bar.enabled = false;
         app.mam_engine.set_min_messages(0);
 
-        let jid: Jid = "grace@test".parse().unwrap();
+        let _jid: Jid = "grace@test".parse().unwrap();
         let buf_idx = app.buffers.get_or_create_chat("grace@test");
         app.buffers.buffers[buf_idx].set_max_lines(100);
 
@@ -3885,7 +3885,7 @@ use tempfile::TempDir;
         assert_eq!(buf.messages.len(), 5, "буфер: 3 SQLite + 2 живых");
 
         // Живые в хвосте
-        let mut live_positions: Vec<usize> = buf
+        let live_positions: Vec<usize> = buf
             .messages
             .iter()
             .enumerate()
@@ -4791,7 +4791,7 @@ use tempfile::TempDir;
     #[test]
     fn test_gap_fill_not_triggered_small_gap() {
         let mut app = make_app();
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         app.cmd_tx = Some(cmd_tx);
 
         let jid = "friend@test";

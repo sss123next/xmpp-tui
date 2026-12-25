@@ -21,17 +21,14 @@ use crate::ui::{
 };
 use crate::xmpp::bare_key;
 use crate::xmpp::{XmppCommand, XmppEvent};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Margin, Position, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    layout::Rect,
+    style::Style,
     Terminal,
 };
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -42,7 +39,6 @@ use xmpp_parsers::jid::Jid;
 pub mod commands;
 pub use commands::*;
 pub mod event;
-pub use event::*;
 pub mod notify;
 pub mod scroll;
 pub use scroll::*;

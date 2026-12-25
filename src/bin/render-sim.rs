@@ -1425,7 +1425,7 @@ mod tests {
     /// широкую видеть не разучился.
     #[test]
     fn t_odd_cells_shows_the_cell_width_not_the_scalar_sum() {
-        use ratatui::buffer::{Buffer, CellDiffOption};
+        use ratatui::buffer::Buffer;
         use ratatui::layout::Rect;
         use std::num::NonZeroU16;
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));

@@ -1,5 +1,4 @@
 use crate::test_harness::*;
-use ratatui::style::Color;
 use tempfile::TempDir;
 
     // -----------------------------------------------------------------------

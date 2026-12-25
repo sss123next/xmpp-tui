@@ -393,7 +393,7 @@ use crate::test_harness::*;
 
         // Приходят presences с ресурсами
         let rim = Jid::from_str("RIM@netlab.dhis.org/Conversations~d4IMefDuNuPe").unwrap();
-        let mut pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
+        let pres = xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::None);
         app.handle_xmpp_event(XmppEvent::Presence(pres, rim));
 
         let alice = Jid::from_str("alice@example.org/Smack").unwrap();
@@ -5032,8 +5032,6 @@ use crate::test_harness::*;
 
     #[test]
     fn test_end_to_end_via_parse_roster_query() {
-        use crate::xmpp::RosterItem;
-
         let mut app = make_app();
 
         // XML, который приходит от сервера в IQ-result
@@ -7464,7 +7462,7 @@ use crate::test_harness::*;
 
         app.occupants_selected = 5; // OOB
 
-        let total = app.room_occupants.get("room@conf.test").map_or(0, |v| v.len());
+        let _total = app.room_occupants.get("room@conf.test").map_or(0, |v| v.len());
         // Up из OOB: selected > 0 → decrement
         for _ in 0..4 {
             if app.occupants_selected > 0 {
@@ -7937,7 +7935,7 @@ fn test_remove_confirmation_is_per_jid() {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
     add_roster_contact(&mut app, "alice@t.org");
     add_roster_contact(&mut app, "bob@t.org");
-    let alice = app.buffers.get_or_create_chat("alice@t.org");
+    let _alice = app.buffers.get_or_create_chat("alice@t.org");
     let bob = app.buffers.get_or_create_chat("bob@t.org");
     app.activate_buffer(bob);
 
