@@ -64,7 +64,11 @@ rand = "0.8"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 
 # History (SQLite + FTS5)
-rusqlite = { version = "0.34", features = ["bundled"] }
+# 0.44 — не косметика: `bundled` старее тянет `libsqlite3-sys` < 0.39, то есть
+# C-шный SQLite < 3.54.0 с CVE-2026-119375 (утечка неинициализированной памяти
+# кэша страниц, когда парный `-wal` имеет другой размер страницы). Замок —
+# `test_встроенный_sqlite_не_старше_исправленной_версии`.
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # OMEMO (XEP-0384) key infrastructure
 ed25519-dalek = { version = "2", features = ["rand_core"] }
