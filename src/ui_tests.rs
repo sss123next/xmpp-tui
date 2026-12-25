@@ -4502,9 +4502,16 @@ fn test_mam_render_unread_count() {
     let jid2: Jid = "bob@test".parse().unwrap();
     // MAM-сообщение для bob@test (буфер не активен, т.к. active — alice)
     app.handle_xmpp_event(make_mam_msg(&jid2, "unread msg", 2000));
-    let _rows = render(&app, 60, 20);
+    let rows = render(&app, 60, 20);
     // На active буфере нет unread (MAM не инкрементит unread)
     assert_eq!(app.buffers.active().unread, 0);
+    // Кадр active-чата не замазан репликой чужого разговора: она легла в
+    // bob@test, а на экране — alice@test.
+    let frame = rows.join("\n");
+    assert!(
+        !frame.contains("unread msg"),
+        "чужая MAM-реплика полезла в кадр active-буфера: {frame}"
+    );
     // Сообщение в буфере bob@test
     let bob_idx = app.buffers.find_by_jid("bob@test").unwrap();
     let bob_msgs = app.buffers.buffers[bob_idx].messages.join(" ");

@@ -66,16 +66,19 @@ impl SearchCache {
     }
 
     fn insert(&mut self, key: String, items: Vec<SearchResultItem>) {
-        if self.map.contains_key(&key) {
-            self.map.insert(key, items);
+        // Clippy `map_entry`: `contains_key` + `insert` — один и тот же ключ
+        // ищется дважды. `entry()` здесь не проходит (E0382: `key` нужен ещё и
+        // для очереди), поэтому просто `insert` с проверкой `is_some()`.
+        // Поведение прежнее: вытеснение одно за вызов, а свежий ключ в `order`
+        // ещё не участвует — из очереди уходит старейший.
+        if self.map.insert(key.clone(), items).is_some() {
             return;
         }
-        if self.map.len() >= self.max_entries {
+        if self.map.len() > self.max_entries {
             if let Some(oldest) = self.order.pop_front() {
                 self.map.remove(&oldest);
             }
         }
-        self.map.insert(key.clone(), items);
         self.order.push_back(key);
     }
 
@@ -7120,6 +7123,29 @@ mod tests {
 
     // -----------------------------------------------------------------------
     // (mam_start, mam_fin_status, stores_in_history — тесты в xep_0313::tests)
+    // -----------------------------------------------------------------------
+    // Кэш результатов поиска
+    // -----------------------------------------------------------------------
+
+    /// Инвариант LRU: вытесняется старейший, перезапись своего ключа чужую
+    /// запись не съедает. До этого у кэша не было ни одного теста — правка
+    /// `insert` (clippy `map_entry`) без этого была бы вслепую.
+    #[test]
+    fn test_кэш_поиска_вытесняет_старейшего_а_не_свежего() {
+        let mut cache = SearchCache::new(2);
+        cache.insert("a".into(), vec![]);
+        cache.insert("b".into(), vec![]);
+        assert!(cache.get("a").is_some() && cache.get("b").is_some(), "обоих вместили");
+        cache.insert("c".into(), vec![]);
+        assert!(cache.get("a").is_none(), "старейший вытеснен");
+        assert!(cache.get("b").is_some() && cache.get("c").is_some());
+        cache.insert("c".into(), vec![]);
+        assert!(
+            cache.get("b").is_some() && cache.get("c").is_some(),
+            "перезапись своего ключа — не новый ключ и не повод вытеснять"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // Дедупликация истории
     // -----------------------------------------------------------------------

@@ -30,7 +30,7 @@ use tempfile::TempDir;
     #[test]
     fn test_mam_finished_incomplete_sends_next_request() {
         let mut app = make_app();
-        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         app.cmd_tx = Some(cmd_tx);
 
         let idx = app.buffers.get_or_create_chat("friend@example.org");
@@ -65,6 +65,12 @@ use tempfile::TempDir;
         assert!(
             app.mam_engine.is_expanding("friend@example.org"),
             "expand-сессия не должна сброситься от MamFinished с target=None"
+        );
+        // …и не выстрелила лишним запросом: чужой fin не кормит cmd_tx, иначе
+        // движок попросил бы страницу, о которую его только что не спрашивали.
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "MamFinished с target=None не должен ставить команду в очередь"
         );
     }
 
