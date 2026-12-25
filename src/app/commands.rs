@@ -11,29 +11,56 @@ use tokio::sync::mpsc;
 // одинаковые id уже внутри одного запуска, а `@id` сообщения — ключ дедупа в
 // `message_ids`, и столкнувшиеся станции гаснут одна за другой.
 
+/// Разбивает тело сообщения на части не длиннее `max_bytes` байт.
+///
+/// Границу ищем на ПОСЛЕДНЕМ пробеле внутри окна, а не ровно на `max_bytes`:
+/// оборванное посреди слова сообщение ещё можно прочитать, оборванное посреди
+/// URL бесполезно в обеих половинах — «…/docs/xmu» + «pp.org/…» не открывает
+/// ничего. Если пробела в окне нет (base64, CJK, одна длинная строка), режем
+/// по границе символа: иначе в лимит не уложиться вовсе.
+///
+/// Символ, а не графемный кластер: `unicode-segmentation` в зависимостях нет,
+/// а расщеплённый ZWJ-emoji — испорченный вид, но не паника и не потеря байт;
+/// граница символа валидна для UTF-8 всегда. Пробел, на котором резали,
+/// остаётся в предыдущей части — так `chunks.join("") == text`, ни один байт
+/// сообщения не теряется и не удваивается.
 pub fn split_message(text: &str, max_bytes: usize) -> Vec<String> {
     if max_bytes == 0 || text.len() <= max_bytes {
         return vec![text.to_string()];
     }
     let mut chunks: Vec<String> = Vec::new();
-    let mut start = 0;
-    let mut last_break = 0;
-    let mut byte_len = 0;
-
-    for (i, c) in text.char_indices() {
-        let c_len = c.len_utf8();
-        if byte_len + c_len > max_bytes {
-            // Фиксируем чанк от start до i
-            chunks.push(text[start..i].to_string());
-            start = i;
-            byte_len = 0;
-            last_break = i;
+    let mut rest = text;
+    while rest.len() > max_bytes {
+        // Правая граница последнего символа, целиком влезающего в окно, и
+        // позиция последнего пробела перед ней.
+        let mut cut = 0usize;
+        let mut last_space: Option<usize> = None;
+        for (i, c) in rest.char_indices() {
+            if i + c.len_utf8() > max_bytes {
+                break;
+            }
+            cut = i + c.len_utf8();
+            if c.is_whitespace() {
+                last_space = Some(i);
+            }
         }
-        byte_len += c_len;
+        // `last_space > 0`: до пробела обязано быть что резать, иначе первой
+        // частью уехал бы одинокий пробел.
+        let mut end = match last_space {
+            Some(s) if s > 0 && s + 1 <= cut => s + 1,
+            _ => cut,
+        };
+        if end == 0 {
+            // Окно меньше одного символа (лимит короче многобайтного символа):
+            // берём символ целиком. Часть выйдет длиннее лимита — единственный
+            // способ не зациклиться и не выбросить байты.
+            end = rest.chars().next().map_or(rest.len(), |c| c.len_utf8());
+        }
+        chunks.push(rest[..end].to_string());
+        rest = &rest[end..];
     }
-    // Остаток
-    if start < text.len() {
-        chunks.push(text[start..].to_string());
+    if !rest.is_empty() {
+        chunks.push(rest.to_string());
     }
     chunks
 }

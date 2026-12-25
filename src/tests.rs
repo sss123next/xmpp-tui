@@ -1303,6 +1303,91 @@ use tempfile::TempDir;
         assert_eq!(result, vec![""]);
     }
 
+    /// Граница части — последний пробел окна, а не ровно `max_bytes`. Прежняя
+    /// реализация резала по байтам (`last_break` считался, но не читался), и
+    /// ссылка в длинном сообщении разлеталась на две бесполовинки.
+    #[test]
+    fn test_split_message_breaks_at_last_space_not_mid_word() {
+        let text = "alpha beta gamma delta";
+        let chunks = split_message(text, 12);
+        assert_eq!(
+            chunks,
+            vec!["alpha beta ", "gamma delta"],
+            "ожидался рез после «beta», а вышло {chunks:?}"
+        );
+        // Все части, кроме последней, обязаны обрываться на пробеле.
+        for (i, c) in chunks[..chunks.len() - 1].iter().enumerate() {
+            assert!(
+                c.chars().last().is_some_and(char::is_whitespace),
+                "часть #{i} «{c}» обрывается посреди слова"
+            );
+        }
+    }
+
+    /// Тот же дефект на единственном месте, где он стоит сломанной функции:
+    /// граница ровно по `max_bytes` укорачивает ссылку, и она не открывается
+    /// ни в одной из частей. Проверка осмысленна ровно пока ссылка короче
+    /// окна, иначе её не унести целиком ни при какой границе — для того
+    /// случая есть отдельный тест ниже.
+    #[test]
+    fn test_split_message_keeps_a_short_enough_url_in_one_part() {
+        let url = "https://example.org/very/long/path";
+        let text = format!("смотри {url} сюда");
+        assert!(
+            url.len() < 40,
+            "бессмысленный тест: ссылка ({}) не влезает в окно (40)",
+            url.len()
+        );
+        let chunks = split_message(&text, 40);
+        assert!(chunks.len() > 1, "сообщение не разбилось: {chunks:?}");
+        assert!(
+            chunks.iter().any(|c| c.trim() == url),
+            "URL разбит между частями — ни одна половина не открывается: {chunks:?}"
+        );
+        assert_eq!(chunks.concat(), text, "части не собирают исходное тело");
+    }
+
+    /// Ссылка длиннее самого окна: целиком её не унести ни при какой границе,
+    /// так что честное поведение — откат на границу символа. Проверяем не
+    /// «ссылку целую» (это невозможно), а то, что деградация безопасна: нет
+    /// паники, нет пустых частей, байты на месте.
+    #[test]
+    fn test_split_message_url_longer_than_limit_degrades_safely() {
+        let url = "https://example.org/very/long/path/that/does/not/fit";
+        let text = format!("смотри {url} сюда");
+        let chunks = split_message(&text, 24);
+        assert!(chunks.len() > 2, "окно 24 байта, тело длиннее: {chunks:?}");
+        assert!(
+            !chunks.iter().any(String::is_empty),
+            "пустая часть — рез не продвинулся: {chunks:?}"
+        );
+        assert_eq!(chunks.concat(), text, "байты потеряны");
+        assert!(
+            chunks.concat().contains(url),
+            "куски не склеяются в исходную ссылку: {chunks:?}"
+        );
+        // Первое окно пробел содержало — значит первая граница всё равно по
+        // слову, а по символу режется только безысходный токен.
+        assert!(
+            chunks[0].ends_with(' '),
+            "первая часть оборвана посреди слова: {:?}",
+            chunks[0]
+        );
+    }
+
+    /// Лимит короче одного многобайтного символа: раньше это значило пустую
+    /// часть и бесконечный цикл (граница реза совпадала с началом окна).
+    #[test]
+    fn test_split_message_limit_smaller_than_a_char() {
+        let chunks = split_message("привет", 1);
+        assert!(
+            !chunks.iter().any(String::is_empty),
+            "пустая часть — признак того, что рез не продвинулся: {chunks:?}"
+        );
+        assert_eq!(chunks.concat(), "привет", "байты потеряны");
+        assert_eq!(chunks.len(), 6, "каждый символ обязан уйти отдельно: {chunks:?}");
+    }
+
     // ===================================================================
     // Copy mode
     // ===================================================================
