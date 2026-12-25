@@ -810,6 +810,15 @@ fn connection_jid(bare: &BareJid, resource: Option<&str>) -> Result<Jid, String>
 /// вместо стандартного `StartTlsServerConnector`. Если `network.tls_tofu`
 /// включён и `tls_pins` пуст, используется
 /// [`TofuStartTlsConnector`](crate::tofu::TofuStartTlsConnector).
+///
+/// Ключ доверия у обоих — **домен JID**
+/// ([`tls_trust_key`](crate::tofu::tls_trust_key)), а не хост подключения: им
+/// ключуется запись TOFU в базе и тем же именем rustls сверяет сертификат
+/// (`network.server`/SRV меняют только TCP-адрес). Это конвенция XMPP, но знать её
+/// надо: сертификат обязан быть выпущен на домен учётки, а не на хост, куда вы
+/// стучитесь. Ветка пининга требует `Required`/`Opportunistic` — при `Disabled`
+/// сертификат не смотрится вовсе, и [`warn_about_tls`] честно говорит об этом
+/// вместо видимости строгого режима.
 fn build_client(
     dns: DnsConfig,
     account: &AccountConfig,
@@ -831,7 +840,7 @@ fn build_client(
     if account.network.tls_tofu
         && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic)
     {
-        let host = jid.domain().as_str().to_owned();
+        let host = crate::tofu::tls_trust_key(&jid);
         let connector = crate::tofu::TofuStartTlsConnector::new(dns, host, history);
         return Client::new_with_connector(jid, password, connector, timeouts);
     }
@@ -845,7 +854,15 @@ fn build_client(
 
 /// TLS-политика, о которой пользователь должен узнать не из журнала:
 /// `XmppEvent::Error` рисуется в статус-буфере как `⚠ …`.
-fn warn_about_tls(policy: &crate::config::TlsPolicy, event_tx: &mpsc::UnboundedSender<XmppEvent>) {
+///
+/// `pins` нужны потому, что ветка пининга требует `Required`/`Opportunistic`
+/// (`build_client`), а человек об этом не знает: при `tls = "disabled"`
+/// непустой `tls_pins` — это не «строгий режим», а ноль проверки.
+fn warn_about_tls(
+    policy: &crate::config::TlsPolicy,
+    pins: &[String],
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+) {
     let msg = match policy {
         crate::config::TlsPolicy::Disabled => {
             "TLS disabled by config — credentials and traffic are NOT encrypted".into()
@@ -857,6 +874,30 @@ fn warn_about_tls(policy: &crate::config::TlsPolicy, event_tx: &mpsc::UnboundedS
     };
     tracing::warn!("{msg}");
     let _ = event_tx.send(XmppEvent::Error(msg));
+    if matches!(policy, crate::config::TlsPolicy::Disabled) && !pins.is_empty() {
+        let dead = "tls_pins configured but tls = \"disabled\": the certificate is not \
+                    checked at all, so the pins cannot apply"
+            .to_owned();
+        tracing::warn!("{dead}");
+        let _ = event_tx.send(XmppEvent::Error(dead));
+    }
+}
+
+/// Нужен ли человеку TOFU-опрос ещё до соединения: только когда TOFU включён,
+/// свои пины человек НЕ задал (иначе работает Pinned-верификатор, и спрашивать
+/// не о чём) и TLS вообще включён. Прежняя форма `!pins.is_empty() == false`
+/// значила то же самое, но читалась наоборот (F10).
+fn tofu_challenge_needed(
+    tls: &crate::config::TlsPolicy,
+    tls_tofu: bool,
+    pins: &[String],
+) -> bool {
+    tls_tofu
+        && pins.is_empty()
+        && matches!(
+            tls,
+            crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic
+        )
 }
 
 /// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
@@ -904,7 +945,7 @@ async fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare_jid: BareJid = account.jid.parse()?;
     let connect_jid = connection_jid(&bare_jid, account.resource.as_deref())?;
-    warn_about_tls(&account.network.tls, event_tx);
+    warn_about_tls(&account.network.tls, &account.network.tls_pins, event_tx);
 
     // OX (XEP-0373) — инициализация
     let mut ox_state = OxState::from_config(bare_jid.as_str(), account.openpgp.enabled);
@@ -922,9 +963,11 @@ async fn run(
         // ── TOFU: запрос подтверждения перед первым коннектом ──────────────
         let tofu_cancelled = {
             let jid_domain = connect_jid.domain().as_str().to_owned();
-            let tofu_needs_confirm = account.network.tls_tofu
-                && !account.network.tls_pins.is_empty() == false
-                && matches!(account.network.tls, crate::config::TlsPolicy::Required | crate::config::TlsPolicy::Opportunistic);
+            let tofu_needs_confirm = tofu_challenge_needed(
+                &account.network.tls,
+                account.network.tls_tofu,
+                &account.network.tls_pins,
+            );
 
             if !tofu_needs_confirm {
                 false // не-TOFU — не блокируем
@@ -7199,19 +7242,96 @@ mod tests {
     #[test]
     fn test_warn_about_tls_required_is_silent() {
         let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
-        warn_about_tls(&TlsPolicy::Required, &tx);
+        warn_about_tls(&TlsPolicy::Required, &[], &tx);
         assert!(rx.try_recv().is_err(), "про required молчим");
-        warn_about_tls(&TlsPolicy::Disabled, &tx);
+        warn_about_tls(&TlsPolicy::Disabled, &[], &tx);
         match rx.try_recv().expect("disabled обязан предупреждать") {
             XmppEvent::Error(msg) => assert!(msg.contains("NOT encrypted"), "{msg}"),
             other => panic!("ожидался Error, получен {other:?}"),
         }
     }
 
+    // ── F10: «пины заданы, а проверяется ли сертификат» ────────────────────
+
+    #[test]
+    fn test_plaintext_с_пинами_говорит_что_пины_не_работают() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
+        let pins = vec!["sha256:AAAA".to_owned()];
+        warn_about_tls(&TlsPolicy::Disabled, &pins, &tx);
+        let first = match rx.try_recv().expect("про plaintext обязаны предупреждать") {
+            XmppEvent::Error(msg) => msg,
+            other => panic!("ожидался Error, получен {other:?}"),
+        };
+        assert!(first.contains("NOT encrypted"), "{first}");
+        let second = match rx.try_recv().expect("про мёртвые пины обязано второе сообщение") {
+            XmppEvent::Error(msg) => msg,
+            other => panic!("ожидался Error, получен {other:?}"),
+        };
+        assert!(second.contains("tls_pins"), "текст не про пины: {second}");
+        assert!(rx.try_recv().is_err(), "третьего сообщения быть не должно");
+    }
+
+    #[test]
+    fn test_plaintext_без_пинов_не_поминает_пины() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
+        warn_about_tls(&TlsPolicy::Disabled, &[], &tx);
+        assert!(rx.try_recv().is_ok(), "про plaintext — первое");
+        assert!(
+            rx.try_recv().is_err(),
+            "пинов человек не задавал — и речи о них быть не должно"
+        );
+    }
+
+    #[test]
+    fn test_required_с_пинами_молчит() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
+        let pins = vec!["sha256:AAAA".to_owned()];
+        warn_about_tls(&TlsPolicy::Required, &pins, &tx);
+        assert!(
+            rx.try_recv().is_err(),
+            "required + пины = штатный строгий режим, warning не за что"
+        );
+    }
+
+    // ── F10: условие TOFU-опроса (инверсия `!is_empty() == false`) ──────────
+
+    #[test]
+    fn test_tofu_опрос_нужен_когда_своих_пинов_нет() {
+        assert!(
+            tofu_challenge_needed(&TlsPolicy::Required, true, &[]),
+            "tls_tofu без своих пинов — человек обязан увидеть отпечаток ДО коннекта"
+        );
+    }
+
+    #[test]
+    fn test_tofu_опроса_нет_когда_человек_задал_пины() {
+        let pins = vec!["sha256:AAAA".to_owned()];
+        assert!(
+            !tofu_challenge_needed(&TlsPolicy::Required, true, &pins),
+            "со своими пинами работает Pinned-верификатор, спрашивать не о чем"
+        );
+    }
+
+    #[test]
+    fn test_tofu_опроса_нет_при_plaintext() {
+        assert!(
+            !tofu_challenge_needed(&TlsPolicy::Disabled, true, &[]),
+            "при tls = \"disabled\" сертификата нет — опрашивать не о чём"
+        );
+    }
+
+    #[test]
+    fn test_tofu_опроса_нет_когда_tofu_выключен() {
+        assert!(
+            !tofu_challenge_needed(&TlsPolicy::Required, false, &[]),
+            "без tls_tofu клиент не имеет права требовать подтверждения"
+        );
+    }
+
     #[test]
     fn test_warn_about_tls_opportunistic_reports_no_fallback() {
         let (tx, mut rx) = mpsc::unbounded_channel::<XmppEvent>();
-        warn_about_tls(&TlsPolicy::Opportunistic, &tx);
+        warn_about_tls(&TlsPolicy::Opportunistic, &[], &tx);
         match rx.try_recv().expect("opportunistic обязан предупреждать") {
             XmppEvent::Error(msg) => assert!(msg.contains("plaintext fallback"), "{msg}"),
             other => panic!("ожидался Error, получен {other:?}"),

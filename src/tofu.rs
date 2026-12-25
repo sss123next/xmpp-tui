@@ -132,11 +132,30 @@ impl TofuFailure {
     }
 }
 
+/// Ключ, под которым живёт доверие к сертификату: **домен JID**, а не хост, к
+/// которому мы стучимся. Им же rustls сверяет имя в сертификате, поэтому
+/// `network.server` и SRV-запись меняют только адрес TCP, но не доверие: сертификат
+/// обязан быть выпущен на домен учётки (конвенция XMPP — RFC 6120 §13.7).
+/// Единственное место, где ключ берётся: раньше `jid.domain()` был написан руками
+/// в двух коннекторах, и перекос одной ветки молча разъехал бы пин-стор с
+/// проверяемым именем.
+pub fn tls_trust_key(jid: &Jid) -> String {
+    jid.domain().as_str().to_owned()
+}
+
 /// Решение по факту из пин-стора. Возвращает `Err` — рукопожатие обязано
 /// оборваться.
 pub fn tofu_gate(state: &PinState, host: &str) -> Result<(), TofuFailure> {
     match state {
-        PinState::Match | PinState::Stored => Ok(()),
+        // `host` — КЛЮЧ доверия, а не адрес подключения: `build_client` кладёт в
+        // верификатор домен JID (`jid.domain()`), тем же именем проверяется и
+        // сертификат. При `network.server`/прокси с другим именем запись всё
+        // равно лежит под доменом учётки — вот почему в журнале ключ, а не хост.
+        PinState::Stored => {
+            tracing::info!("TOFU: fingerprint stored under trust key {host}");
+            Ok(())
+        }
+        PinState::Match => Ok(()),
         PinState::Mismatch { expected, got } => Err(TofuFailure::Mismatch {
             host: host.to_owned(),
             expected: expected.clone(),
@@ -395,9 +414,12 @@ impl ServerConnector for PinnedStartTlsConnector {
         let (features, xmpp_stream): (_, XmppStream<_>) = xmpp_stream.recv_features().await?;
 
         if features.can_starttls() {
-            // 4. STARTTLS с пинингом.
+            // 4. STARTTLS с пинингом. Имя для проверки сертификата — ключ доверия
+            // (`tls_trust_key`), а не хост из `dns`: иначе `network.server`
+            // проверил бы сертификат прокси под именем учётки.
+            let key = tls_trust_key(jid);
             let (tls_stream, channel_binding) =
-                pinned_starttls(xmpp_stream, jid.domain().as_str(), self.pins.clone()).await?;
+                pinned_starttls(xmpp_stream, &key, self.pins.clone()).await?;
 
             // 5. Второй XML-стрим (TLS).
             Ok((
@@ -881,6 +903,22 @@ mod tests {
             expected: "sha256:СТАРЫЙ".into(),
             got: "sha256:НОВЫЙ".into(),
         }
+    }
+
+    // ── F8: чем ключуется доверие ────────────────────────────────────────────
+
+    /// Замок на инварианте: ключ доверия — домен учётки. Ровно это место в
+    /// прошлом описывали с точностью до наоборот («хост подключения»), и тест
+    /// нужен, чтобы следующее прочтение не разъехало с кодом.
+    #[test]
+    fn test_ключ_доверия_это_домен_jid() {
+        let jid = "alice@example.org/ноутбук".parse::<Jid>().expect("JID с ресурсом");
+        assert_eq!(
+            tls_trust_key(&jid),
+            "example.org",
+            "доверие обязано ключоваться доменом учётки: ни локал-часть, ни \
+             ресурс в ключ не входят"
+        );
     }
 
     #[test]

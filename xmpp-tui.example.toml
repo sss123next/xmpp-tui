@@ -40,9 +40,28 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # tls = "required"
   # Certificate pinning: SHA-256 fingerprints of the server certificate.
   # Format: "sha256:<base64>". If non-empty, only these certificates are accepted.
+  # Pinning and TOFU are keyed by the *JID domain* — not by `server` above and not
+  # by the host the `_xmpp-client._tcp` SRV lookup returned. Those pick the TCP
+  # address only; the certificate name check and the TOFU record both use your
+  # account's domain (XMPP practice, RFC 6120 §13.7), which the journal states
+  # ("TOFU: fingerprint stored under trust key <domain>"). Going through a proxy
+  # therefore requires a certificate issued for your JID domain, and two backends
+  # behind one domain with different certificates will read as a certificate
+  # change.
+  # Pins need "required"/"opportunistic": with tls = "disabled" the certificate
+  # is not checked at all, so pins would be silently dead — xmpp-tui warns about
+  # that combination instead of pretending to enforce it.
   # tls_pins = ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
   # Trust On First Use: automatically learn and verify certificate fingerprints.
+  # With tls_tofu = true and no tls_pins, xmpp-tui probes the certificate, shows
+  # the fingerprint and asks before connecting: y accepts, n/Esc refuse, 60 s of
+  # silence refuses too.
   # tls_tofu = true
+  # SASL order is ours, not the server's: SCRAM-SHA-256, SCRAM-SHA-1, PLAIN,
+  # ANONYMOUS (tokio-xmpp 6.0.0, client/login.rs:37-40). There is no knob to
+  # forbid a downgrade to PLAIN — which is why tls = "required" matters: the
+  # password is encrypted either way, but a downgraded handshake has weaker server
+  # authentication and no channel binding.
 
   [account.mam]
   # Enable Message Archive Management (XEP-0313) on connect.
