@@ -137,7 +137,11 @@ impl App {
             .unwrap_or(RosterPresence::Offline)
     }
 
-    pub fn handle_xmpp_event(&mut self, event: XmppEvent) {
+    pub fn handle_xmpp_event(&mut self, mut event: XmppEvent) {
+        // Единственная точка, где удалённые данные становятся показуемым
+        // текстом: вычистить надо здесь, иначе в буфере, в базе и в
+        // уведомлении осядет одно, а на экране — другое (`crate::scrub`, F3).
+        crate::scrub::scrub_event(&mut event);
         let status_idx = 0; // Status buffer is always first
         match event {
             XmppEvent::Connected { jid } => {

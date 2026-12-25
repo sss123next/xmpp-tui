@@ -1,0 +1,332 @@
+//! Санитизация входящего текста: сеть не имеет права печатать в терминал.
+//!
+//! Угроза (F3 из `research/cve-xmpp/code-audit.md`): тело станции, ник
+//! участника и `<subject/>` приезжают ровно такими, какими их послал
+//! отправитель. Пока кадр рисует `ratatui`, управляющие глифы молча выбрасывает
+//! `Buffer::set_symbol` внутри `ratatui-core` — то есть защита живёт в чужом
+//! crate и исчезает вместе с ним: собственный цикл записи в буфер, другой
+//! backend или просто запись в файл возвращают примитив «любой входящий DM =
+//! произвольные escape-последовательности на проводе». Чем это кончается:
+//! OSC 52 пишет в буфер обмена, OSC 8 рисует кликабельную ссылку на чужой
+//! адрес, OSC 0/2 переписывают заголовок окна, OSC 10/11 ЗАПРАШИВАЮТ цвета —
+//! и ответ терминала приходит в наш же stdin, то есть чужие байты притворяются
+//! нажатыми клавишами (класс CVE-2018-16873 для терминалов-жертв).
+//!
+//! Поэтому чистим сами и на входе: дальше по тракту идут те же байты, что
+//! человек видит, — и в ленте, и в базе, и в уведомлении.
+//!
+//! Границы две: [`scrub_event`] на входе в TUI (`App::handle_xmpp_event`) и
+//! вызов из `store_message` на входе в базу. Строки из базы уезжают в ленту при
+//! загрузке истории (`load_history_at_offset`), минуя первую границу, поэтому
+//! «вычистили на приёме» без второй означало бы дыру в два захода.
+//!
+//! Правила:
+//! * C0 (`U+0000..=U+001F`), кроме `'\t'` и `'\n'`, и DEL (`U+007F`) — в
+//!   каретную нотацию: `ESC` → `^[`, `BEL` → `^G`, DEL → `^?`. Это два
+//!   печатных ASCII-знака: ширина гарантирована, `wrap.rs` и оракул экрана не
+//!   сбиваются, и главное — человек ВИДИТ, что в теле был `ESC`, вместо
+//!   «сообщение куда-то съехало».
+//! * C1 (`U+0080..=U+009F`) → `U+FFFD`: каретной нотации для них нет, а
+//!   `U+009B` (CSI) запускает последовательность ровно так же, как `ESC [`.
+//! * Двунаправленные ограничители `U+202A..=U+202E` и `U+2066..=U+2069` →
+//!   `U+FFFD`: сами они не печатаются, но переставляют порядок знаков так, что
+//!   адрес `evil.com` + `U+202E` + `gpj.` читается как `pj.com/evil`
+//!   (CVE-2021-42574; литеру с настоящим `U+202E` в этот комментарий не
+//!   вставить — сам компилятор её отвергает по
+//!   `text_direction_codepoint_in_literal`, что и есть лучшая реклама
+//!   правки). `U+200E` и
+//!   `U+200F` (LRM/RLM) не трогаем: их законно порождает арабский и иврит, и
+//!   корпус `corpus.rs` содержит их в живых текстах.
+//! * `'\r'` → `^M`: возврат каретки в середине строки ленты ничего не значит,
+//!   а CRLF до нас нормализует XML-парсер (XML §2.11) — отдельная обработка
+//!   `\r\n` означала бы прятать то, что как раз стоит показывать.
+//!
+//! Возврат — [`Cow`]: чистый текст (подавляющее большинство станций) не
+//! копируется вообще.
+
+use std::borrow::Cow;
+
+use crate::xmpp::XmppEvent;
+
+/// C0-знаки, переживающие чистку: Tab (выравнивание логов и таблиц) и LF
+/// (многоабзацные тела приезжают из архива целиком — см.
+/// `test_extract_mam_forwarded_multiline_body`).
+fn kept_control(ch: char) -> bool {
+    matches!(ch, '\t' | '\n')
+}
+
+/// Знак, который не должен доехать до терминала ни при каких обстоятельствах.
+fn inbound_unsafe(ch: char) -> bool {
+    let cp = ch as u32;
+    (cp < 0x20 && !kept_control(ch))
+        || cp == 0x7F
+        || (0x80..=0x9F).contains(&cp)
+        || (0x202A..=0x202E).contains(&cp)
+        || (0x2066..=0x2069).contains(&cp)
+}
+
+/// Каретная нотация C0/DEL: `^` + знак на `0x40` выше, DEL → `^?`.
+fn caret(ch: char) -> Option<&'static str> {
+    let cp = ch as u32;
+    if cp < 0x20 {
+        // Табуляция и перенос сюда не доходят: они переживают чистку.
+        Some(CARET_TABLE[cp as usize])
+    } else if cp == 0x7F {
+        Some("^?")
+    } else {
+        None
+    }
+}
+
+/// Таблица каретных нотаций для `U+0000..=U+001F`; ячейки `@A..^_` для Tab и
+/// LF в ней стоят, но до них не доходит — см. [`kept_control`].
+const CARET_TABLE: [&str; 0x20] = [
+    "^@", "^A", "^B", "^C", "^D", "^E", "^F", "^G", "^H", "^I", "^J", "^K", "^L", "^M", "^N",
+    "^O", "^P", "^Q", "^R", "^S", "^T", "^U", "^V", "^W", "^X", "^Y", "^Z", "^[", "^\\", "^]",
+    "^^", "^_",
+];
+
+/// Заменяет опасные знаки в ТЕЛЕ, приехавшем из сети.
+pub fn scrub_inbound(text: &str) -> Cow<'_, str> {
+    // Поиск до первого опасного знака: чистое тело (подавляющее большинство
+    // станций) уходит без аллокации и без прогона по всем символам.
+    let Some(first) = text.find(inbound_unsafe) else {
+        return Cow::Borrowed(text);
+    };
+    // Хвост пересобираем целиком: опасный знак уже найден, а каретная нотация
+    // длиннее самого знака, так что «подправить на месте» всё равно не выйдет.
+    let mut out = String::with_capacity(text.len() + 8);
+    out.push_str(&text[..first]);
+    for ch in text[first..].chars() {
+        if !inbound_unsafe(ch) {
+            out.push(ch);
+        } else if let Some(notation) = caret(ch) {
+            out.push_str(notation);
+        } else {
+            out.push('\u{fffd}');
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Чистит удалённый текст ВНУТРИ события. Вызывается ровно один раз — на входе
+/// в TUI (`App::handle_xmpp_event`), до того как строка уедет в буфер, в базу
+/// и в уведомление: дальше по тракту обязан лежать тот же текст, что показано.
+///
+/// Специально не трогает:
+/// * [`XmppEvent::SearchResult`] — строки приходят из НАШЕЙ базы, а она уже
+///   наполнена вычищенным; плюс `body_hl` несёт маркеры FTS5 `U+0001`/`U+0002`,
+///   которые каретная нотация съела бы вместе с разметкой совпадений;
+/// * [`XmppEvent::Iq`] — глубокая чужая структура; ростер приходит отдельным
+///   событием (чищится), а отказ IQ — через `MamError`/`Error`;
+/// * [`XmppEvent::ChatState`], `ChatMarker`, `show` у присутствия — слова
+///   протокола из конечного набора, а не свободный текст.
+pub fn scrub_event(event: &mut XmppEvent) {
+    fn clean(text: &mut String) {
+        if let Cow::Owned(scrubbed) = scrub_inbound(text) {
+            *text = scrubbed;
+        }
+    }
+    fn maybe(text: &mut Option<String>) {
+        if let Some(text) = text.as_mut() {
+            clean(text);
+        }
+    }
+    fn list(items: &mut Vec<String>) {
+        for item in items {
+            clean(item);
+        }
+    }
+
+    match event {
+        XmppEvent::Message(msg, _, _) => {
+            for body in msg.bodies.values_mut() {
+                clean(body);
+            }
+            for subject in msg.subjects.values_mut() {
+                clean(subject);
+            }
+        }
+        XmppEvent::OwnMessage { body, .. } => clean(body),
+        XmppEvent::Presence(pres, _) => {
+            for status in pres.statuses.values_mut() {
+                clean(status);
+            }
+        }
+        XmppEvent::RoomMessage { nick, body, .. } => {
+            clean(nick);
+            clean(body);
+        }
+        XmppEvent::RoomPresence {
+            nick,
+            jid,
+            affiliation,
+            role,
+            ..
+        } => {
+            clean(nick);
+            maybe(jid);
+            maybe(affiliation);
+            maybe(role);
+        }
+        XmppEvent::RoomTopic { nick, topic, .. } => {
+            clean(nick);
+            clean(topic);
+        }
+        XmppEvent::RoomNick { nick, .. } => clean(nick),
+        XmppEvent::RoomNickRefused {
+            nick, reason, retry, ..
+        } => {
+            clean(nick);
+            clean(reason);
+            maybe(retry);
+        }
+        XmppEvent::RoomOccupantRenamed {
+            old_nick, new_nick, ..
+        } => {
+            clean(old_nick);
+            clean(new_nick);
+        }
+        XmppEvent::Roster { items } => {
+            for item in items {
+                maybe(&mut item.name);
+                list(&mut item.groups);
+            }
+        }
+        XmppEvent::MoodReceived { mood, text, .. } => {
+            clean(mood);
+            maybe(text);
+        }
+        XmppEvent::MamError { reason, .. } => clean(reason),
+        XmppEvent::Disconnected(reason) => clean(reason),
+        XmppEvent::Error(reason) => clean(reason),
+        XmppEvent::StanzaLogged { stanza } => clean(stanza),
+        // Остальные варианты не несут текста из сети либо несут только наш
+        // собственный. Перечислены явно: новый вариант обязан будет сам
+        // решить, чищается он или нет, а не молча попасть в `_`.
+        XmppEvent::Connected { .. }
+        | XmppEvent::MamRowKnown { .. }
+        | XmppEvent::Iq(_)
+        | XmppEvent::ChatState { .. }
+        | XmppEvent::MessageReceipt { .. }
+        | XmppEvent::ChatMarker { .. }
+        | XmppEvent::SearchResult { .. }
+        | XmppEvent::MamFinished { .. }
+        | XmppEvent::MamPrefs { .. }
+        | XmppEvent::OxSignature { .. }
+        | XmppEvent::SmStatus { .. }
+        | XmppEvent::OxStatus { .. }
+        | XmppEvent::OxKeyCached { .. }
+        | XmppEvent::TofuChallenge { .. }
+        | XmppEvent::RosterRemove { .. }
+        | XmppEvent::RosterItemRemoved { .. }
+        | XmppEvent::BookmarksUpdated { .. }
+        | XmppEvent::FileTransfer(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_esc_становится_каретной_нотацией() {
+        assert_eq!(scrub_inbound("a\u{1b}[31m"), "a^[[31m");
+    }
+
+    #[test]
+    fn test_bel_становится_каретной_нотацией() {
+        assert_eq!(scrub_inbound("hello\u{7}world"), "hello^Gworld");
+    }
+
+    #[test]
+    fn test_nul_становится_каретной_нотацией() {
+        assert_eq!(scrub_inbound("a\0b"), "a^@b");
+    }
+
+    #[test]
+    fn test_del_становится_каретной_нотацией() {
+        assert_eq!(scrub_inbound("a\u{7f}b"), "a^?b");
+    }
+
+    #[test]
+    fn test_табуляция_переживает_чистку() {
+        assert_eq!(scrub_inbound("a\tb"), "a\tb");
+    }
+
+    #[test]
+    fn test_перенос_строки_переживает_чистку() {
+        assert_eq!(scrub_inbound("a\nb"), "a\nb");
+    }
+
+    #[test]
+    fn test_возврат_каретки_гасится() {
+        assert_eq!(scrub_inbound("abc\rdef"), "abc^Mdef");
+    }
+
+    #[test]
+    fn test_c1_заменён_на_заместителя() {
+        assert_eq!(scrub_inbound("a\u{9b}0m"), "a\u{fffd}0m");
+    }
+
+    #[test]
+    fn test_двунаправленные_ограничители_заменены() {
+        assert_eq!(
+            scrub_inbound("a\u{202e}b\u{2066}c"),
+            "a\u{fffd}b\u{fffd}c"
+        );
+    }
+
+    #[test]
+    fn test_направление_арабского_текста_не_трогается() {
+        let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627}\u{200f}";
+        assert_eq!(scrub_inbound(arabic), arabic);
+    }
+
+    #[test]
+    fn test_чистый_текст_возвращается_без_копии() {
+        assert!(
+            matches!(scrub_inbound("привет, мир"), Cow::Borrowed(_)),
+            "чистое тело не должно копироваться"
+        );
+    }
+
+    #[test]
+    fn test_грязный_текст_возвращается_копией() {
+        assert!(
+            matches!(scrub_inbound("a\u{7}b"), Cow::Owned(_)),
+            "тело с BEL должно вернуться новой строкой"
+        );
+    }
+
+    #[test]
+    fn test_ни_один_управляющий_знак_из_корпуса_не_переживает_чистку() {
+        for case in crate::corpus::cases() {
+            let clean = scrub_inbound(&case.body);
+            for ch in clean.chars() {
+                assert!(
+                    !inbound_unsafe(ch),
+                    "кейс {}/{} пропустил U+{:04X}",
+                    case.group,
+                    case.name,
+                    ch as u32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_хвост_корпуса_остаётся_на_месте() {
+        for (idx, case) in crate::corpus::cases().iter().enumerate() {
+            let body = case.body_with_tail(idx);
+            let clean = scrub_inbound(&body);
+            let marker = crate::corpus::tail_marker(idx);
+            assert!(
+                clean.ends_with(&marker),
+                "кейс {}/{} потерял хвост: {clean:?}",
+                case.group,
+                case.name
+            );
+        }
+    }
+}

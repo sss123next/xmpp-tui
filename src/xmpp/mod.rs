@@ -3389,6 +3389,11 @@ fn store_message(
     if body.is_empty() {
         return StoreOutcome::Unknown;
     }
+    // В базу ложится текст, уже очищенный от управляющих знаков: строки отсюда
+    // возвращаются в ленту при загрузке истории (`load_history_at_offset`),
+    // минуя чистку на приёме, — знак, записанный как есть, приехал бы в
+    // терминал вторым заходом (F3).
+    let body = crate::scrub::scrub_inbound(body);
     let now = now_unix();
     let local = bare_key(local);
     let remote = bare_key(remote);
@@ -3403,7 +3408,7 @@ fn store_message(
             h.insert_with_ids_and_author(
                 &local,
                 &remote,
-                body,
+                &body,
                 direction,
                 timestamp.unwrap_or(now),
                 &keys,
@@ -6753,6 +6758,33 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         // Осталась первая запись — с живой датой, а не архивной.
         assert!(msgs[0].timestamp > 42, "{:?}", msgs[0]);
+    }
+
+    /// В базу ложится тот же текст, что человек видит на экране: строки отсюда
+    /// возвращаются в ленту при загрузке истории, минуя чистку на приёме, —
+    /// управляющий знак, переживший запись, приезжает в терминал вторым заходом.
+    #[test]
+    fn test_в_базу_кладётся_текст_без_управляющих_знаков() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-scrub-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+        store_message(
+            &history,
+            "me@test",
+            "them@test",
+            "до\u{1b}]0;ПРОВАЛ\u{7}после",
+            Direction::Incoming,
+            None,
+            &[],
+            &Author::UNKNOWN,
+        );
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        let bodies: Vec<&str> = msgs.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(
+            bodies,
+            ["до^[]0;ПРОВАЛ^Gпосле"],
+            "станция из сети не должна оставлять в базе управляющих знаков"
+        );
     }
 
     /// Ресурс отправителя не размножает переписку: `them@test/mobile` и

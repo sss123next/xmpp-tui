@@ -21,6 +21,10 @@ pub mod mam;
 /// Пути хранения по аккаунтам: своя поддиректория на каждый bare JID.
 pub mod paths;
 pub mod screen_check;
+/// Санитизация входящего текста: управляющие знаки сети не доезжают до
+/// терминала (каретная нотация вместо глифов, которые иначе выбрасывает чужой
+/// crate).
+pub mod scrub;
 pub mod secret;
 pub mod spell;
 pub mod strangers;

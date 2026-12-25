@@ -6780,3 +6780,78 @@ fn test_the_debug_tab_shows_the_logged_stanza() {
             "нет панели — нет и прокрутки, но и паники"
         );
     }
+
+    /// Сетевой `ESC` обязан дойти до экрана ПЕЧАТНЫМ. Иначе человек не
+    /// отличит «в теле была escape-последовательность» от «тело уехало в
+    /// терминал, и там что-то съехало». До `crate::scrub` глифы молча
+    /// выбрасывало `ratatui` — на кадре не было видно ни того, ни другого.
+    #[test]
+    fn test_сетевой_escape_доходит_до_кадра_каретной_нотацией() {
+        let mut app = make_app();
+        // OSC 0 («переименовать окно терминала») — ровно то, что шлёт
+        // `p12-control-chars` живым пиром.
+        app.handle_xmpp_event(make_msg_event(
+            "до\u{1b}]0;ПРОВАЛ\u{7}после",
+            "peer@example.org",
+        ));
+        let idx = app
+            .buffers
+            .find_by_jid("peer@example.org")
+            .expect("буфер собеседника заведён");
+        app.activate_buffer(idx);
+        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let frame = frame_rows(&terminal).concat();
+        assert!(
+            frame.contains("^[]0;"),
+            "`ESC ]0;` обязан читаться на кадре, кадр: {frame:?}"
+        );
+    }
+
+    /// Обратное утверждение: сырого `ESC` в кадре быть не должно. Сегодня за
+    /// это держится фильтр чужого crate, после `scrub` — наш код; тест
+    /// сторожит регрессию, если `ratatui` перестанет выбрасывать глифы или
+    /// рисовать кадр станет собственный цикл.
+    #[test]
+    fn test_в_кадре_нет_сырого_escape_из_сети() {
+        let mut app = make_app();
+        app.handle_xmpp_event(make_msg_event(
+            "до\u{1b}]0;ПРОВАЛ\u{7}после",
+            "peer@example.org",
+        ));
+        let idx = app
+            .buffers
+            .find_by_jid("peer@example.org")
+            .expect("буфер собеседника заведён");
+        app.activate_buffer(idx);
+        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        terminal.draw(|f| ui(f, &app)).unwrap();
+        let frame = frame_rows(&terminal).concat();
+        assert!(
+            !frame.contains('\u{1b}'),
+            "в кадре не должно быть сырого `ESC`, кадр: {frame:?}"
+        );
+    }
+
+    /// Ник участника — тоже удалённый текст: он попадает в список комнаты, в
+    /// префикс строки ленты и в историю. Грязный ник не должен разъезжать по
+    /// сетке так же, как грязное тело.
+    #[test]
+    fn test_ник_участника_с_управляющим_знаком_чистится() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: "bots@muc.localhost".into(),
+            nick: "bot\u{1b}]52;c;aGVsbG8=\u{7}".into(),
+            body: "привет".into(),
+            stamp: None,
+        });
+        let idx = app
+            .buffers
+            .find_by_jid("bots@muc.localhost")
+            .expect("буфер комнаты заведён");
+        let stored = app.buffers.buffers[idx].messages.last().cloned().unwrap_or_default();
+        assert!(
+            !stored.contains('\u{1b}'),
+            "ник уехал в ленту сырым: {stored:?}"
+        );
+    }
