@@ -316,6 +316,8 @@ def main():
     p.add_argument("--mode", default="message")
     p.add_argument("--to", default="")
     p.add_argument("--text", default="привет со скриптуемого пиринга")
+    p.add_argument("--text-bytes", type=int, default=0,
+                   help="дополнить --text латиницей до ровно N байт (гигантская станция)")
     p.add_argument("--nick", default="")
     p.add_argument("--timeout", type=float, default=8.0)
     p.add_argument("--tls", action="store_true", help="не отключать STARTTLS")
@@ -336,6 +338,14 @@ def main():
                    help="страховочная задержка рапорта в presence-режиме, сек "
                         "(0 — рапортовать только по подписочной станции)")
     a = p.parse_args()
+    if a.text_bytes:
+        # Размер считаем в байтах UTF-8, не в знаках: кап на стороне клиента
+        # (`scrub::MAX_INBOUND_BODY`) измеряется байтами, и «отправлено 5 MiB»
+        # должно означать ровно 5 MiB на проводе. Кириллица здесь не годится —
+        # она двубайтная, поэтому добиваем латиницей.
+        pad = a.text_bytes - len(a.text.encode("utf-8"))
+        if pad > 0:
+            a.text += "x" * pad
 
     xmpp = Peer(a)
     xmpp.connect(a.host, a.port)

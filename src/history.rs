@@ -670,6 +670,19 @@ impl History {
             Direction::Incoming => "in",
             Direction::Outgoing => "out",
         };
+        // Кап F7 на границе базы: `from` станции и OCC-ник диктует отправитель,
+        // а колонки `sender_jid`/`sender_nick` читаются лентой при загрузке
+        // истории — минуя кап на приёме. Здесь кап ловит и тех, кто пишет в
+        // базу мимо TUI (выкладка из архива). Внутри капа `cap_inbound` не
+        // копирует.
+        let author_jid = author
+            .jid
+            .as_ref()
+            .map(|jid| crate::scrub::cap_inbound(jid, crate::scrub::MAX_INBOUND_FIELD));
+        let author_nick = author
+            .nick
+            .as_ref()
+            .map(|nick| crate::scrub::cap_inbound(nick, crate::scrub::MAX_INBOUND_FIELD));
         // В колонки — по одному id каждого сорта: `stanza_id` то, чем станзу
         // видел отправитель (`@id` или `<stanza-id>`), `mam_id` — id записи
         // внутри архива. Полный перечень живёт в `message_ids`.
@@ -763,8 +776,8 @@ impl History {
                 timestamp,
                 stanza_id,
                 mam_id,
-                author.jid,
-                author.nick
+                author_jid.as_deref(),
+                author_nick.as_deref()
             ],
         )?;
         let row_id = tx.last_insert_rowid();
@@ -1980,6 +1993,7 @@ fn migrate_dedup(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scrub::MAX_INBOUND_FIELD;
     use crate::test_harness::*;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tempfile::TempDir;
@@ -2118,6 +2132,36 @@ mod tests {
         assert_eq!(
             personal[0].sender_nick, None,
             "выдумывать ник из ресурса нельзя: `mobile` — устройство, а не имя"
+        );
+    }
+
+    /// Гигантские `<from/>` и ник участника диктует отправитель, а колонки
+    /// читает лента при загрузке истории — минуя кап на приёме (F7).
+    #[test]
+    fn test_гигантский_автор_ложится_в_базу_капанным() {
+        let (history, _dir) = open_test_db("author_cap");
+        history
+            .insert_with_ids_and_author(
+                "me@test",
+                "room@conference.localhost",
+                "раз",
+                Direction::Incoming,
+                1_000,
+                &[],
+                &Author {
+                    jid: Some(format!("{}@localhost", "j".repeat(MAX_INBOUND_FIELD * 2))),
+                    nick: Some("N".repeat(MAX_INBOUND_FIELD * 3)),
+                },
+            )
+            .unwrap();
+        let rows = history.recent("room@conference.localhost", 10).unwrap();
+        let nick = rows[0].sender_nick.clone().unwrap_or_default();
+        let jid = rows[0].sender_jid.clone().unwrap_or_default();
+        assert!(
+            nick.len() <= MAX_INBOUND_FIELD && jid.len() <= MAX_INBOUND_FIELD,
+            "в колонки легли ник в {} и адрес в {} байт",
+            nick.len(),
+            jid.len()
         );
     }
 

@@ -109,6 +109,51 @@ pub fn scrub_inbound(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Кап тела входящей станции (F7).
+///
+/// Причина — не «аккуратность», а радиус: байты в парсер отдаёт `tokio-xmpp`, и
+/// единственный легальный хук на потоке (`ServerConnector::type Stream`) не
+/// видит границ станций, так что своя рамка по байтам режет законный MAM-дамп
+/// (`research/cve-xmpp/code-audit.md`, пункт 10). Режем то, что уже разобрано:
+/// память ленты, размер строки в базе и время отрисовки. 64 КиБ — ориентир
+/// XEP-0291 §3 для обычного текста; длиннее человек из ленты не прочитает.
+pub const MAX_INBOUND_BODY: usize = 64 * 1024;
+
+/// Кап коротких свободных полей: ник, статус, тема. 1 КиБ — потолок
+/// resourcepart из RFC 6120 §3.4, а ник участника комнаты есть не что иное, как
+/// ресурс: законный ник влезает целиком, режет кап только заведомую дичь.
+pub const MAX_INBOUND_FIELD: usize = 1024;
+
+/// Хвост усечённого текста. Короткий и статичный: отъедает место у хвоста, а не
+/// дописывается сверху, и потому влезает даже в `MAX_INBOUND_FIELD`.
+pub const TRUNCATION_MARK: &str = "…[усечено]";
+
+/// Отрезает от текста всё, что длиннее `limit` байт (F7).
+///
+/// Инвариант: длина результата НИКОГДА не больше `limit` — метка отъедает место
+/// у хвоста. Отсечка обязана стоять на границе знака: `&text[..limit]` на
+/// середине `ё` паникует, а паника в тракте разбора — ровно та угроза, для
+/// которой заведён надзор F9.
+///
+/// [`Cow`], как и [`scrub_inbound`]: текст внутри капа не копируется.
+pub fn cap_inbound(text: &str, limit: usize) -> Cow<'_, str> {
+    if text.len() <= limit {
+        return Cow::Borrowed(text);
+    }
+    // Метка отъедает место у хвоста: инвариант «не больше limit» важнее, чем
+    // «сохранилось столько текста, сколько влезло».
+    let mut cut = limit - TRUNCATION_MARK.len();
+    // Отсечка обязана стоять на границе знака: `&text[..cut]` посередине `ё`
+    // паникует, а паника в тракте — ровно та угроза, для которой заведён F9.
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let mut out = String::with_capacity(limit);
+    out.push_str(&text[..cut]);
+    out.push_str(TRUNCATION_MARK);
+    Cow::Owned(out)
+}
+
 /// Чистит удалённый текст ВНУТРИ события. Вызывается ровно один раз — на входе
 /// в TUI (`App::handle_xmpp_event`), до того как строка уедет в буфер, в базу
 /// и в уведомление: дальше по тракту обязан лежать тот же текст, что показано.
@@ -122,14 +167,31 @@ pub fn scrub_inbound(text: &str) -> Cow<'_, str> {
 /// * [`XmppEvent::ChatState`], `ChatMarker`, `show` у присутствия — слова
 ///   протокола из конечного набора, а не свободный текст.
 pub fn scrub_event(event: &mut XmppEvent) {
-    fn clean(text: &mut String) {
+    fn apply(text: &mut String, limit: usize, what: &str) {
         if let Cow::Owned(scrubbed) = scrub_inbound(text) {
             *text = scrubbed;
         }
+        if let Cow::Owned(cut) = cap_inbound(text, limit) {
+            tracing::warn!(
+                "{what} в {} байт усечён до {} байт: отправитель прислал \
+                 больше, чем протокол отвёл этому полю",
+                text.len(),
+                limit
+            );
+            *text = cut;
+        }
     }
-    fn maybe(text: &mut Option<String>) {
+    /// Тело станции — единственное по-настоящему свободное поле (кап F7).
+    fn clean(text: &mut String) {
+        apply(text, MAX_INBOUND_BODY, "тело станции");
+    }
+    /// Ник, статус, тема: поля, которым протокол отвёл куда меньше места.
+    fn field(text: &mut String) {
+        apply(text, MAX_INBOUND_FIELD, "поле станции");
+    }
+    fn maybe_field(text: &mut Option<String>) {
         if let Some(text) = text.as_mut() {
-            clean(text);
+            field(text);
         }
     }
     fn list(items: &mut Vec<String>) {
@@ -150,11 +212,11 @@ pub fn scrub_event(event: &mut XmppEvent) {
         XmppEvent::OwnMessage { body, .. } => clean(body),
         XmppEvent::Presence(pres, _) => {
             for status in pres.statuses.values_mut() {
-                clean(status);
+                field(status);
             }
         }
         XmppEvent::RoomMessage { nick, body, .. } => {
-            clean(nick);
+            field(nick);
             clean(body);
         }
         XmppEvent::RoomPresence {
@@ -164,38 +226,38 @@ pub fn scrub_event(event: &mut XmppEvent) {
             role,
             ..
         } => {
-            clean(nick);
-            maybe(jid);
-            maybe(affiliation);
-            maybe(role);
+            field(nick);
+            maybe_field(jid);
+            maybe_field(affiliation);
+            maybe_field(role);
         }
         XmppEvent::RoomTopic { nick, topic, .. } => {
-            clean(nick);
-            clean(topic);
+            field(nick);
+            field(topic);
         }
-        XmppEvent::RoomNick { nick, .. } => clean(nick),
+        XmppEvent::RoomNick { nick, .. } => field(nick),
         XmppEvent::RoomNickRefused {
             nick, reason, retry, ..
         } => {
-            clean(nick);
-            clean(reason);
-            maybe(retry);
+            field(nick);
+            field(reason);
+            maybe_field(retry);
         }
         XmppEvent::RoomOccupantRenamed {
             old_nick, new_nick, ..
         } => {
-            clean(old_nick);
-            clean(new_nick);
+            field(old_nick);
+            field(new_nick);
         }
         XmppEvent::Roster { items } => {
             for item in items {
-                maybe(&mut item.name);
+                maybe_field(&mut item.name);
                 list(&mut item.groups);
             }
         }
         XmppEvent::MoodReceived { mood, text, .. } => {
             clean(mood);
-            maybe(text);
+            maybe_field(text);
         }
         XmppEvent::MamError { reason, .. } => clean(reason),
         XmppEvent::Disconnected(reason) => clean(reason),
@@ -328,5 +390,115 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    // ---- F7: кап входящего текста (Ш8) ----
+
+    #[test]
+    fn test_гигантское_тело_не_больше_капа() {
+        let giant = "A".repeat(MAX_INBOUND_BODY * 4);
+        let cut = cap_inbound(&giant, MAX_INBOUND_BODY);
+        assert!(
+            cut.len() <= MAX_INBOUND_BODY,
+            "усечённое тело весит {} байт — капа больше",
+            cut.len()
+        );
+    }
+
+    #[test]
+    fn test_метка_усечения_остаётся_на_конце() {
+        let giant = "B".repeat(MAX_INBOUND_BODY + 7);
+        let cut = cap_inbound(&giant, MAX_INBOUND_BODY);
+        assert!(
+            cut.ends_with(TRUNCATION_MARK),
+            "усечено {} байт, а метки нет — человек не узнает о потере",
+            giant.len() - cut.len()
+        );
+    }
+
+    #[test]
+    fn test_короткое_тело_не_копируется() {
+        assert!(
+            matches!(cap_inbound("привет, мир", MAX_INBOUND_BODY), Cow::Borrowed(_)),
+            "текст внутри капа обязан возвращаться занятым"
+        );
+    }
+
+    #[test]
+    fn test_усечение_не_режет_знак_посередине() {
+        // Двухбайтовая `ё` начинается за байт до границы капа: отсечка ровно по
+        // `limit` попала бы в середину знака (а `&text[..limit]` на этом месте
+        // ещё и паникует).
+        let text = format!("{}ёхвост", "a".repeat(MAX_INBOUND_BODY - 1));
+        let cut = cap_inbound(&text, MAX_INBOUND_BODY);
+        let kept = cut.trim_end_matches(TRUNCATION_MARK);
+        assert!(
+            kept.len() < MAX_INBOUND_BODY && text.starts_with(kept),
+            "отсечка в {} байт не стоит на границе знака",
+            kept.len()
+        );
+    }
+
+    #[test]
+    fn test_кап_считается_по_байтам_а_не_по_знакам() {
+        let body = "ё".repeat(MAX_INBOUND_FIELD);
+        assert!(
+            matches!(cap_inbound(&body, MAX_INBOUND_FIELD), Cow::Owned(_)),
+            "{} знаков это {} байт — кап по знакам такую реплику пропускает",
+            body.chars().count(),
+            body.len()
+        );
+    }
+
+    #[test]
+    fn test_ник_усекается_капом_поля() {
+        let nick = "N".repeat(MAX_INBOUND_FIELD * 3);
+        let cut = cap_inbound(&nick, MAX_INBOUND_FIELD);
+        assert!(
+            cut.len() <= MAX_INBOUND_FIELD,
+            "ник в {} байт пережил кап поля",
+            cut.len()
+        );
+    }
+
+    #[test]
+    fn test_гигантская_реплика_события_уходит_в_lentu_капанной() {
+        let mut event = XmppEvent::RoomMessage {
+            room: "room@muc.localhost".into(),
+            nick: "alice".into(),
+            body: "A".repeat(MAX_INBOUND_BODY * 2),
+            stamp: None,
+        };
+        scrub_event(&mut event);
+        let XmppEvent::RoomMessage { body, .. } = event else {
+            panic!("событие не должно менять форму");
+        };
+        assert!(
+            body.len() <= MAX_INBOUND_BODY,
+            "в ленту уехало тело в {} байт",
+            body.len()
+        );
+    }
+
+    #[test]
+    fn test_гигантский_ник_присутствия_капается_до_поля() {
+        let mut event = XmppEvent::RoomPresence {
+            room: "room@muc.localhost".into(),
+            nick: "N".repeat(MAX_INBOUND_FIELD * 4),
+            available: true,
+            jid: None,
+            affiliation: None,
+            role: None,
+            show: None,
+        };
+        scrub_event(&mut event);
+        let XmppEvent::RoomPresence { nick, .. } = event else {
+            panic!("событие не должно менять форму");
+        };
+        assert!(
+            nick.len() <= MAX_INBOUND_FIELD,
+            "ник в {} байт прошёл в ленту целиком",
+            nick.len()
+        );
     }
 }

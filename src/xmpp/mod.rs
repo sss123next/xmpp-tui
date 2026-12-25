@@ -3594,7 +3594,18 @@ fn store_message(
     // возвращаются в ленту при загрузке истории (`load_history_at_offset`),
     // минуя чистку на приёме, — знак, записанный как есть, приехал бы в
     // терминал вторым заходом (F3).
-    let body = crate::scrub::scrub_inbound(body);
+    let scrubbed = crate::scrub::scrub_inbound(body);
+    // Кап F7 — вторая граница, и первая её не заменяет: MAM-дамп и станции от
+    // чужих ресурсов того же контакта приходят сюда мимо `scrub_event`, а из
+    // базы тем же путём возвращаются в ленту. Свой исходящий текст не режем:
+    // его длина — наше решение, и человеку вправе перечитать своё.
+    let capped;
+    let body: &str = if matches!(direction, Direction::Incoming) {
+        capped = crate::scrub::cap_inbound(&scrubbed, crate::scrub::MAX_INBOUND_BODY);
+        &capped
+    } else {
+        &scrubbed
+    };
     let now = now_unix();
     let local = bare_key(local);
     let remote = bare_key(remote);
@@ -3609,7 +3620,7 @@ fn store_message(
             h.insert_with_ids_and_author(
                 &local,
                 &remote,
-                &body,
+                body,
                 direction,
                 timestamp.unwrap_or(now),
                 &keys,
@@ -7122,6 +7133,33 @@ mod tests {
             bodies,
             ["до^[]0;ПРОВАЛ^Gпосле"],
             "станция из сети не должна оставлять в базе управляющих знаков"
+        );
+    }
+
+    /// Тело станции, приехавшее из MAM-дампа, минует чистку на приёме и едет
+    /// прямо в базу: без капа здесь гигантская станция осела бы на диске, а
+    /// потом вернулась бы в ленту при загрузке истории (F7).
+    #[test]
+    fn test_гигантская_станция_кладётся_в_базу_капанной() {
+        let dir = TempDir::with_prefix("xmpp-tui-store-cap-").unwrap();
+        let history = Arc::new(Mutex::new(History::open_at(dir.path()).unwrap()));
+        store_message(
+            &history,
+            "me@test",
+            "them@test",
+            &"A".repeat(crate::scrub::MAX_INBOUND_BODY * 2),
+            Direction::Incoming,
+            None,
+            &[],
+            &Author::UNKNOWN,
+        );
+        let h = history.lock().unwrap();
+        let msgs = h.recent("them@test", 10).unwrap();
+        assert_eq!(msgs.len(), 1, "кап не обязан менять число строк");
+        assert!(
+            msgs[0].body.len() <= crate::scrub::MAX_INBOUND_BODY,
+            "в базу легло тело в {} байт",
+            msgs[0].body.len()
         );
     }
 
