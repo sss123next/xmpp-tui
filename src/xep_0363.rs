@@ -513,7 +513,7 @@ pub fn http_error_text(
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(e) = cur {
         let text = collapse_url(&e.to_string(), url);
-        if !text.trim().is_empty() && !parts.iter().any(|p| *p == text) {
+        if !text.trim().is_empty() && !parts.contains(&text) {
             parts.push(text);
         }
         cur = e.source();
@@ -699,7 +699,7 @@ pub fn upload_candidates(items: &minidom::Element, server: &str) -> Vec<Jid> {
         // не хуже (`upload.example.org`, `files.example.org`).
         let hay = format!(
             "{} {}",
-            jid.to_string(),
+            jid,
             child.attr("name").unwrap_or_default()
         )
         .to_lowercase();
@@ -954,7 +954,7 @@ mod tests {
         assert!(path.ends_with(".png"), "расширение потеряно: {path}");
         assert!(!path.contains(' '), "пробел не закодирован: {path}");
         assert!(
-            !path.chars().any(|c| !c.is_ascii()),
+            !!path.is_ascii(),
             "не-ASCII в пути не закодирован: {path}"
         );
     }

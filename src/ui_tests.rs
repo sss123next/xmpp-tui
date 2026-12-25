@@ -3337,11 +3337,11 @@ use crate::test_harness::*;
         assert!(lines[2]
             .spans
             .last()
-            .map_or(false, |s| s.content.contains("code block")));
+            .is_some_and(|s| s.content.contains("code block")));
         assert!(lines[3]
             .spans
             .last()
-            .map_or(false, |s| s.content.contains("ещё строка")));
+            .is_some_and(|s| s.content.contains("ещё строка")));
         // 4: закрывающий ``` — i=4, с отступом
         let line4_joined: String = lines[4].spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(
@@ -3365,7 +3365,7 @@ use crate::test_harness::*;
         assert!(lines[2]
             .spans
             .last()
-            .map_or(false, |s| s.content.contains("fn main")));
+            .is_some_and(|s| s.content.contains("fn main")));
     }
 
 
@@ -4726,7 +4726,7 @@ fn test_mam_render_exhausted_no_latest_on_reactivate() {
         app.activate_buffer(idx);
     }
     // Первый activate отправил Latest
-    assert!(drain_commands(&mut cmd_rx).len() > 0, "Latest cmd on first activate");
+    assert!(!drain_commands(&mut cmd_rx).is_empty(), "Latest cmd on first activate");
 
     // Завершаем сессию
     app.handle_xmpp_event(XmppEvent::MamFinished {
@@ -4754,7 +4754,7 @@ fn test_mam_render_session_active_no_duplicate_latest() {
     let idx = app.buffers.get_or_create_chat("bob@test");
     app.activate_buffer(idx);
 
-    assert!(drain_commands(&mut cmd_rx).len() > 0, "Latest sent on first activate");
+    assert!(!drain_commands(&mut cmd_rx).is_empty(), "Latest sent on first activate");
 
     // Второй activate — session active, без Latest
     app.activate_buffer(idx);

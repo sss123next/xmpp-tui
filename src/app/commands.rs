@@ -968,7 +968,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 // Показываем статус, но для /mam more он уже
                                 // выведен выше
                                 if !message.ends_with('…') {
-                                    active_chat_log_mut(app).push(message.clone().into());
+                                    active_chat_log_mut(app).push(message.clone());
                                 }
                             }
                         }
@@ -1064,8 +1064,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     active_chat_log_mut(app).push(
                         format!(
                             "ℹ Unknown MAM subcommand '{sub_cmd}'. Use: history, more, fillgaps"
-                        )
-                        .into(),
+                        ),
                     );
                 }
             }
@@ -1978,7 +1977,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 log.push("  /ox help              — эта справка".into());
             } else {
                 active_chat_log_mut(app)
-                    .push(format!("ℹ Unknown OX subcommand '{sub}'. Try /ox help").into());
+                    .push(format!("ℹ Unknown OX subcommand '{sub}'. Try /ox help"));
             }
         }
         "/bookmarks" => {

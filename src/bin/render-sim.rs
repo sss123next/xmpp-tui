@@ -151,7 +151,7 @@ fn parse_from(argv: Vec<String>) -> Args {
         let (flag, value) = match argv[i].split_once('=') {
             Some((f, v)) => (f.to_string(), v.to_string()),
             None => {
-                if argv.get(i + 1).map_or(true, |v| v.starts_with("--")) {
+                if argv.get(i + 1).is_none_or(|v| v.starts_with("--")) {
                     (argv[i].clone(), "1".to_string())
                 } else {
                     i += 1;
@@ -993,7 +993,7 @@ fn churn(app: &mut App, room: &str, alice: &Jid, frame: usize) {
         app.handle_xmpp_event(XmppEvent::RoomPresence {
             room: room.into(),
             nick: format!("gUEST{n}"),
-            available: frame % 2 == 0,
+            available: frame.is_multiple_of(2),
             jid: None,
             affiliation: None,
             role: None,

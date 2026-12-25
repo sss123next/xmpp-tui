@@ -709,7 +709,7 @@ fn paint_line(buf: &mut Buffer, area: Rect, y: u16, line: &Line<'_>) {
             // Опция ставится только спорному кластеру: обычная клетка обязана
             // идти штатным путём диффа (там очистка тени широкого глифа и
             // принудительная перезапись, если предыдущий глиф был шире).
-            if advance != symbol.cell_width() as u16 {
+            if advance != symbol.cell_width() {
                 if let Some(forced) = NonZeroU16::new(advance) {
                     cell.set_diff_option(CellDiffOption::ForcedWidth(forced));
                 }

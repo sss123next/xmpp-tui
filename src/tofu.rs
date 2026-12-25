@@ -309,7 +309,7 @@ pub async fn pinned_establish_tls_connection<S: TlsAsyncStream>(
             let data = vec![0u8; 32];
             let data = connection
                 .export_keying_material(data, b"EXPORTER-Channel-Binding", None)
-                .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| Error::Io(std::io::Error::other(e)))?;
             ChannelBinding::TlsExporter(data)
         }
         _ => ChannelBinding::None,
@@ -334,14 +334,14 @@ pub async fn pinned_starttls<S: TlsAsyncStream>(
     stream
         .send(&XmppStreamElement::Starttls(Nonza::Request(Request)))
         .await
-        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
 
     // Ждём <proceed/>.
     loop {
         match stream
             .next()
             .await
-            .map(|v| v.map(|v| v.into_read_error()).flatten())
+            .map(|v| v.and_then(|v| v.into_read_error()))
         {
             Some(Ok(XmppStreamElement::Starttls(Nonza::Proceed(Proceed)))) => break,
             Some(Ok(_)) => continue,
@@ -640,14 +640,14 @@ async fn tofu_starttls<S: TlsAsyncStream>(
     stream
         .send(&XmppStreamElement::Starttls(Nonza::Request(Request)))
         .await
-        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
 
     // Ждём <proceed/>.
     loop {
         match stream
             .next()
             .await
-            .map(|v| v.map(|v| v.into_read_error()).flatten())
+            .map(|v| v.and_then(|v| v.into_read_error()))
         {
             Some(Ok(XmppStreamElement::Starttls(Nonza::Proceed(Proceed)))) => break,
             Some(Ok(_)) => continue,
@@ -669,7 +669,7 @@ async fn tofu_starttls<S: TlsAsyncStream>(
     let root_store = root_store_from_system();
     let inner = WebPkiServerVerifier::builder(Arc::new(root_store))
         .build()
-        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
     let verifier = Arc::new(TofuCertVerifier::new(inner, host.to_owned(), history));
     let config = ClientConfig::builder()
         .dangerous()
@@ -691,7 +691,7 @@ async fn tofu_starttls<S: TlsAsyncStream>(
             let data = vec![0u8; 32];
             let data = connection
                 .export_keying_material(data, b"EXPORTER-Channel-Binding", None)
-                .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| Error::Io(std::io::Error::other(e)))?;
             ChannelBinding::TlsExporter(data)
         }
         _ => ChannelBinding::None,
@@ -821,14 +821,14 @@ pub async fn tofu_probe_fingerprint(
     xmpp_stream
         .send(&XmppStreamElement::Starttls(Nonza::Request(Request)))
         .await
-        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
 
     // 5. Ждём <proceed/>.
     loop {
         match xmpp_stream
             .next()
             .await
-            .map(|v| v.map(|v| v.into_read_error()).flatten())
+            .map(|v| v.and_then(|v| v.into_read_error()))
         {
             Some(Ok(XmppStreamElement::Starttls(Nonza::Proceed(Proceed)))) => break,
             Some(Ok(_)) => continue,
@@ -850,7 +850,7 @@ pub async fn tofu_probe_fingerprint(
     let root_store = root_store_from_system();
     let inner = WebPkiServerVerifier::builder(Arc::new(root_store))
         .build()
-        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
     let (probe_verifier, captured) = ProbeCertVerifier::new(inner);
     let verifier = Arc::new(probe_verifier);
     let config = ClientConfig::builder()
@@ -868,8 +868,7 @@ pub async fn tofu_probe_fingerprint(
 
     // 7. Извлекаем захваченный сертификат и считаем отпечаток.
     let cert_der = captured.lock().unwrap().take().ok_or_else(|| {
-        Error::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        Error::Io(std::io::Error::other(
             "TOFU probe: no certificate captured during TLS handshake",
         ))
     })?;

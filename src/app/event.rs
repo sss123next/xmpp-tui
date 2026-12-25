@@ -288,7 +288,7 @@ impl App {
                         let buf = &self.buffers.buffers[buf_idx];
                         buf.messages.iter().any(|m| {
                             line_to_message_key(m)
-                                .map_or(false, |(b, bod)| b == bare_from && bod == *body)
+                                .is_some_and(|(b, bod)| b == bare_from && bod == *body)
                         })
                     };
                     // Отмечаем получение сообщения для forward-fill (если
@@ -394,7 +394,7 @@ impl App {
                         let buf = &self.buffers.buffers[buf_idx];
                         if buf.messages.iter().any(|m| {
                             line_to_message_key(m)
-                                .map_or(false, |(b, bod)| b == "me" && bod == body)
+                                .is_some_and(|(b, bod)| b == "me" && bod == body)
                         }) {
                             tracing::debug!("OwnMessage dedup: пропускаем «{body}»");
                             return;
@@ -629,7 +629,7 @@ impl App {
                     .push_message(status_idx, format!("│ Fingerprint: {fingerprint}"));
                 self.buffers.push_message(
                     status_idx,
-                    format!("└─ Press [y] to accept, [n] to reject, [Esc] to skip"),
+                    "└─ Press [y] to accept, [n] to reject, [Esc] to skip".to_string(),
                 );
             }
             XmppEvent::Iq(_) => {

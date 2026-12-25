@@ -66,7 +66,7 @@ impl Bookmark {
         if let Some(ref name) = self.name {
             xml.push_str(&format!(r#" name='{}'"#, escape_xml(name)));
         }
-        xml.push_str(">");
+        xml.push('>');
         if let Some(ref nick) = self.nick {
             xml.push_str(&format!(r#"<nick>{}</nick>"#, escape_xml(nick)));
         }
@@ -124,7 +124,7 @@ impl BookmarkEngine {
     /// Вернуть все букмарки.
     pub fn all(&self) -> Vec<&Bookmark> {
         let mut v: Vec<_> = self.bookmarks.values().collect();
-        v.sort_by(|a, b| a.room.to_string().cmp(&b.room.to_string()));
+        v.sort_by_key(|a| a.room.to_string());
         v
     }
 
@@ -666,7 +666,7 @@ mod tests {
     fn test_ник_закладки_отдаётся_по_своей_комнате() {
         let engine = engine_with(FULL);
 
-        assert_eq!(engine.nick_for("room@conf.test").as_deref(), Some("sss"));
+        assert_eq!(engine.nick_for("room@conf.test"), Some("sss"));
         assert_eq!(
             engine.nick_for("other@conf.test"),
             None,

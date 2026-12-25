@@ -1153,7 +1153,7 @@ async fn run(
                                     use std::collections::BTreeMap;
                                     pres.statuses = BTreeMap::from([(
                                         xmpp_parsers::message::Lang::default(),
-                                        current_status.clone().into(),
+                                        current_status.clone(),
                                     )]);
                                 }
                                 if let Err(e) = client.send_stanza(pres.into()).await {
@@ -1318,7 +1318,7 @@ async fn run(
                                 use std::collections::BTreeMap;
                                 pres.statuses = BTreeMap::from([(
                                     xmpp_parsers::message::Lang::default(),
-                                    current_status.clone().into(),
+                                    current_status.clone(),
                                 )]);
                             }
                             if let Err(e) = client.send_stanza(pres.into()).await {
@@ -3823,7 +3823,7 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
                             body,
                             ids,
                             stamp,
-                            no_store: stanza_no_store(&msg_el),
+                            no_store: stanza_no_store(msg_el),
                             queryid: el.attr("queryid").map(|s| s.to_string()),
                         });
                     }
@@ -5094,7 +5094,7 @@ pub(crate) fn upload_route(
                             ft.max_file_size = query
                                 .children()
                                 .find(|c| c.is("x", "jabber:x:data"))
-                                .and_then(|x| xep_0363::parse_max_file_size(x));
+                                .and_then(xep_0363::parse_max_file_size);
                             ft.upload_service = Some(peer.to_string());
                             ft.upload_probes.clear();
                             ft.upload_last_error = None;

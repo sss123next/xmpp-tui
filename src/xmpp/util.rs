@@ -151,10 +151,8 @@ pub fn format_ts(timestamp: i64) -> String {
 /// [`parse_xep0082_stamp`].
 pub fn format_rfc3339(ts: i64) -> Option<String> {
     let dt = time::OffsetDateTime::from_unix_timestamp(ts).ok()?;
-    Some(
-        dt.format(&time::format_description::well_known::Rfc3339)
-            .ok()?,
-    )
+    dt.format(&time::format_description::well_known::Rfc3339)
+            .ok()
 }
 
 /// Имя условия ошибки — то же, что имя элемента в пространстве имён станз

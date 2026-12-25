@@ -234,7 +234,7 @@ pub fn mam_query_to(groupchat: bool, target: &Jid, server: &BareJid) -> Jid {
 /// (сервер ответит `item-not-found`). Пустой `<before/>` — не курсор, а форма
 /// XEP-0059 §2.5 «последняя страница», она осмысленна и в другом архиве.
 pub fn should_ask_local_copy(groupchat: bool, rsm_before: Option<&str>, rsm_after: Option<&str>) -> bool {
-    groupchat && rsm_after.is_none() && rsm_before.map_or(true, |b| b.is_empty())
+    groupchat && rsm_after.is_none() && rsm_before.is_none_or(|b| b.is_empty())
 }
 
 /// Идентификатор вспомогательного запроса локальной копии. Отказ своего
