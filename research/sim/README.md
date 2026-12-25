@@ -31,7 +31,12 @@ for p in ejabberd prosody; do
   nix-store --realise "$o" --add-root $S/gc/$p --indirect
 done
 bash research/sim/mk-tls.sh
-mkdir -p $S/ejabberd $S/prosody
+# `prosody/logs` и `prosody/certs` обязательны: сервер файловые логи и
+# самоподписанные сертификаты сам не создаёт, а prosodyctl перед любой записью
+# проверяет конфиг на запись и при отсутствующем каталоге отказывается
+# регистрировать («not writeable, please correct the errors») — учётки при этом
+# не создаются молча, и каждый прогон на Prosody падает с `NotAuthorized`.
+mkdir -p $S/ejabberd $S/prosody/logs $S/prosody/certs $S/prosody/data
 # Конфиги серверов параметризуются только подменой корня: YAML у ejabberd и
 # ограниченная Lua-песочница у Prosody (configmanager.lua не даёт ни `local`,
 # ни методов строк) переменных окружения не видят.
@@ -48,7 +53,17 @@ sed 's/tester@localhost/lonely@localhost/' $S/sim-2.toml > $S/sim-2-solo.toml
 # сценарий поднимает и гасит шагами. Порт 5434 никем, кроме прокси, не занят.
 sed 's/port = 5322/port = 5434/'  $S/sim-2.toml > $S/sim-2-proxy.toml
 bash research/sim/ejabctl.sh start                      # узел-демон
-bash research/sim/prosody-run.sh &                      # в фоновый процесс
+# Prosody — ОБЯЗАТЕЛЬНО `setsid ... < /dev/null &` и с ЭКСПОРТИРОВАННЫМ
+# `SIM_ROOT`. `nohup` от этого не спасает: без setsid сервер умирает вместе с
+# процессной группой вызвавшей его команды, и всё это время `ss -ltn` честно
+# показывает 5222 — слушает ещё старый процесс, а слушать становится некому в
+# самый неподходящий момент (прогон тогда читает `Connection refused`, а не
+# отказ аутентификации). Без экспорта `SIM_ROOT` `prosody-run.sh` уходит в
+# дефолтный `/tmp/xmpp-srv`, там нет GC-корня, `readlink -f` даёт пустую
+# строку, и `exec` доходит до `/bin/prosody`.
+export SIM_ROOT=$S
+setsid nohup bash research/sim/prosody-run.sh > $S/prosody.out 2>&1 < /dev/null &
+sleep 8; ss -ltn | grep ':5222' || tail -5 $S/prosody.out
 for u in tester peer stranger lonely; do bash research/sim/ejabctl.sh register $u localhost секрет123; done
 P=$(readlink -f $S/gc/prosody)
 for u in tester peer stranger lonely; do
