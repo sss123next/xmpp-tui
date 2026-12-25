@@ -358,6 +358,140 @@ pub fn put_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Адрес PUT-слота: куда именно мы готовы отправить тело файла (XEP-0363 §4).
+///
+/// `put` URL приходит от компонента каким тот захотел, а PUT мы до сих пор
+/// отправляли на любой адрес, который умел разобрать `reqwest`. Разница между
+/// «ссылкой для человека» и «адресом, куда уезжает файл» в том, что второй ещё и
+/// получает тело: слот на `http://169.254.169.254/…` — это запрос метаданных
+/// облака с нашим файлом в теле, слот на `http://10.0.0.7:8080/` — файл внутри
+/// внутренней сети, доставленный руками пользователя, который доверяет своему
+/// XMPP-серверу. Компонент, которому мы верим ровно настолько, чтобы взять у
+/// него слот, — не тот, кому мы верим настолько, чтобы отдать файл.
+///
+/// Правила: `https` — любой хост; `http` — только loopback (стенд, локальный
+/// компонент, имена `.localhost`, которые не уезжают с машины по RFC 6761);
+/// прочие схемы — отказ. Зарезервированные адреса (169.254.0.0/16, 0.0.0.0/8,
+/// fe80::/10, «незаданный») не принимаются и под `https`: шифрование не отменяет,
+/// что адрес зарезервирован не для файлов.
+///
+/// Чего эти правила НЕ закрывают — и не делают вида, что закрыли: DNS
+/// rebinding. Имя `upload.example.org` резолвится уже после проверки и на второй
+/// попытке может указать на 169.254.169.254. Лечится это привязкой резолва
+/// (пины, как `tls_pins` для TLS), а не строчкой в этой функции, и остаётся
+/// известной дырой, а не «закрыто».
+pub fn slot_target(raw: &str) -> Result<reqwest::Url, SlotReject> {
+    let url = reqwest::Url::parse(raw).map_err(|_| SlotReject::Unparsable)?;
+    // Схема раньше хоста: у `file:///etc/passwd` хост пуст, и проверка хоста
+    // выдала бы «хоста нет» там, где настоящий ответ — «так файлы не шлют».
+    let scheme = url.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err(SlotReject::UnsupportedScheme(scheme.to_string()));
+    }
+    // Пустой хост парсер WHATWG у http/https не столько пропускает, сколько
+    // ПЕРЕВОРАЧИВАЕТ: «https:///put/a.png» разворачивается в «https://put/a.png»
+    // — первый сегмент пути становится хостом (замер Red-прогона). Отсекаем до
+    // того, как этот хост вообще появится, иначе PUT уйдёт туда, где в станции
+    // никто не обещал.
+    if empty_authority(raw) {
+        return Err(SlotReject::EmptyHost);
+    }
+    let host = url.host_str().unwrap_or_default();
+    if host.is_empty() {
+        return Err(SlotReject::EmptyHost);
+    }
+    if scheme == "http" && !loopback_host(host) {
+        return Err(SlotReject::PlainHttp(host.to_string()));
+    }
+    // Именованный хост проверяется только по схеме: резолвится он будет после
+    // этой проверки (см. docs про DNS rebinding), а литеральный IP врать не
+    // умеет — его разбираем целиком.
+    if let Some(ip) = host_ip(host) {
+        if reserved_address(ip) {
+            return Err(SlotReject::ReservedAddress(host.to_string()));
+        }
+    }
+    Ok(url)
+}
+
+/// Хост как адрес. Скобки обязательны: `Url::host_str()` отдаёт IPv6 так, как он
+/// выглядит в сериализованной строке — `[::1]`, а `IpAddr::from_str` их не
+/// принимает, и без снятия `[fe80::1]` тихо проходил бы как «не адрес».
+fn host_ip(host: &str) -> Option<std::net::IpAddr> {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+}
+
+/// Есть ли у адреса авторитет (`//хост`). Смотрим исходную строку, а не разбор:
+/// при пустом авторитете `Url` не отказывает, а берёт хост из первого сегмента
+/// пути — «https:///put/a.png» становится «https://put/a.png» и PUT уезжает в
+/// хост, которого в станции не было.
+fn empty_authority(raw: &str) -> bool {
+    match raw.split_once("://") {
+        Some((_, rest)) => matches!(rest.chars().next(), None | Some('/' | '?' | '#')),
+        None => true,
+    }
+}
+
+/// Локален ли хост настолько, что `http` до него ничего не несёт через сеть.
+fn loopback_host(host: &str) -> bool {
+    if let Some(ip) = host_ip(host) {
+        return ip.is_loopback();
+    }
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost")
+}
+
+/// Адреса, которым не отдают файлы ни при каком шифровании.
+fn reserved_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        // 169.254.0.0/16 — агент метаданных облака; 0.0.0.0/8 — «эта сеть».
+        std::net::IpAddr::V4(v4) => v4.is_link_local() || v4.octets()[0] == 0,
+        // fe80::/10 — линк-локальная зона: сосед по каналу, не файл-сервер.
+        std::net::IpAddr::V6(v6) => v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+impl std::error::Error for SlotReject {}
+
+/// Почему PUT на адрес слота не уйдёт (см. [`slot_target`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotReject {
+    /// Адрес не разбирается как URL вообще.
+    Unparsable,
+    /// Схема, по которой тело файла не возят (`file:`, `ftp:`, `gopher:` …).
+    UnsupportedScheme(String),
+    /// Хоста в адресе нет (`https:///put`).
+    EmptyHost,
+    /// `http://` вне loopback — файл идёт открытым текстом через весь маршрут.
+    PlainHttp(String),
+    /// Зарезервированный адрес: метаданные облака, линк-локальная зона,
+    /// «незаданный».
+    ReservedAddress(String),
+}
+
+impl std::fmt::Display for SlotReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SlotReject::Unparsable => write!(f, "адрес слота не разбирается как URL"),
+            SlotReject::UnsupportedScheme(scheme) => {
+                write!(f, "схема `{scheme}` не годится для PUT: нужен http или https")
+            }
+            SlotReject::EmptyHost => write!(f, "в адресе слота нет хоста"),
+            SlotReject::PlainHttp(host) => {
+                write!(f, "http:// на `{host}` вне loopback: файл ушёл бы открытым текстом")
+            }
+            SlotReject::ReservedAddress(host) => write!(
+                f,
+                "адрес слота `{host}` зарезервирован (метаданные, линк-локальная зона \
+                 или «незаданный»)"
+            ),
+        }
+    }
+}
+
 /// Строка ошибки HTTP-запроса загрузки: URL и вся цепочка причин.
 ///
 /// `Display` у `reqwest::Error` односложен — «error sending request for url
@@ -841,6 +975,119 @@ mod tests {
         assert!(
             line.contains("rustls-tls-native-roots"),
             "reqwest собран без системных корней, аплоад не увидит CA системы: {line}"
+        );
+    }
+
+    // --- Адрес слота (F5): PUT уезжает только туда, куда мы согласны отдать файл ---
+
+    #[test]
+    fn test_https_слот_принимается() {
+        let long = "https://upload.example.org/put/7d9f/\
+                    %D1%81%D0%BD%D0%B8%D0%BC%D0%BE%D0%BA.png";
+        let got = slot_target(long);
+        assert!(
+            got.is_ok(),
+            "https-слот законного компонента отвергнут: {got:?}"
+        );
+    }
+
+    #[test]
+    fn test_http_на_loopback_принимается() {
+        // Стенд и локальный компонент: ejabberd стенда отдаёт слот на
+        // 127.0.0.1:5380, и требовать от него сертификат — значит не иметь
+        // стенда вовсе.
+        for addr in ["http://127.0.0.1:5380/upload", "http://[::1]:5380/upload"] {
+            assert!(slot_target(addr).is_ok(), "loopback-слот отвергнут: {addr}");
+        }
+    }
+
+    #[test]
+    fn test_имя_под_localhost_считается_локальным() {
+        // Prosody стенда выдаёт слот как `http://upload.localhost:5280/…`;
+        // имя из `.localhost` не уходит с машины (RFC 6761), маршрут у него
+        // нулевой.
+        assert!(
+            slot_target("http://upload.localhost:5280/x").is_ok(),
+            "слот на .localhost отвергнут — Prosody стенда перестанет загружать"
+        );
+    }
+
+    #[test]
+    fn test_обычный_http_вне_loopback_отвергается() {
+        // Не шифруется ≠ безопасно: файл уходит открытым текстом через весь
+        // маршрут, и достаточно компонента, который экономит на сертификате.
+        assert_eq!(
+            slot_target("http://files.example.org/put/a.png"),
+            Err(SlotReject::PlainHttp("files.example.org".into())),
+            "открытый http чужому хосту нельзя"
+        );
+    }
+
+    #[test]
+    fn test_слот_на_адресе_метаданных_отвергается() {
+        // 169.254.169.254 — не «ещё один хост», а локальный агент облака, который
+        // на PUT с телом ответит токеном роли. Шифрование тут не при чём —
+        // потому отказ и под https.
+        assert_eq!(
+            slot_target("https://169.254.169.254/latest/meta-data/iam/security-credentials/"),
+            Err(SlotReject::ReservedAddress("169.254.169.254".into())),
+            "адрес метаданных облака не может быть адресом слота"
+        );
+    }
+
+    #[test]
+    fn test_ipv6_link_local_отвергается() {
+        // Адрес называется так, как пришёл в слоте — со скобками: это цитата из
+        // ответа сервера, а не наша нормализация.
+        assert_eq!(
+            slot_target("https://[fe80::1]/put"),
+            Err(SlotReject::ReservedAddress("[fe80::1]".into())),
+            "линк-локальный адрес — соседи по каналу, не файл-сервер"
+        );
+    }
+
+    #[test]
+    fn test_незаданный_адрес_отвергается() {
+        assert_eq!(
+            slot_target("https://0.0.0.0/put"),
+            Err(SlotReject::ReservedAddress("0.0.0.0".into())),
+            "0.0.0.0/8 — «эта сеть», туда не отправляют файлы"
+        );
+    }
+
+    #[test]
+    fn test_чужая_схема_отвергается() {
+        for addr in [
+            "file:///etc/passwd",
+            "ftp://files.example.org/a.png",
+            "gopher://127.0.0.1:110/",
+        ] {
+            assert!(
+                matches!(slot_target(addr), Err(SlotReject::UnsupportedScheme(_))),
+                "PUT по чужой схеме недопустим: {addr}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_адрес_без_хоста_отвергается() {
+        // Хуже пустого хоста — его подмена. `Url::parse("https:///put/a.png")` не
+        // отказывает, а разворачивает адрес в «https://put/a.png»: хостом
+        // становится первый сегмент пути (замер Red-прогона), и PUT поехал бы в
+        // произвольный домен, которого в станции не было.
+        assert_eq!(
+            slot_target("https:///put/a.png").err(),
+            Some(SlotReject::EmptyHost),
+            "адрес без хоста не должен проходить ни на одном уровне"
+        );
+    }
+
+    #[test]
+    fn test_не_адрес_отвергается_а_не_паникует() {
+        assert_eq!(
+            slot_target("это не адрес").err(),
+            Some(SlotReject::Unparsable),
+            "неразбираемый адрес обязан отказывать, а не падать"
         );
     }
 

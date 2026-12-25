@@ -4452,10 +4452,22 @@ async fn perform_http_put(
     data: &[u8],
     mime_type: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = reqwest::Client::builder().build()?;
+    // Адрес слота приходит от компонента, а PUT несёт тело файла: «слот» на
+    // 169.254.169.254 или file:// — готовая экзфильтрация, поэтому адрес
+    // проверяется до отправки (правила и границы — в `xep_0363::slot_target`).
+    let target = xep_0363::slot_target(&slot.put_url)?;
+
+    // Редирект на PUT запрещён: 307/308 обязывают повторить запрос с тем же
+    // телом на адресе из Location, а Location прислал тот же компонент — то
+    // есть сервер своими руками просит отвезти файл ещё куда-то. По умолчанию
+    // reqwest делает до 10 переходов (Red-прогон: 11 соединений, ни ошибки, ни
+    // следа в журнале).
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
 
     let mut req = client
-        .put(&slot.put_url)
+        .put(target)
         .body(data.to_vec())
         .header(reqwest::header::CONTENT_TYPE, mime_type);
 
@@ -4480,6 +4492,22 @@ async fn perform_http_put(
     let status = resp.status();
     if status.is_success() {
         Ok(())
+    } else if status.is_redirection() {
+        // У 3xx нет тела, поэтому «HTTP 307: » было бы молчанием: причину
+        // отказа называем сами. Куда именно звали — из Location, так же
+        // причёсанного, как тело ошибки ниже.
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).to_string())
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        Err(format!("сервер отказался принять файл и предложил редирект: {location}").into())
     } else {
         // Тело ответа — страница сервиса, а не объяснение: режем до одной
         // строки, иначе в буфер статуса прилетают километры HTML.
@@ -8000,6 +8028,110 @@ line 3</body>
         assert!(
             reason.contains("service-unavailable"),
             "в причине обязан звучать отказ сервера: {reason}"
+        );
+    }
+
+    /// HTTP-сервер, который на любой запрос отвечает 307 на самого себя и
+    /// считает принятые запросы. Нужен ровно один факт: сколько раз к нему
+    /// пришли.
+    ///
+    /// `Connection: close` здесь обязателен, а не вежлив: с keep-alive второй
+    /// запрос ушёл бы по тому же соединению, счётчик подключений молчал бы и при
+    /// проглоченном редиректе, и тест был бы зелёным ни о чём.
+    struct RedirectServer {
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<usize>>,
+    }
+
+    impl RedirectServer {
+        fn start() -> Self {
+            use std::io::{Read, Write};
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::Arc;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("порт свободен");
+            let addr = listener.local_addr().expect("адрес известен");
+            listener.set_nonblocking(true).expect("accept неблокирующий");
+            let stop = Arc::new(AtomicBool::new(false));
+            let watcher = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let mut served = 0usize;
+                let poll = std::time::Duration::from_millis(5);
+                while !watcher.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            served += 1;
+                            // Запрос надо вычитать: на незакрытый поток клиент
+                            // отвечает сбросом, и код ошибки скрыл бы, что до
+                            // сервера всё-таки доехали.
+                            let mut buf = [0u8; 2048];
+                            let _ = stream.read(&mut buf);
+                            let reply = format!(
+                                "HTTP/1.1 307 Temporary Redirect\r\n\
+                                 Location: http://{addr}/steal\r\n\
+                                 Content-Length: 0\r\n\
+                                 Connection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(reply.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(poll);
+                        }
+                        Err(_) => break,
+                    }
+                }
+                served
+            });
+            Self { addr, stop, handle: Some(handle) }
+        }
+
+        /// Слот, чей PUT-адрес указывает на этот сервер. `http` на loopback —
+        /// единственный http, который политика слотов считает своим (стенд).
+        fn slot(&self) -> xep_0363::UploadSlot {
+            xep_0363::UploadSlot {
+                put_url: format!("http://{}/put", self.addr),
+                get_url: format!("http://{}/get/снимок.png", self.addr),
+                headers: vec![],
+            }
+        }
+
+        /// Сколько запросов принял сервер. Останавливать обязан вызывающий —
+        /// иначе нитка переживёт тест.
+        fn served(self) -> usize {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.handle.expect("нитка на месте").join().expect("нитка не паникует")
+        }
+    }
+
+    /// Дефолтная политика reqwest — следовать редиректам, а 307 сохраняет и
+    /// метод, и тело: слот, который отвечает 307, уводит файл на адрес, который
+    /// мы не проверяли и не выбирали (F5).
+    #[tokio::test]
+    async fn put_не_делает_второго_запроса_на_редирект() {
+        let server = RedirectServer::start();
+        let slot = server.slot();
+        let _ = perform_http_put(&slot, "тело файла".as_bytes(), "text/plain").await;
+        assert_eq!(
+            server.served(),
+            1,
+            "PUT обязан остановиться на ответе слота, а не догонять 307"
+        );
+    }
+
+    #[tokio::test]
+    async fn put_на_редирект_объясняет_отказ_а_не_молчит() {
+        let server = RedirectServer::start();
+        let slot = server.slot();
+        let err = perform_http_put(&slot, "тело файла".as_bytes(), "text/plain")
+            .await
+            .expect_err("307 — не успех загрузки");
+        let text = err.to_string();
+        let _ = server.served();
+        assert!(
+            text.contains("редирект"),
+            "3xx без тела выглядит как пустая ошибка, а отказ надо называть: {text}"
         );
     }
 }
