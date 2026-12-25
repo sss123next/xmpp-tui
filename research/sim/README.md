@@ -43,6 +43,10 @@ cp research/sim/sim-ejabberd.toml $S/sim-2.toml && cp research/sim/sim-prosody.t
 # подписчика (иначе «чужие» реплики неотличимы от ростерных).
 sed 's/port = 5222/port = 5999/'  $S/sim-1.toml > $S/sim-offline.toml
 sed 's/tester@localhost/lonely@localhost/' $S/sim-2.toml > $S/sim-2-solo.toml
+# П.14 рвёт транспорт посреди сессии: клиент ходит не на ejabberd напрямую, а
+# на socat-прокси (`socat TCP-LISTEN:5434,fork TCP:127.0.0.1:5322`), который
+# сценарий поднимает и гасит шагами. Порт 5434 никем, кроме прокси, не занят.
+sed 's/port = 5322/port = 5434/'  $S/sim-2.toml > $S/sim-2-proxy.toml
 bash research/sim/ejabctl.sh start                      # узел-демон
 bash research/sim/prosody-run.sh &                      # в фоновый процесс
 for u in tester peer stranger lonely; do bash research/sim/ejabctl.sh register $u localhost секрет123; done

@@ -15,6 +15,7 @@ pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc
 pub use ox::{OxState, OxKeyCache};
 
 use futures::stream::StreamExt;
+use futures::TryFutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -553,14 +554,206 @@ impl XmppClient {
 
         let history_clone = history.clone();
         tokio::spawn(async move {
-            if let Err(e) = run(account, password, &event_tx, cmd_rx, history, initial_show, initial_status, initial_mood_name, initial_mood_text).await {
-                let msg = format!("XMPP task failed: {e}");
-                tracing::error!("{msg}");
-                let _ = event_tx.send(XmppEvent::Error(msg));
-            }
+            // Паника внутри разбора станции не должна превращать клиента в
+            // «TUI живой, сообщений нет»: надзор ловит её, докладывает и
+            // поднимает поток заново — пока хватает бюджета подряд идущих.
+            // Всё нужное попытке живёт в `Attempt` у надзора, а не в замыкании:
+            // иначе паника унесла бы с собой и канал команд, и настройки.
+            let attempt = Attempt {
+                account: &account,
+                password: &password,
+                event_tx: &event_tx,
+                cmd_rx,
+                history,
+                initial_show,
+                initial_status,
+                initial_mood_name,
+                initial_mood_text,
+            };
+            let supervisor = supervise(
+                attempt,
+                run_attempt,
+                |msg| {
+                    tracing::error!("{msg}");
+                    let _ = event_tx.send(XmppEvent::Error(msg));
+                },
+            );
+            let _ = supervisor.await;
         });
 
         (Self { cmd_tx, history: history_clone }, event_rx)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Надзор за XMPP-потоком (F9)
+// ---------------------------------------------------------------------------
+
+/// Подряд идущих паник, после которых надзор сдаётся. Пять — не «потерпеть
+/// лишнее»: поток, падающий на разборе станции, упадёт и в шестой раз, а
+/// бесконечные подъёмы жгут CPU и серверные логи до конца сессии.
+const PANIC_BUDGET: u32 = 5;
+
+/// Попытка, прожившая дольше этого, считается удачной: счётчик паник обнуляется.
+/// Без этого правила паника раз в сутки со временем сложилась бы в «бюджет» и
+/// клиент сдался бы против сервера, который в порядке.
+const PANIC_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Что надзор решает после паники.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterPanic {
+    /// Поднять поток ещё раз; `streak` — номер подряд идущей паники, `wait` —
+    /// пауза перед подъёмом.
+    Retry {
+        streak: u32,
+        wait: std::time::Duration,
+    },
+    /// Подряд `streak` паник: молчаливый труп хуже честного отказа, поэтому
+    /// окончательный `Error` и остановка.
+    GiveUp { streak: u32 },
+}
+
+/// Решение надзора: `streak` паник подряд уже видели, последняя прожила
+/// `lived`.
+fn panic_step(streak: u32, lived: std::time::Duration) -> AfterPanic {
+    // Долго живый поток начинает серию заново: паника раз в сутки со временем
+    // сложилась бы в «бюджет», и клиент сдался бы против исправного сервера.
+    let streak = if lived >= PANIC_STALE_AFTER { 1 } else { streak + 1 };
+    // Считается ли последняя паника пятой — здесь: после PANIC_STALE_AFTER
+    // попытки подъёмов больше не будет, и пятый раз долбить сервер бессмысленно.
+    if streak >= PANIC_BUDGET {
+        return AfterPanic::GiveUp { streak };
+    }
+    // 1, 2, 4, 8 с. Сервер, на котором всё падает, не следует долбить с одной
+    // частотой; сдвиг не переполнится — до GiveUp остаётся запас.
+    AfterPanic::Retry { streak, wait: std::time::Duration::from_secs(1 << (streak - 1)) }
+}
+
+/// Итог надзора.
+#[derive(Debug, PartialEq, Eq)]
+enum Supervision {
+    /// Поток завершился сам (успех либо фатальная ошибка) — надзор не вмешивался.
+    Done,
+    /// Бюджет исчерпан; `attempts` — сколько попыток сделали.
+    GaveUp { attempts: u32 },
+}
+
+/// Человекочитаемая причина из payload'а паники (обычно `&str` или `String`).
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "паника без сообщения".to_owned()
+    }
+}
+
+/// Всё, что нужно одной попытке прожить XMPP-сессию. Это собственность
+/// надзора, а не замыкания: после паники всё перечисленное остаётся на месте
+/// (в первую очередь — приёмник команд, иначе TUI остались бы живые кнопки, но
+/// мёртвый канал), и `run` поднимается заново на тех же данных.
+struct Attempt<'a> {
+    account: &'a AccountConfig,
+    password: &'a str,
+    event_tx: &'a mpsc::UnboundedSender<XmppEvent>,
+    cmd_rx: mpsc::UnboundedReceiver<XmppCommand>,
+    history: Arc<Mutex<History>>,
+    initial_show: Option<String>,
+    initial_status: Option<String>,
+    initial_mood_name: Option<String>,
+    initial_mood_text: Option<String>,
+}
+
+/// Одна попытка: `run` на полях `Attempt`. Разбор на поля здесь обязателен —
+/// `run` одновременно хочет `&mut` приёмник и общие ссылки на остальные, а
+/// целиком по `&mut` ему не отдать.
+fn run_attempt<'c, 'a>(
+    ctx: &'c mut Attempt<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'c>> {
+    let Attempt {
+        account,
+        password,
+        event_tx,
+        cmd_rx,
+        history,
+        initial_show,
+        initial_status,
+        initial_mood_name,
+        initial_mood_text,
+    } = ctx;
+    Box::pin(
+        run(
+            account,
+            password,
+            event_tx,
+            cmd_rx,
+            history,
+            initial_show.as_deref(),
+            initial_status.as_deref(),
+            initial_mood_name.as_deref(),
+            initial_mood_text.as_deref(),
+        )
+        .map_err(|e| format!("XMPP task failed: {e}")),
+    )
+}
+
+/// Гоняет `attempt` (одна попытка прожить XMPP-сессию до конца), ловя паники.
+///
+/// `ctx` надзор держит у себя и одалживает попытке на один запуск — отсюда
+/// `for<'x>` в сигнатуре: будущее попытки живёт ровно пока одолжено.
+///
+/// `report` — единственная ниточка к пользователю: всё, что надзор решил,
+/// обязательно оборачивается строкой в журнале, иначе перезапуск выглядел бы
+/// как нормальная работа.
+async fn supervise<Ctx, A>(
+    mut ctx: Ctx,
+    mut attempt: A,
+    mut report: impl FnMut(String),
+) -> Supervision
+where
+    A: for<'x> FnMut(
+        &'x mut Ctx,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'x>,
+    >,
+{
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    let mut streak = 0u32;
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        let began = tokio::time::Instant::now();
+        match AssertUnwindSafe(attempt(&mut ctx)).catch_unwind().await {
+            Ok(Ok(())) => return Supervision::Done,
+            Ok(Err(e)) => {
+                report(e);
+                return Supervision::Done;
+            }
+            Err(payload) => {
+                let reason = panic_text(payload.as_ref());
+                match panic_step(streak, began.elapsed()) {
+                    AfterPanic::Retry { streak: s, wait } => {
+                        streak = s;
+                        report(format!(
+                            "XMPP-поток упал (паника {s}/{PANIC_BUDGET}): {reason} \
+                             — поднимаю через {} с",
+                            wait.as_secs()
+                        ));
+                        tokio::time::sleep(wait).await;
+                    }
+                    AfterPanic::GiveUp { streak: s } => {
+                        report(format!(
+                            "XMPP-поток паникует {s}-й раз подряд: {reason} \
+                             — больше не поднимаю"
+                        ));
+                        return Supervision::GaveUp { attempts };
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -694,16 +887,20 @@ pub(crate) fn next_message_id() -> String {
 /// 2. Создаёт клиента по `account.network` (`build_client`) — без `.await`
 /// 3. В цикле обрабатывает события и команды
 /// 4. При разрыве — переподключается с экспоненциальной задержкой
+///
+/// Всё, что переживает перезапуск после паники (F9), здесь занято, а не
+/// передано по значению: канал команд живёт у надзора (`supervise`) и
+/// передаётся на каждую попытку занятым.
 async fn run(
-    account: AccountConfig,
-    password: String,
+    account: &AccountConfig,
+    password: &str,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
-    mut cmd_rx: mpsc::UnboundedReceiver<XmppCommand>,
-    history: Arc<Mutex<History>>,
-    initial_show: Option<String>,
-    initial_status: Option<String>,
-    initial_mood_name: Option<String>,
-    initial_mood_text: Option<String>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<XmppCommand>,
+    history: &Arc<Mutex<History>>,
+    initial_show: Option<&str>,
+    initial_status: Option<&str>,
+    initial_mood_name: Option<&str>,
+    initial_mood_text: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare_jid: BareJid = account.jid.parse()?;
     let connect_jid = connection_jid(&bare_jid, account.resource.as_deref())?;
@@ -829,7 +1026,7 @@ async fn run(
 
         // Собираем клиента (TOFU-верификатор сохранит pin в рантайме,
         // если пользователь уже подтвердил и pin ещё не в БД).
-        let mut client = build_client(dns, &account, connect_jid.clone(), &password, history.clone());
+        let mut client = build_client(dns, account, connect_jid.clone(), password, history.clone());
 
         // Полным JID с ресурсом: иначе по логу не проверить, подхватился ли
         // `account.resource` — а в <bind/> уходит именно он.
@@ -848,17 +1045,17 @@ async fn run(
                 let xml = format!("<{name} xmlns='{}'/>", ns::MOOD);
                 let elem = xml.parse::<minidom::Element>().ok()?;
                 let variant = MoodVariant::try_from(elem).ok()?;
-                Some((variant, initial_mood_text.clone()))
+                Some((variant, initial_mood_text.map(str::to_owned)))
             })
         };
         // Текущий статус (presence show + status text)
-        let mut current_show: PresenceShow = match initial_show.as_deref() {
+        let mut current_show: PresenceShow = match initial_show {
             Some("away") => PresenceShow::Away,
             Some("dnd") => PresenceShow::Dnd,
             Some("xa") => PresenceShow::Xa,
             _ => PresenceShow::Chat,
         };
-        let mut current_status: String = initial_status.clone().unwrap_or_default();
+        let mut current_status: String = initial_status.unwrap_or_default().to_owned();
         // Флаг: хоть раз успешно подключились в этой итерации reconnect-цикла
         let mut ever_been_online = false;
         // Комнаты, в которые входили в этой сессии. Запасной опознователь
@@ -893,7 +1090,7 @@ async fn run(
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
 
-                            if !handle_event(event, &mut client, event_tx, &history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -930,7 +1127,7 @@ async fn run(
                                 if account.upload.enabled {
                                     discover_upload_service(
                                         &mut client,
-                                        &account,
+                                        account,
                                         &mut ft_state,
                                         event_tx,
                                     ).await;
@@ -974,7 +1171,7 @@ async fn run(
                             // заведут вторую строку.
                             let ids = id.map(|v| vec![(v, IdKind::Origin)]).unwrap_or_default();
                             store_message(
-                                &history,
+                                history,
                                 &account.jid,
                                 &to.to_string(),
                                 &body,
@@ -1018,10 +1215,14 @@ async fn run(
                             // них окажутся и те, что вне окна начальной
                             // выгрузки.
                             let start: Option<String> = start_str;
-                            let server = account.jid.parse::<BareJid>()
-                                .expect("account JID must be a valid bare JID for MAM routing");
+                            // Голый JID разобран ещё на входе в `run` (там `?`,
+                            // а не паника). Вторичный parse оставлял `.expect`
+                            // внутри цикла станций — взведённый пистолет, а с F9
+                            // надзор отстреливает по нему все 5 попыток бюджета.
                             if let Err(e) = request_mam_for_jid(
-                                &mut client, &to, start.as_deref(), max, end, groupchat, &server, &mut mam_targets, no_with_filter, rsm_before.as_deref(), rsm_after.as_deref(),
+                                &mut client, &to, start.as_deref(), max, end, groupchat,
+                                &bare_jid, &mut mam_targets, no_with_filter,
+                                rsm_before.as_deref(), rsm_after.as_deref(),
                             ).await {
                                 tracing::warn!("MAM request for {to} failed: {e}");
                             }
@@ -1186,7 +1387,7 @@ async fn run(
                             }
                         }
                         Some(XmppCommand::Search { query }) => {
-                            let items = search_items(&history, &query);
+                            let items = search_items(history, &query);
                             let _ = event_tx.send(XmppEvent::SearchResult {
                                 query: Some(query),
                                 items,
@@ -1292,7 +1493,7 @@ async fn run(
                         Some(XmppCommand::FileTransfer(cmd)) => {
                             handle_ft_command(
                                 cmd, &mut client, event_tx, &mut ft_state,
-                                &account.upload, &history, &account.jid,
+                                &account.upload, history, &account.jid,
                             ).await;
                         }
                         Some(XmppCommand::Disconnect) | None => {
@@ -6354,6 +6555,115 @@ mod tests {
             Ok(None) => panic!("channel closed"),
             Err(_) => panic!("timeout"),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Надзор за XMPP-потоком (F9)
+    // -----------------------------------------------------------------------
+
+    /// Фейковая «попытка прожить сессию»: паникует на первом запуске, на
+    /// втором — завершается сама. Счётчик в `Arc<AtomicU32>`: попытку держит
+    /// `tokio::spawn`, потому будущее обязано быть `Send` — `Rc`/`Cell` отпадают.
+    fn panics_once(
+        counter: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> impl FnMut(
+        &mut (),
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
+    > {
+        move |_| {
+            let counter = counter.clone();
+            Box::pin(async move {
+                let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n == 1 {
+                    panic!("разбор станции упал");
+                }
+                Ok::<(), String>(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_паника_не_убивает_поток_а_поднимает_его() {
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        supervise((), panics_once(started.clone()), |_| {}).await;
+        assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), 2,
+            "после паники поток обязан быть поднят заново, а не оставить клиента \
+             молчащим навек");
+    }
+
+    #[tokio::test]
+    async fn test_надзор_не_молчит_о_панике() {
+        let lines: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let sink = lines.clone();
+        supervise(
+            (),
+            panics_once(std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0))),
+            move |m| sink.lock().unwrap().push(m),
+        )
+        .await;
+        let held = lines.lock().unwrap().join("\n");
+        assert!(held.contains("разбор станции упал"),
+            "перезапуск без строки в журнале выглядит как нормальная работа: {held:?}");
+    }
+
+    #[tokio::test]
+    async fn test_пять_паник_подряд_останавливают_надзор() {
+        // Пауза растёт как 1,2,4,8 с: в tokio не включён `test-util`, потому
+        // `start_paused` недоступен и тест идёт реальное время.
+        let verdict = supervise(
+            (),
+            |_ctx: &mut ()| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
+            > { Box::pin(async move { panic!("падает всегда") }) },
+            |_| {},
+        )
+        .await;
+        assert_eq!(verdict, Supervision::GaveUp { attempts: PANIC_BUDGET },
+            "бюджет подряд идущих паник — {PANIC_BUDGET}, дальше крутить диск бессмысленно");
+    }
+
+    #[tokio::test]
+    async fn test_штатное_завершение_не_перезапускает_поток() {
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let n = started.clone();
+        let verdict = supervise(
+            (),
+            move |_ctx: &mut ()| {
+                let n = n.clone();
+                Box::pin(async move {
+                    n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok::<(), String>(())
+                })
+            },
+            |_| {},
+        )
+        .await;
+        assert_eq!(verdict, Supervision::Done,
+            "/disconnect — не повод поднимать поток из мёртвых");
+        assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), 1,
+            "штатно отработавший поток запускается ровно один раз");
+    }
+
+    #[test]
+    fn test_минута_живого_потока_обнуляет_счётчик_паник() {
+        let step = panic_step(4, std::time::Duration::from_secs(61));
+        assert_eq!(step, AfterPanic::Retry { streak: 1, wait: std::time::Duration::from_secs(1) },
+            "паника после долгой живой работы — первая подряд, а не пятая");
+    }
+
+    #[test]
+    fn test_пауза_перед_подъёмом_растёт_с_номером_паники() {
+        let waits = (0..PANIC_BUDGET - 1)
+            .map(|s| match panic_step(s, std::time::Duration::from_secs(1)) {
+                AfterPanic::Retry { wait, .. } => wait.as_secs(),
+                AfterPanic::GiveUp { .. } => {
+                    panic!("стек {s} не должен исчерпывать бюджет")
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(waits, vec![1, 2, 4, 8],
+            "сервер, на котором всё падает, не следует долбить с одной и той же частотой");
     }
 
     // -----------------------------------------------------------------------
