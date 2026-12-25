@@ -4,18 +4,15 @@
 # этом стенде отвечает своей реализацией XEP-0237, так что прогон заодно
 # проверяет, что развилка не привязана к манере ejabberd.
 #
-# Ростер `tester@localhost` на Prosody пуст (учётки заведены prosodyctl-ом,
-# контактов никто не добавлял) — заодно это вариант «контактов нет вообще»,
-# ради которого правило и заведено: пустой roster result обязан быть принят
-# как «дошли», иначе парковка не включилась бы никогда.
-#
-# Ожидания — по содержимому экрана (`wait-line:`). Маркер `▸ ` в таб-баре —
-# признак именно активной вкладки: появление ярлыка чата ещё не значит, что
-# экран переключился (так и случилось в первом прогоне на ejabberd).
-#
-# Тексты реплик не должны повторяться между прогонами: станция того же тела
-# возвращается в чат из истории, и `wait-line:` довольствуется старой строкой,
-# ещё пока пир поднимается.
+# Ростер `tester@localhost` на Prosody пуст на ЧИСТОМ стенде (учётки заведены
+# prosodyctl-ом, контактов никто не добавлял) — заодно это вариант «контактов нет
+# вообще», ради которого правило и заведено: пустой roster result обязан быть
+# принят как «дошли», иначе парковка не включилась бы никогда. Пуст он, однако,
+# только до первого прогона: клиент на первую реплику сам просит подписку
+# (`implicit_subscribe`, src/xmpp/mod.rs:2171), пир её одобряет, и запись
+# оседает в ростере — на повторе `in_roster = true`, и `? Strangers` не
+# появляется. Отсюда шаг-чистка перед сценой (механика и обоснование — в
+# `p6-strangers.txt`, там же разобран журнал покрасневшего повтора).
 #
 #Prosody 13.0.8 (:5222), sim-1.toml; вторая сторона — peer.py от
 #stranger@localhost с тем же портом. Отдельный SIM_ROOT даёт чистый каталог
@@ -23,7 +20,9 @@
 wait-socket:30
 pause:6
 cap:старт-prosody
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5222 --mode message --to tester@localhost --text 'слоны со скидкой партии E'" 2>&1 | tail -3
+sh:cd "$REPO" && timeout 60 nix-shell -p python313Packages.slixmpp --command "python -u research/sim/peer.py --jid tester@localhost/seed --port ${SIM_PEER_PORT:-5222} --mode roster --to stranger@localhost --subscription remove --timeout 15" > "$R/чистка-ростера.txt" 2>&1
+pause:4
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5222 --mode message --to tester@localhost --text 'слоны со скидкой партии I'" 2>&1 | tail -3
 wait-line:Strangers
 pause:1
 cap:незнакомец-в-отдельной-вкладке-prosody
@@ -32,7 +31,7 @@ ctl:Enter
 wait-line:▸ stranger@localhost
 pause:1
 cap:чат-стал-видимым-prosody
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5222 --mode message --to tester@localhost --text 'реплика в открытый чат партии F'" 2>&1 | tail -3
-wait-line:реплика в открытый чат партии F
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5222 --mode message --to tester@localhost --text 'реплика в открытый чат партии J'" 2>&1 | tail -3
+wait-line:реплика в открытый чат партии J
 pause:2
 cap:реплика-пришла-в-чат-prosody

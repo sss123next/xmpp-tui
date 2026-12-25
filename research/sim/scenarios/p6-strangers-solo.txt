@@ -15,6 +15,15 @@
 # возвращается в чат из истории, и `wait-line:` довольствуется старой строкой,
 # ещё пока пир поднимается.
 #
+# «Ростер пуст» — состояние, которое надо ВОССТАНАВЛИТЬ перед прогоном, а не
+# свойство аккаунта: клиент на первую входящую реплику сам просит подписку
+# (`implicit_subscribe`, src/xmpp/mod.rs:2171), пир её одобряет, и
+# `stranger@localhost` оседает в ростере `lonely@localhost` на сервере. На
+# повторе `in_roster = true` — парковки нет, и клетка краснеет при исправном
+# клиенте (2026-12-26: журнал клетки —
+# roster_keys=["stranger@localhost", "lonely@localhost"]). Счищаем запись
+# вторым ресурсом владельца; механика и разбор — в `p6-strangers.txt`.
+#
 #ejabberd 26.09, sim-2-solo.toml (:5322), SIM_JID=lonely@localhost; вторая
 #сторона — peer.py от stranger@localhost. Порт пира — `${SIM_PEER_PORT}`
 # (5322 ejabberd / 5222 Prosody), как в p7-remove-seeded.txt: сценарий переносим
@@ -23,7 +32,9 @@
 wait-socket:30
 pause:6
 cap:старт-пустой-ростер
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to lonely@localhost --text 'одинокий, купите слонов партии C'" 2>&1 | tail -3
+sh:cd "$REPO" && timeout 60 nix-shell -p python313Packages.slixmpp --command "python -u research/sim/peer.py --jid lonely@localhost/seed --port ${SIM_PEER_PORT:-5322} --mode roster --to stranger@localhost --subscription remove --timeout 15" > "$R/чистка-ростера.txt" 2>&1
+pause:4
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to lonely@localhost --text 'одинокий, купите слонов партии K'" 2>&1 | tail -3
 wait-line:Strangers
 pause:1
 cap:незнакомец-при-пустом-ростере
@@ -32,7 +43,7 @@ ctl:Enter
 wait-line:▸ stranger@localhost
 pause:1
 cap:чат-стал-видимым-соло
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to lonely@localhost --text 'вторая реплика уже в чате соло партии D'" 2>&1 | tail -3
-wait-line:вторая реплика уже в чате соло партии D
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to lonely@localhost --text 'вторая реплика уже в чате соло партии L'" 2>&1 | tail -3
+wait-line:вторая реплика уже в чате соло партии L
 pause:2
 cap:реплика-пришла-в-чат-соло

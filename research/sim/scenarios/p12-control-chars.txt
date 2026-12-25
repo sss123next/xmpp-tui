@@ -34,7 +34,15 @@
 #   `list-windows -F '#W'` — оно же переименовывается OSC 0/2.
 # * Тексты реплик не должны повторяться между прогонами: та же строка
 #   возвращается в чат из истории, и `wait-line:` удовлетворяется старой
-#   репликой (README, «Грабли»). Маркер этого прогона — `хвост-п12-2614`.
+#   репликой (README, «Грабли»). Здесь ловушка тяжелее, чем кажется, и прогон
+#   2026-12-26 на ней и покраснел: совпавшее тело отсекается НЕ только
+#   `wait-line:` — живой показ станции, уже найденной в истории, молча
+#   пропускают («MAM: такая станза уже в истории, показ пропускаем»), а архивная
+#   выкладка доедает её через `MAM dedup` (журнал клетки п17, 23:08:40:
+#   «пропускаем „ссылка: … хвост-п12-2626“»). Расхождение оттого и живёт: в
+#   базе на следующий прогон строка лежит, а на экране её нет, и клетка
+#   краснеет как пропавшая доставка. Маркер этого прогона — `хвост-п12-2626`
+#   (перед каждым прогоном — поднимать).
 #
 #ejabberd 26.09, sim-2.toml (:5322); вторая сторона — peer.py от peer@localhost.
 wait-socket:30
@@ -46,8 +54,8 @@ wait-line:▸ peer@localhost
 pause:1
 # Грязь: RLO (U+202E, E2 80 AE) перед «доменом» и LRE (U+202A, E2 80 AA) перед
 # концом строки — ровно та пара, что переворачивает адрес на экране.
-sh:graz="$(printf 'ссылка: \342\200\256evil.example\342\200\252 — хвост-п12-2614')"; nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --timeout 20 --text '$graz'" 2>&1 | tail -3
-wait-line:хвост-п12-2614
+sh:graz="$(printf 'ссылка: \342\200\256evil.example\342\200\252 — хвост-п12-2626')"; nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --timeout 20 --text '$graz'" 2>&1 | tail -3
+wait-line:хвост-п12-2626
 pause:2
 cap:грязь-на-экране
 # Ни одного опасного знака на экране: ни двунаправленных ограничителей
@@ -55,28 +63,28 @@ cap:грязь-на-экране
 check:! LC_ALL=C grep -qaP '\xe2\x80[\xaa-\xae]|\xe2\x81[\xa6-\xa9]|\xc2[\x80-\x9f]|\x1b' "$R/pane-грязь-на-экране.txt"
 # Строка с маркером нарисована заместителем U+FFFD — след правки на живом
 # экране, а не только в буфере TestBackend.
-check:LC_ALL=C grep -a 'хвост-п12-2614' "$R/pane-грязь-на-экране.txt" | LC_ALL=C grep -qa $'\xef\xbf\xbd'
+check:LC_ALL=C grep -a 'хвост-п12-2626' "$R/pane-грязь-на-экране.txt" | LC_ALL=C grep -qa $'\xef\xbf\xbd'
 # В базу то же тело ложится вычищенным: строки отсюда возвращаются в ленту при
 # загрузке истории (`load_history_at_offset`), минуя чистку на приёме. Первая
 # проверка заодно доказывает, что строка в базе есть (иначе `grep` краснел бы
 # и на пустом выводе).
-check:LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%хвост-п12-2614%'" | LC_ALL=C grep -qa $'\xef\xbf\xbd'
-check:! LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%хвост-п12-2614%'" | LC_ALL=C grep -qaP '\xe2\x80[\xaa-\xae]|\xe2\x81[\xa6-\xa9]|\xc2[\x80-\x9f]|\x1b'
+check:LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%хвост-п12-2626%'" | LC_ALL=C grep -qa $'\xef\xbf\xbd'
+check:! LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%хвост-п12-2626%'" | LC_ALL=C grep -qaP '\xe2\x80[\xaa-\xae]|\xe2\x81[\xa6-\xa9]|\xc2[\x80-\x9f]|\x1b'
 # C1 одним знаком (U+009B = «CSI», C2 9B в UTF-8): единственный опасный знак,
 # который живой ejabberd пропускает так же охотно, как обычный текст, — то есть
 # единственный, доходящий до терминала живьём. Проверяется наравне с RLO.
-sh:c1="$(printf 'c1-п14: \302\233 31m готов')"; nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --timeout 20 --text '$c1'" 2>&1 | tail -3
-wait-line:c1-п14
-check:LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%c1-п14%'" | LC_ALL=C grep -qa $'\xef\xbf\xbd'
-check:! LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%c1-п14%'" | LC_ALL=C grep -qaP '\xc2[\x80-\x9f]|\x1b'
+sh:c1="$(printf 'c1-п12-2626: \302\233 31m готов')"; nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --timeout 20 --text '$c1'" 2>&1 | tail -3
+wait-line:c1-п12-2626
+check:LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%c1-п12-2626%'" | LC_ALL=C grep -qa $'\xef\xbf\xbd'
+check:! LC_ALL=C sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select body from messages where body like '%c1-п12-2626%'" | LC_ALL=C grep -qaP '\xc2[\x80-\x9f]|\x1b'
 # Наблюдение (не проверка): настоящий OSC 0 с BEL. Счётчик в базе показывает
 # исход — в первом прогоне 0 строк: сервер отбивает станцию на разборе XML
 # (XML 1.0 §2.2). Проверкой это делать нельзя: «0 строк» — свойство сервера, и
 # апгрейд ejabberd, который научится такое пропускать, окрасил бы зелёный
 # прогон исправного клиента (клиент и тогда вычистит тело — см. юнит-тесты).
-sh:osc="$(printf 'osc-п14: \033]0;ПРОВАЛ\007 готов')"; nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --timeout 20 --text '$osc'" 2>&1 | tail -3
+sh:osc="$(printf 'osc-п12-2626: \033]0;ПРОВАЛ\007 готов')"; nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port 5322 --mode message --to tester@localhost --timeout 20 --text '$osc'" 2>&1 | tail -3
 pause:4
-sh:sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select count(*) || ' строк с osc-п14 в базе' from messages where body like '%osc-п14%'"
+sh:sqlite3 -list "$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db" "select count(*) || ' строк с osc-п12-2626 в базе' from messages where body like '%osc-п12-2626%'"
 cap:после-наблюдений
 # Финальный экран целиком: к моменту этого кадра в ленте побывали и C1, и
 # двунаправленные ограничители, и (в журнале станций) сырые строки пира —

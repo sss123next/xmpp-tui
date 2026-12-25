@@ -26,11 +26,29 @@
 # в открытый чат» остался недоказанным). Перед новым прогоном текст стоит
 # сменить.
 #
+# РОСТЕР НУЖНО ЧИСТИТЬ ПЕРЕД ПРОГОНОМ, и это придирка не стенда, а продукта:
+# на первую входящую реплику клиент сам просит подписку (`implicit_subscribe`,
+# src/xmpp/mod.rs:2171 — «получить presence контакта достаточный повод»), а
+# peer.py входящий `subscribe` одобряет всегда. Значит прогон П.6 ДОБОРОЧНЫМ
+# порядком записывает `stranger@localhost` в ростер сервера, пул ejabberd
+# переживает прогоны — и на втором прогоне `incoming_route` видит
+# `in_roster = true` и ведёт реплику в чат: вкладка `? Strangers` не появляется
+# физически. Первый такой повтор дал красное «НЕ ДОЖДАЛИСЬ: Strangers» при
+# исправном клиенте (2026-12-26; журнал клетки прямо показывает
+# roster_keys=["tester@localhost","peer@localhost","stranger@localhost"]).
+# Счищаем запись шаг-в-шаг с уборкой П.10: `--mode roster --subscription
+# remove` ВТОРЫМ РЕСУРСОМ владельца — сервер сам рассылает roster push живому
+# клиенту, и тот снимает контакт с глаз (`parse_roster_push`) до прилёта
+# реплики. Это генерация фикстуры (`sh:`): смолчит чистка — клетка покраснеет
+# на недожидании, а не позеленеет впустую.
+#
 #ejabberd 26.09, sim-2.toml (:5322); вторая сторона — peer.py от stranger@localhost.
 wait-socket:30
 pause:6
 cap:старт-до-незнакомцев
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to tester@localhost --text 'слоны со скидкой партии A'" 2>&1 | tail -3
+sh:cd "$REPO" && timeout 60 nix-shell -p python313Packages.slixmpp --command "python -u research/sim/peer.py --jid tester@localhost/seed --port ${SIM_PEER_PORT:-5322} --mode roster --to stranger@localhost --subscription remove --timeout 15" > "$R/чистка-ростера.txt" 2>&1
+pause:4
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to tester@localhost --text 'слоны со скидкой партии G'" 2>&1 | tail -3
 wait-line:Strangers
 pause:1
 cap:незнакомец-в-отдельной-вкладке
@@ -39,7 +57,7 @@ ctl:Enter
 wait-line:▸ stranger@localhost
 pause:1
 cap:чат-стал-видимым
-sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to tester@localhost --text 'реплика в открытый чат партии B'" 2>&1 | tail -3
-wait-line:реплика в открытый чат партии B
+sh:nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid stranger@localhost --port 5322 --mode message --to tester@localhost --text 'реплика в открытый чат партии H'" 2>&1 | tail -3
+wait-line:реплика в открытый чат партии H
 pause:2
 cap:реплика-пришла-в-чат
