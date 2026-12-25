@@ -88,8 +88,15 @@ cap:усечение-видно-человеку
 # Ни одна ветка разбора не умерла на гиганте: обычная реплика того же адреса
 # принимается и кладётся в базу. Экран не смотрим — она легла бы в вкладку
 # чата, а она на экран не выведена (см. шапку).
+#
+# Отсечка ОБЯЗАТЕЛЬНА. Локальная база живёт между прогонами, а маркер фразы
+# один и тот же, поэтому «ровно одна строка с таким телом» без отсечки означает
+# «столько раз, сколько сценарий гоняли»: на второй попытке П.17 проверка
+# насчитала 2 и покраснела, хотя дубля в прогоне не было (строки разъехались на
+# пять минут — следы двух прогонов). Считаем прирост относительно max(id).
+sh:db="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; snap=$(sqlite3 "$db" "select coalesce(max(id),0) from messages" 2>/dev/null || echo 0); echo "$snap" > "$R/отсечка-L.txt"; echo "отсечка id=$snap"
 sh:nix-shell -p python313Packages.slixmpp --command "python '$REPO/research/sim/peer.py' --jid peer@localhost --port ${SIM_PEER_PORT:-5322} --mode message --to tester@localhost --text 'после-гиганта-партия-L'" 2>&1 | tail -2
-check:db="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; for i in $(seq 15); do n=$(sqlite3 "$db" "SELECT count(*) FROM messages WHERE body LIKE 'после-гиганта-партия-L%' AND direction='in'"); [ "${n:-0}" = "1" ] && exit 0; sleep 4; done; echo "реплика после гиганта в базу не легла (последняя проверка насчитала ${n:-нет})"; exit 1
+check:db="$SIM_ROOT/home/cfg/xmpp-tui/tester@localhost/history.db"; snap=$(cat "$R/отсечка-L.txt" 2>/dev/null || echo 0); for i in $(seq 15); do n=$(sqlite3 "$db" "SELECT count(*) FROM messages WHERE body LIKE 'после-гиганта-партия-L%' AND direction='in' AND id > $snap"); [ "${n:-0}" = "1" ] && exit 0; sleep 4; done; echo "реплика после гиганта в базу не легла (после отсечки id=$snap насчитано ${n:-нет})"; exit 1
 
 # Исходящий путь жив: та же сессия пира принимает наш `/say`.
 say:/say peer@localhost жив-после-гиганта-партия-M
