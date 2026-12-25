@@ -51,7 +51,7 @@ pub const INPUT_HEIGHT: u16 = 3;
 /// input_expand_pct% от высоты терминала. Расширяется под содержимое.
 pub fn input_lines_to_height(lines: usize, expand_pct: u16, total_height: u16) -> u16 {
     let min_h = INPUT_HEIGHT;
-    let max_h = (total_height as u16 * expand_pct.min(99).max(1) / 100).max(min_h);
+    let max_h = (total_height * expand_pct.min(99).max(1) / 100).max(min_h);
     // Block::borders(Borders::ALL) занимает 2 строки (top + bottom).
     let want = lines as u16 + 2;
     want.clamp(min_h, max_h)
@@ -614,7 +614,7 @@ pub struct App {
     /// Какой участник комнаты выделен.
     pub occupants_selected: usize,
     /// Фокус ввода: ростер, участники или поле ввода.
-    pub focus: FocusTarget,
+    pub(crate) focus: FocusTarget,
     pub last_typed: Instant,
     pub composing_sent: bool,
     /// Кто из контактов печатает прямо сейчас (XEP-0085 `composing`) и когда
@@ -1405,7 +1405,7 @@ impl App {
                         .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
                 });
 
-                if let (Some(ref cmd_tx), Some(to)) = (self.cmd_tx.as_ref(), jid) {
+                if let (Some(cmd_tx), Some(to)) = (self.cmd_tx.as_ref(), jid) {
                     // По XEP-0363 §7, URL рекомендуется отправлять через
                     // Out-of-Band Data (XEP-0066): тело сообщения + OOB-элемент.
                     // Строим полную станцию через SendStanza.
@@ -2024,7 +2024,7 @@ impl App {
                         if let MamEvent::Progress { message, .. }
                         | MamEvent::Complete { message, .. } = event
                         {
-                            active_chat_log_mut(self).push(message.clone().into());
+                            active_chat_log_mut(self).push(message.clone());
                         }
                     }
                 } else if session_free {
@@ -2040,7 +2040,7 @@ impl App {
         // Автоподгрузка по временному диапазону, если настроено
         if self.ui.history_auto_load_minutes > 0 {
             if let Some(ref jid) = self.buffers.buffers.get(idx).and_then(|b| b.jid.clone()) {
-                self.load_history_since(idx, &jid, self.ui.history_auto_load_minutes);
+                self.load_history_since(idx, jid, self.ui.history_auto_load_minutes);
             }
         }
     }
@@ -2379,7 +2379,7 @@ impl App {
             },
             None => return 0,
         };
-        if db_newest.map_or(true, |ts| ts <= after) {
+        if db_newest.is_none_or(|ts| ts <= after) {
             return 0;
         }
         let appended = self.append_archive_rows(buf_idx, &rows);

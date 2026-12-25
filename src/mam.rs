@@ -148,11 +148,6 @@ impl MamResult {
             commands: vec![cmd],
         }
     }
-    fn merge(mut self, other: MamResult) -> Self {
-        self.events.extend(other.events);
-        self.commands.extend(other.commands);
-        self
-    }
     /// Поставить событие первым, если оно есть. Нужно для подтверждения
     /// пустоты: `on_finished` возвращается из нескольких веток, а доказана
     /// пустота ещё до разбора курсоров — не привязывать же её к одной ветке.
@@ -168,28 +163,20 @@ impl MamResult {
 // Внутренние типы
 // ---------------------------------------------------------------------------
 
-/// Направление RSM-пагинации.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum RsmDir {
-    Forward,
-    Backward,
-}
-
-/// Состояние RSM-пагинации.
+/// Состояние RSM-пагинации. Ход только backward: «вперёд» здесь не завязано —
+/// по сегментам времени (`TimeSegment`) шагает `FillGaps`, а внутри сегмента
+/// страницы всегда идут назад.
 #[derive(Debug, Clone)]
 struct RsmState {
-    dir: RsmDir,
-    /// Текущий курсор для направления.
+    /// Текущий курсор (`<before/>`).
     cursor: Option<String>,
 }
 
 impl RsmState {
-    fn new(dir: RsmDir) -> Self {
-        let cursor = match dir {
-            RsmDir::Backward => Some(String::new()),
-            RsmDir::Forward => None,
-        };
-        Self { dir, cursor }
+    fn new() -> Self {
+        Self {
+            cursor: Some(String::new()),
+        }
     }
 
     /// Построить `RequestMam` для следующей страницы.
@@ -202,27 +189,15 @@ impl RsmState {
         no_with_filter: bool,
         end: Option<i64>,
     ) -> XmppCommand {
-        match self.dir {
-            RsmDir::Forward => XmppCommand::RequestMam {
-                to: to.clone(),
-                max,
-                start: None,
-                end,
-                groupchat,
-                no_with_filter,
-                rsm_before: None,
-                rsm_after: self.cursor.clone(),
-            },
-            RsmDir::Backward => XmppCommand::RequestMam {
-                to: to.clone(),
-                max,
-                start: None,
-                end,
-                groupchat,
-                no_with_filter,
-                rsm_before: self.cursor.clone(),
-                rsm_after: None,
-            },
+        XmppCommand::RequestMam {
+            to: to.clone(),
+            max,
+            start: None,
+            end,
+            groupchat,
+            no_with_filter,
+            rsm_before: self.cursor.clone(),
+            rsm_after: None,
         }
     }
 }
@@ -334,7 +309,7 @@ impl MamEngine {
                 let sess = MamSession {
                     mode: MamMode::Latest { until },
                     groupchat,
-                    rsm: Some(RsmState::new(RsmDir::Backward)),
+                    rsm: Some(RsmState::new()),
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
@@ -360,7 +335,7 @@ impl MamEngine {
                 let sess = MamSession {
                     mode: MamMode::SyncAll,
                     groupchat,
-                    rsm: Some(RsmState::new(RsmDir::Backward)),
+                    rsm: Some(RsmState::new()),
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
@@ -498,7 +473,7 @@ impl MamEngine {
                 let sess = MamSession {
                     mode: MamMode::FillGapsAll,
                     groupchat,
-                    rsm: Some(RsmState::new(RsmDir::Backward)),
+                    rsm: Some(RsmState::new()),
                     pending_segments: vec![],
                     expand_rounds: 0,
                     completed_segments: 0,
@@ -677,22 +652,17 @@ impl MamEngine {
                 return self.finish_session(&key, Ending::PageEnough);
             }
 
-            // Выбираем курсор в зависимости от направления:
-            //   Backward → <first> из ответа (сервер не шлёт <after>)
-            //   Forward  → <after> из ответа
-            //   time-range → <after>; но сервер вольнее в времени, чем в
-            //   форме: на range-запрос без RSM он вправе ответить страницей
-            //   «сверху» и выдать только <first/> — тогда остаток сегмента
-            //   лежит НИЖЕ самого старого id страницы, и продолжим
-            //   backward-страницами внутри того же time-range. Иначе
-            //   (историческое поведение) сервер упрётся в «нет курсора»,
-            //   сессия умрёт на середине сегмента, а обход дыры рассыплется.
+            // Курсор продолжения. Ход всегда backward: берём `<first/>` из
+            // ответа, а если сервер его не прислал — `<after/>`. Сервер вольнее
+            // в времени, чем в форме: на range-запрос без RSM он вправе ответить
+            // страницей «сверху» и выдать только `<first/>` — тогда остаток
+            // сегмента лежит НИЖЕ самого старого id страницы, и продолжим
+            // backward-страницами внутри того же time-range. Иначе
+            // (историческое поведение) сервер упрётся в «нет курсора»,
+            // сессия умрёт на середине сегмента, а обход дыры рассыплется.
             let mut cont_before = false;
-            let cursor = if let Some(ref mut rsm) = sess.rsm {
-                match rsm.dir {
-                    RsmDir::Backward => rsm_first.clone().or_else(|| rsm_after.clone()),
-                    RsmDir::Forward => rsm_after.clone(),
-                }
+            let cursor = if sess.rsm.is_some() {
+                rsm_first.clone().or_else(|| rsm_after.clone())
             } else if rsm_after.is_some() {
                 rsm_after.clone()
             } else {

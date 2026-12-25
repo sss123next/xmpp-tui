@@ -188,16 +188,12 @@ fn default_keys_down() -> ScrollAction {
 /// Модификатор для вставки новой строки в поле ввода.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum NewlineModifier {
+    #[default]
     Shift,
     Alt,
     Ctrl,
-}
-
-impl Default for NewlineModifier {
-    fn default() -> Self {
-        Self::Shift
-    }
 }
 
 /// Настройки статуса присутствия (presence show + status text).
@@ -495,18 +491,14 @@ impl Default for NotificationsConfig {
 /// а не означать молча один из режимов.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum MucNotify {
     /// На каждую реплику комнаты.
     All,
     /// Только когда в теле назвали ник, под которым мы вошли в комнату, или
     /// адрес рассылки (`@all`, `@here`).
+    #[default]
     Mentions,
-}
-
-impl Default for MucNotify {
-    fn default() -> Self {
-        Self::Mentions
-    }
 }
 
 fn default_notifications_enabled() -> bool {

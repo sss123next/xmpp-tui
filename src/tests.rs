@@ -754,7 +754,6 @@ use tempfile::TempDir;
     // Стресс-тесты: граничные случаи Buffer::find_insert_pos + insert_at
     // ===================================================================
 
-    #[test]
     // ===================================================================
     // Стресс-тесты: close buffer → MAM messages arrive
     // ===================================================================
@@ -1257,7 +1256,6 @@ use tempfile::TempDir;
     // find_insert_pos после удаления всех stamped — живое сообщение
     // ===================================================================
 
-    #[test]
     // --- split_message ---
 
     #[test]
@@ -1848,7 +1846,7 @@ use tempfile::TempDir;
             "live сообщение в конце буфера"
         );
         // Хронология stamps: exp 10,11,12, late 100,101,102, None(live)
-        let stamp_positions: Vec<Option<i64>> = b.stamps.iter().copied().collect();
+        let stamp_positions: Vec<Option<i64>> = b.stamps.to_vec();
         let live_idx = stamp_positions.iter().position(|s| s.is_none());
         assert!(
             live_idx.is_some_and(|i| i > 0),
@@ -1916,7 +1914,7 @@ use tempfile::TempDir;
         );
         // Live/status messages after all stamped
         let last_stamped = stamps.len();
-        let stamp_opts: Vec<Option<i64>> = b.stamps.iter().copied().collect();
+        let stamp_opts: Vec<Option<i64>> = b.stamps.to_vec();
         assert!(
             stamp_opts[last_stamped..].iter().all(|s| s.is_none()),
             "live/status после stamped"

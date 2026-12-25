@@ -5757,7 +5757,6 @@ use crate::test_harness::*;
     }
 
 
-    #[test]
     // ── FZF completion popup (коллизии/конфликты клавиш) ──────────
 
     #[test]
@@ -7722,8 +7721,8 @@ fn test_closing_another_buffer_keeps_the_search_alive() {
 
     // П.7: `/remove` спрашивает подтверждение — второй вызов за тот же контакт
     // действительно удаляет. Этому тесту важна вторая, исполняющая половина.
-    handle_command(&format!("/remove bob@t.org"), &mut app, &cmd_tx);
-    handle_command(&format!("/remove bob@t.org"), &mut app, &cmd_tx);
+    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
+    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
 
     assert!(
         app.buffers.find_by_jid("bob@t.org").is_none(),

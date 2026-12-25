@@ -1789,7 +1789,7 @@ use tempfile::TempDir;
         );
 
         // 4. Последнее stamped = 24 (latest 1 newest)
-        let last_stamp = b.stamps.iter().filter_map(|s| *s).last();
+        let last_stamp = b.stamps.iter().filter_map(|s| *s).next_back();
         assert_eq!(
             last_stamp,
             Some(24),
@@ -3350,7 +3350,7 @@ use tempfile::TempDir;
         // Догрузка должна добавить сообщения (если scroll наверху)
         let post_len = app.buffers.buffers[buf_idx].messages.len();
         assert!(
-            post_len > pre_len || post_len == pre_len,
+            post_len >= pre_len,
             "догрузка должна добавить сообщения или ничего: {} → {}",
             pre_len,
             post_len
