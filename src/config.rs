@@ -571,6 +571,13 @@ pub struct UploadConfig {
     /// Максимальный размер файла для IBB (байт; 0 = без лимита).
     #[serde(default = "default_ibb_max_size")]
     pub ibb_max_size: u64,
+    /// Локальный кап на размер файла для `/upload` (байт; 0 = без локального
+    /// капа). Проверяется **до** чтения файла в память — иначе «кап» уже ничего
+    /// не ограничивает: байты заняли RAM до первого вопроса. Лимит, объявленный
+    /// самим upload-компонентом, строже этого значения не отменяет: действует
+    /// более тесный из двух.
+    #[serde(default = "default_upload_max_size")]
+    pub max_size: u64,
 }
 
 impl Default for UploadConfig {
@@ -581,6 +588,7 @@ impl Default for UploadConfig {
             ibb_enabled: default_ibb_enabled(),
             ibb_block_size: default_ibb_block_size(),
             ibb_max_size: default_ibb_max_size(),
+            max_size: default_upload_max_size(),
         }
     }
 }
@@ -597,6 +605,12 @@ fn default_ibb_block_size() -> u16 {
 fn default_ibb_max_size() -> u64 {
     10_485_760
 } // 10 MiB
+
+/// 50 МиБ — та граница, о которой `/upload` раньше только предупреждал уже
+/// после чтения файла; с 2026-12-25 это отказ до чтения.
+fn default_upload_max_size() -> u64 {
+    50 * 1024 * 1024
+}
 
 /// Параметры сети.
 #[derive(Debug, Deserialize)]
@@ -1534,5 +1548,16 @@ tls = "super-duper"
         );
         assert_eq!(cfg.ibb_block_size, 4096, "размер блока по умолчанию");
         assert_eq!(cfg.ibb_max_size, 10 * 1024 * 1024, "лимит по умолчанию");
+    }
+
+    /// Кап `/upload` обязан иметь дефолт: отказ «до чтения» без числа, с которым
+    /// сравнивать, превращается в молчаливое чтение чего принесли.
+    #[test]
+    fn test_кап_загрузки_по_умолчанию_пятьдесят_мебибайт() {
+        assert_eq!(
+            UploadConfig::default().max_size,
+            50 * 1024 * 1024,
+            "дефолтный кап `/upload` разошёлся с 50 МиБ"
+        );
     }
 }

@@ -86,6 +86,13 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # is refused before anything is sent — raise this, or use HTTP Upload.
   # ibb_max_size = 10485760  # 10 MiB
 
+  # Largest file /upload will read into memory, in bytes; 0 removes the local
+  # cap. The size comes from the file's metadata, so a file over the limit is
+  # refused before a single byte is read — the old build read it first and
+  # only then complained. When the upload component announces a smaller
+  # max_file_size (XEP-0363 discovery), that smaller number wins.
+  # max_size = 52428800  # 50 MiB
+
 # ── UI ──────────────────────────────────────────────────────────────────────
 [ui]
 # Roster panel width in columns.

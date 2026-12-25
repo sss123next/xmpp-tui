@@ -807,9 +807,12 @@ Examples
 Gotchas
    No service, no upload: a server that does not advertise one makes the
    command fail before any bytes move, and the fix is either the server's
-   configuration or /ibb, which is slow enough to hurt. Very large files are
-   refused before the request; the ceiling is a warning about the service's
-   own limit, which is usually tens of megabytes.
+   configuration or /ibb, which is slow enough to hurt. Size is weighed
+   before it is read — from the file's metadata, against the tighter of
+   [account.upload].max_size (50 MiB by default; 0 removes our cap) and the
+   max_file_size the service announced. The refusal names which of the two
+   bound you hit, and raising max_size is pointless when the bound belongs
+   to the component.
 
 See also: /ibb, /ft-status, file-transfer",
         see_also: &["ibb", "ft-status", "file-transfer"],

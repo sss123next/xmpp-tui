@@ -404,6 +404,9 @@ async fn main_async() -> color_eyre::Result<()> {
 
     let mam_max_stanzas = account.mam.max_stanzas;
     let mam_min_messages = account.mam.min_messages;
+    // Кап `/upload` живёт в TUI, а не в XMPP-клиенте: файл надо отсеять до
+    // `fs::read`, то есть до всякого запроса слота.
+    let upload_cap = account.upload.max_size;
 
     // Запуск XMPP-клиента (в отдельной задаче)
     let (xmpp_client, mut xmpp_event_rx) = xmpp::XmppClient::spawn(
@@ -487,6 +490,7 @@ async fn main_async() -> color_eyre::Result<()> {
         Some(history_for_tui),
         mam_max_stanzas,
         mam_min_messages,
+        upload_cap,
     )
     .await;
 

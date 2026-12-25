@@ -804,6 +804,14 @@ pub struct App {
     pub copy_mode: bool,
     /// Индексы выбранных сообщений в активном буфере (для copy mode).
     pub copy_selection: HashSet<usize>,
+    /// Локальный кап `/upload` в байтах (`[account.upload] max_size`; 0 — локальной
+    /// границы нет). Верить ему надо по метаданным файла **до** чтения: раньше
+    /// размер узнавали уже после `fs::read`, и предупреждение про 50 MiB приходило,
+    /// когда файл память уже занял (`upload_size_verdict`).
+    pub upload_cap: u64,
+    /// `max_file_size`, объявленный загрузочным компонентом (XEP-0363 §4); `None` —
+    /// лимит ещё не обнаружен (в том числе когда сервис задан в обход disco).
+    pub upload_component_limit: Option<u64>,
 }
 
 /// Ключи показанных строк буфера: `(sender, body)` для строк без метки времени
@@ -953,6 +961,10 @@ impl App {
             roster_cache: std::cell::RefCell::new(None),
             copy_mode: false,
             copy_selection: HashSet::new(),
+            // Пока приложение не спросили, кап берётся из конфига по умолчанию:
+            // 50 MiB — ровно тот порог, о котором раньше только предупреждали.
+            upload_cap: crate::config::UploadConfig::default().max_size,
+            upload_component_limit: None,
             history,
         }
     }
@@ -1442,6 +1454,11 @@ impl App {
                 service,
                 max_file_size,
             } => {
+                // Лимит компонента запоминаем: `/upload` сверяет файл с более
+                // тесным из двух границ, а без этого числа о лимите сервера
+                // клиент знает ровно до первой попытки — слот запрошен, PUT
+                // отвергнут, файл уже в памяти.
+                self.upload_component_limit = max_file_size;
                 let size_msg = match max_file_size {
                     Some(s) => format!(", max file size: {} bytes ({} MiB)", s, s / 1_048_576),
                     None => String::new(),
@@ -3334,6 +3351,7 @@ pub async fn run_tui(
     history: Option<Arc<Mutex<History>>>,
     mam_max_stanzas: u32,
     mam_min_messages: u32,
+    upload_cap: u64,
 ) -> color_eyre::Result<()> {
     // Инициализация ratatui
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
@@ -3365,6 +3383,10 @@ pub async fn run_tui(
     // `max_stanzas` читался бы только комнатным запросом на коннекте и
     // игнорировался всей пагинацией (`MamEngine::apply_user_config`).
     app.mam_engine.apply_user_config(mam_max_stanzas, mam_min_messages);
+    // `[account.upload] max_size` — тем же манером: `App::new` про аккаунтный
+    // конфиг не знает, а конструктор вызывают 40+ тестов, которым кап по
+    // умолчанию ровно нужен, а не ещё один аргумент.
+    app.upload_cap = upload_cap;
     // Загружаем сохранённое состояние (show/status/mood) из history
     app.load_state();
     // Диагностика «съедаемых» символов: сверка кадра с реальной сеткой

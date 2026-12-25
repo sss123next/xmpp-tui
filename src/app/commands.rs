@@ -495,6 +495,55 @@ fn confirm_twice<T: PartialEq + Clone>(slot: &mut Option<T>, key: T) -> bool {
     }
 }
 
+/// Вердикт о размере файла для `/upload` — до того, как файл прочитан.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadSize {
+    /// Читать и отправлять.
+    Allow,
+    /// Отказать, не читая ни байта. `limit` — что именно сработало,
+    /// `component` — лимит компонента (его клиентом не поднять) или наш кап.
+    Refuse { limit: u64, component: bool },
+}
+
+/// Решение по трём числам: размер файла, `max_file_size` компонента (None, если
+/// тот его не объявил) и наш кап из `[account.upload].max_size` (0 — без капа).
+pub fn upload_size_verdict(size: u64, component: Option<u64>, cap: u64) -> UploadSize {
+    // Ноль у любой границы — «не объявлено», а не «нельзя ничего»: компонент
+    // обязан сообщать max_file_size только если предел у него есть (§4).
+    let cap = (cap > 0).then_some(cap);
+    let declared = component.filter(|c| *c > 0);
+    // Действует более тесный из двух. Ровно на границе виноваты мы: чужой предел
+    // пользователь не поднимет, а называть в отказе ручку, которая ничего не
+    // решает, хуже, чем называть ту, что действительно можно повернуть.
+    let (limit, by_component) = match (declared, cap) {
+        (Some(c), Some(k)) if c < k => (c, true),
+        (Some(c), None) => (c, true),
+        (_, Some(k)) => (k, false),
+        (None, None) => return UploadSize::Allow,
+    };
+    if size > limit {
+        UploadSize::Refuse {
+            limit,
+            component: by_component,
+        }
+    } else {
+        UploadSize::Allow
+    }
+}
+
+/// Размер для отказа: 52428800 → «50 MiB», 65536 → «64 KiB». Дробей нет: округлять
+/// вниз в строке отказа значит соврать про размер, а предел человек ставит круглым
+/// числом — спор из-за хвоста после запятой только мешает читать.
+fn human_size(bytes: u64) -> String {
+    if bytes >= 1_048_576 && bytes.is_multiple_of(1_048_576) {
+        format!("{} MiB", bytes / 1_048_576)
+    } else if bytes >= 1024 && bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
     let parts: Vec<&str> = input.splitn(2, ' ').collect();
     let cmd = parts[0].to_lowercase();
@@ -1526,6 +1575,28 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 .unwrap_or("file")
                 .to_string();
 
+            // Кап проверяется по метаданным и именно здесь: до `fs::read` файл —
+            // только число в записи каталога. Проверка после чтения, как было
+            // раньше, предупреждала о 50 MiB тогда, когда память уже занята, и
+            // остановить заход не могла: слот запрошен, PUT отдан.
+            if let UploadSize::Refuse { limit, component } =
+                upload_size_verdict(file_size, app.upload_component_limit, app.upload_cap)
+            {
+                let whose = if component {
+                    "максимум компонента"
+                } else {
+                    "[account.upload] max_size"
+                };
+                // Строка умещается в ширину панели (140 колонок на стенде):
+                // перенос разорвал бы и её саму, и иглу сценария `П.13`.
+                active_chat_log_mut(app).push(format!(
+                    "⚠ Файл {filename}: {} — больше предела {} ({whose}). В память не читаю.",
+                    human_size(file_size),
+                    human_size(limit),
+                ));
+                return;
+            }
+
             let mime_type = match mime_override {
                 Some(m) => m,
                 None => {
@@ -1553,12 +1624,6 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     return;
                 }
             };
-
-            if file_size > 50 * 1024 * 1024 {
-                active_chat_log_mut(app).push(
-                    "⚠ File is larger than 50 MiB; reading into memory may cause high memory usage.".into()
-                );
-            }
 
             let id = format!(
                 "upload-{}",
@@ -2483,6 +2548,114 @@ mod tests {
         assert!(
             drain_commands(&mut rx).is_empty(),
             "для нового JID тоже не шлёт RosterRemove без подтверждения"
+        );
+    }
+
+    // --- Кап размера файла: решение принимается до чтения (F6) --------------
+
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn test_файл_сверх_капа_отвергается() {
+        assert_eq!(
+            upload_size_verdict(2048 * MIB, None, 50 * MIB),
+            UploadSize::Refuse {
+                limit: 50 * MIB,
+                component: false
+            },
+            "2 ГиБ против капа в 50 МиБ обязаны отказаться, а не предупреждаться"
+        );
+    }
+
+    #[test]
+    fn test_щедрый_компонент_не_отменяет_наш_кап() {
+        // Компонент готов принять 5 ГиБ — наша память от этого не становится
+        // больше: действует более тесная из двух границ.
+        assert_eq!(
+            upload_size_verdict(100 * MIB, Some(5120 * MIB), 50 * MIB),
+            UploadSize::Refuse {
+                limit: 50 * MIB,
+                component: false
+            },
+            "наш кап строже — отказываем мы, и называем свой предел"
+        );
+    }
+
+    #[test]
+    fn test_тесный_лимит_компонента_побеждает() {
+        assert_eq!(
+            upload_size_verdict(20 * MIB, Some(10 * MIB), 50 * MIB),
+            UploadSize::Refuse {
+                limit: 10 * MIB,
+                component: true
+            },
+            "сервер примет только 10 МиБ — слота на 20 МиБ не будет, и просить его поздно"
+        );
+    }
+
+    #[test]
+    fn test_файл_в_пределах_капа_разрешён() {
+        assert_eq!(
+            upload_size_verdict(4 * MIB, None, 50 * MIB),
+            UploadSize::Allow,
+            "законный файл не обязан получать отказ"
+        );
+    }
+
+    #[test]
+    fn test_нулевой_кап_означает_отказ_от_локальной_границы() {
+        assert_eq!(
+            upload_size_verdict(4096 * MIB, None, 0),
+            UploadSize::Allow,
+            "max_size = 0 обещает «без локального капа»"
+        );
+    }
+
+    /// Размера достаточно из `metadata()`: файл ровно в разрешённых байтах, но
+    /// их столько, что прочесть их — значит занять память. Если вердикт
+    /// «отказ», команда не имеет права ничего читать и ничего слать.
+    #[test]
+    fn test_гигантский_файл_не_доходит_до_запроса_слота() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-big-").unwrap();
+        let path = dir.path().join("гигант.bin");
+        let file = std::fs::File::create(&path).unwrap();
+        // Дыра вместо содержимого: логический размер 1 МиБ, на диске — ни байта.
+        file.set_len(MIB).unwrap();
+
+        let mut app = make_app();
+        app.upload_cap = 64 * 1024;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/upload {}", path.display()),
+            &mut app,
+            &tx,
+        );
+
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "файл сверх капа ушёл в запрос слота: {:?}",
+            active_chat_log(&app)
+        );
+    }
+
+    /// Отказ обязан называть и размер, и предел: «слишком большой» без чисел
+    /// не объясняет, что поднимать — конфиг или сервер.
+    #[test]
+    fn test_отказ_называет_размер_и_предел() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-big-").unwrap();
+        let path = dir.path().join("гигант.bin");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MIB).unwrap();
+
+        let mut app = make_app();
+        app.upload_cap = 64 * 1024;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(&format!("/upload {}", path.display()), &mut app, &tx);
+        drain_commands(&mut rx);
+
+        assert_log_contains(
+            &app,
+            "1 MiB",
         );
     }
 }
