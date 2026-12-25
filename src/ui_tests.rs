@@ -3265,6 +3265,84 @@ use crate::test_harness::*;
     }
 
 
+    /// Схема обязана угадываться и ВНУТРИ токена: прежний разбор при промахе
+    /// откатывал итератор на шаг назад, и следующий `h`/`x` пробовал начать
+    /// URL заново. Линейная версия (`peek_tail`) обязана сохранять ровно это,
+    /// иначе подсветка ссылок тихо поедет.
+    #[test]
+    fn test_parse_inline_md_scheme_inside_a_token() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default().fg(Color::Cyan);
+        let split = |s: &str| -> Vec<(String, Option<Color>)> {
+            parse_inline_md(s, body, code, url)
+                .iter()
+                .map(|x| (x.content.to_string(), x.style.fg))
+                .collect()
+        };
+        assert_eq!(
+            split("xhttp://example.org"),
+            vec![("x".into(), None), ("http://example.org".into(), Some(Color::Cyan))],
+            "url после буквы `x` в том же токене остаётся ссылкой"
+        );
+        assert_eq!(
+            split("xxmpp://me@example.org"),
+            vec![("x".into(), None), ("xmpp://me@example.org".into(), Some(Color::Cyan))],
+            "схема `xmpp:` узнаётся со второго `x`"
+        );
+        assert_eq!(
+            split("xmpp:"),
+            vec![("xmpp:".into(), Some(Color::Cyan))],
+            "схема на границе текста — одна ссылка без хвоста"
+        );
+        // Спор по `https://` против `http://` решается на 5-м знаке хвоста.
+        assert_eq!(
+            split("hhttps://example.org"),
+            vec![("h".into(), None), ("https://example.org".into(), Some(Color::Cyan))]
+        );
+        // Токен, похожий на схему, но ею не являющийся, обязан остаться текстом
+        // целиком (символы после промаха не теряются).
+        assert_eq!(
+            split("http:/x"),
+            vec![("http:/x".into(), None)],
+            "похожее на схему не превращается в ссылку"
+        );
+    }
+
+    /// Кап П.17 оставляет в базе ОДНУ строку на 64 КиБ, и тело гигантской
+    /// станции — токен без единого пробела. Прежний разбор URL съедал токен
+    /// жадно и при промахе откатывал итератор на шаг назад, то есть на токене
+    /// длиной n делал O(n²) пушей; высота поисковой строки меряется этим же
+    /// кодом мимо кэша (`chat_row_height`) на каждый кадр, поэтому кадр
+    /// переставал заканчиваться: одно ядро занято намертво, клавиатура не
+    /// читается, `/quit` не доходит (замер 2026-12-26: +205 тиков каждые 2 с
+    /// непрерывно, `stack: String::push ← parse_inline_md ← chat_row_height`).
+    ///
+    /// Потолок выбран с двухсоткратным запасом от линейного времени в debug;
+    /// квадратичный вариант на этом же входе уходит в секунды и десятки секунд.
+    #[test]
+    fn test_parse_inline_md_long_token_is_not_quadratic() {
+        let body = Style::default();
+        let code = Style::default();
+        let url = Style::default().fg(Color::Cyan);
+        let huge = "x".repeat(65_536);
+        let t = std::time::Instant::now();
+        let spans = parse_inline_md(&huge, body, code, url);
+        let el = t.elapsed();
+        println!("разбор токена в {} знаков — {:?}", huge.len(), el);
+        assert_eq!(
+            spans.iter().map(|s| s.content.len()).sum::<usize>(),
+            huge.len(),
+            "текст обязан дойти целиком, ничего не съедено"
+        );
+        assert!(
+            el < std::time::Duration::from_millis(500),
+            "разбор токена в 64 КиБ занял {el:?} — это квадратичный обход: \
+             схема обязана сверяться по ограниченному окну (`peek_tail`), \
+             а не перечитывать остаток токена с каждого знака"
+        );
+    }
+
     /// Незакрытый маркер не имеет права съедать остаток строки. Одиночная `*`
     /// (умножение, глоб, список), одиночный `` ` `` или `_` в переписке
     /// встречаются чаще, чем курсив; прежний разбор на отсутствии пары делал

@@ -1844,6 +1844,14 @@ pub fn parse_sender(msg: &str) -> &str {
     ""
 }
 
+/// Идёт ли с текущей позиции итератора `tail`? Сам итератор НЕ двигается:
+/// сверка делается по копии, окно ограничено длиной схемы (≤7 знаков), так что
+/// копия `Peekable<Chars>` — это копирование указателя среза, а не чтения.
+fn peek_tail(chars: &std::iter::Peekable<std::str::Chars<'_>>, tail: &str) -> bool {
+    let mut probe = chars.clone();
+    tail.chars().all(|c| probe.next() == Some(c))
+}
+
 /// Разобрать инлайн-маркдаун в стилизованные Spans.
 ///
 /// Поддерживает:
@@ -1974,26 +1982,45 @@ pub fn parse_inline_md(
             }
             // голый URL или слово на h/x
             'h' | 'x' => {
-                let mut accum = String::from(ch);
-                let saved = chars.clone();
-                loop {
-                    match chars.peek() {
-                        Some(&c) if !c.is_whitespace() && c != ']' && c != ')' => {
-                            accum.push(c);
+                // Схема угадывается ДО чтения токена: за `h` обязан встать
+                // хвост `ttp://` или `ttps://`, за `x` — `mpp:`. Сверка идёт по
+                // копии итератора на окне длиной со схему, а до конца токена
+                // дочитывается только тот случай, где URL действительно начался.
+                //
+                // Порядок был обратный: токен съедался жадно целиком, а при
+                // промахе итератор откатывался на шаг назад и символ уходил в
+                // `plain`. На токене без пробелов это O(n²): каждый символ
+                // перечитывал остаток. Входящая станция, усечённая капом до
+                // 64 КиБ (П.17), — ровно такой токен; высота поисковой строки
+                // меряется мимо кэша (`chat_row_height`) на каждый кадр, и
+                // кадр переставал заканчиваться: ядро занято намертво,
+                // клавиатура не читается, `/quit` не доходит.
+                let scheme = if ch == 'h' {
+                    ["ttp://", "ttps://"]
+                } else {
+                    ["mpp:", ""]
+                };
+                let matched = scheme
+                    .into_iter()
+                    .find(|tail| !tail.is_empty() && peek_tail(&chars, tail));
+                match matched {
+                    None => plain.push(ch),
+                    Some(tail) => {
+                        let mut url = String::from(ch);
+                        url.push_str(tail);
+                        for _ in tail.chars() {
                             chars.next();
                         }
-                        _ => break,
+                        while let Some(&c) = chars.peek() {
+                            if c.is_whitespace() || c == ']' || c == ')' {
+                                break;
+                            }
+                            url.push(c);
+                            chars.next();
+                        }
+                        flush(&mut plain, &mut spans, body_style);
+                        spans.push(Span::styled(url, url_style));
                     }
-                }
-                if accum.starts_with("http://")
-                    || accum.starts_with("https://")
-                    || accum.starts_with("xmpp:")
-                {
-                    flush(&mut plain, &mut spans, body_style);
-                    spans.push(Span::styled(accum, url_style));
-                } else {
-                    chars = saved;
-                    plain.push(ch);
                 }
             }
             // _italic_
