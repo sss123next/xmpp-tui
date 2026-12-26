@@ -541,6 +541,12 @@ pub struct MamEngine {
     /// самой свежей строкой вплоть до потолка запроса; на `on_finished`
     /// это превращается в запись реестра `query`.
     page_spans: HashMap<String, (i64, i64)>,
+    /// Доказательство по сегменту целиком — см. [`SegEvidence`]. Нужен одним
+    /// фактом: «из этого сегмента уже брали данные». Без него пустое
+    /// продолжение неполной страницы выглядит как пустой сегмент, и дырой
+    /// метится всё окно сегмента (в зелёном прогоне П.21 так родились девять
+    /// ложных меток на 95-суточные окна, откуда успели взять по 50 станзов).
+    seg_evidence: HashMap<String, SegEvidence>,
     /// Интервалы, о которых сервер уже спросили и он ответил: объединённые
     /// `(старт, конец]`. Активационное заполнение пустот обязано спрашивать
     /// только то, что ещё не спрашивали, иначе мёртвая дыра переопрашивается
@@ -553,6 +559,16 @@ pub struct MamEngine {
     empty: HashMap<String, Vec<(i64, i64)>>,
 }
 
+/// Что движок знает об одном сегменте: его границы (сегмент опознаётся по ним,
+/// поэтому отдельного сброса «начался новый сегмент» нет — пришли другие
+/// границы, доказательство начинается заново) и штампы всех пришедших на него
+/// страниц (`None`, пока ни одной станции).
+#[derive(Debug, Clone)]
+struct SegEvidence {
+    seg: (i64, i64),
+    span: Option<(i64, i64)>,
+}
+
 impl MamEngine {
     pub fn new(config: MamConfig) -> Self {
         Self {
@@ -560,6 +576,7 @@ impl MamEngine {
             sessions: HashMap::new(),
             exhausted_jids: HashSet::new(),
             page_spans: HashMap::new(),
+            seg_evidence: HashMap::new(),
             query: HashMap::new(),
             empty: HashMap::new(),
         }
@@ -573,6 +590,7 @@ impl MamEngine {
         // Новый запрос — новая страница: собранные под старую сессию штампы
         // не должны переезжать в доказательство следующей.
         self.page_spans.remove(&jid_key);
+        self.seg_evidence.remove(&jid_key);
 
         match cmd {
             MamUserCmd::Latest {
@@ -886,16 +904,37 @@ impl MamEngine {
             }
             (Some((MamMode::Older { from }, _)), Some((_, mx))) => (Some((mx, from)), None),
             (Some((MamMode::FillGaps { .. }, Some(sg))), span)
-            | (Some((MamMode::Expanding, Some(sg))), span) => match span {
-                Some((_, mx)) => (Some((mx, sg.end)), None),
-                // Ни одной станции на весь сегмент, а сегмент пройден до конца:
-                // это дыра, а не недоспрос. Только здесь метка и законна — у
-                // `Latest` нижней границы нет (просили «последние N», а не
-                // промежуток), поэтому пустой ответ на него пустотой архива не
-                // объявляет.
-                None if complete => (Some((sg.start, sg.end)), Some((sg.start, sg.end))),
-                None => (None, None),
-            },
+            | (Some((MamMode::Expanding, Some(sg))), span) => {
+                // Доказательство сегмента пополняется до разбора: неполная
+                // страница с данными — тоже данные, и именно она запрещает
+                // объявлять пустое продолжение пустотой всего окна.
+                let had_data = self.took_from_segment(&key, sg.start, sg.end, span);
+                match span {
+                    Some((_, mx)) => (Some((mx, sg.end)), None),
+                    // Ни одной станции на весь сегмент, а сегмент пройден до конца:
+                    // это дыра, а не недоспрос. Только здесь метка и законна — у
+                    // `Latest` нижней границы нет (просили «последние N», а не
+                    // промежуток), поэтому пустой ответ на него пустотой архива не
+                    // объявляет.
+                    None if complete && !had_data => {
+                        (Some((sg.start, sg.end)), Some((sg.start, sg.end)))
+                    }
+                    // Пустое продолжение неполной страницы: сервер назвал эту
+                    // страницу полной, но из сегмента уже брали данные — значит
+                    // курсор продолжения был мёртвый, а не архив кончился. Дыру на
+                    // окно сегмента такое не подтверждает: метка запретила бы
+                    // переспрашивать живой интервал до самого `--force`.
+                    None if complete => {
+                        tracing::warn!(
+                            "MAM {key}: пустое продолжение неполной страницы — сегмент [{} – {}] дочитан не до конца, пустота не подтверждена",
+                            fmt_ts(sg.start),
+                            fmt_ts(sg.end)
+                        );
+                        (None, None)
+                    }
+                    None => (None, None),
+                }
+            }
             _ => (None, None),
         };
         if let Some(iv) = claim {
@@ -1094,6 +1133,44 @@ impl MamEngine {
         if let Some(sess) = self.sessions.get_mut(jid) {
             if matches!(sess.mode, MamMode::FillGaps { .. } | MamMode::FillGapsAll) {
                 sess.fill_got_msgs = true;
+            }
+        }
+    }
+
+    /// Отметить страницу сегмента и ответить, были ли в нём данные ДО неё.
+    ///
+    /// Сегмент опознаётся по собственным границам: пришёл другой — доказательство
+    /// начинается заново, отдельного «сегмент закончился» не нужно. Без этого
+    /// движок судит о сегменте по его последней странице, а пустое продолжение
+    /// неполной страницы для такого суда неотличимо от пустого архива.
+    fn took_from_segment(
+        &mut self,
+        jid: &str,
+        start: i64,
+        end: i64,
+        span: Option<(i64, i64)>,
+    ) -> bool {
+        let seg = (start, end);
+        match self.seg_evidence.get_mut(jid) {
+            Some(ev) if ev.seg == seg => {
+                let had = ev.span.is_some();
+                if let Some((mn, mx)) = span {
+                    match ev.span {
+                        Some((a, b)) => ev.span = Some((a.min(mn), b.max(mx))),
+                        None => ev.span = Some((mn, mx)),
+                    }
+                }
+                had
+            }
+            other => {
+                match other {
+                    Some(ev) => *ev = SegEvidence { seg, span },
+                    None => {
+                        self.seg_evidence
+                            .insert(jid.to_string(), SegEvidence { seg, span });
+                    }
+                }
+                false
             }
         }
     }
@@ -1448,7 +1525,16 @@ fn time_range_cmd(
         end: Some(end),
         groupchat,
         no_with_filter,
-        rsm_before: None,
+        // Окно сегмента спрашивается backward-ходом: пустой `<before/>` = «последняя
+        // страница до `end`» (XEP-0059 §2.5). Range-запрос без RSM выглядит
+        // нейтральным, но началом он не управляет: Prosody отвечает страницей с
+        // САМОГО ДРЕВНЕГО конца окна (замер 26-12-2026: окно в 263 станза вернуло
+        // 50 древнейших, `<first/>` = древнейший id), остаток лежит ВЫШЕ, а
+        // продолжение `<before>` по `<first/>` уходит за `start` и возвращается
+        // пустым с `complete='true'` — автомат читает это как «дочитали». Тем же
+        // ходом живут `Latest` и `Older`, и тот же замер закрывает окно целиком:
+        // 263 станза семью backward-страницами, без дублей.
+        rsm_before: Some(String::new()),
         rsm_after: None,
     }
 }

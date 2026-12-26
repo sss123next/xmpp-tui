@@ -467,9 +467,12 @@ use tempfile::TempDir;
             assert_eq!(to.to_string(), "bob@example.org");
             assert_eq!(*max, 50);
             // Единственный сегмент: от now-86400 до now
-            assert!(
-                rsm_before.is_none(),
-                "fillgaps должен использовать time-range"
+            assert_eq!(
+                rsm_before.as_deref(),
+                Some(""),
+                "окно сегмента спрашивается backward-ходом (пустой <before/>): без него \
+                 сервер вправе начать с древнейшей строки окна и оставить остаток за \
+                 спиной курсора (см. t_первая_страница_сегмента_идёт_backward_с_пустым_before)"
             );
             let start_ts = start.expect("start должен быть Some (now - 1 day)");
             let end_ts = end.expect("end должен быть Some (now)");
@@ -5578,6 +5581,108 @@ use tempfile::TempDir;
         // Сегмент исчерпан — обход переходит к следующему.
         let r = eng.on_finished(&jid, true, None, None, 12);
         assert_eq!(r.commands.len(), 1, "после сегмента — следующий");
+    }
+
+    /// Первая страница сегмента обязана спрашиваться с пустым `<before/>`.
+    ///
+    /// Range-запрос без RSM — не «нейтральный» запрос, а запрос с неизвестным
+    /// началом: Prosody на него выдаёт страницу с САМОГО ДРЕВНЕГО конца окна
+    /// (замер 26-12-2026 на комнате с архивом 2019→2026: окно в 263 станза
+    /// вернуло 50 древнейших, `<first/>` = древнейший id страницы), а остаток
+    /// лежит ВЫШЕ. Продолжить такой ход курсором `<before>` по `<first/>` —
+    /// значит шагнуть за `start` окна: сервер отвечает пустотой с
+    /// `complete='true'`, автомат считает сегмент дочитанным, а 213 станз
+    /// окна остаются неотданными навечно. Пустой `<before/>` (XEP-0059 §2.5,
+    /// «последняя страница до `end`») тот же замер закрывает полностью: 263
+    /// станза семью страницами backward, без дублей и с честным `complete`.
+    #[test]
+    fn t_первая_страница_сегмента_идёт_backward_с_пустым_before() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 5,
+            gap_fill_days: 7,
+            gap_fill_step_days: 1,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let r = eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest: now - 3 * 86_400,
+            now,
+            groupchat: false,
+        });
+        match r.commands.first() {
+            Some(XmppCommand::RequestMam {
+                max,
+                start,
+                end,
+                rsm_before,
+                rsm_after,
+                ..
+            }) => {
+                assert_eq!(
+                    rsm_before.as_deref(),
+                    Some(""),
+                    "первая страница сегмента — backward: пустой <before/> (= последняя страница до `end`)"
+                );
+                assert_eq!(*rsm_after, None, "ход один — backward, forward-курсор не нужен");
+                assert_eq!(*max, 5, "страница того же размера, что и остальной обход");
+                assert_eq!(*start, Some(now - 86_400), "окно сегмента осталось на месте");
+                assert_eq!(*end, Some(now), "окно сегмента осталось на месте");
+            }
+            other => panic!("ожидался RequestMam, а пришло {other:?}"),
+        }
+    }
+
+    /// Пустое продолжение неполной страницы не подтверждает дыру.
+    ///
+    /// Страница сегмента принесла строки и сказала `incomplete`; продолжение
+    /// вернулось ПУСТЫМ, но сразу с `complete='true'`. По прежней политике
+    /// движок смотрел только на последнюю страницу: пустая + пройденная = дыра
+    /// на весь сегмент. В зелёном прогоне П.21 так родились девять ложных меток
+    /// на 95-суточные окна, из которых успели взять по 50 станзов (замер живьём:
+    /// в подобное окно влезало 263) — и метка запрещала переспрашивать интервал
+    /// до самого `--force`.
+    #[test]
+    fn t_пустое_продолжение_не_объявляет_сегмент_пустым() {
+        let mut eng = crate::mam::MamEngine::new(crate::mam::MamConfig {
+            page_size: 50,
+            gap_fill_days: 7,
+            // Шаг заведомо больше окна — сегмент ровно один, границы предсказуемы.
+            gap_fill_step_days: 3650,
+            min_messages: 0,
+            max_expand_rounds: 5,
+        });
+        let jid: Jid = "bob@test".parse().unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let oldest = now - 10 * 86_400;
+        eng.handle_command(MamUserCmd::FillGaps {
+            jid: jid.clone(),
+            oldest,
+            now,
+            groupchat: false,
+        });
+
+        // Страница 1: данные есть, сервер обещает продолжение.
+        let ts = now - 5 * 86_400;
+        eng.note_message_arrived("bob@test", Some(ts));
+        let r = eng.on_finished(&jid, false, None, Some("s009".into()), 1);
+        assert_eq!(r.commands.len(), 1, "неполная страница обязана быть продолжена");
+
+        // Страница 2: пусто и «полно» — продолжение упёрлось в мёртвый курсор.
+        let out = eng.on_finished(&jid, true, None, None, 1);
+        assert!(
+            !out
+                .events
+                .iter()
+                .any(|e| matches!(e, MamEvent::GapConfirmed { .. })),
+            "сегмент уже принёс строки — объявлять его пустым нельзя: {out:?}"
+        );
+        assert!(
+            !eng.is_gap_marked("bob@test", oldest + 1, now),
+            "ложная метка запрещала бы переспрашивать живой интервал до самого --force"
+        );
     }
 
     // ---- П.4: метка подтверждённой пустоты --------------------------------
