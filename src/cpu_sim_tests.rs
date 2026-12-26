@@ -725,3 +725,82 @@ fn cpu_sim_idle_and_traffic() {
         );
     }
 }
+
+/// Мерка, а не проверка: сколько стоит выкладка архивной лавины и во что
+/// обходится кадр при полной ленте.
+///
+/// Обход MAM приносит строки newest-first, каждая с `<delay>`, поэтому все
+/// они вставляются в одно и то же место (перед хвостом живых строк), а каждая
+/// оплачивает дедуп-скан по буферу и сдвиг всего `Vec`. Это тот же код, что
+/// крутится в `run_loop`, но без терминала и без SQLite: в базу пишет
+/// xmpp-задача, а не GUI-поток, — значит её налог здесь не измерить (он снят
+/// отдельно, см. `xmpp::mam_extract_tests::bench_разбор_выкладки_на_длинном_обходе`).
+///
+/// Прогон:
+/// ```sh
+/// CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command \
+///   cargo test --lib cpu_sim_лавина -- --ignored --nocapture --test-threads=1
+/// ```
+#[test]
+#[ignore = "мерка производительности, не проверка поведения"]
+fn cpu_sim_лавина_архивных_строк() {
+    // Столько станций отдаёт живая комната стенда: 41 страница по 50 станций.
+    const N: usize = 2008;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut stage = Stage::new(tmp.path());
+    let room = ROOMS[0].to_string();
+
+    let t = Instant::now();
+    for _ in 0..100 {
+        stage.frame();
+    }
+    let before_frame_us = t.elapsed().as_secs_f64() / 100.0 * 1e6;
+
+    let t = Instant::now();
+    let cpu0 = cpu_seconds();
+    for i in (0..N).rev() {
+        stage.app.handle_xmpp_event(XmppEvent::RoomMessage {
+            room: room.clone(),
+            nick: format!("occ{}", i % ROOM_NICKS),
+            body: format!("история-{i:04}: обсуждаем протоколы и планы"),
+            stamp: Some(1_700_000_000 + i as i64 * 60),
+        });
+    }
+    let wall = wall_secs(t) * 1e3;
+    let cpu = (cpu_seconds() - cpu0) * 1e3;
+
+    let t = Instant::now();
+    for _ in 0..100 {
+        stage.frame();
+    }
+    let after_frame_us = t.elapsed().as_secs_f64() / 100.0 * 1e6;
+
+    let lines = stage
+        .app
+        .buffers
+        .buffers
+        .iter()
+        .find(|b| b.kind == BufferKind::Muc && b.jid.as_deref() == Some(ROOMS[0]))
+        .expect("комната")
+        .messages
+        .len();
+    // Бюджет приёма живёт в `App::run_loop` (`MAX_EVENTS_PER_TICK`), такт —
+    // в конфиге; здесь они перемножены только затем, чтобы «протекание» ленты
+    // было видно рядом с ценой приёма.
+    let budget = 5;
+
+    println!("\n=== лавина архива: {N} строк newest-first в активную комнату ===");
+    println!(
+        "  приём: {:.1} мс wall, {:.1} мс CPU ({:.3} мс/станцию)",
+        wall,
+        cpu,
+        cpu / N as f64 / 1e3
+    );
+    println!("  строк в буфере после выкладки: {lines}");
+    println!("  кадр до лавины: {before_frame_us:.1} мкс, после: {after_frame_us:.1} мкс");
+    println!(
+        "  при бюджете {budget} событий за такт и такте {} мс лента разгребает это за {:.1} с",
+        stage.app.ui.render_idle_ms,
+        N as f64 / budget as f64 * stage.app.ui.render_idle_ms as f64 / 1000.0
+    );
+}
