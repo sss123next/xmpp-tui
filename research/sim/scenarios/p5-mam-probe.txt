@@ -43,8 +43,10 @@ cap:status-2
 # Утверждения (2026-12-24): ввод жив ПОСЛЕ каждой из двух MAM-ножек. Строки
 # `/status` пишутся в active-ленту — вкладка peer@localhost активна, значит кадр
 # её показывает. Третий кадр тот же и по второму вызову: проверка не на «что-то
-# на экране появилось», а на «конкретная строка конкретной команды».
-sh:grep -qa '● Status:' "$R/pane-status-1.txt"
-sh:grep -qa '● Status:' "$R/pane-status-2.txt"
-sh:grep -qa 'ℹ Usage: /status' "$R/pane-status-2.txt"
+# на экране появилось», а на «конкретная строка конкретной команды». Все три на
+# `check:` (Ш11): в `sh:` они ничего не красили, и клетка проверяла только
+# `wait-line:` — то есть зеленовала и при пропавшем выводе `/status`.
+check:grep -qa '● Status:' "$R/pane-status-1.txt"
+check:grep -qa '● Status:' "$R/pane-status-2.txt"
+check:grep -qa 'ℹ Usage: /status' "$R/pane-status-2.txt"
 

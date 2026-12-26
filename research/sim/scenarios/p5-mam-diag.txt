@@ -50,5 +50,8 @@ cap:после-fillgaps
 # заведомо красна. И журнал берётся живым
 # (`$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log`): копию в `$R/client.log`
 # drive.sh делает только после последнего шага.
-# Числа печатаются в sh-лог, чтобы красный вердик был разобран без пересъёмки.
-sh:L="$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"; n=$(grep -ac 'MAM query XML' "$L"); f=$(grep -a -A6 'MAM query XML' "$L" | grep -ac "<field var='with'><value>peer@localhost</value></field>"); echo "запросов=$n адресных=$f"; [ "$n" -ge 1 ] && [ "$n" = "$f" ]
+# Числа печатаются в check-N.log, чтобы красный вердикт был разобран без
+# пересъёмки. С 2026-12-26 шаг на `check:` (Ш11): в `sh:` «все запросы адресные»
+# не краснило вердикт ни при каком n, и клетка оставалась зелёной, даже если
+# `<field/>` не уезжал вовсе.
+check:L="$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"; n=$(grep -ac 'MAM query XML' "$L"); f=$(grep -a -A6 'MAM query XML' "$L" | grep -ac "<field var='with'><value>peer@localhost</value></field>"); echo "запросов=$n адресных=$f"; [ "$n" -ge 1 ] && [ "$n" = "$f" ]
