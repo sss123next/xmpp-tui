@@ -1450,6 +1450,28 @@ impl App {
             .is_some_and(|due| due <= now && last_render < due)
     }
 
+    /// Сколько цикл спит в `poll` клавиатуры до следующего прохода.
+    ///
+    /// `xmpp_pending` — лежит ли что-нибудь в канале XMPP-событий на момент
+    /// сна. Спать тогда нельзя: такт — 200 мс в фокусе и до 5 с без него, а
+    /// будит `poll` только клавиатура, так что архивная лавина протекала бы в
+    /// ленту минутами (сколько мы принимаем за проход — [`MAX_EVENTS_PER_TICK`],
+    /// здесь решается только сон между проходами). Нулевой сон ввод не
+    /// голодает: `poll(0)` возвращается немедленно, и клавиатура остаётся
+    /// опрашиваемой на каждом проходе.
+    pub(crate) fn tick_sleep_ms(&self, xmpp_pending: bool) -> u64 {
+        if xmpp_pending {
+            return 0;
+        }
+        // 50 мс снизу — чтобы пульс composing (50 мс tick_rate по XEP-0085) не
+        // терял такты. Кадр по этому числу больше не ходит: он по `dirty`.
+        if self.focused {
+            self.ui.render_idle_ms.max(50)
+        } else {
+            (self.ui.render_idle_ms * 10).min(5000).max(1000)
+        }
+    }
+
     /// Обновить подсветку ошибок в строке ввода.
     pub fn update_spell_highlights(&mut self) {
         let checker = match &self.spell_checker {
@@ -1485,5 +1507,55 @@ impl App {
                 .custom_highlight((range_start, range_end), error_style, 1);
         }
         self.spell_highlights_for = Some(key);
+    }
+}
+
+#[cfg(test)]
+mod tests_такт {
+    use super::*;
+    use crate::config::UiConfig;
+    use crate::test_harness::make_app;
+    use std::time::Duration;
+
+    /// Цикл обязан не спать, пока XMPP-события лежат в канале: такт будится
+    /// только клавиатурой, и до Ш24 архивная комната (2008 строк) протекала в
+    /// ленту полторы минуты при полностью разобранном проводе.
+    #[test]
+    fn test_такт_не_спит_пока_канал_неполит() {
+        let mut app = make_app();
+        app.focused = true;
+        assert_eq!(app.tick_sleep_ms(true), 0, "событие ждёт — спать нечего");
+        assert_eq!(app.tick_sleep_ms(false), 200, "пустой канал — штатный такт");
+
+        app.focused = false;
+        assert_eq!(app.tick_sleep_ms(true), 0, "без фокуса лавина не повод спать");
+        assert_eq!(app.tick_sleep_ms(false), 2000, "без фокуса такт вдесятеро длиннее");
+
+        // Низ такта и потолок — из конфига: пульс composing (50 мс по XEP-0085)
+        // не должен теряться, а сон без фокуса — разрастаться до бесконечности.
+        app.ui.render_idle_ms = 10;
+        app.focused = true;
+        assert_eq!(app.tick_sleep_ms(false), 50, "нижняя граница такта — 50 мс");
+        app.focused = false;
+        assert_eq!(app.tick_sleep_ms(false), 1000, "без фокуса короче секунды не бывает");
+    }
+
+    /// Причина числа в `MAX_EVENTS_PER_TICK`, а не вкус: полный проход
+    /// приёмника обязан оставаться дешевле такта сна, иначе задержка клавиши
+    /// станет хуже того пустого ожидания, от которого цикл и так не отдыхает.
+    /// Меры 26-12-2026 (`cpu_sim_tests::cpu_sim_лавина_архивных_строк`,
+    /// debug-сборка): станция — 0,065 мс CPU, кадр — 38 мс; запас троекратный.
+    #[test]
+    fn test_бюджет_прохода_дешевле_такта_сна() {
+        let станция = Duration::from_micros(200);
+        let кадр = Duration::from_millis(60);
+        let такт = Duration::from_millis(UiConfig::default().render_idle_ms);
+        let проход = станция * crate::app::MAX_EVENTS_PER_TICK as u32 + кадр;
+        assert!(
+            проход < такт,
+            "полный приём {} событий стоит {проход:?}, а такт сна — {такт:?}: \
+             задержка клавиши вылезет за пустое ожидание",
+            crate::app::MAX_EVENTS_PER_TICK
+        );
     }
 }
