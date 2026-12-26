@@ -203,6 +203,19 @@ pub enum XmppEvent {
         /// Текстовые строки (MAM-ошибки с query: None идут в статус-буфер).
         lines: Vec<String>,
     },
+    /// Результат MAM-обхода, решённый соединением (Ш25): шаг проводного
+    /// автомата по `<fin/>`, сегмент, страницы которого доиграли, и сам автомат
+    /// в том состоянии, в котором он остался на проводе.
+    ///
+    /// Шлётся НЕПОСРЕДСТВЕННО перед [`Self::MamFinished`] того же `<fin/>` —
+    /// канал один и неограниченный, значит движок в приложении успеет принять
+    /// шаг до того, как его спросят о политике. Пока обход жив, движок сам не
+    /// шагает: второй автомат на том же `<fin/>` считал тот же ход по совпадению
+    /// входных данных и молчал бы только благодаря глушению команд по ключу.
+    MamWalkStepped {
+        target: Jid,
+        report: Box<crate::mam::WireReport>,
+    },
     /// MAM-выгрузка завершена (финишный IQ).
     /// `complete` — полный ли архив отдан; `target` — JID, для которого
     /// запрашивалась история (если известен); `stable` — `false`, если сервер
@@ -3676,11 +3689,22 @@ async fn step_mam_walk(
     let Some((_, walker)) = walks.get_mut(&key) else {
         return false;
     };
-    // Строку прогресса о новом сегменте печатает движок (он же её и жрёт, когда
-    // сам ведёт провод): здесь она только в лог, чтобы в ленте не задвоить.
+    // Сегмент ДО шага: после `next_page`/`next_segment` автомат покажет уже
+    // следующий, а движку нужен тот, чья страница доиграла — по нему он
+    // доказывает пустоту интервала (Ш25).
+    let finished = walker.current_segment();
+    // Шаг будущего отчёта: по умолчанию «продолжения нет», ветки уточняют.
+    let mut step = crate::mam::WireStep::Done;
+    let mut progress = None;
     let next = if complete {
         walker.next_segment(target).map(|(cmd, message)| {
+            step = crate::mam::WireStep::Segment;
+            // Строка о новом сегменте принадлежит ленте: раньше её печатал
+            // движок, вёдущий тот же ход. Теперь в ленту её отправит он же по
+            // отчёту, а здесь остаётся след в журнале — на случай, если движка
+            // у обхода нет вовсе (начальная выгрузка комнаты её не заводит).
             tracing::debug!("MAM walk {key}: {message}");
+            progress = Some(message);
             cmd
         })
     } else {
@@ -3689,8 +3713,12 @@ async fn step_mam_walk(
             rsm_after.map(str::to_string),
             rsm_first.map(str::to_string),
         ) {
-            crate::mam::WalkStep::Page(cmd) => Some(*cmd),
+            crate::mam::WalkStep::Page(cmd) => {
+                step = crate::mam::WireStep::Page;
+                Some(*cmd)
+            }
             crate::mam::WalkStep::Stuck { cursor } => {
+                step = crate::mam::WireStep::Stuck;
                 tracing::warn!(
                     "MAM walk {key}: сервер повторил курсор {cursor:?} — обход снят"
                 );
@@ -3699,9 +3727,26 @@ async fn step_mam_walk(
             crate::mam::WalkStep::Done => None,
         }
     };
+    // Автомат в состоянии после шага — его забирает движок, чтобы его сессионная
+    // копия перестала быть копией. Клон обязан быть снят до `walks.remove`:
+    // заимствование `walker` после remove живёт до последней его точки
+    // использования, а точка эта здесь.
+    let report = crate::mam::WireReport {
+        step,
+        finished,
+        walker: Box::new(walker.clone()),
+        progress,
+    };
     let Some(XmppCommand::RequestMam {
         to: _, max, start, end, groupchat, no_with_filter, rsm_before, rsm_after,
     }) = next else {
+        // Продолжения нет (или курсор заел): движок обязан узнать об этом из
+        // первых рук, а не досчитать своим автоматом — иначе его вердикт
+        // «прервана»/«загружен» снова повиснет на совпадении.
+        let _ = event_tx.send(XmppEvent::MamWalkStepped {
+            target: target.clone(),
+            report: Box::new(report),
+        });
         walks.remove(&key);
         return false;
     };
@@ -3716,6 +3761,10 @@ async fn step_mam_walk(
         // цена продолжения обхода. До переноса автомата на провод тут стояла
         // пауза GUI-петли.
         tracing::debug!("MAM walk {key}: страница ушла следом за fin");
+        let _ = event_tx.send(XmppEvent::MamWalkStepped {
+            target: target.clone(),
+            report: Box::new(report),
+        });
     }
     if !sent {
         walks.remove(&key);

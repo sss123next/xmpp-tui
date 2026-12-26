@@ -274,6 +274,9 @@ pub fn scrub_event(event: &mut XmppEvent) {
         | XmppEvent::ChatMarker { .. }
         | XmppEvent::SearchResult { .. }
         | XmppEvent::MamFinished { .. }
+        // Курсоры внутри отчёта — те же `rsm_after`/`rsm_first`, что уже едут в
+        // `MamFinished` и там не чистятся; строка прогресса — наша собственная.
+        | XmppEvent::MamWalkStepped { .. }
         | XmppEvent::MamPrefs { .. }
         | XmppEvent::OxSignature { .. }
         | XmppEvent::SmStatus { .. }

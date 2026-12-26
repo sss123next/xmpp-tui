@@ -197,8 +197,12 @@ impl MamResult {
 // ---------------------------------------------------------------------------
 
 /// Один временной сегмент для forward-fill.
+///
+/// `pub` (поля остаются `pub(crate)`): тип переезжает обратно в приложение
+/// внутри `XmppEvent::MamWalkStepped` — провод обязан сказать движку, страницы
+/// какого сегмента только что доиграла.
 #[derive(Debug, Clone)]
-pub(crate) struct TimeSegment {
+pub struct TimeSegment {
     pub(crate) start: i64,
     pub(crate) end: i64,
     pub(crate) no_with_filter: bool,
@@ -225,6 +229,46 @@ pub(crate) enum WalkStep {
     Stuck { cursor: String },
     /// Курсора нет (ни `<after/>`, ни `<first/>`) — продолжать нечем.
     Done,
+}
+
+/// Шаг, который проводной автомат уже сделал по пришедшему `<fin/>`.
+///
+/// Плоский брат [`WalkStep`]: он пересекает границу канала, а значит не может
+/// везти `XmppCommand` — запрос уже ушёл на провод, вторично его отправлять
+/// нечем.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireStep {
+    /// Следующая страница того же обхода ушла на провод.
+    Page,
+    /// Ушёл следующий сегмент времени (нумерация прогресса — у провода).
+    Segment,
+    /// Сервер повторил курсор — соединение сняло обход.
+    Stuck,
+    /// Продолжения не было: курсор кончился или план исчерпан.
+    Done,
+}
+
+/// Что провод сделал с `<fin/>` и чем он после этого стал.
+///
+/// Родился потому, что до Ш25 ход считали два автомата: этот же — на проводе,
+/// и его копию (`MamSession::walker`) — движок в приложении. Результат
+/// совпадал лишь потому, что оба получали одни и те же `<fin/>` в одном порядке
+/// из одного неограниченного канала, а команды движка при живом обходе
+/// глушились по ключу (`App::mam_wire_commands`). Совпадение по совпадению —
+/// отвратительная опора: теперь движок принимает шаг провода и его автомат, а
+/// сам не шагает вовсе, пока обход жив.
+#[derive(Debug, Clone)]
+pub struct WireReport {
+    pub(crate) step: WireStep,
+    /// Сегмент, страницу которого сервер только что доиграл (`None` — обход без
+    /// time-range). Нужен движку как доказательство пустоты именно этого
+    /// интервала: собственный автомат движка к этому моменту уже шагнул бы
+    /// вперёд и показал следующий сегмент.
+    pub(crate) finished: Option<TimeSegment>,
+    /// Автомат в том состоянии, в котором он остался на проводе.
+    pub(crate) walker: Box<MamWalker>,
+    /// Строка о новом сегменте — её ждёт лента, а не журнал.
+    pub(crate) progress: Option<String>,
 }
 
 /// Механика обхода архива: RSM-курсор, очередь сегментов времени и защита от
@@ -311,8 +355,10 @@ impl MamWalker {
     }
 
     /// Сегмент, идущий сейчас — нужен движку как доказательство пустоты
-    /// интервала над ответом страницы.
-    fn current_segment(&self) -> Option<TimeSegment> {
+    /// интервала над ответом страницы, а XMPP-задаче — как поле `finished` в
+    /// [`WireReport`] (его надо снять ДО шага: после шага автомат покажет уже
+    /// следующий сегмент).
+    pub(crate) fn current_segment(&self) -> Option<TimeSegment> {
         self.current_segment.clone()
     }
 
@@ -470,6 +516,11 @@ struct MamSession {
     /// Сервер помечал эту выкладку нестабильной (`<fin stable='false'/>`,
     /// XEP-0313 §4.2). Пройденным такой архив не считается: см. `finish_session`.
     unstable: bool,
+    /// Шаг, который по этому `<fin/>` уже сделало соединение (Ш25). Приезжает
+    /// из XMPP-задачи `adopt_wire`'ом перед самим `MamFinished` и расходуется
+    /// одним `on_finished`: движок принимает ход провода и его автомат вместо
+    /// того, чтобы считать тот же шаг вторым автоматом.
+    wire: Option<WireReport>,
 }
 
 // ---------------------------------------------------------------------------
@@ -536,6 +587,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
+                    wire: None,
                 };
                 // Первая страница — тот же backward-ход с пустым `<before/>`
                 // (= «последняя страница до `until`»), что и у продолжений.
@@ -562,6 +614,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
+                    wire: None,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
@@ -582,6 +635,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
+                    wire: None,
                 };
                 let cmd = XmppCommand::RequestMam {
                     to: jid.clone(),
@@ -666,6 +720,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
+                    wire: None,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
                 let cmd = time_range_cmd(
@@ -688,6 +743,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
+                    wire: None,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
@@ -724,6 +780,7 @@ impl MamEngine {
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
+                    wire: None,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
                 let cmd =
@@ -756,6 +813,7 @@ impl MamEngine {
                                     fill_got_msgs: false,
                                     exhausted: false,
                                     unstable: false,
+                                    wire: None,
                                 });
                         sess.expand_rounds += 1;
                         sess.walker.push_segment(seg.clone(), remaining);
@@ -796,6 +854,11 @@ impl MamEngine {
     ) -> MamResult {
         let key = target.to_bare().to_string();
 
+        // Отчёт провода снимается ДО доказательства пустоты: движку нужен
+        // сегмент, страницы которого только что доиграла, а его собственный
+        // автомат к этому моменту шагнул бы дальше и показал следующий.
+        let wire = self.sessions.get_mut(&key).and_then(|s| s.wire.take());
+
         // Пришедшая страница — ответ сервера про интервал над её самой свежей
         // строкой: там больше нет сообщений (выдача идёт от новых к старым,
         // потолок задан запросом). Пустая страница сегмента доказывает пустоту
@@ -806,7 +869,15 @@ impl MamEngine {
             .sessions
             .get(&key)
             .filter(|sess| !sess.unstable)
-            .map(|sess| (sess.mode.clone(), sess.walker.current_segment()));
+            .map(|sess| {
+                (
+                    sess.mode.clone(),
+                    wire
+                        .as_ref()
+                        .and_then(|r| r.finished.clone())
+                        .or_else(|| sess.walker.current_segment()),
+                )
+            });
         let span = self.page_spans.remove(&key);
         let (claim, empty) = match (info, span) {
             (Some((MamMode::Latest { until: Some(u) }, _)), Some((_, mx))) => (Some((mx, u)), None),
@@ -839,6 +910,49 @@ impl MamEngine {
         let Some(sess) = self.sessions.get_mut(&key) else {
             return MamResult::default();
         };
+
+        // Шаг 0 (Ш25): обход ведёт соединение — механику решил провод, и его
+        // слово последнее. Движок принимает автомат, оставшийся на проводе, и
+        // выдаёт только политику: продолжения не просит (провод уже попросил),
+        // строку о новом сегменте берёт его же, а «курсор заел» и «курсор
+        // кончился» превращает в те же вердикты, что выдал бы сам. До этого
+        // шага здесь считал второй автомат, и команда его глушилась по ключу.
+        if let Some(report) = wire {
+            sess.walker = *report.walker;
+            match report.step {
+                WireStep::Page => return MamResult::default().with_leading(gap_event),
+                WireStep::Segment => {
+                    let progress =
+                        report
+                            .progress
+                            .map(|message| MamEvent::Progress {
+                                jid: key.clone(),
+                                message,
+                            });
+                    return MamResult::default()
+                        .with_leading(progress)
+                        .with_leading(gap_event);
+                }
+                WireStep::Stuck => {
+                    tracing::warn!(
+                        "MAM {key}: сервер повторил курсор на проводе — пагинация остановлена"
+                    );
+                    return self
+                        .finish_session(&key, Ending::CursorStuck)
+                        .with_leading(gap_event);
+                }
+                // Курсор кончился, а страница неполная — тот же исход, что у
+                // собственного `WalkStep::Done` на шаге 1.
+                WireStep::Done if !complete => {
+                    return self
+                        .finish_session(&key, Ending::NoCursor)
+                        .with_leading(gap_event)
+                }
+                // План исчерпан честно (`complete='true'`): дальше обычный
+                // путь — expand-политика и финализация.
+                WireStep::Done => {}
+            }
+        }
 
         // Шаг 1: RSM-продолжение (неполная страница)
         if !complete {
@@ -925,6 +1039,28 @@ impl MamEngine {
         });
         result.events.push(MamEvent::SessionDone { jid: key });
         result
+    }
+
+    /// Провод сообщил, каким шагом он ответил на `<fin/>` (Ш25). Приложение
+    /// зовёт это по `XmppEvent::MamWalkStepped`, который XMPP-задача шлёт
+    /// непосредственно перед `MamFinished`, — значит к моменту `on_finished`
+    /// отчёт уже лежит в сессии и порядок событий не важнее порядка каналов.
+    ///
+    /// `false` — сессии нет: обход идёт без движка (начальная выгрузка комнаты
+    /// при `/join` её не заводит). Отчёт выбрасывается — заводить сессию ради
+    /// него нечем, шагать по ней всё равно некому.
+    pub fn adopt_wire(&mut self, target: &Jid, report: WireReport) -> bool {
+        let key = target.to_bare().to_string();
+        match self.sessions.get_mut(&key) {
+            Some(sess) => {
+                sess.wire = Some(report);
+                true
+            }
+            None => {
+                tracing::debug!("MAM {key}: шаг провода принят без движка — сессии нет");
+                false
+            }
+        }
     }
 
     /// Сервер пометил выкладку нестабильной (`<fin stable='false'/>`,
@@ -1853,5 +1989,286 @@ mod tests {
             MamScopeError::NoTarget,
             "глобально просить не у кого — это отказ, а не пустой запрос"
         );
+    }
+}
+
+#[cfg(test)]
+/// Новый ход (Ш25): пока обход ведёт соединение, механику решает провод, а
+/// движок принимает его отчёт. Автомат здесь гоняется ровно теми же вызовами,
+/// что и `step_mam_walk`, — иначе тест проверял бы не тот код, что на проводе.
+mod tests_провода {
+    use super::*;
+
+    fn target() -> Jid {
+        "bob@example.org".parse().unwrap()
+    }
+
+    fn строки(events: &[MamEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                MamEvent::Progress { message, .. }
+                | MamEvent::Complete { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Обход, поставленный на провод, и его автомат — тот самый, что уехал бы
+    /// в `XmppCommand::StartMamWalk`.
+    fn armed(cmd: MamUserCmd) -> (MamEngine, Jid, MamWalker) {
+        let jid = cmd.jid().clone();
+        let mut eng = MamEngine::new(MamConfig {
+            page_size: 50,
+            gap_fill_step_days: 1,
+            ..Default::default()
+        });
+        let result = eng.handle_command(cmd);
+        let walker = *result
+            .arm
+            .unwrap_or_else(|| panic!("режим обязан ставить план на провод"));
+        (eng, jid, walker)
+    }
+
+    #[test]
+    fn движок_не_просит_страницу_поверх_провода() {
+        let (mut eng, jid, mut walker) = armed(MamUserCmd::SyncAll {
+            jid: target(),
+            groupchat: false,
+        });
+        // Провод ответил на `<fin complete='false'/>` и уже попросил страницу.
+        assert!(matches!(
+            walker.next_page(&jid, Some("uid-9".into()), None),
+            WalkStep::Page(_)
+        ));
+        let report = WireReport {
+            step: WireStep::Page,
+            finished: None,
+            walker: Box::new(walker.clone()),
+            progress: None,
+        };
+        assert!(eng.adopt_wire(&jid, report), "сессия обязана принять отчёт");
+
+        let result = eng.on_finished(&jid, false, Some("uid-9".into()), None, 0);
+        assert!(
+            result.commands.is_empty(),
+            "движок попросил ту же страницу вторым автоматом: {:?}",
+            result.commands
+        );
+        assert!(
+            result.events.is_empty(),
+            "движок добавил событий, которых провод не приносил: {:?}",
+            строки(&result.events)
+        );
+        assert!(
+            eng.has_session("bob@example.org"),
+            "обход жив — снимать сессию нечем"
+        );
+    }
+
+    #[test]
+    fn засевший_на_проводе_курсор_кончает_сессию_словом_движка() {
+        let (mut eng, jid, mut walker) = armed(MamUserCmd::SyncAll {
+            jid: target(),
+            groupchat: false,
+        });
+        let _ = walker.next_page(&jid, Some("uid-9".into()), None);
+        // Тот же курсор второй раз — автомат на проводе обязан встать.
+        assert!(matches!(
+            walker.next_page(&jid, Some("uid-9".into()), None),
+            WalkStep::Stuck { .. }
+        ));
+        eng.adopt_wire(&jid, WireReport {
+            step: WireStep::Stuck,
+            finished: None,
+            walker: Box::new(walker.clone()),
+            progress: None,
+        });
+
+        let result = eng.on_finished(&jid, false, Some("uid-9".into()), None, 0);
+        assert!(
+            result.commands.is_empty(),
+            "заевший курсор не имеет продолжения: {:?}",
+            result.commands
+        );
+        assert!(
+            строки(&result.events)
+                .iter()
+                .any(|s| s.contains("прервана")),
+            "вердикт не «прервана»: {:?}",
+            строки(&result.events)
+        );
+        assert!(
+            !eng.has_session("bob@example.org"),
+            "соединение сняло обход — сессия не должна пережить его"
+        );
+    }
+
+    #[test]
+    fn провод_без_курсора_кончает_без_второй_страницы() {
+        let (mut eng, jid, walker) = armed(MamUserCmd::SyncAll {
+            jid: target(),
+            groupchat: false,
+        });
+        eng.adopt_wire(&jid, WireReport {
+            step: WireStep::Done,
+            finished: None,
+            walker: Box::new(walker.clone()),
+            progress: None,
+        });
+
+        let result = eng.on_finished(&jid, false, None, None, 0);
+        assert!(
+            result.commands.is_empty(),
+            "просить страницу не у кого: {:?}",
+            result.commands
+        );
+        assert!(
+            строки(&result.events)
+                .iter()
+                .any(|s| s.contains("Архив загружен")),
+            "страница без курсора — последняя, а не оборванная: {:?}",
+            строки(&result.events)
+        );
+        assert!(!eng.has_session("bob@example.org"));
+    }
+
+    #[test]
+    fn строку_о_сегменте_движок_несёт_проволочную_а_не_свою() {
+        let now = now_ts();
+        let (mut eng, jid, mut walker) = armed(MamUserCmd::FillGaps {
+            jid: target(),
+            oldest: now - 5 * 86400,
+            now,
+            groupchat: false,
+        });
+        let finished = walker
+            .current_segment()
+            .expect("первый сегмент уже на проводе");
+        let (_, message) = walker
+            .next_segment(&jid)
+            .expect("пятидневная дыра при шаге в сутки — не один сегмент");
+        let started = walker
+            .current_segment()
+            .expect("шаг обязан сделать следующий сегмент текущим");
+        assert_ne!(
+            (finished.start, finished.end),
+            (started.start, started.end),
+            "тест бессильный: сегменты совпали, различать строки нечем"
+        );
+        eng.adopt_wire(&jid, WireReport {
+            step: WireStep::Segment,
+            finished: Some(finished.clone()),
+            walker: Box::new(walker.clone()),
+            progress: Some(message),
+        });
+
+        let result = eng.on_finished(&jid, true, None, None, 0);
+        assert!(
+            result.commands.is_empty(),
+            "второй сегмент ушёл бы на провод дважды: {:?}",
+            result.commands
+        );
+        let texts = строки(&result.events);
+        assert_eq!(
+            texts.len(),
+            1,
+            "строка о сегменте одна, и она с провода: {texts:?}"
+        );
+        assert!(
+            texts[0].starts_with("→ Сегмент 1 "),
+            "нумерация уехала с проводного счётчика: {texts:?}"
+        );
+        assert!(
+            texts[0].contains(&format!(" [{} – {}]", fmt_ts(started.start), fmt_ts(started.end))),
+            "строка обязана называть границы сегмента, который провод только что начал: {texts:?}"
+        );
+        assert!(
+            !texts[0].contains(&format!(" [{} – {}]", fmt_ts(finished.start), fmt_ts(finished.end))),
+            "в ленту уехала строка о доигравшем сегменте — движок пересчитал ход сам: {texts:?}"
+        );
+    }
+
+    /// Пустой полный ответ сегмента доказывает пустоту того интервала, чья
+    /// страница доиграла, — а не того, на который автомат уже поставил
+    /// следующий запрос. Проверка двухраундовая: пока движок принял автомат
+    /// провода, его `current_segment()` совпадает с проволочным `finished`, и
+    /// одной страницы мало. Расхождение видно на второй — там движок, не
+    /// принявший проводный автомат, застревает на первом сегменте и записывает
+    /// ту же дыру дважды.
+    #[test]
+    fn пустоту_доказывает_проволочный_сегмент_а_не_следующий() {
+        fn gap_of(result: &MamResult) -> Option<(i64, i64)> {
+            result.events.iter().find_map(|e| match e {
+                MamEvent::GapConfirmed { from, to, .. } => Some((*from, *to)),
+                _ => None,
+            })
+        }
+        let now = now_ts();
+        let (mut eng, jid, mut walker) = armed(MamUserCmd::FillGaps {
+            jid: target(),
+            oldest: now - 5 * 86400,
+            now,
+            groupchat: false,
+        });
+        // Раунд 1: страница первого сегмента пустая и полная — провод тут же
+        // ставит на обход второй.
+        let seg1 = walker
+            .current_segment()
+            .expect("первый сегмент уже на проводе");
+        let (_, msg) = walker.next_segment(&jid).expect("впереди ещё сегменты");
+        eng.adopt_wire(&jid, WireReport {
+            step: WireStep::Segment,
+            finished: Some(seg1.clone()),
+            walker: Box::new(walker.clone()),
+            progress: Some(msg),
+        });
+        let gap1 = gap_of(&eng.on_finished(&jid, true, None, None, 0))
+            .expect("пустой полный ответ сегмента обязан подтвердить дыру");
+        assert_eq!(
+            gap1,
+            (seg1.start, seg1.end),
+            "первая дыра записана мимо спрошенного интервала"
+        );
+
+        // Раунд 2: пустой ответ второго сегмента — дыра обязана лечь над ним.
+        let seg2 = walker
+            .current_segment()
+            .expect("второй сегмент на проводе");
+        assert_ne!(
+            (seg1.start, seg1.end),
+            (seg2.start, seg2.end),
+            "тест бессильный: сегменты совпали"
+        );
+        let (_, msg) = walker.next_segment(&jid).expect("впереди ещё сегменты");
+        eng.adopt_wire(&jid, WireReport {
+            step: WireStep::Segment,
+            finished: Some(seg2.clone()),
+            walker: Box::new(walker.clone()),
+            progress: Some(msg),
+        });
+        let gap2 = gap_of(&eng.on_finished(&jid, true, None, None, 0))
+            .expect("второй пустой сегмент обязан подтвердить вторую дыру");
+        assert_eq!(
+            gap2,
+            (seg2.start, seg2.end),
+            "дыра легла на уже пройденный интервал: пустым объявлен сегмент, \
+             страницу по этому запросу не видели"
+        );
+    }
+
+    #[test]
+    fn отчёт_без_сессии_не_заводит_сессию() {
+        // Начальная выгрузка комнаты при `/join` идёт мимо движка: проводу всё
+        // равно, есть ли слушатель, а движок не обязан притворяться им.
+        let mut eng = MamEngine::new(MamConfig::default());
+        let report = WireReport {
+            step: WireStep::Page,
+            finished: None,
+            walker: Box::new(MamWalker::rsm_walk(50, false, None)),
+            progress: None,
+        };
+        assert!(!eng.adopt_wire(&target(), report));
+        assert!(!eng.has_session("bob@example.org"));
     }
 }

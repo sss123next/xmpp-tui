@@ -1184,6 +1184,12 @@ impl App {
                 items,
                 lines,
             } => self.render_search_results(status_idx, query, items, lines),
+            XmppEvent::MamWalkStepped { target, report } => {
+                // XMPP-задача шлёт это перед `MamFinished` того же `<fin/>`:
+                // движок принимает шаг провода и его автомат, чтобы не считать
+                // тот же ход вторым автоматом (Ш25).
+                self.mam_engine.adopt_wire(&target, *report);
+            }
             XmppEvent::MamFinished {
                 complete,
                 target,
