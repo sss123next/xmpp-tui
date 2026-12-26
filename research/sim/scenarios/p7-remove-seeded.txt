@@ -51,7 +51,9 @@ pause:1
 ctl:Enter
 pause:4
 cap:спрашивает-подтверждение
-sh:grep -qa 'ещё раз' "$R/pane-спрашивает-подтверждение.txt"
+# Утверждения записаны в `check:` и красят вердикт (Ш11): в `sh:` код ≠0 ни на
+# что не влияет, и клетка проваливалась бы только по `wait-line:`.
+check:grep -qa 'ещё раз' "$R/pane-спрашивает-подтверждение.txt"
 
 # Второй вызов: удаляет.
 raw:/remove peer@localhost
@@ -59,4 +61,4 @@ pause:1
 ctl:Enter
 pause:6
 cap:удалил-после-подтверждения
-sh:grep -qa 'Removing peer@localhost from roster' "$R/pane-удалил-после-подтверждения.txt"
+check:grep -qa 'Removing peer@localhost from roster' "$R/pane-удалил-после-подтверждения.txt"

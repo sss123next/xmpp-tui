@@ -66,25 +66,28 @@ pause:5
 cap:ghost-удалён
 
 # Утверждения (2026-12-24). Иглы сняты с кадров прежнего прогона этого же
-# сценария и сверены с кодом (текст удаления — src/app/commands.rs:1122).
+# сценария и сверены с кодом (текст удаления — src/app/commands.rs:1122). С 2026-12-26
+# все пять записаны в `check:` и красят вердикт: прежде они стояли в `sh:`, где код
+# ≠0 на вердикт не влияет (Ш11), то есть клетка умела проваливаться только по
+# `wait-line:` и по коду клиента — пять утверждений не проверяли ничего.
 #
 # 1) Адреса нет в ростере ⇒ удаление случилось с ПЕРВОГО вызова, без всякого
 #    подтверждения — это и есть ветка, ради которой существует файл.
-sh:grep -qa '→ Removing ghost@localhost from roster and history' "$R/pane-первый-вызов.txt"
+check:grep -qa '→ Removing ghost@localhost from roster and history' "$R/pane-первый-вызов.txt"
 #
 # 2) Окно подтверждения при этом НЕ взведено: иначе вместо строки удаления в
 #    кадре была бы подсказка «…введите /remove … ещё раз».
-sh:! grep -qa 'ещё раз' "$R/pane-первый-вызов.txt"
+check:! grep -qa 'ещё раз' "$R/pane-первый-вызов.txt"
 #
 # 3) Отказ сервера на сообщение несуществующей учётки клиент показал, а не
 #    проглотил — ветка ERROR-ответов, за юнит-тестами недоступная.
-sh:grep -qa 'refused our message — service-unavailable' "$R/pane-первый-вызов.txt"
+check:grep -qa 'refused our message — service-unavailable' "$R/pane-первый-вызов.txt"
 #
 # 4) Вкладка other@localhost жила ДО удаления её контакта… (первая строка
 #    кадра — таб-бар: `… │ #bots@conference.localhost (1) │ other@localhost (1)`)
-sh:head -1 "$R/pane-пересброс.txt" | grep -qa 'other@localhost'
+check:head -1 "$R/pane-пересброс.txt" | grep -qa 'other@localhost'
 #
 #    …и умерла ПОСЛЕ. Смотреть надо именно таб-бар: `other@localhost` остаётся
 #    в ленте и Status (в старом кадре — 12 упоминаний на экране), а закрытие
 #    вкладки видно только по первой строке.
-sh:head -1 "$R/pane-other-удалён.txt" | grep -qav 'other@localhost'
+check:head -1 "$R/pane-other-удалён.txt" | grep -qav 'other@localhost'
