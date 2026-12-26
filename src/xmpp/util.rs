@@ -252,6 +252,98 @@ pub fn extract_iq_error_text(iq: &xmpp_parsers::iq::Iq) -> String {
     "unknown error".to_string()
 }
 
+/// Машинка живости соединения по XEP-0199: считает пинги, оставшиеся без ответа.
+///
+/// Отправить пинг — ещё не значит проверить соединение. Запись в сокет, который
+/// противная сторона только ACK'ит (замороженный прокси, зависший сервер,
+/// съехавший NAT), проходит успешно, и молчаливый клиент держит «онлайн» до
+/// TCP-таймаута: ровно так П.12 и держал 2,5 минуты. Ответ `<iq type='result'/>`
+/// — единственное доказательство, что потоком пользуются в обе стороны, поэтому
+/// здесь учитывается именно он, а его отсутствие через `response_timeout_ms`
+/// копится в `unanswered` и после `max_unanswered` объявляет соединение мёртвым.
+///
+/// Часы приходят параметром — внутри модуля часы не тикают, и машина
+/// проигрывается в тесте на любых числах.
+#[derive(Debug)]
+pub struct PingWatch {
+    /// Сколько ждём ответ на отправленный пинг, мс.
+    response_timeout_ms: u64,
+    /// После скольких непокрытых пингов соединение считается мёртвым.
+    max_unanswered: u32,
+    /// id пинга без ответа и мс, когда он отправлен.
+    outstanding: Option<(String, u64)>,
+    unanswered: u32,
+    dead: bool,
+}
+
+/// Что делать по итогам тика таймера.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PingAction {
+    /// Послать пинг — первый или очередной.
+    Send,
+    /// Рановато: ответ на последний пинг ещё не опоздал.
+    Wait,
+    /// `unanswered` пингов подряд без ответа; `silent_for_ms` — сколько не
+    /// дождались ответа на последний.
+    Dead { unanswered: u32, silent_for_ms: u64 },
+}
+
+impl PingWatch {
+    pub fn new(response_timeout_ms: u64, max_unanswered: u32) -> Self {
+        Self {
+            response_timeout_ms,
+            max_unanswered,
+            outstanding: None,
+            unanswered: 0,
+            dead: false,
+        }
+    }
+
+    /// Тик таймера: решить, пинговать ли, ждать ли ещё или рвать соединение.
+    pub fn on_tick(&mut self, now_ms: u64) -> PingAction {
+        if self.dead {
+            // Мёртвое не оживает: решение не должно зависеть от того, сколько
+            // тиков успело догнать до `break`.
+            return PingAction::Dead { unanswered: self.unanswered, silent_for_ms: 0 };
+        }
+        if let Some((_, sent_ms)) = self.outstanding {
+            let silent_for = now_ms.saturating_sub(sent_ms);
+            if silent_for < self.response_timeout_ms {
+                // Тики догоняют друг друга (`MissedTickBehavior::Burst`), когда
+                // цикл был занят гигантской пачкой MAM: сгоревший тик не имеет
+                // права съесть бюджет ответа.
+                return PingAction::Wait;
+            }
+            self.outstanding = None;
+            self.unanswered += 1;
+            if self.unanswered >= self.max_unanswered {
+                self.dead = true;
+                return PingAction::Dead { unanswered: self.unanswered, silent_for_ms: silent_for };
+            }
+        }
+        PingAction::Send
+    }
+
+    /// Пинг с этим id ушёл в поток.
+    pub fn on_sent(&mut self, id: String, now_ms: u64) {
+        self.outstanding = Some((id, now_ms));
+    }
+
+    /// Приехал `<iq>` с нашим id — ответ или отказ (RFC 6120 §8.3.1: отказ
+    /// приходит с тем же id и живого сервера доказывает ровно так же хорошо).
+    /// true — это был именно непокрытый пинг, серии сброшены.
+    pub fn on_response(&mut self, id: &str) -> bool {
+        match &self.outstanding {
+            Some((pending, _)) if pending == id => {
+                self.outstanding = None;
+                self.unanswered = 0;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +475,118 @@ mod tests {
 
         let iso = format_rfc3339(ts).expect("iso форматируется");
         assert!(iso.ends_with('Z'), "wire-формат обязан остаться в UTC: {iso}");
+    }
+
+    // --- Машинка живости по XEP-0199 (П.21) ---
+    //
+    // Числа такие же, как в проде (интервал 30 с, бюджет ответа 20 с, два
+    // непокрытых пинга), только в миллисекундах и на руках: здесь нет ни
+    // сокета, ни часов, и проигрывается ровно та ветка, на которой настоящий
+    // цикл рвёт соединение.
+
+    const RESPONSE_MS: u64 = 20_000;
+    const MAX_UNANSWERED: u32 = 2;
+
+    fn watch() -> PingWatch {
+        PingWatch::new(RESPONSE_MS, MAX_UNANSWERED)
+    }
+
+    #[test]
+    fn test_ping_watch_sends_the_first_ping_at_once() {
+        let mut w = watch();
+        assert_eq!(w.on_tick(0), PingAction::Send, "на старте пинговать надо");
+        w.on_sent("ping-1".into(), 0);
+    }
+
+    #[test]
+    fn test_ping_watch_waits_while_the_reply_is_not_late() {
+        let mut w = watch();
+        assert_eq!(w.on_tick(0), PingAction::Send);
+        w.on_sent("ping-1".into(), 0);
+        assert_eq!(
+            w.on_tick(10_000),
+            PingAction::Wait,
+            "10 с с запроса — сервер ещё вправе отвечать"
+        );
+    }
+
+    /// Первый непокрытый тик — ещё не смерть: обязан уйти второй запрос, и
+    /// только отсутствие ответа на него решает дело.
+    #[test]
+    fn test_ping_watch_needs_two_unanswered_pings_to_declare_death() {
+        let mut w = watch();
+        assert_eq!(w.on_tick(0), PingAction::Send);
+        w.on_sent("ping-1".into(), 0);
+
+        assert_eq!(w.on_tick(30_000), PingAction::Send, "первый промах — пингуем ещё раз");
+        w.on_sent("ping-2".into(), 30_000);
+
+        assert_eq!(
+            w.on_tick(60_000),
+            PingAction::Dead { unanswered: 2, silent_for_ms: 30_000 },
+            "второй промах — соединение мёртво"
+        );
+    }
+
+    #[test]
+    fn test_ping_watch_reply_resets_the_streak() {
+        let mut w = watch();
+        assert_eq!(w.on_tick(0), PingAction::Send);
+        w.on_sent("ping-1".into(), 0);
+        assert!(w.on_response("ping-1"), "наш id обязан быть узнан");
+
+        // Промах был бы засчитан здесь, если бы ответ не сбросил серию.
+        assert_eq!(w.on_tick(30_000), PingAction::Send);
+        w.on_sent("ping-2".into(), 30_000);
+        assert_eq!(
+            w.on_tick(60_000),
+            PingAction::Send,
+            "серия после ответа обязала начаться заново, а не продолжиться"
+        );
+    }
+
+    /// Капкан `MissedTickBehavior::Burst`: пока цикл переваривал гигантскую
+    /// пачку MAM, тики накапливаются и затем выстреливают подряд. Если считать
+    /// промахом каждый тик, живой сервер умрёт за два мгновенных тика.
+    #[test]
+    fn test_ping_watch_burst_ticks_do_not_burn_the_budget() {
+        let mut w = watch();
+        assert_eq!(w.on_tick(0), PingAction::Send);
+        w.on_sent("ping-1".into(), 0);
+
+        for t in [1, 2, 5, 19_999] {
+            assert_eq!(w.on_tick(t), PingAction::Wait, "тик в {t} мс не просрочен");
+        }
+        assert_eq!(w.on_tick(20_000), PingAction::Send, "просрочка считается с мс отправки");
+    }
+
+    #[test]
+    fn test_ping_watch_ignores_someone_elses_id() {
+        let mut w = watch();
+        assert_eq!(w.on_tick(0), PingAction::Send);
+        w.on_sent("ping-1".into(), 0);
+
+        assert!(!w.on_response("mam-7"), "чужой id не покрывает наш пинг");
+        assert!(!w.on_response("ping-2"), "и будущий наш — тоже");
+        assert_eq!(w.on_tick(30_000), PingAction::Send, "серия не сбросилась");
+    }
+
+    #[test]
+    fn test_ping_watch_dead_is_sticky() {
+        let mut w = watch();
+        w.on_tick(0);
+        w.on_sent("ping-1".into(), 0);
+        w.on_tick(30_000);
+        w.on_sent("ping-2".into(), 30_000);
+        assert!(matches!(w.on_tick(60_000), PingAction::Dead { .. }));
+
+        assert!(
+            matches!(w.on_tick(60_001), PingAction::Dead { .. }),
+            "догнавший тик не обязан переигрывать решение"
+        );
+        assert!(
+            !w.on_response("ping-2"),
+            "поздний ответ мёртвому соединению уже ничего не должен"
+        );
     }
 }
