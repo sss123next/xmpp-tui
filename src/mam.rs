@@ -127,6 +127,18 @@ pub enum MamEvent {
 pub struct MamResult {
     pub events: Vec<MamEvent>,
     pub commands: Vec<XmppCommand>,
+    /// Начало обхода, который надо перепоручить соединению (П.20): страница
+    /// обязана уходить сразу за `<fin/>`, а не тогда, когда GUI-петля
+    /// соизволит проснуться от `poll(idle_ms)` и разгрести очередь событий.
+    /// `Some` значит «первый `RequestMam` из `commands` — первая страница
+    /// этого плана», и App обязан отправить его как
+    /// [`XmppCommand::StartMamWalk`].
+    ///
+    /// Копия плана остаётся в сессии: движок считает тот же ход в тени (ему
+    /// по-прежнему нужны сегмент, исходы и строки прогресса), а команды,
+    /// которые он выдаёт позже соединения, соединение отбрасывает как дубли по
+    /// курсору.
+    pub(crate) arm: Option<Box<MamWalker>>,
 }
 
 impl MamResult {
@@ -134,18 +146,39 @@ impl MamResult {
         Self {
             events: vec![event],
             commands: vec![],
+            arm: None,
         }
     }
     fn with_cmd(cmd: XmppCommand) -> Self {
         Self {
             events: vec![],
             commands: vec![cmd],
+            arm: None,
         }
     }
     fn event_and_cmd(event: MamEvent, cmd: XmppCommand) -> Self {
         Self {
             events: vec![event],
             commands: vec![cmd],
+            arm: None,
+        }
+    }
+    /// То же начало обхода, что уходит в сессию, но одним планом больше — тем,
+    /// который поедет вести провод.
+    fn arming(walker: MamWalker, event: MamEvent, cmd: XmppCommand) -> Self {
+        Self {
+            events: vec![event],
+            commands: vec![cmd],
+            arm: Some(Box::new(walker)),
+        }
+    }
+    /// Продолжение того же обхода новым планом (`ExpandNext`: новое окно к уже
+    /// идущей сессии). События нет — сессия начата не сейчас.
+    fn arming_cmd(walker: MamWalker, cmd: XmppCommand) -> Self {
+        Self {
+            events: vec![],
+            commands: vec![cmd],
+            arm: Some(Box::new(walker)),
         }
     }
     /// Поставить событие первым, если оно есть. Нужно для подтверждения
@@ -202,8 +235,12 @@ pub(crate) enum WalkStep {
 /// один и тот же автомат способен вести провод и в `MamEngine`, и в XMPP-задаче
 /// (П.20): страница обязана уходить сразу за `<fin/>`, а не тогда, когда GUI
 /// соизволит проснуться от `poll(idle_ms)` и разгрести очередь событий.
+///
+/// `pub` (а не `pub(crate)`): план переезжает на провод внутри
+/// [`XmppCommand::StartMamWalk`]. Поля при этом остаются приватными — снаружи
+/// обхода не видно, только `next_page` с `next_segment`.
 #[derive(Debug, Clone)]
-pub(crate) struct MamWalker {
+pub struct MamWalker {
     /// Размер страницы, с которым обход начался (переносится в каждую
     /// продолженную страницу — конфиг за время обхода может измениться).
     page_size: u32,
@@ -295,7 +332,7 @@ impl MamWalker {
     ///
     /// Ход только backward: «вперёд» здесь не завязано — по сегментам времени
     /// шагает `FillGaps`, а внутри сегмента страницы всегда идут назад.
-    fn next_page(
+    pub(crate) fn next_page(
         &mut self,
         target: &Jid,
         rsm_after: Option<String>,
@@ -372,7 +409,7 @@ impl MamWalker {
     /// Чем ответить на `<fin complete='true'/>`: следующим сегментом очереди,
     /// если он есть. Строка прогресса готовится здесь — тот, кто ведёт провод,
     /// обязан уметь объяснить пользователю, сколько осталось.
-    fn next_segment(&mut self, target: &Jid) -> Option<(XmppCommand, String)> {
+    pub(crate) fn next_segment(&mut self, target: &Jid) -> Option<(XmppCommand, String)> {
         if !self.has_pending_segments() {
             return None;
         }
@@ -517,9 +554,10 @@ impl MamEngine {
             }
 
             MamUserCmd::SyncAll { jid, groupchat } => {
+                let walker = MamWalker::rsm_walk(self.config.page_size, groupchat, None);
                 let sess = MamSession {
                     mode: MamMode::SyncAll,
-                    walker: MamWalker::rsm_walk(self.config.page_size, groupchat, None),
+                    walker: walker.clone(),
                     expand_rounds: 0,
                     fill_got_msgs: false,
                     exhausted: false,
@@ -527,7 +565,7 @@ impl MamEngine {
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
-                MamResult::event_and_cmd(MamEvent::SessionStarted { jid: jid_key }, cmd)
+                MamResult::arming(walker, MamEvent::SessionStarted { jid: jid_key }, cmd)
             }
 
             MamUserCmd::Older {
@@ -619,37 +657,33 @@ impl MamEngine {
                     });
                 }
                 let first = all.remove(0);
+                let walker =
+                    MamWalker::segments(self.config.page_size, groupchat, first.clone(), all);
                 let sess = MamSession {
                     mode: MamMode::FillGaps { oldest, now },
-                    walker: MamWalker::segments(
-                        self.config.page_size,
-                        groupchat,
-                        first.clone(),
-                        all,
-                    ),
+                    walker: walker.clone(),
                     expand_rounds: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
-                MamResult::event_and_cmd(
-                    MamEvent::SessionStarted { jid: jid_key },
-                    time_range_cmd(
-                        &jid,
-                        self.config.page_size,
-                        first.start,
-                        first.end,
-                        groupchat,
-                        groupchat,
-                    ),
-                )
+                let cmd = time_range_cmd(
+                    &jid,
+                    self.config.page_size,
+                    first.start,
+                    first.end,
+                    groupchat,
+                    groupchat,
+                );
+                MamResult::arming(walker, MamEvent::SessionStarted { jid: jid_key }, cmd)
             }
 
             MamUserCmd::FillGapsAll { jid, groupchat } => {
+                let walker = MamWalker::rsm_walk(self.config.page_size, groupchat, None);
                 let sess = MamSession {
                     mode: MamMode::FillGapsAll,
-                    walker: MamWalker::rsm_walk(self.config.page_size, groupchat, None),
+                    walker: walker.clone(),
                     expand_rounds: 0,
                     fill_got_msgs: false,
                     exhausted: false,
@@ -657,7 +691,7 @@ impl MamEngine {
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
                 self.sessions.insert(jid_key.clone(), sess);
-                MamResult::event_and_cmd(MamEvent::SessionStarted { jid: jid_key }, cmd)
+                MamResult::arming(walker, MamEvent::SessionStarted { jid: jid_key }, cmd)
             }
 
             MamUserCmd::Expand {
@@ -681,31 +715,20 @@ impl MamEngine {
                     });
                 }
                 let first = all.remove(0);
+                let walker =
+                    MamWalker::segments(self.config.page_size, groupchat, first.clone(), all);
                 let sess = MamSession {
                     mode: MamMode::Expanding,
-                    walker: MamWalker::segments(
-                        self.config.page_size,
-                        groupchat,
-                        first.clone(),
-                        all,
-                    ),
+                    walker: walker.clone(),
                     expand_rounds: 0,
                     fill_got_msgs: false,
                     exhausted: false,
                     unstable: false,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
-                MamResult::event_and_cmd(
-                    MamEvent::SessionStarted { jid: jid_key },
-                    time_range_cmd(
-                        &jid,
-                        self.config.page_size,
-                        first.start,
-                        first.end,
-                        groupchat,
-                        false,
-                    ),
-                )
+                let cmd =
+                    time_range_cmd(&jid, self.config.page_size, first.start, first.end, groupchat, false);
+                MamResult::arming(walker, MamEvent::SessionStarted { jid: jid_key }, cmd)
             }
 
             MamUserCmd::ExpandNext {
@@ -717,7 +740,7 @@ impl MamEngine {
                 // Продолжение расширения: добавляем сегменты и отправляем первый
                 let (first_segment, remaining) =
                     build_segments_desc(start, end, self.config.gap_fill_step_days);
-                let cmd = match first_segment {
+                let (cmd, walker) = match first_segment {
                     Some(seg) => {
                         // `page_size` вынесен до `entry`: замыканию
                         // `or_insert_with` нужен `self.config`, а `entry` уже
@@ -736,14 +759,18 @@ impl MamEngine {
                                 });
                         sess.expand_rounds += 1;
                         sess.walker.push_segment(seg.clone(), remaining);
-                        time_range_cmd(
+                        // Новое окно того же обхода едет на провод тем же
+                        // планом: соединение заменит автомат, а счётчик
+                        // отправленных страниц останется у него.
+                        let cmd = time_range_cmd(
                             &jid,
                             self.config.page_size,
                             seg.start,
                             seg.end,
                             groupchat,
                             false,
-                        )
+                        );
+                        (cmd, sess.walker.clone())
                     }
                     None => {
                         return MamResult::with_event(MamEvent::Complete {
@@ -752,7 +779,7 @@ impl MamEngine {
                         })
                     }
                 };
-                MamResult::with_cmd(cmd)
+                MamResult::arming_cmd(walker, cmd)
             }
         }
     }

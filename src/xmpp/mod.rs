@@ -328,6 +328,27 @@ pub enum XmppCommand {
     /// `rsm_before == Some("")` → `<before/>` (последняя страница, §2.5).
     /// `rsm_before == Some(cursor)` → `<before>cursor</before>` (назад от курсора).
     RequestMam { to: Jid, max: u32, start: Option<i64>, end: Option<i64>, groupchat: bool, no_with_filter: bool, rsm_before: Option<String>, rsm_after: Option<String> },
+    /// Начать MAM-обход силами самого соединения (П.20). `walker` — план
+    /// обхода: `first` уходит на провод сразу, а каждая следующая страница —
+    /// в тот же момент, когда приходит `<fin/>`, а не тогда, когда GUI-петля
+    /// соизволит проснуться от `poll(idle_ms)` (замер 2026-12-26 на localhost:
+    /// страница лежит на проводе 2–15 мс, следующая станция уходила через
+    /// 220–500 мс — ровно `render_idle_ms`).
+    ///
+    /// Движок при этом не отключается: он ведёт тот же план в тени и по-прежнему
+    /// решает, каким исходом кончить и что показать в ленте. Его продолжения
+    /// приезжают сюда же позже и отбрасываются по курсору — см.
+    /// [`Self::CancelMamWalk`].
+    StartMamWalk {
+        to: Jid,
+        walker: Box<crate::mam::MamWalker>,
+        first: Box<XmppCommand>,
+    },
+    /// Снять обход с провода: сессия кончилась (или сорвалась) в движке, а
+    /// автомат, занесённый [`Self::StartMamWalk`], ещё жив и на следующий
+    /// `<fin/>` сам попросил бы страницу, которую никто уже не ждёт.
+    /// `jid` — ключ сессии (bare JID); тем же ключом обход и заводится.
+    CancelMamWalk { jid: String },
     /// Установить настроение (XEP-0107).
     /// `mood: None` — очистить, `Some("happy")` — установить.
     SetMood { mood: Option<String>, text: Option<String> },
@@ -1199,6 +1220,14 @@ async fn run(
         // Сопоставление MAM-запроса (IQ id) → целевой JID, чтобы в финише
         // знать, для кого запрашивалась история.
         let mut mam_targets: std::collections::HashMap<String, Jid> = std::collections::HashMap::new();
+        // Живые MAM-обходы, которые ведёт само соединение (П.20): ключ — bare
+        // JID, значение — адресат запроса и план обхода. План сюда приезжает
+        // клонированным из движка пакетом `StartMamWalk`; движок считает тот же
+        // ход в тени (ему нужны сегмент, исход и строки прогресса), а GUI-петля
+        // по живому ключу не дублирует продолжения — их пошлёт вот этот цикл,
+        // не просыпаясь.
+        let mut mam_walks: std::collections::HashMap<String, (Jid, crate::mam::MamWalker)> =
+            std::collections::HashMap::new();
         // Движок PEP-букмарков (XEP-0402).
         let mut bookmark_engine = crate::xep_0402::BookmarkEngine::new();
         // Состояние файлообмена (HTTP Upload / IBB).
@@ -1220,7 +1249,7 @@ async fn run(
                             // обязан остаться чистым разбором станз.
                             let ping_reply = ping_reply_id(&event);
 
-                            if !handle_event(event, &mut client, event_tx, history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut mam_walks, &bare_jid, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -1362,35 +1391,50 @@ async fn run(
                             send_room_topic(&mut client, &room, &topic).await;
                         }
                         Some(XmppCommand::RequestMam { to, max, start, end, groupchat, no_with_filter, rsm_before, rsm_after }) => {
-                            let start_str = start.and_then(|ts| {
-                                time::OffsetDateTime::from_unix_timestamp(ts).ok()?
-                                    .format(&time::format_description::well_known::Rfc3339).ok()
-                            });
-                            tracing::info!(
-                                "REQUEST_MAM: to={to} max={max} start={start_str:?} end={end:?} end_rfc3339={} groupchat={groupchat} rsm_after={rsm_after:?}",
-                                end.and_then(|ts| {
-                                    time::OffsetDateTime::from_unix_timestamp(ts).ok()?
-                                        .format(&time::format_description::well_known::Rfc3339).ok()
-                                }).unwrap_or_default()
-                            );
-                            // `/history` без `end` (пустой буфер): не ставим
-                            // `start` — иначе граница совпадёт с начальной
-                            // MAM-выгрузкой (Event::Online), и все станзы
-                            // будут отсеяны дедупликацией по stanza-id.
-                            // Без дат сервер вернёт `max` последних — среди
-                            // них окажутся и те, что вне окна начальной
-                            // выгрузки.
-                            let start: Option<String> = start_str;
-                            // Голый JID разобран ещё на входе в `run` (там `?`,
-                            // а не паника). Вторичный parse оставлял `.expect`
-                            // внутри цикла станций — взведённый пистолет, а с F9
-                            // надзор отстреливает по нему все 5 попыток бюджета.
-                            if let Err(e) = request_mam_for_jid(
-                                &mut client, &to, start.as_deref(), max, end, groupchat,
-                                &bare_jid, &mut mam_targets, no_with_filter,
+                            let _ = send_mam_page(
+                                &mut client, &mut mam_targets, &bare_jid, &to,
+                                max, start, end, groupchat, no_with_filter,
                                 rsm_before.as_deref(), rsm_after.as_deref(),
-                            ).await {
-                                tracing::warn!("MAM request for {to} failed: {e}");
+                            ).await;
+                        }
+                        Some(XmppCommand::StartMamWalk { to, walker, first }) => {
+                            // Соединение берёт обход на себя (П.20): ключ —
+                            // bare JID, им же движок снимет автомат, если
+                            // решит кончить раньше плана. Первая станция — тот
+                            // же `RequestMam`, что ушёл бы и без обхода;
+                            // автомат заводим только если он ушёл, иначе в
+                            // реестре висел бы обход, чей `<fin/>` не приедет
+                            // никогда.
+                            let key = to.to_bare().to_string();
+                            let sent = match *first {
+                                XmppCommand::RequestMam {
+                                    max, start, end, groupchat, no_with_filter,
+                                    ref rsm_before, ref rsm_after, ..
+                                } => send_mam_page(
+                                    &mut client, &mut mam_targets, &bare_jid, &to,
+                                    max, start, end, groupchat, no_with_filter,
+                                    rsm_before.as_deref(), rsm_after.as_deref(),
+                                ).await,
+                                _ => {
+                                    tracing::warn!(
+                                        "MAM walk {key}: первая станция — не RequestMam, обход не заведён"
+                                    );
+                                    false
+                                }
+                            };
+                            if sent {
+                                tracing::info!("MAM walk {key}: обход ведёт соединение");
+                                mam_walks.insert(key, (to.clone(), *walker));
+                            } else {
+                                let _ = event_tx.send(XmppEvent::MamError {
+                                    target: Some(to),
+                                    reason: "запрос архива не ушёл на провод".to_string(),
+                                });
+                            }
+                        }
+                        Some(XmppCommand::CancelMamWalk { jid }) => {
+                            if mam_walks.remove(&jid).is_some() {
+                                tracing::info!("MAM walk {jid}: обход снят движком");
                             }
                         }
                         Some(XmppCommand::SetMood { mood, text }) => {
@@ -1868,6 +1912,8 @@ async fn handle_event(
     presence_wanted: &mut HashSet<String>,
     nick_states: &mut std::collections::HashMap<BareJid, NickState>,
     mam_targets: &mut std::collections::HashMap<String, Jid>,
+    mam_walks: &mut std::collections::HashMap<String, (Jid, crate::mam::MamWalker)>,
+    server: &BareJid,
     bookmark_engine: &mut crate::xep_0402::BookmarkEngine,
     ft_state: &mut xep_0363::FtState,
 ) -> bool {
@@ -2686,6 +2732,19 @@ async fn handle_event(
                                         mam_targets.remove(id.as_str());
                                     } else {
                                         let target = mam_targets.remove(id.as_str());
+                                        // П.20: за этим адресатом может стоять
+                                        // обход, который ведёт соединение, — и
+                                        // тогда следующая страница уже ушла на
+                                        // провод, прежде чем о финише узнало
+                                        // приложение.
+                                        if let Some(t) = target.as_ref() {
+                                            step_mam_walk(
+                                                client, mam_walks, mam_targets, event_tx,
+                                                server, t, page.complete,
+                                                page.rsm_after.as_deref(),
+                                                page.rsm_first.as_deref(),
+                                            ).await;
+                                        }
                                         let _ = event_tx.send(XmppEvent::MamFinished {
                                             complete: page.complete,
                                             target,
@@ -2726,6 +2785,13 @@ async fn handle_event(
                                     // зависнет навсегда и has_session
                                     // заблокирует повторные запросы.
                                     let target = mam_targets.remove(id.as_str());
+                                    // Проводной обход (П.20) того же адресата
+                                    // продолжать нечем: сервер отказал, а
+                                    // `<fin/>` на этот запрос не приедет —
+                                    // автомат остался бы висеть на ключе.
+                                    if let Some(t) = target.as_ref() {
+                                        mam_walks.remove(&t.to_bare().to_string());
+                                    }
                                     let _ = event_tx.send(XmppEvent::MamError { target, reason });
                                 }
                             }
@@ -3533,6 +3599,134 @@ async fn retry_nick(
             if rejoin { "re-enter" } else { "nick change" }
         );
     }
+}
+
+/// Отправить одну MAM-страницу на провод: общий финал команды из приложения и
+/// продолжения, которое соединение выбрало само (П.20). Границы интервала в
+/// запрос уходят в RFC 3339, а в команде лежат Unix-секундами — форматирование
+/// живёт здесь, чтобы обе ветки писали границу одинаково и в лог, и в станцию.
+///
+/// Возвращает `false`, если станция не ушла: обход на висячем запросе
+/// продолжать нельзя — `<fin/>` на него не приедет никогда.
+#[allow(clippy::too_many_arguments)]
+async fn send_mam_page(
+    client: &mut Client,
+    mam_targets: &mut std::collections::HashMap<String, Jid>,
+    server: &BareJid,
+    to: &Jid,
+    max: u32,
+    start: Option<i64>,
+    end: Option<i64>,
+    groupchat: bool,
+    no_with_filter: bool,
+    rsm_before: Option<&str>,
+    rsm_after: Option<&str>,
+) -> bool {
+    fn rfc3339(ts: i64) -> Option<String> {
+        time::OffsetDateTime::from_unix_timestamp(ts).ok()
+            .and_then(|d| d.format(&time::format_description::well_known::Rfc3339).ok())
+    }
+    // `/history` без `end` (пустой буфер): приложение не ставит `start` — иначе
+    // граница совпадёт с начальной MAM-выгрузкой (Event::Online), и все станзы
+    // будут отсеяны дедупликацией по stanza-id. Без дат сервер вернёт `max`
+    // последних — среди них окажутся и те, что вне окна начальной выгрузки.
+    let start_str = start.and_then(rfc3339);
+    tracing::info!(
+        "REQUEST_MAM: to={to} max={max} start={start_str:?} end={end:?} end_rfc3339={} groupchat={groupchat} rsm_after={rsm_after:?}",
+        end.and_then(rfc3339).unwrap_or_default()
+    );
+    // Голый JID разобран ещё на входе в `run` (там `?`, а не паника). Вторичный
+    // parse оставлял `.expect` внутри цикла станций — взведённый пистолет, а с
+    // F9 надзор отстреливает по нему все 5 попыток бюджета.
+    if let Err(e) = request_mam_for_jid(
+        client, to, start_str.as_deref(), max, end, groupchat,
+        server, mam_targets, no_with_filter, rsm_before, rsm_after,
+    ).await {
+        tracing::warn!("MAM request for {to} failed: {e}");
+        return false;
+    }
+    true
+}
+
+/// Продолжить MAM-обход, который ведёт соединение (П.20).
+///
+/// Единственная причина этому существованию — задержка между `<fin/>` и
+/// следующей станцией: страница лежит на проводе 2–15 мс (замер 2026-12-26 на
+/// localhost), а решение о продолжении раньше принимала GUI-петля, просыпаясь
+/// от `poll(idle_ms)` — 220–500 мс на страницу. Здесь ответ на `<fin/>`
+/// отправляется в той же итерации, что его получила.
+///
+/// Возвращает `true`, если обход жив и следующая страница ушла. На `Done`,
+/// заевшем курсоре и несработавшей отправке обход снимается: висеть в реестре
+/// он не должен — иначе следующий `StartMamWalk` того же адресата застал бы
+/// старый автомат, а движок остался бы без продолжения.
+#[allow(clippy::too_many_arguments)]
+async fn step_mam_walk(
+    client: &mut Client,
+    walks: &mut std::collections::HashMap<String, (Jid, crate::mam::MamWalker)>,
+    mam_targets: &mut std::collections::HashMap<String, Jid>,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    server: &BareJid,
+    target: &Jid,
+    complete: bool,
+    rsm_after: Option<&str>,
+    rsm_first: Option<&str>,
+) -> bool {
+    let key = target.to_bare().to_string();
+    let Some((_, walker)) = walks.get_mut(&key) else {
+        return false;
+    };
+    // Строку прогресса о новом сегменте печатает движок (он же её и жрёт, когда
+    // сам ведёт провод): здесь она только в лог, чтобы в ленте не задвоить.
+    let next = if complete {
+        walker.next_segment(target).map(|(cmd, message)| {
+            tracing::debug!("MAM walk {key}: {message}");
+            cmd
+        })
+    } else {
+        match walker.next_page(
+            target,
+            rsm_after.map(str::to_string),
+            rsm_first.map(str::to_string),
+        ) {
+            crate::mam::WalkStep::Page(cmd) => Some(*cmd),
+            crate::mam::WalkStep::Stuck { cursor } => {
+                tracing::warn!(
+                    "MAM walk {key}: сервер повторил курсор {cursor:?} — обход снят"
+                );
+                None
+            }
+            crate::mam::WalkStep::Done => None,
+        }
+    };
+    let Some(XmppCommand::RequestMam {
+        to: _, max, start, end, groupchat, no_with_filter, rsm_before, rsm_after,
+    }) = next else {
+        walks.remove(&key);
+        return false;
+    };
+    let sent = send_mam_page(
+        client, mam_targets, server, target,
+        max, start, end, groupchat, no_with_filter,
+        rsm_before.as_deref(), rsm_after.as_deref(),
+    ).await;
+    if sent {
+        // Точка замера клеткой П.20: пауза между `MAM archive replay
+        // finished` (это `<fin/>` на этом же месте) и этой строкой — и есть
+        // цена продолжения обхода. До переноса автомата на провод тут стояла
+        // пауза GUI-петли.
+        tracing::debug!("MAM walk {key}: страница ушла следом за fin");
+    }
+    if !sent {
+        walks.remove(&key);
+        // Молча бросить обход значило бы оставить сессию движка висеть
+        // вечно: `has_session` закрыл бы любую повторную попытку.
+        let _ = event_tx.send(XmppEvent::MamError {
+            target: Some(target.clone()),
+            reason: "следующая страница архива не ушла на провод".to_string(),
+        });
+    }
+    sent
 }
 
 /// Запросить MAM-архив для конкретного адресата — комнаты, контакта или

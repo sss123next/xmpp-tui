@@ -872,7 +872,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             let key = jid.to_bare().to_string();
                             cleared += app.forget_mam_gaps(&key, 0, i64::MAX);
                         }
-                        let result = if full_sync {
+                        let wire_key = jid.to_bare().to_string();
+                        let mut result = if full_sync {
                             app.mam_engine
                                 .handle_command(MamUserCmd::SyncAll { jid, groupchat })
                         } else {
@@ -890,7 +891,15 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         if !full_sync && !result.commands.is_empty() {
                             active_chat_log_mut(app).push("→ Запрашиваю архив…".into());
                         }
-                        for cmd in result.commands {
+                        if !full_sync {
+                            // Одна страница «до метки»: прежний многостраничный
+                            // поход снимаем с провода до отправки страницы,
+                            // иначе он продолжил бы качать по своему плану (П.20).
+                            if let Some(cancel) = app.mam_break_walk(&wire_key) {
+                                let _ = cmd_tx.send(cancel);
+                            }
+                        }
+                        for cmd in app.mam_wire_commands(&mut result) {
                             let _ = cmd_tx.send(cmd);
                         }
                     }
@@ -956,7 +965,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             // метки, то есть всюду, где метки пустоты и живут.
                             cleared += app.forget_mam_gaps(&key, 0, i64::MAX);
                         }
-                        let result = app.mam_engine.handle_command(MamUserCmd::Older {
+                        let mut result = app.mam_engine.handle_command(MamUserCmd::Older {
                             jid: to,
                             from: end,
                             groupchat,
@@ -976,7 +985,12 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             active_chat_log_mut(app)
                                 .push("→ Запрашиваю архив сервера…".into());
                         }
-                        for cmd in result.commands {
+                        // `Older` — одна страница: проводной автомат прежнего
+                        // похода здесь лишний (П.20).
+                        if let Some(cancel) = app.mam_break_walk(&key) {
+                            let _ = cmd_tx.send(cancel);
+                        }
+                        for cmd in app.mam_wire_commands(&mut result) {
                             let _ = cmd_tx.send(cmd);
                         }
                     }
@@ -1019,7 +1033,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             };
                             cleared += app.forget_mam_gaps(&key, from, top);
                         }
-                        let result = match oldest {
+                        let mut result = match oldest {
                             Some(oldest_ts) => app
                                 .mam_engine
                                 .handle_command(MamUserCmd::FillGaps {
@@ -1051,7 +1065,7 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                             active_chat_log_mut(app)
                                 .push("→ Запрашиваю пропущенные сообщения…".into());
                         }
-                        for cmd in result.commands {
+                        for cmd in app.mam_wire_commands(&mut result) {
                             let _ = cmd_tx.send(cmd);
                         }
                     }
@@ -1093,6 +1107,17 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 .or_else(|| app.buffers.buffers.get(idx).and_then(|b| b.jid.clone()))
             {
                 app.mam_engine.clear_jid_state(&jid);
+                // Буфер закрыт — проводной обход (П.20) должен быть снят тем же
+                // движением, иначе он докачает архив разговора, который
+                // человек только что убрал из окна.
+                if app.mam_unwire(&jid) {
+                    let _ = cmd_tx.send(XmppCommand::CancelMamWalk {
+                        jid: jid
+                            .parse::<Jid>()
+                            .map(|j| j.to_bare().to_string())
+                            .unwrap_or_else(|_| jid.clone()),
+                    });
+                }
             }
 
             if app.close_buffer(idx) {

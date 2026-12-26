@@ -153,6 +153,12 @@ impl App {
             XmppEvent::Disconnected(reason) => {
                 self.connected = false;
                 self.tofu_challenge = None; // TOFU cancelled
+                // Проводной обход (П.20) живёт внутри соединения: XMPP-задача
+                // заводит реестр заново на каждый коннект, и после обрыва на
+                // проводе не осталось ни одного автомата. Оставь App за собой
+                // старые ключи — и она до конца жизни глушила бы продолжения
+                // движка по этим контактам.
+                self.mam_walks.clear();
                 self.buffers.push_message(status_idx, format!("✗ {reason}"));
             }
             XmppEvent::Message(msg, from, stamp) => {
@@ -1266,7 +1272,7 @@ impl App {
     /// Разложить события MAM-движка по буферам и отправить продолжение
     /// (RSM-страницу, следующий сегмент и т.д.). Общий финал для `MamFinished`
     /// и `MamError`: у них разное решение движка, а разбор событий один.
-    fn apply_mam_result(&mut self, result: crate::mam::MamResult) {
+    fn apply_mam_result(&mut self, mut result: crate::mam::MamResult) {
         // Показываем статус пользователю (в буфер контакта, не активный)
         for event in &result.events {
             match event {
@@ -1301,12 +1307,21 @@ impl App {
                 }
                 MamEvent::SessionDone { jid } => {
                     tracing::debug!("MAM session done: {jid}");
+                    // Проводной обход (П.20) пережил свою сессию: движок
+                    // решил кончиться раньше, чем план исчерпал себя (курсор
+                    // заел, сервер оборвал выдачу). Оставим автомат на проводе
+                    // — он попросит страницу, которую уже никто не ждёт.
+                    if self.mam_unwire(jid) {
+                        self.send_commands(vec![XmppCommand::CancelMamWalk {
+                            jid: jid.clone(),
+                        }]);
+                    }
                 }
                 _ => {}
             }
         }
 
-        self.send_commands(result.commands);
+        self.send_mam_commands(&mut result);
     }
 
     /// XEP-0441: пустая лента при политике «не архивировать» — не потеря, а

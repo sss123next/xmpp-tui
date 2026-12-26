@@ -80,6 +80,25 @@ pub(crate) fn drain_commands(
     got
 }
 
+/// Запросы архива среди ушедших команд, развёрнутые до станций. С П.20
+/// многостраничный обход ставит на провод `StartMamWalk`, везущий первую
+/// страницу внутри себя, — проверка «на проводе был `RequestMam`» без
+/// развёртки начала видеть правду молча. Развёртка ничего не ослабляет:
+/// под обёрткой лежит ровно тот запрос с теми же границами и курсором.
+pub(crate) fn mam_requests(cmds: &[XmppCommand]) -> Vec<&XmppCommand> {
+    cmds
+        .iter()
+        .filter_map(|c| match c {
+            XmppCommand::RequestMam { .. } => Some(c),
+            XmppCommand::StartMamWalk { first, .. } => match &**first {
+                r @ XmppCommand::RequestMam { .. } => Some(r),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// Создать SearchResultItem для тестов.
 pub(crate) fn make_test_search_item(
     jid: &str,

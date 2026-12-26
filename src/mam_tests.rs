@@ -447,9 +447,7 @@ use tempfile::TempDir;
         handle_command("/mam fillgaps", &mut app, &cmd_tx);
 
         let cmds = drain_commands(&mut cmd_rx);
-        let mam_cmd = cmds
-            .iter()
-            .find(|c| matches!(c, XmppCommand::RequestMam { .. }));
+        let mam_cmd = mam_requests(&cmds).first().copied();
         assert!(
             mam_cmd.is_some(),
             "/mam fillgaps должен отправить RequestMam: {cmds:?}"
@@ -500,9 +498,7 @@ use tempfile::TempDir;
         handle_command("/mam fillgaps", &mut app, &cmd_tx2);
         let cmds2 = drain_commands(&mut cmd_rx2);
         assert!(
-            cmds2
-                .iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            !mam_requests(&cmds2).is_empty(),
             "повторный /mam fillgaps должен отправить запрос: {cmds2:?}"
         );
 
@@ -527,9 +523,7 @@ use tempfile::TempDir;
         handle_command("/mam fillgaps", &mut app, &cmd_tx3);
         let cmds3 = drain_commands(&mut cmd_rx3);
         assert!(
-            !cmds3
-                .iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            mam_requests(&cmds3).is_empty(),
             "подтверждённо пустой сегмент нельзя переспрашивать без --force: {cmds3:?}"
         );
         let active = app.buffers.active().messages.join("\n");
@@ -542,9 +536,7 @@ use tempfile::TempDir;
         handle_command("/mam fillgaps --force", &mut app, &cmd_tx4);
         let cmds4 = drain_commands(&mut cmd_rx4);
         assert!(
-            cmds4
-                .iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            !mam_requests(&cmds4).is_empty(),
             "`--force` обязан переспросить подтверждённую пустоту: {cmds4:?}"
         );
     }
@@ -568,10 +560,7 @@ use tempfile::TempDir;
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mam fillgaps", &mut app, &cmd_tx);
         let cmds = drain_commands(&mut cmd_rx);
-        let reqs: Vec<&XmppCommand> = cmds
-            .iter()
-            .filter(|c| matches!(c, XmppCommand::RequestMam { .. }))
-            .collect();
+        let reqs = mam_requests(&cmds);
         assert!(!reqs.is_empty(), "/mam fillgaps обязан что-то отправить: {cmds:?}");
         for case in reqs {
             if let XmppCommand::RequestMam { to, no_with_filter, .. } = case {
@@ -611,7 +600,7 @@ use tempfile::TempDir;
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         handle_command("/mam fillgaps", &mut app, &cmd_tx);
         let cmds = drain_commands(&mut cmd_rx);
-        let targets: Vec<String> = cmds
+        let targets: Vec<String> = mam_requests(&cmds)
             .iter()
             .filter_map(|c| match c {
                 XmppCommand::RequestMam { to, .. } => Some(to.to_string()),
@@ -642,9 +631,7 @@ use tempfile::TempDir;
         handle_command("/mam history --all", &mut app, &cmd_tx);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            !cmds
-                .iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            mam_requests(&cmds).is_empty(),
             "первый запуск обязан только спросить, получено {cmds:?}"
         );
         let text = app
@@ -662,8 +649,7 @@ use tempfile::TempDir;
         handle_command("/mam history --all", &mut app, &cmd_tx);
         let cmds = drain_commands(&mut cmd_rx);
         assert!(
-            cmds.iter()
-                .any(|c| matches!(c, XmppCommand::RequestMam { .. })),
+            !mam_requests(&cmds).is_empty(),
             "повтор команды обязан выгрузить, получено {cmds:?}"
         );
     }
@@ -694,13 +680,39 @@ use tempfile::TempDir;
         handle_command("/mam fillgaps", &mut app, &cmd_tx);
         let first = drain_commands(&mut cmd_rx);
         assert_eq!(
-            first
-                .iter()
-                .filter(|c| matches!(c, XmppCommand::RequestMam { .. }))
-                .count(),
+            mam_requests(&first).len(),
             2,
             "первый раунд — по запросу на каждую цель: {first:?}"
         );
+
+        // С П.20 продолжение ведёт провод: вместе с первой станцией ему
+        // уезжает и план (`StartMamWalk`), а App обязан молчать, пока обход
+        // жив. Значит адрес следующего сегмента проверяем по плану, а по
+        // каналу — что дубляжа нет.
+        let peer: Jid = "peer@localhost".parse().unwrap();
+        let plan = first
+            .iter()
+            .find_map(|c| match c {
+                XmppCommand::StartMamWalk { to, walker, .. }
+                    if to.to_bare() == peer.to_bare() =>
+                {
+                    Some(walker.clone())
+                }
+                _ => None,
+            })
+            .expect("обход peer обязан уйти на провод вместе с планом");
+        let (station, _progress) = plan
+            .clone()
+            .next_segment(&peer)
+            .expect("у peer остались несошедшие сегменты — продолжение обязано быть");
+        match station {
+            XmppCommand::RequestMam { to, .. } => assert_eq!(
+                to.to_bare().to_string(),
+                "peer@localhost",
+                "продолжение чужого разговора уехало не по адресу: {to}"
+            ),
+            other => panic!("следующая станция обхода — не запрос архива: {other:?}"),
+        }
 
         app.handle_xmpp_event(XmppEvent::MamFinished {
             complete: true,
@@ -710,18 +722,91 @@ use tempfile::TempDir;
             stable: true,
         });
         let next = drain_commands(&mut cmd_rx);
-        for case in &next {
-            if let XmppCommand::RequestMam { to, .. } = case {
-                assert_eq!(
-                    to.to_string(),
-                    "peer@localhost",
-                    "продолжение чужого разговора уехало не по адресу: {next:?}"
-                );
-            }
-        }
         assert!(
-            !next.is_empty(),
-            "у peer остались несошедшие сегменты — продолжение обязано быть"
+            next.iter().all(|c| !matches!(c, XmppCommand::RequestMam { .. })),
+            "пока провод ведёт обход, его страницы не имеют права уезжать
+             от App отдельно от плана: {next:?}"
+        );
+    }
+
+    /// П.20: обрыв соединения снимает проводные обходы. Реестр XMPP-задачи
+    /// умирает вместе с соединением, а App, оставивший старые ключи, вечно
+    /// глушил бы продолжения движка по этим контактам.
+    #[test]
+    fn test_обрыв_соединения_снимает_проводные_обходы() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("bob@example.org");
+        app.activate_buffer(idx);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        app.buffers.buffers[idx].oldest_stamp = Some(now - 3 * 86_400);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx.clone());
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            matches!(cmds.first(), Some(XmppCommand::StartMamWalk { .. })),
+            "заполнение обязано уйти на провод обходом: {cmds:?}"
+        );
+        assert!(
+            app.mam_walks.contains("bob@example.org"),
+            "обход обязан быть записан: {:?}",
+            app.mam_walks
+        );
+
+        app.handle_xmpp_event(XmppEvent::Disconnected("con gone".into()));
+        assert!(
+            app.mam_walks.is_empty(),
+            "после обрыва проводить некому: {:?}",
+            app.mam_walks
+        );
+
+        // Движок снова хозяин: следующий поход обязан уйти, а не быть заглушённым.
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+        let again = drain_commands(&mut cmd_rx);
+        assert!(
+            !mam_requests(&again).is_empty(),
+            "после обрыва запрос движка обязан дойти до провода: {again:?}"
+        );
+    }
+
+    /// П.20: одиночная страница (`/mam history`) поверх живого похода снимает
+    /// автомат с провода — иначе он продолжал бы листать архив по прежнему
+    /// плану, который никто не ждёт. Отмена обязана уйти раньше страницы.
+    #[test]
+    fn test_одиночная_страница_снимает_живой_обход() {
+        let mut app = make_app();
+        let idx = app.buffers.get_or_create_chat("bob@example.org");
+        app.activate_buffer(idx);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        app.buffers.buffers[idx].oldest_stamp = Some(now - 3 * 86_400);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        app.cmd_tx = Some(cmd_tx.clone());
+        handle_command("/mam fillgaps", &mut app, &cmd_tx);
+        let armed = drain_commands(&mut cmd_rx);
+        assert!(
+            matches!(armed.first(), Some(XmppCommand::StartMamWalk { .. })),
+            "нет живого обхода — нечего и снимать: {armed:?}"
+        );
+
+        handle_command("/mam history", &mut app, &cmd_tx);
+        let cmds = drain_commands(&mut cmd_rx);
+        assert!(
+            matches!(
+                cmds.first(),
+                Some(XmppCommand::CancelMamWalk { jid }) if jid == "bob@example.org"
+            ),
+            "отмена прежнего обхода обязана идти первой: {cmds:?}"
+        );
+        assert!(
+            !mam_requests(&cmds).is_empty(),
+            "страница всё равно должна уйти: {cmds:?}"
+        );
+        assert!(
+            app.mam_walks.is_empty(),
+            "обход снят, висячего ключа быть не должно: {:?}",
+            app.mam_walks
         );
     }
 

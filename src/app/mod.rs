@@ -739,6 +739,14 @@ pub struct App {
     pub cmd_tx: Option<mpsc::UnboundedSender<XmppCommand>>,
     /// MAM-движок: управляет RSM-пагинацией, чанкованием, расширением.
     pub mam_engine: MamEngine,
+    /// Разговоры, чей обход архива ведёт соединение (П.20): ключ — bare JID,
+    /// тот же, что у сессии движка. Сюда попадает адресат, которому движок
+    /// выдал план (`MamResult::arm`), и снимается, когда сессия кончилась. Пока
+    /// ключ здесь, GUI-петля не отправляет продолжения движка: их уже отправил
+    /// провод — в момент `<fin/>`, а не когда проснётся `poll(idle_ms)`.
+    /// `pub` не по размаху доступа, а по соглашению `App`: поля структуры
+    /// открываются тестам целым литералом (`..make_app()`).
+    pub mam_walks: std::collections::HashSet<String>,
     /// TOFU: ожидание подтверждения сертификата сервера.
     /// `Some((host, fingerprint))` — диалог в процессе; main loop обрабатывает
     /// `y`/`n`/`Esc` для отправки TofuResponse.
@@ -937,6 +945,7 @@ impl App {
                 min_messages: 0,
                 max_expand_rounds: 5,
             }),
+            mam_walks: std::collections::HashSet::new(),
             tofu_challenge: None,
             bookmarks: Vec::new(),
             mam_prefs: None,
@@ -1234,6 +1243,94 @@ impl App {
                 let _ = cmd_tx.send(cmd);
             }
         }
+    }
+
+    /// Что из команд движка MAM должно уйти на провод (П.20).
+    ///
+    /// Начало обхода (`result.arm`) упаковывается в `StartMamWalk`: первая
+    /// страница — тот же `RequestMam`, что ушёл бы и без обхода, а план остаётся
+    /// в XMPP-задаче и сам просит следующие страницы на `<fin/>`, не дожидаясь
+    /// GUI-петли. Продолжения того же обхода выкидываются: движок считает ход в
+    /// тени тем же планом, значит любой его `RequestMam` при живом обходе —
+    /// страница, которую соединение уже попросило.
+    ///
+    /// Дедупликация по курсору здесь не нужна (и была бы вредна): петля может
+    /// отстать от провода на сколько угодно страниц, а при живом обходе все её
+    /// продолжения провода касают одинаково.
+    pub(crate) fn mam_wire_commands(
+        &mut self,
+        result: &mut crate::mam::MamResult,
+    ) -> Vec<XmppCommand> {
+        let mut out = Vec::new();
+        if let Some(walker) = result.arm.take() {
+            if let Some(i) = result
+                .commands
+                .iter()
+                .position(|c| matches!(c, XmppCommand::RequestMam { .. }))
+            {
+                let first = result.commands.remove(i);
+                if let XmppCommand::RequestMam { to, .. } = &first {
+                    self.mam_walks.insert(to.to_bare().to_string());
+                    out.push(XmppCommand::StartMamWalk {
+                        to: to.clone(),
+                        walker,
+                        first: Box::new(first),
+                    });
+                } else {
+                    out.push(first);
+                }
+            } else {
+                tracing::warn!("MAM: движок обещал обход, но первой страницы не дал");
+            }
+        }
+        // Станции живого обхода на провод не выходят: провод уже попросил эти
+        // страницы сам. Снятый же обход (`mam_break_walk`, `mam_unwire`) ключ из
+        // реестра убирает до этого места — одиночная страница проходит.
+        result.commands.retain(|c| match c {
+            XmppCommand::RequestMam { to, .. } => {
+                !self.mam_walks.contains(&to.to_bare().to_string())
+            }
+            _ => true,
+        });
+        out.append(&mut result.commands);
+        out
+    }
+
+    /// Одиночная страница поверх живого обхода (П.20): `/mam history` или
+    /// страница по скроллу зовут одну станцию, а автомат на проводе тем временем
+    /// продолжал бы прежний многостраничный поход, который больше никто не
+    /// ждёт. Снимает обход и отдаёт команду отмены — её надо отправить до того,
+    /// как уйдёт сама страница.
+    pub(crate) fn mam_break_walk(&mut self, jid: &str) -> Option<XmppCommand> {
+        let key = jid
+            .parse::<Jid>()
+            .map(|j| j.to_bare().to_string())
+            .unwrap_or_else(|_| jid.to_string());
+        self.mam_walks
+            .remove(&key)
+            .then(|| XmppCommand::CancelMamWalk { jid: key })
+    }
+
+    /// Команды результата MAM-движка на провод (П.20) — см.
+    /// [`Self::mam_wire_commands`].
+    fn send_mam_commands(&mut self, result: &mut crate::mam::MamResult) {
+        let commands = self.mam_wire_commands(result);
+        self.send_commands(commands);
+    }
+
+    /// Снять проводной обход (П.20), если движок кончил сессию раньше плана:
+    /// автомат на проводе просил бы страницы, которые никому не нужны.
+    /// `true` — автомат был жив, и вызывающий обязан послать
+    /// [`XmppCommand::CancelMamWalk`] в свой канал (каналов два: `cmd_tx` у
+    /// петли событий и локальный у `/`-команд).
+    pub(crate) fn mam_unwire(&mut self, jid: &str) -> bool {
+        // Ключ обхода — bare JID; сюда приходят и адреса с ресурсом (`/close`
+        // берёт JID буфера как есть).
+        let key = jid
+            .parse::<Jid>()
+            .map(|j| j.to_bare().to_string())
+            .unwrap_or_else(|_| jid.to_string());
+        self.mam_walks.remove(&key)
     }
 
     // ── App state persistence (status, mood) ────────────────────────
@@ -2019,7 +2116,8 @@ impl App {
                         now,
                         groupchat,
                     });
-                    self.send_commands(result.commands);
+                    let mut result = result;
+                    self.send_mam_commands(&mut result);
                     for event in &result.events {
                         if let MamEvent::Progress { message, .. }
                         | MamEvent::Complete { message, .. } = event
@@ -2028,12 +2126,17 @@ impl App {
                         }
                     }
                 } else if session_free {
-                    let result = self.mam_engine.handle_command(MamUserCmd::Latest {
+                    // Одиночная страница поверх живого похода: сначала снять
+                    // проводной автомат, иначе он продолжит прежний обход.
+                    if let Some(cancel) = self.mam_break_walk(&to.to_string()) {
+                        self.send_commands(vec![cancel]);
+                    }
+                    let mut result = self.mam_engine.handle_command(MamUserCmd::Latest {
                         jid: to,
                         until: None,
                         groupchat,
                     });
-                    self.send_commands(result.commands);
+                    self.send_mam_commands(&mut result);
                 }
             }
         }
@@ -2535,13 +2638,13 @@ impl App {
                     if self.cmd_tx.is_some() {
                         if let Ok(to) = jid.parse::<Jid>() {
                             let groupchat = kind == BufferKind::Muc;
-                            let result = self.mam_engine.handle_command(MamUserCmd::Expand {
+                            let mut result = self.mam_engine.handle_command(MamUserCmd::Expand {
                                 jid: to,
                                 newest,
                                 oldest,
                                 groupchat,
                             });
-                            self.send_commands(result.commands);
+                            self.send_mam_commands(&mut result);
                         }
                     }
                     return; // MAM в полёте — выходим, не лезем в exhausted-ветку
@@ -2581,12 +2684,17 @@ impl App {
                     // флагом исчерпанности.
                     let anchor = oldest_stamp
                         .unwrap_or_else(|| time::OffsetDateTime::now_utc().unix_timestamp());
-                    let result = self.mam_engine.handle_command(MamUserCmd::Older {
+                    // Одна страница «до якоря» — чужой многостраничный поход
+                    // этому помеха: снимаем его с провода до отправки.
+                    if let Some(cancel) = self.mam_break_walk(&to.to_string()) {
+                        self.send_commands(vec![cancel]);
+                    }
+                    let mut result = self.mam_engine.handle_command(MamUserCmd::Older {
                         jid: to,
                         from: anchor,
                         groupchat,
                     });
-                    self.send_commands(result.commands);
+                    self.send_mam_commands(&mut result);
                 }
             }
         }

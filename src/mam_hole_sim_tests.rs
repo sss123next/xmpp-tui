@@ -13,8 +13,9 @@
 //! дыре и ломается — ровно это тесты и ловят.
 
 use crate::history::{Direction, History};
-use crate::mam::{MamConfig, MamEngine, MamUserCmd};
+use crate::mam::{MamConfig, MamEngine, MamUserCmd, MamWalker, WalkStep};
 use crate::test_harness::*;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
@@ -209,6 +210,12 @@ fn open_loaded(app: &mut App, limit: usize) -> usize {
 
 /// Обслужить всё, что клиент напросил, включая цепочки продолжений.
 /// `total` — общий бюджет запросов теста (защита от бесконечного цикла).
+///
+/// Стенд обязан вести и провод: с П.20 обход живёт в XMPP-задаче — клиент
+/// ставит в канал `StartMamWalk` с планом, а `<fin/>` сам заводит следующую
+/// станцию, не дожидаясь GUI. Здесь эту роль играет `walks`: без него тест
+/// отвечал бы на первую страницу, а продолжение ждало бы пробуждения,
+/// которого в тесте нет, и обход встал бы на первой же границе.
 fn pump(
     app: &mut App,
     rx: &mut mpsc::UnboundedReceiver<XmppCommand>,
@@ -217,7 +224,40 @@ fn pump(
 ) -> Vec<Query> {
     let peer: Jid = PEER.parse().unwrap();
     let mut log = Vec::new();
-    while let Ok(cmd) = rx.try_recv() {
+    let mut walks: HashMap<String, MamWalker> = HashMap::new();
+    let mut queue: std::collections::VecDeque<(bool, XmppCommand)> = Default::default();
+    loop {
+        let (from_wire, cmd) = match queue.pop_front() {
+            Some(cmd) => cmd,
+            None => match rx.try_recv() {
+                Ok(cmd) => (false, cmd),
+                Err(_) => break,
+            },
+        };
+        if std::env::var_os("XMPP_SIM_TRACE").is_some() {
+            let last = app
+                .buffers
+                .find_by_jid(PEER)
+                .and_then(|i| app.buffers.buffers[i].messages.last())
+                .cloned()
+                .unwrap_or_default();
+            eprintln!(
+                "{} [{last}] {:?}",
+                if from_wire { "ПРОВОД" } else { "ДВИЖОК" },
+                match &cmd {
+                    XmppCommand::StartMamWalk { to, first, .. } =>
+                        format!("обход {to} → {first:?}"),
+                    other => format!("{other:?}"),
+                }
+            );
+        }
+        let cmd = match cmd {
+            XmppCommand::StartMamWalk { to, walker, first } => {
+                walks.insert(to.to_bare().to_string(), *walker);
+                *first
+            }
+            other => other,
+        };
         let XmppCommand::RequestMam {
             to,
             max,
@@ -228,6 +268,14 @@ fn pump(
             ..
         } = cmd
         else {
+            // Снятый проводом обход не имеет права доезжать до сервера.
+            if let XmppCommand::CancelMamWalk { jid } = &cmd {
+                walks.remove(jid);
+                queue.retain(|(_, c)| match c {
+                    XmppCommand::RequestMam { to, .. } => &to.to_bare().to_string() != jid,
+                    _ => true,
+                });
+            }
             continue;
         };
         *total += 1;
@@ -250,11 +298,30 @@ fn pump(
         }
         app.handle_xmpp_event(XmppEvent::MamFinished {
             complete: page.complete,
-            target: Some(to),
-            rsm_after: page.after,
-            rsm_first: page.first,
+            target: Some(to.clone()),
+            rsm_after: page.after.clone(),
+            rsm_first: page.first.clone(),
             stable: true,
         });
+
+        // Провод на стенде: та же ветка, что в XMPP-задаче — complete зовёт
+        // следующий сегмент, иначе следующая страница по курсору.
+        let key = to.to_bare().to_string();
+        if let Some(walker) = walks.get_mut(&key) {
+            let step = if page.complete {
+                walker
+                    .next_segment(&to)
+                    .map(|(cmd, _)| WalkStep::Page(Box::new(cmd)))
+            } else {
+                Some(walker.next_page(&to, page.after.clone(), page.first.clone()))
+            };
+            match step {
+                Some(WalkStep::Page(cmd)) => queue.push_back((true, *cmd)),
+                _ => {
+                    walks.remove(&key);
+                }
+            }
+        }
     }
     log
 }
