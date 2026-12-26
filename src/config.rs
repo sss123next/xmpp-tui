@@ -1044,6 +1044,10 @@ tls = "super-duper"
     #[test]
     fn test_unknown_scroll_action_is_rejected() {
         #[derive(Deserialize)]
+        // Поле нужно, чтобы десериализация вообще добралась до разбора
+        // значения: без `ui` ключ `wheel` в `[ui.keys]` был бы не виден.
+        // Проверяется здесь не поле, а сам факт отказа.
+        #[allow(dead_code)]
         struct W {
             ui: UiConfig,
         }

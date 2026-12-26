@@ -3642,10 +3642,9 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     // chat_start может быть скорректирован ниже по перенесённым строкам
     // (см. `chat_viewport`).
     let mut chat_start = chat_start;
-    let mut chat_above = chat_start; // older lines above the visible window
-                                 // Индикатор относится к открытому разговору, поэтому спрашивается адресом
-                                 // его буфера. У комнаты он горит, когда печатает любой участник: станция
-                                 // приезжает под ником (`room@conf/nick`), а сопоставляется по голому JID.
+    // Индикатор относится к открытому разговору, поэтому спрашивается адресом
+    // его буфера. У комнаты он горит, когда печатает любой участник: станция
+    // приезжает под ником (`room@conf/nick`), а сопоставляется по голому JID.
     let typing = app
         .buffers
         .active()
@@ -3747,7 +3746,8 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     }
     // После `chat_viewport` chat_start мог измениться.
     // Пересчитываем заголовок, чтобы ↑N показывал правильное число.
-    chat_above = chat_start;
+    // `chat_above` — строки ленты выше видимого окна.
+    let chat_above = chat_start;
     let chat_header = chat_title(app.connected, chat_above, scroll, typing);
     // Сводка собеседника/комнаты дописывается в тот же заголовок: отдельная
     // строка съела бы клетку у ленты, а статус-буфер для этого слишком далеко
