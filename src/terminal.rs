@@ -893,8 +893,10 @@ mod tests {
     /// `Char('a') + SHIFT`, и в поле ввода печаталась строчная буква.
     #[test]
     fn test_enable_all_asks_for_shifted_keys() {
-        let mut caps = TerminalCapabilities::default();
-        caps.kitty_keyboard = true;
+        let caps = TerminalCapabilities {
+            kitty_keyboard: true,
+            ..Default::default()
+        };
         let mut out = Vec::new();
         caps.enable_all(&mut out).expect("включение в буфер");
         let seq = String::from_utf8(out).expect("последовательности ASCII");

@@ -411,7 +411,8 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("one file.txt"), b"x").unwrap();
 
-        let target = split(&word(&format!("/upload '{}'", format!("{}/", dir.display()))).unwrap());
+        let quoted = format!("/upload '{}/'", dir.display());
+        let target = split(&word(&quoted).unwrap());
         assert_eq!(target.dir, dir);
         assert_eq!(names(&target), vec!["one file.txt".to_string()]);
     }

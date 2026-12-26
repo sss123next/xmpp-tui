@@ -928,11 +928,10 @@ use tempfile::TempDir;
         let last_some_idx = stamps.iter().rposition(|s| s.is_some());
         if let Some(idx) = last_some_idx {
             // Всё после последнего Some stamp — None (live или статусы)
-            for j in (idx + 1)..stamps.len() {
+            for (j, stamp) in stamps.iter().enumerate().skip(idx + 1) {
                 assert!(
-                    stamps[j].is_none(),
-                    "after last stamp {idx}, all must be None, got {:?} at {j}",
-                    stamps[j]
+                    stamp.is_none(),
+                    "after last stamp {idx}, all must be None, got {stamp:?} at {j}"
                 );
             }
         }
