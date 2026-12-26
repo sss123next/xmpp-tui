@@ -38,7 +38,7 @@
 #
 # Перед прогоном:
 #   pkill -f '[p]eer.py'; pkill -f 'TCP-LISTEN:54[3]4'
-#   SIM_ROOT=$HOME/xmpp-srv bash research/sim/fresh-history.sh tester@localhost
+#   SIM_ROOT=$S bash research/sim/fresh-history.sh tester@localhost
 # Артефакты: "$R/пира.log", "$R/proxy*.log", "$R/sh-*.log"/"$R/check-*.log",
 #            "$R/pane-*.txt".
 # Ожидание: все шесть `check:`-игл пройдены (порт мёртв, после обрыва журнал

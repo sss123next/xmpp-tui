@@ -45,7 +45,7 @@
 #
 # Перед прогоном:
 #   pkill -f '[p]eer.py'
-#   SIM_ROOT=$HOME/xmpp-srv bash research/sim/fresh-history.sh tester@localhost
+#   SIM_ROOT=$S bash research/sim/fresh-history.sh tester@localhost
 #   (без обнуления базы `LIKE 'ГИГАНТ-ПАРТИЯ-K%'` находит строку прошлого прогона)
 # Артефакты: "$R/пира.log" (первая строка `ИСХОД:` весит 128 КиБ — это и есть
 #            доказательство размера на проводе), "$R/база-гигант.txt",

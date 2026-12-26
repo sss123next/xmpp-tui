@@ -15,7 +15,7 @@
 # которую раньше не замечали. Делает это ЗАПУСКАЮЩАЯ КОМАНДА (до подъёма
 # клиента, гонки быть не должно):
 #
-#   D=$HOME/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db
+#   D=$S/home/cfg/xmpp-tui/tester@localhost/history.db
 #   sqlite3 "$D" 'ALTER TABLE tls_pins RENAME COLUMN fingerprint TO fingerprint_spoiled'
 #
 # Прогон сам возвращает схему обратно последним шагом; если прогон прерван

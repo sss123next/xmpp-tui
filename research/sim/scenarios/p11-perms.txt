@@ -37,7 +37,7 @@
 # базу — `chmod` из сценария был бы гонкой с самим собой (и краснел бы на
 # ровно исправном клиенте). Перед прогоном:
 #
-#   E=$HOME/xmpp-srv/home; R=$HOME/xmpp-srv/run-p11; mkdir -p "$R"
+#   E=$S/home; R=$S/run-p11; mkdir -p "$R"
 #   chmod 755 $E/state/xmpp-tui $E/cfg/xmpp-tui $E/cfg/xmpp-tui/tester@localhost \
 #             $E/data/xmpp-tui/tester@localhost
 #   chmod 644 $E/state/xmpp-tui/xmpp-tui.log \

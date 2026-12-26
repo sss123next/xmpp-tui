@@ -17,7 +17,7 @@
 # иначе «первый вход» превратится во второй и челленджа не будет (клиент
 # промолчит и войдёт — и это правильное поведение, но не проверяемое здесь):
 #
-#   D=$HOME/xmpp-srv/home/cfg/xmpp-tui/tester@localhost/history.db
+#   D=$S/home/cfg/xmpp-tui/tester@localhost/history.db
 #   sqlite3 "$D" "DELETE FROM tls_pins WHERE host='localhost'"
 #
 # КАВЫЧКИ В SQL — не придирка стиля: sqlite3 3.4x в пакетном режиме больше не

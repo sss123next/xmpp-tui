@@ -17,8 +17,8 @@
 # окружение запуска, поэтому один файл годится для обоих стендов.
 #
 # Запуск:
-#   SIM_PEER_PORT=5322 SIM_ROOT=$HOME/xmpp-srv bash research/sim/drive.sh \
-#        $HOME/xmpp-srv/sim-2.toml <каталог-артефактов> \
+#   SIM_PEER_PORT=5322 SIM_ROOT=$S bash research/sim/drive.sh \
+#        $S/sim-2.toml <каталог-артефактов> \
 #        research/sim/scenarios/p7-remove-seeded.txt
 # Ожидание: после посева в ростере появляется `peer`; первый `/remove` печатает
 # «…введите /remove peer@localhost ещё раз» и НЕ удаляет; второй удаляет
