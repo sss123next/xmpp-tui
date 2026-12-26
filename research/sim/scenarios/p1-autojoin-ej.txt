@@ -23,5 +23,8 @@ wait-socket:30
 wait-line:#bots@conference.localhost
 pause:4
 cap:авто-вход
-sh:grep -qa 'Auto-joined bookmark room bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
-sh:grep -qa 'MUC presence accepted: bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+# Иглы в `check:` и красят вердикт (Ш11): в `sh:` их код ≠0 вердикт не портит,
+# и клетка проверяла бы только появление вкладки. Журнал клиента драйвер срезает
+# перед прогоном (`drive.sh:123`), так что это улика текущего прогона.
+check:grep -qa 'Auto-joined bookmark room bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+check:grep -qa 'MUC presence accepted: bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"

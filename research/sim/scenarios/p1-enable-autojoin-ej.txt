@@ -19,5 +19,7 @@ cap:закладки
 # (2026-12-24: на этом держался «зелёный» П.1, где проверялось ровно ничего).
 # Игла сверена по панели прогона p1-nick-from-bookmark-ej.
 # Маркер `[autojoin]` между адресом и ником — см. p1-enable-autojoin.txt.
-sh:grep -qa 'bots@conference.localhost \[autojoin\] nick=bob' "$R/pane-закладки.txt"
+# Сама игла с 2026-12-26 на `check:` (Ш11): заметка выше про «проверялось ровно
+# ничего» была верной и тогда, когда код ≠0 ни на что не влиял.
+check:grep -qa 'bots@conference.localhost \[autojoin\] nick=bob' "$R/pane-закладки.txt"
 

@@ -26,6 +26,8 @@ cap:ник-из-закладки
 #      взять его из закладки, а подтверждением служит наша presence с кодом
 #      110 — `MUC presence accepted:` (строка `Joined MUC` для этого не годится:
 #      она печатается при отправке станции и называет ник, который МЫ просили).
-sh:grep -qa 'bots@conference.localhost nick=bob' "$R/pane-закладки.txt"
-sh:grep -qa 'MUC presence accepted: bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+# Иглы на `check:` (Ш11): в `sh:` они ничего не красили, то есть «ник взят из
+# закладки» не проверялось ничем, кроме взгляда на кадр.
+check:grep -qa 'bots@conference.localhost nick=bob' "$R/pane-закладки.txt"
+check:grep -qa 'MUC presence accepted: bots@conference.localhost as bob' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
 
