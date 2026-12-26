@@ -4156,6 +4156,54 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
 mod mam_extract_tests {
     use super::*;
 
+    /// Мерка, а не проверка: сколько поток тратит на разбор и распаковку
+    /// одной комнатной выкладки, в масштабе длинного обхода (2008 станций).
+    /// Нужна потому, что `next_event()` поллится из GUI-цикла: если эти
+    /// миллисекунды сопоставимы с проводом, темп выгрузки режет клиент, а не
+    /// сервер. Запуск явный: `cargo test --lib -- --ignored --nocapture bench`.
+    ///
+    /// Снятая мера (2026-12-26, debug-сборка): 2008 станций за 423 мс,
+    /// 0,211 мс/станция — то есть разбор всех станций длинного обхода стоит
+    /// меньше секунды и перекрывается серверной выдачей. Причём мера щедрая:
+    /// здесь станция парсится из строки, а боевой путь получает уже
+    /// разобранное дерево из `next_event()`, так что доля клиента ещё меньше.
+    /// На этой мере решено, что дальше темп режет число round-trip'ов
+    /// (потолок страницы у сервера), а не клиентский код.
+    #[test]
+    #[ignore = "мерка производительности, не проверка поведения"]
+    fn bench_разбор_выкладки_на_длинном_обходе() {
+        let stanza = "<result xmlns='urn:xmpp:mam:2' queryid='mam-4' id='0001-0002-0003'>\
+                        <forwarded xmlns='urn:xmpp:forward:0'>\
+                          <delay xmlns='urn:xmpp:delay' from='muc-mam@muc.localhost' \
+                                 stamp='2026-12-20T07:31:44Z'/>\
+                          <message xmlns='jabber:client' type='groupchat' \
+                                   from='muc-mam@muc.localhost/Тестер' \
+                                   to='tester@localhost/mamtest' id='msg-42'>\
+                            <body>Станция стенда: комната, тридцать лет истории, \
+                                  дыры от шести часов до двух лет — ровно та форма, \
+                                  на которой ходит П.20.</body>\
+                            <stanza-id xmlns='urn:xmpp:sid:0' by='muc-mam@muc.localhost' \
+                                      id='0001-0002-0003'/>\
+                            <origin-id xmlns='urn:xmpp:sid:0' id='msg-42'/>\
+                          </message>\
+                        </forwarded>\
+                      </result>";
+        let n = 2008;
+        let started = std::time::Instant::now();
+        let mut bodies = 0usize;
+        for _ in 0..n {
+            let mut msg = Message::new(Some(Jid::from_str("tester@localhost").unwrap()));
+            msg.payloads.push(stanza.parse().expect("выкладка должна разбираться"));
+            let archived = extract_mam_forwarded(&msg).expect("выкладка должна распаковаться");
+            bodies += archived.body.len();
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "разбор_выкладки: {n} станций за {ms:.1} мс = {:.3} мс/станция, тел={bodies}",
+            ms / n as f64
+        );
+    }
+
     /// Выкладка обязана нести `@queryid` своей обёртки: без него не видно,
     /// какой запрос принёс строку, а значит нечем отгородить чужой разговор.
     #[test]
