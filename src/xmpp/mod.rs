@@ -829,7 +829,26 @@ fn build_client(
     password: &str,
     history: Arc<Mutex<History>>,
 ) -> Client {
-    let timeouts = Timeouts::default();
+    // Таймауты библиотеки — страховка под собственным дозором, а не сам дозор:
+    // мёртвый на ACK сокет замечает `PingWatch` в цикле `run` примерно за
+    // `PING_INTERVAL × PING_MAX_UNANSWERED` ≈ 80 с. Сюда смотрим на случай,
+    // когда цикл `run` до тика не добирается вовсе — например, `send_stanza`
+    // встал на переполненной очереди отправки, и `.await` в `select!` не
+    // возвращается никогда.
+    //
+    // Засчитывается здесь только жёсткий тайм-аут: `ReadError::SoftTimeout`
+    // воркер глотает (`stanzastream/worker.rs`), а hard-ошибка — это
+    // `read_timeout + response_timeout` полной тишины на входе. Дефолтные
+    // 300 + 300 давали на это десять минут — ровно то слепое окно, из-за
+    // которого П.12 и открыли.
+    //
+    // 90 с = три интервала пинга: живой поток видит от нас станцию каждые ~30 с
+    // (и ответ на неё), так что входящая тишина длиннее трёх интервалов — уже не
+    // «серверу нечего сказать», а оборванный транспорт.
+    let timeouts = Timeouts {
+        read_timeout: PING_INTERVAL * 3,
+        response_timeout: PING_RESPONSE_TIMEOUT + std::time::Duration::from_secs(10),
+    };
 
     // TLS-пининг активируется наличием хотя бы одного отпечатка.
     if !account.network.tls_pins.is_empty()
@@ -906,6 +925,51 @@ fn tofu_challenge_needed(
 /// Счётчик для ID ping-запросов (чтобы не тащить fastrand).
 static PING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Интервал keepalive-пинга (XEP-0199).
+///
+/// 180 с держались до Ш21 и дали слепое окно в 2,5 минуты, замеренное в
+/// прогоне П.12 (разбор в Ш20b): ejabberd убил c2s в 02:04:05, а клиент
+/// споткнулся о мёртвый сокет лишь в 02:06:45 — EPIPE на собственной записи,
+/// через 160 с после смерти. В простое пинг был единственным пробником, и при
+/// интервале в 180 с он к тому же запаздывает: `reset()` отодвигает первый тик
+/// на весь интервал от коннекта, так что транспорт успевает умереть раньше.
+/// С проверкой ответа короткий интервал дёшев — станция в 60 байт раз в
+/// полчаса тишины; длинный дорог, потому что ровно интервалом измеряется
+/// время, в течение которого клиент считает мёртвый транспорт живым.
+const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Бюджет ответа на пинг.
+///
+/// Заведомо меньше [`PING_INTERVAL`], с запасом в 10 с: следующий тик приходит
+/// через `интервал минус δ` (δ — время, которое цикл пробыл в самой ветке
+/// отправки и в разборе станз), и равный интервал бюджет съедался бы молча
+/// каждый раз, превращая каждый пинг в «промах».
+const PING_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// После скольких пингов без ответа соединение объявляется мёртвым.
+///
+/// Два, а не один: одиночный промах — это тормозящий сервер или потерянный на
+/// пути пакет, и рвать из-за него соединение с ресюмом дороже самого промаха.
+/// Два подряд с бюджетом в 20 с — это уже мёртвый транспорт.
+const PING_MAX_UNANSWERED: u32 = 2;
+
+/// id нашего пинга в этом событии — или `None`.
+///
+/// Матч по префиксу, а не по таблице ожидающих: пинг один на соединение, и
+/// таблица (`mam_targets`) здесь нужна ровно для того, чтобы её забыть. Отказ
+/// (`Iq::Error`) считается ответом наравне с успехом — RFC 6120 §8.3.1
+/// возвращает тот же `@id`, а сервер, способный отказать, жив.
+fn ping_reply_id(event: &Event) -> Option<String> {
+    let Event::Stanza(Stanza::Iq(iq)) = event else {
+        return None;
+    };
+    let id = match iq {
+        Iq::Result { id, .. } | Iq::Error { id, .. } => id.as_str(),
+        _ => return None,
+    };
+    id.strip_prefix("ping-").map(|_| id.to_owned())
+}
+
 /// id исходящего сообщения.
 ///
 /// Счётчик один на процесс и стартует с нуля, так что без pid два клиента на
@@ -957,7 +1021,10 @@ async fn run(
     #[allow(unused_assignments)]
     let mut retry_delay = std::time::Duration::from_secs(1);
     const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(120);
-    const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(180); // XEP-0199 keepalive
+    // Бюджет keepalive (`PING_INTERVAL`, `PING_RESPONSE_TIMEOUT`,
+    // `PING_MAX_UNANSWERED`) живёт на уровне модуля: из него же выводится и
+    // `Timeouts` в `build_client`, а два источника одного числа расходятся при
+    // первой же правке.
 
     loop {
         // DNS-конфиг на текущую попытку (един для probe и build_client).
@@ -1082,6 +1149,18 @@ async fn run(
         let mut ping_interval = tokio::time::interval(PING_INTERVAL);
         // Сброс первого тика: не пинговать сразу после коннекта
         ping_interval.reset();
+        // Дозор живости на эту попытку: `PingWatch` не держит своих часов, а
+        // `tokio_xmpp::Client` часов не даёт вовсе, поэтому отсчёт — от
+        // коннекта: `Instant` заводится здесь и живёт ровно столько, сколько
+        // попытка. Промежуток между попытками в бюджет входить не должен:
+        // пинг, отправленный за секунду до обрыва, после реконнекта уже не тот
+        // транспорт, и отсчитывать его старым временем — значит объявить
+        // мёртвым свежее соединение.
+        let ping_epoch = std::time::Instant::now();
+        let mut ping_watch = util::PingWatch::new(
+            PING_RESPONSE_TIMEOUT.as_millis() as u64,
+            PING_MAX_UNANSWERED,
+        );
 
         // Цикл событий: XMPP-события + команды из TUI
         // Текущее настроение (XEP-0107), сохраняем между командами внутри соединения
@@ -1135,6 +1214,11 @@ async fn run(
                             let was_resumed = matches!(&event,
                                 tokio_xmpp::Event::Online { resumed: true, .. }
                             );
+                            // Ответ на наш пинг снимаем здесь, до разбора:
+                            // судьбу соединения не должен решать `handle_event`,
+                            // который про `urn:xmpp:ping` ничего не знает и
+                            // обязан остаться чистым разбором станз.
+                            let ping_reply = ping_reply_id(&event);
 
                             if !handle_event(event, &mut client, event_tx, history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut bookmark_engine, &mut ft_state).await {
                                 // Отключены — выходим из connection loop для reconnect
@@ -1142,6 +1226,12 @@ async fn run(
                                     tracing::info!("SM resume failed, reconnecting fresh");
                                 }
                                 break 'connection;
+                            }
+
+                            // Разобралось успешно — значит транспорт живой:
+                            // снимаем отметку и обнуляем полосу промахов.
+                            if let Some(id) = ping_reply {
+                                ping_watch.on_response(&id);
                             }
 
                             // После успешного Event::Online — сброс backoff и авто-публикация OX
@@ -1190,22 +1280,52 @@ async fn run(
                     }
                 }
                 _ = ping_interval.tick() => {
-                    // Keepalive ping (XEP-0199)
-                    let ping_payload = minidom::Element::builder("ping", "urn:xmpp:ping")
-                        .build();
-                    let ping_ns = PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let header = xmpp_parsers::iq::IqHeader {
-                        from: None,
-                        to: None,
-                        id: format!("ping-{ping_ns}"),
-                    };
-                    let ping_iq = xmpp_parsers::iq::Iq::assemble(
-                        header,
-                        xmpp_parsers::iq::IqPayload::Get(ping_payload),
-                    );
-                    if let Err(e) = client.send_stanza(ping_iq.into()).await {
-                        tracing::warn!("Keepalive ping failed: {e}");
-                        break 'connection;
+                    // Keepalive ping (XEP-0199) + дозор живости. Разметка
+                    // времени — от начала тика, а не от момента после
+                    // `.await`: бюджет тогда не раздувается латентностью
+                    // записи в сокет.
+                    let now_ms = ping_epoch.elapsed().as_millis() as u64;
+                    match ping_watch.on_tick(now_ms) {
+                        // Ответ ещё в бюджете — второго пробника не нужно.
+                        util::PingAction::Wait => {}
+                        util::PingAction::Send => {
+                            let ping_payload = minidom::Element::builder("ping", "urn:xmpp:ping")
+                                .build();
+                            let ping_ns = PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let ping_id = format!("ping-{ping_ns}");
+                            let header = xmpp_parsers::iq::IqHeader {
+                                from: None,
+                                to: None,
+                                id: ping_id.clone(),
+                            };
+                            let ping_iq = xmpp_parsers::iq::Iq::assemble(
+                                header,
+                                xmpp_parsers::iq::IqPayload::Get(ping_payload),
+                            );
+                            // Отметку ставим до отправки, тем же `now_ms`: если
+                            // `.await` на записи зависнет навсегда, дозор по
+                            // тишине (`Timeouts`) подхватит соединение сам, а
+                            // ложного «мы спросили» отсюда не приходит.
+                            ping_watch.on_sent(ping_id, now_ms);
+                            if let Err(e) = client.send_stanza(ping_iq.into()).await {
+                                tracing::warn!("Keepalive ping failed: {e}");
+                                break 'connection;
+                            }
+                        }
+                        util::PingAction::Dead { unanswered, silent_for_ms } => {
+                            // Собственно дефект: в мёртвый на ACK сокет запись
+                            // не возвращает ошибку никогда, так что ловить её
+                            // здесь нечем. Молчание — единственный сигнал, и
+                            // приходит он из проверки ответа, а не из сокета.
+                            let secs = silent_for_ms / 1000;
+                            tracing::warn!(
+                                "ping unanswered {unanswered}× ({secs}s) — соединение объявлено мёртвым"
+                            );
+                            let _ = event_tx.send(XmppEvent::Disconnected(format!(
+                                "нет ответа на пинг ({unanswered}× подряд, {secs} с)"
+                            )));
+                            break 'connection;
+                        }
                     }
                 }
                 cmd = cmd_rx.recv() => {
