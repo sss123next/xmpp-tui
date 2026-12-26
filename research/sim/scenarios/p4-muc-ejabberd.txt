@@ -48,4 +48,10 @@ cap:докачан
 # отправленной станции. Без MAM-модуля на ejabberd `origin` дожидается
 # ответа архива (то есть `/mam fillgaps`); с mod_mam_archive и на Prosody
 # отметка приходит в эхе сразу.
-sh:DB="${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db"; B=$(cat "$R/база-id-до.txt"); n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body = 'архивная дорога на ejabberd' and id > $B"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body = 'архивная дорога на ejabberd' and id > $B order by id desc limit 1)"); echo "строк фразы в этом прогоне (после id $B)=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa origin
+# Отметка приходит в эхе сразу. Замер на `check:` (Ш11): в `sh:` он ничего не
+# красил, и «ровно одна строка с нужным родом» проверялась только глазами по
+# check-логу. Проверка живёт в последнем утверждении (`&&`-цепочка), а `echo`
+# выше — это свидетельство, которое драйвер сохраняет в check-N.log. `grep`
+# берётся из here-string, а не из конвейра: под `pipefail` короткое `echo` в
+# закрытый `grep -q` теоретически способен дать 141 на зелёном прогоне.
+check:DB="${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db"; B=$(cat "$R/база-id-до.txt"); n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body = 'архивная дорога на ejabberd' and id > $B"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body = 'архивная дорога на ejabberd' and id > $B order by id desc limit 1)"); echo "строк фразы в этом прогоне (после id $B)=$n ids=$k"; [ "$n" = 1 ] && grep -qa origin <<<"$k"

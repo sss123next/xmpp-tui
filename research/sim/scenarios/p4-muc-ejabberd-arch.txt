@@ -82,4 +82,8 @@ cap:докачан
 # ключ сорту `result` апгрейдом в `put_id` (след архива важнее; дедуп смотрит
 # только `sid`). Без апгрейда замер вечно давал `ids=origin,stanza` при
 # заполненном `mam_id` (пересъём 2026-12-24).
-sh:DB="${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db"; B=$(cat "$R/база-id-до.txt"); n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body = 'выкладка из архива комнаты' and id > $B"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body = 'выкладка из архива комнаты' and id > $B order by id desc limit 1)"); echo "строк фразы в этом прогоне (после id $B)=$n ids=$k"; [ "$n" = 1 ] && echo "$k" | grep -qa result
+# заполненном `mam_id` (пересъём 2026-12-24). Замер на `check:` (Ш11): в `sh:`
+# он не красел ни при каком раскладе; утверждение — последняя `&&`-цепочка, а
+# `echo` выше остаётся свидетельством в check-N.log. Here-string вместо конвейра
+# — чтобы `pipefail` не смог окрасить зелёный прогон из-за SIGPIPE в `echo`.
+check:DB="${SIM_ROOT}/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/history.db"; B=$(cat "$R/база-id-до.txt"); n=$(sqlite3 -cmd ".timeout 8000" "$DB" "select count(*) from messages where body = 'выкладка из архива комнаты' and id > $B"); k=$(sqlite3 -cmd ".timeout 8000" "$DB" "select ifnull(group_concat(kind),'(нет)') from message_ids where message_id=(select id from messages where body = 'выкладка из архива комнаты' and id > $B order by id desc limit 1)"); echo "строк фразы в этом прогоне (после id $B)=$n ids=$k"; [ "$n" = 1 ] && grep -qa result <<<"$k"
