@@ -57,7 +57,13 @@
 # Журнал клиента обязан показать обе исходящие подписочные станции, а журнал
 # пира — что рапортом управляла именно станция подписки, а не страховочный
 # таймер (`--report-after` в peer.py существует, чтобы мёртвая сцена не
-# выглядела живой, но здесь он обязан не понадобиться).
+# выглядела живой, но здесь он обязан не понадобиться). Все пять игл записаны
+# в `check:` и красят вердикт (Ш11): прежде они жили в `sh:`, где код ≠0 ни на
+# что не влияет, то есть клетка проверяла только `wait-line:`. Пустыми они не
+# бывают по чужому милосердию: драйвер срезает журнал клиента перед прогоном
+# (`drive.sh:123`), а `peer.log` пересоздаётся шагом запуска пира — обе улики
+# относятся к текущему прогону, в отличие от `history.db`, где строки прошлых
+# прогонов живут (см. П.12).
 #
 # Тексты партии M — не повторять в новых прогонах: та же строка может
 # приехать из локальной истории и удовлетворить иглу раньше времени.
@@ -108,8 +114,8 @@ cap:досье-показало-mood
 wait-line:status: не трогать, идёт рефакторинг
 pause:1
 cap:досье-показало-статус
-sh:grep -qai 'presence subscribe sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
-sh:grep -qai 'presence subscribed sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
-sh:grep -qa 'ОДОБРЕНИЕ' "$R/peer.log"
-sh:grep -qa 'РАПОРТ: подписка' "$R/peer.log"
-sh:grep -qa "ИСХОД: presence show='dnd'" "$R/peer.log"
+check:grep -qai 'presence subscribe sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+check:grep -qai 'presence subscribed sent to peer@localhost' "$SIM_ROOT/home/state/xmpp-tui/xmpp-tui.log"
+check:grep -qa 'ОДОБРЕНИЕ' "$R/peer.log"
+check:grep -qa 'РАПОРТ: подписка' "$R/peer.log"
+check:grep -qa "ИСХОД: presence show='dnd'" "$R/peer.log"
