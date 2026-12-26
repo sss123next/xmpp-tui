@@ -11,7 +11,7 @@
 //! - Backward (`rsm_before`): `<before/>` (пустая = последняя страница)
 //!   или `<before>cursor</before>` (страница перед курсором).
 //!
-//! `RsmState` сам выбирает направление, исключая ошибки вроде той,
+//! `MamWalker` сам выбирает направление, исключая ошибки вроде той,
 //! когда backward-пагинация слала `<after>` вместо `<before>`.
 
 use std::collections::{HashMap, HashSet};
@@ -163,51 +163,247 @@ impl MamResult {
 // Внутренние типы
 // ---------------------------------------------------------------------------
 
-/// Состояние RSM-пагинации. Ход только backward: «вперёд» здесь не завязано —
-/// по сегментам времени (`TimeSegment`) шагает `FillGaps`, а внутри сегмента
-/// страницы всегда идут назад.
-#[derive(Debug, Clone)]
-struct RsmState {
-    /// Текущий курсор (`<before/>`).
-    cursor: Option<String>,
-}
-
-impl RsmState {
-    fn new() -> Self {
-        Self {
-            cursor: Some(String::new()),
-        }
-    }
-
-    /// Построить `RequestMam` для следующей страницы.
-    /// `end` — опциональный конец временного диапазона (для Latest-режима).
-    fn next_cmd(
-        &self,
-        to: &Jid,
-        max: u32,
-        groupchat: bool,
-        no_with_filter: bool,
-        end: Option<i64>,
-    ) -> XmppCommand {
-        XmppCommand::RequestMam {
-            to: to.clone(),
-            max,
-            start: None,
-            end,
-            groupchat,
-            no_with_filter,
-            rsm_before: self.cursor.clone(),
-            rsm_after: None,
-        }
-    }
-}
-
 /// Один временной сегмент для forward-fill.
 #[derive(Debug, Clone)]
-struct TimeSegment {
-    start: i64,
-    end: i64,
-    no_with_filter: bool,
+pub(crate) struct TimeSegment {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
+    pub(crate) no_with_filter: bool,
+}
+
+/// Ход по одному RSM-курзору, без временных границ внутри.
+#[derive(Debug, Clone)]
+struct RsmWalk {
+    /// Текущий курсор (`<before/>`).
+    cursor: Option<String>,
+    /// Потолок диапазона: у `Latest` это `until`, у остальных — `None`.
+    end: Option<i64>,
+}
+
+/// Механический ответ обхода на `<fin complete='false'/>`. Политика
+/// («`Latest` — одна страница», «архив пройден», статус в ленту) остаётся у
+/// [`MamEngine`]: автомат её не знает и знать не должен.
+#[derive(Debug)]
+pub(crate) enum WalkStep {
+    /// Страница неполная и курсор ушёл вперёд — продолжить тем же запросом.
+    Page(Box<XmppCommand>),
+    /// Сервер повторил курсор (XEP-0059 §2.3): продолжение было бы вечным
+    /// циклом по одной и той же странице.
+    Stuck { cursor: String },
+    /// Курсора нет (ни `<after/>`, ни `<first/>`) — продолжать нечем.
+    Done,
+}
+
+/// Механика обхода архива: RSM-курсор, очередь сегментов времени и защита от
+/// заевшего курсора.
+///
+/// Автомат намеренно не знает ни о буфере, ни о ленте, ни о реестре покрытия:
+/// его переход — чистая функция от плана и пришедших `<fin/>`. Именно поэтому
+/// один и тот же автомат способен вести провод и в `MamEngine`, и в XMPP-задаче
+/// (П.20): страница обязана уходить сразу за `<fin/>`, а не тогда, когда GUI
+/// соизволит проснуться от `poll(idle_ms)` и разгрести очередь событий.
+#[derive(Debug, Clone)]
+pub(crate) struct MamWalker {
+    /// Размер страницы, с которым обход начался (переносится в каждую
+    /// продолженную страницу — конфиг за время обхода может измениться).
+    page_size: u32,
+    groupchat: bool,
+    /// `Some` для режимов, ходящих по одному курсору (`Latest`, `SyncAll`,
+    /// `FillGapsAll`); `None` для обхода сегментами и для одностраничных.
+    rsm: Option<RsmWalk>,
+    /// Очередь сегментов времени (`FillGaps`, `Expanding`). При отправке
+    /// сегмент удаляется из начала.
+    pending_segments: Vec<TimeSegment>,
+    /// Сегмент, который запрашивается сейчас: по нему продолжается RSM-ход
+    /// внутри сегмента и по нему же движок доказывает пустоту интервала.
+    current_segment: Option<TimeSegment>,
+    /// Сколько сегментов уже отправлено — нумерация в строке прогресса.
+    completed_segments: usize,
+    /// Курсор, по которому запрос уже уходил. Нужен, чтобы оборвать пагинацию,
+    /// когда сервер отвечает тем же значением: иначе одна и та же страница
+    /// вызывалась бы бесконечно.
+    last_cursor: Option<String>,
+}
+
+impl MamWalker {
+    /// Обход одним RSM-курсором вниз до `end` (`None` — до начала архива).
+    fn rsm_walk(page_size: u32, groupchat: bool, end: Option<i64>) -> Self {
+        Self {
+            page_size,
+            groupchat,
+            rsm: Some(RsmWalk {
+                cursor: Some(String::new()),
+                end,
+            }),
+            pending_segments: vec![],
+            current_segment: None,
+            completed_segments: 0,
+            last_cursor: None,
+        }
+    }
+
+    /// Обход сегментами: `first` уходит сразу, `rest` ждут своей очереди.
+    fn segments(
+        page_size: u32,
+        groupchat: bool,
+        first: TimeSegment,
+        rest: Vec<TimeSegment>,
+    ) -> Self {
+        Self {
+            page_size,
+            groupchat,
+            rsm: None,
+            pending_segments: rest,
+            current_segment: Some(first),
+            completed_segments: 0,
+            last_cursor: None,
+        }
+    }
+
+    /// Обход из одной страницы: продолжать нечем по построению (`Older`).
+    fn single(page_size: u32, groupchat: bool) -> Self {
+        Self {
+            page_size,
+            groupchat,
+            rsm: None,
+            pending_segments: vec![],
+            current_segment: None,
+            completed_segments: 0,
+            last_cursor: None,
+        }
+    }
+
+    /// Сегмент, идущий сейчас — нужен движку как доказательство пустоты
+    /// интервала над ответом страницы.
+    fn current_segment(&self) -> Option<TimeSegment> {
+        self.current_segment.clone()
+    }
+
+    fn has_pending_segments(&self) -> bool {
+        !self.pending_segments.is_empty()
+    }
+
+    /// ExpandNext: дописать окно расширения и сделать его текущим. Счётчик
+    /// отправленных сегментов не трогается — нумерация прогресса продолжается.
+    fn push_segment(&mut self, current: TimeSegment, rest: Vec<TimeSegment>) {
+        self.pending_segments.extend(rest);
+        self.current_segment = Some(current);
+    }
+
+    /// Чем ответить на `<fin complete='false'/>`: курсор продолжения и запрос
+    /// следующей страницы.
+    ///
+    /// Ход только backward: «вперёд» здесь не завязано — по сегментам времени
+    /// шагает `FillGaps`, а внутри сегмента страницы всегда идут назад.
+    fn next_page(
+        &mut self,
+        target: &Jid,
+        rsm_after: Option<String>,
+        rsm_first: Option<String>,
+    ) -> WalkStep {
+        // Курсор продолжения. Сервер вольнее в времени, чем в форме: на
+        // range-запрос без RSM он вправе ответить страницей «сверху» и выдать
+        // только `<first/>` — тогда остаток сегмента лежит НИЖЕ самого старого
+        // id страницы, и продолжим backward-страницами внутри того же
+        // time-range. Иначе (историческое поведение) сервер упрётся в «нет
+        // курсора», сессия умрёт на середине сегмента, а обход дыры
+        // рассыплется.
+        let mut cont_before = false;
+        let cursor = if self.rsm.is_some() {
+            rsm_first.clone().or_else(|| rsm_after.clone())
+        } else if rsm_after.is_some() {
+            rsm_after.clone()
+        } else {
+            cont_before = rsm_first.is_some();
+            rsm_first.clone()
+        };
+
+        let Some(cursor_val) = cursor else {
+            return WalkStep::Done;
+        };
+
+        // XEP-0059 (§2.2–2.3) не обещает смены курсора: на самом старом (или
+        // самом новом) uid сервер вправе отвечать тем же значением. Повторный
+        // запрос по нему — тот же набор станций и та же страница навсегда.
+        if self.last_cursor.as_deref() == Some(cursor_val.as_str()) {
+            return WalkStep::Stuck {
+                cursor: cursor_val,
+            };
+        }
+        self.last_cursor = Some(cursor_val.clone());
+
+        // A: один курсор на весь обход (Latest, SyncAll, FillGapsAll)
+        if let Some(ref mut rsm) = self.rsm {
+            rsm.cursor = Some(cursor_val.clone());
+            return WalkStep::Page(Box::new(XmppCommand::RequestMam {
+                to: target.clone(),
+                max: self.page_size,
+                start: None,
+                end: rsm.end,
+                groupchat: self.groupchat,
+                no_with_filter: false,
+                rsm_before: Some(cursor_val),
+                rsm_after: None,
+            }));
+        }
+
+        // B: time-range сегмент (FillGaps, Expand)
+        if let Some(seg) = self.current_segment.clone() {
+            let (rsm_before, rsm_after) = if cont_before {
+                (Some(cursor_val.clone()), None)
+            } else {
+                (None, Some(cursor_val.clone()))
+            };
+            return WalkStep::Page(Box::new(XmppCommand::RequestMam {
+                to: target.clone(),
+                max: self.page_size,
+                start: Some(seg.start),
+                end: Some(seg.end),
+                groupchat: self.groupchat,
+                no_with_filter: seg.no_with_filter,
+                rsm_before,
+                rsm_after,
+            }));
+        }
+
+        WalkStep::Done
+    }
+
+    /// Чем ответить на `<fin complete='true'/>`: следующим сегментом очереди,
+    /// если он есть. Строка прогресса готовится здесь — тот, кто ведёт провод,
+    /// обязан уметь объяснить пользователю, сколько осталось.
+    fn next_segment(&mut self, target: &Jid) -> Option<(XmppCommand, String)> {
+        if !self.has_pending_segments() {
+            return None;
+        }
+        let seg = self.pending_segments.remove(0);
+        self.completed_segments += 1;
+        self.current_segment = Some(seg.clone());
+        let current = self.completed_segments;
+        let remaining = self.pending_segments.len();
+        let msg = if remaining > 0 {
+            format!(
+                "→ Сегмент {current} [{} – {}], осталось {remaining}",
+                fmt_ts(seg.start),
+                fmt_ts(seg.end),
+            )
+        } else {
+            format!(
+                "→ Сегмент {current} [{} – {}], последний",
+                fmt_ts(seg.start),
+                fmt_ts(seg.end),
+            )
+        };
+        let cmd = time_range_cmd(
+            target,
+            self.page_size,
+            seg.start,
+            seg.end,
+            self.groupchat,
+            seg.no_with_filter,
+        );
+        Some((cmd, msg))
+    }
 }
 
 /// Режим сессии.
@@ -221,29 +417,19 @@ enum MamMode {
     Expanding,
 }
 
-/// Сессия для одного JID.
+/// Сессия для одного JID. Политика и учёт; механика хода — в `walker`.
 #[derive(Debug)]
 struct MamSession {
     mode: MamMode,
-    groupchat: bool,
-    /// RSM-пагинация на текущем сегменте.
-    rsm: Option<RsmState>,
-    /// Очередь временных сегментов. При отправке сегмент удаляется из начала.
-    pending_segments: Vec<TimeSegment>,
-    /// Сегмент, который сейчас запрашивается (для RSM-продолжения).
-    current_segment: Option<TimeSegment>,
-    /// Сколько сегментов уже отправлено (для нумерации в прогресс-сообщении).
-    completed_segments: usize,
+    /// Механика обхода: RSM-курсор, очередь сегментов, защита от заевшего
+    /// курсора. Тот же автомат поедет в XMPP-задачу (П.20).
+    walker: MamWalker,
     /// Счётчик раундов расширения.
     expand_rounds: u32,
     /// Пришли ли сообщения в fill-gap раунде.
     fill_got_msgs: bool,
     /// Архив полностью исчерпан.
     exhausted: bool,
-    /// Курсор, по которому уже ушёл последний запрос страницы. Нужен, чтобы
-    /// оборвать пагинацию, когда сервер отвечает тем же значением: без этого
-    /// одна и та же страница вызывалась бы бесконечно.
-    last_cursor: Option<String>,
     /// Сервер помечал эту выкладку нестабильной (`<fin stable='false'/>`,
     /// XEP-0313 §4.2). Пройденным такой архив не считается: см. `finish_session`.
     unstable: bool,
@@ -308,25 +494,24 @@ impl MamEngine {
             } => {
                 let sess = MamSession {
                     mode: MamMode::Latest { until },
-                    groupchat,
-                    rsm: Some(RsmState::new()),
-                    pending_segments: vec![],
+                    walker: MamWalker::rsm_walk(self.config.page_size, groupchat, until),
                     expand_rounds: 0,
-                    completed_segments: 0,
-                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
-                    last_cursor: None,
                     unstable: false,
                 };
-                let cmd = RsmState::next_cmd(
-                    sess.rsm.as_ref().unwrap(),
-                    &jid,
-                    self.config.page_size,
+                // Первая страница — тот же backward-ход с пустым `<before/>`
+                // (= «последняя страница до `until`»), что и у продолжений.
+                let cmd = XmppCommand::RequestMam {
+                    to: jid.clone(),
+                    max: self.config.page_size,
+                    start: None,
+                    end: until,
                     groupchat,
-                    false,
-                    until,
-                );
+                    no_with_filter: false,
+                    rsm_before: Some(String::new()),
+                    rsm_after: None,
+                };
                 self.sessions.insert(jid_key.clone(), sess);
                 MamResult::event_and_cmd(MamEvent::SessionStarted { jid: jid_key }, cmd)
             }
@@ -334,15 +519,10 @@ impl MamEngine {
             MamUserCmd::SyncAll { jid, groupchat } => {
                 let sess = MamSession {
                     mode: MamMode::SyncAll,
-                    groupchat,
-                    rsm: Some(RsmState::new()),
-                    pending_segments: vec![],
+                    walker: MamWalker::rsm_walk(self.config.page_size, groupchat, None),
                     expand_rounds: 0,
-                    completed_segments: 0,
-                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
-                    last_cursor: None,
                     unstable: false,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
@@ -357,15 +537,12 @@ impl MamEngine {
             } => {
                 let sess = MamSession {
                     mode: MamMode::Older { from },
-                    groupchat,
-                    rsm: None,
-                    pending_segments: vec![],
+                    // Одна страница до `from`: продолжать механически нечем,
+                    // обход заведён как одностраничный.
+                    walker: MamWalker::single(self.config.page_size, groupchat),
                     expand_rounds: 0,
-                    completed_segments: 0,
-                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
-                    last_cursor: None,
                     unstable: false,
                 };
                 let cmd = XmppCommand::RequestMam {
@@ -444,15 +621,15 @@ impl MamEngine {
                 let first = all.remove(0);
                 let sess = MamSession {
                     mode: MamMode::FillGaps { oldest, now },
-                    groupchat,
-                    rsm: None,
-                    pending_segments: all,
+                    walker: MamWalker::segments(
+                        self.config.page_size,
+                        groupchat,
+                        first.clone(),
+                        all,
+                    ),
                     expand_rounds: 0,
-                    completed_segments: 0,
-                    current_segment: Some(first.clone()),
                     fill_got_msgs: false,
                     exhausted: false,
-                    last_cursor: None,
                     unstable: false,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
@@ -472,15 +649,10 @@ impl MamEngine {
             MamUserCmd::FillGapsAll { jid, groupchat } => {
                 let sess = MamSession {
                     mode: MamMode::FillGapsAll,
-                    groupchat,
-                    rsm: Some(RsmState::new()),
-                    pending_segments: vec![],
+                    walker: MamWalker::rsm_walk(self.config.page_size, groupchat, None),
                     expand_rounds: 0,
-                    completed_segments: 0,
-                    current_segment: None,
                     fill_got_msgs: false,
                     exhausted: false,
-                    last_cursor: None,
                     unstable: false,
                 };
                 let cmd = initial_backward(&jid, self.config.page_size, groupchat, false);
@@ -511,15 +683,15 @@ impl MamEngine {
                 let first = all.remove(0);
                 let sess = MamSession {
                     mode: MamMode::Expanding,
-                    groupchat,
-                    rsm: None,
-                    pending_segments: all,
+                    walker: MamWalker::segments(
+                        self.config.page_size,
+                        groupchat,
+                        first.clone(),
+                        all,
+                    ),
                     expand_rounds: 0,
-                    completed_segments: 0,
-                    current_segment: Some(first.clone()),
                     fill_got_msgs: false,
                     exhausted: false,
-                    last_cursor: None,
                     unstable: false,
                 };
                 self.sessions.insert(jid_key.clone(), sess);
@@ -547,25 +719,23 @@ impl MamEngine {
                     build_segments_desc(start, end, self.config.gap_fill_step_days);
                 let cmd = match first_segment {
                     Some(seg) => {
+                        // `page_size` вынесен до `entry`: замыканию
+                        // `or_insert_with` нужен `self.config`, а `entry` уже
+                        // держит изменяемое заимствование `self.sessions`.
+                        let page_size = self.config.page_size;
                         let sess =
                             self.sessions
                                 .entry(jid_key.clone())
                                 .or_insert_with(|| MamSession {
                                     mode: MamMode::Expanding,
-                                    groupchat,
-                                    rsm: None,
-                                    pending_segments: vec![],
+                                    walker: MamWalker::single(page_size, groupchat),
                                     expand_rounds: 0,
-                                    completed_segments: 0,
-                                    current_segment: None,
                                     fill_got_msgs: false,
                                     exhausted: false,
-                                    last_cursor: None,
                                     unstable: false,
                                 });
                         sess.expand_rounds += 1;
-                        sess.pending_segments.extend(remaining);
-                        sess.current_segment = Some(seg.clone());
+                        sess.walker.push_segment(seg.clone(), remaining);
                         time_range_cmd(
                             &jid,
                             self.config.page_size,
@@ -609,7 +779,7 @@ impl MamEngine {
             .sessions
             .get(&key)
             .filter(|sess| !sess.unstable)
-            .map(|sess| (sess.mode.clone(), sess.current_segment.clone()));
+            .map(|sess| (sess.mode.clone(), sess.walker.current_segment()));
         let span = self.page_spans.remove(&key);
         let (claim, empty) = match (info, span) {
             (Some((MamMode::Latest { until: Some(u) }, _)), Some((_, mx))) => (Some((mx, u)), None),
@@ -652,113 +822,37 @@ impl MamEngine {
                 return self.finish_session(&key, Ending::PageEnough);
             }
 
-            // Курсор продолжения. Ход всегда backward: берём `<first/>` из
-            // ответа, а если сервер его не прислал — `<after/>`. Сервер вольнее
-            // в времени, чем в форме: на range-запрос без RSM он вправе ответить
-            // страницей «сверху» и выдать только `<first/>` — тогда остаток
-            // сегмента лежит НИЖЕ самого старого id страницы, и продолжим
-            // backward-страницами внутри того же time-range. Иначе
-            // (историческое поведение) сервер упрётся в «нет курсора»,
-            // сессия умрёт на середине сегмента, а обход дыры рассыплется.
-            let mut cont_before = false;
-            let cursor = if sess.rsm.is_some() {
-                rsm_first.clone().or_else(|| rsm_after.clone())
-            } else if rsm_after.is_some() {
-                rsm_after.clone()
-            } else {
-                cont_before = rsm_first.is_some();
-                rsm_first.clone()
-            };
-
-            if let Some(ref cursor_val) = cursor {
-                // XEP-0059 (§2.2–2.3) не обещает смены курсора: на самом
-                // старом
-                // (или самом новом) uid сервер вправе отвечать тем же значением.
-                // Повторный запрос по нему — тот же набор станций и та же
-                // страница навсегда; оборачиваем пагинацию здесь, пока курсор
-                // не ушёл в `rsm`/`current_segment`.
-                let stuck = sess.last_cursor.as_deref() == Some(cursor_val.as_str());
-                if stuck {
+            // Механику хода (выбор курсора, ход по сегментам, защита от заевшего
+            // курсора) ведёт `MamWalker` — тот же автомат, что ведёт провод из
+            // XMPP-задачи (П.20). Здесь остаётся политика и формулировка конца:
+            // ветки ниже решают, каким исходом закончить сессию.
+            match sess.walker.next_page(target, rsm_after, rsm_first) {
+                WalkStep::Page(cmd) => return MamResult::with_cmd(*cmd),
+                WalkStep::Stuck { cursor } => {
                     tracing::warn!(
-                        "MAM {key}: сервер повторил курсор {cursor_val:?} — пагинация остановлена"
+                        "MAM {key}: сервер повторил курсор {cursor:?} — пагинация остановлена"
                     );
                     return self.finish_session(&key, Ending::CursorStuck);
                 }
-                sess.last_cursor = Some(cursor_val.clone());
-
-                // A: RsmState (Latest, SyncAll, FillGapsAll)
-                if let Some(ref mut rsm) = sess.rsm {
-                    let end = match &sess.mode {
-                        MamMode::Latest { until } => *until,
-                        _ => None,
-                    };
-                    rsm.cursor = Some(cursor_val.clone());
-                    let cmd =
-                        rsm.next_cmd(target, self.config.page_size, sess.groupchat, false, end);
-                    return MamResult::with_cmd(cmd);
-                }
-                // B: time-range сегмент (FillGaps, Expand)
-                if let Some(ref seg) = sess.current_segment {
-                    let (rsm_before, rsm_after) = if cont_before {
-                        (Some(cursor_val.clone()), None)
-                    } else {
-                        (None, Some(cursor_val.clone()))
-                    };
-                    let cmd = XmppCommand::RequestMam {
-                        to: target.clone(),
-                        max: self.config.page_size,
-                        start: Some(seg.start),
-                        end: Some(seg.end),
-                        groupchat: sess.groupchat,
-                        no_with_filter: seg.no_with_filter,
-                        rsm_before,
-                        rsm_after,
-                    };
-                    return MamResult::with_cmd(cmd);
-                }
+                // Сервер сказал «неполная страница», но не дал курсора
+                // (нет <after> и нет <first>) — продолжить нечем. Считаем
+                // архив исчерпанным, не показываем «прервана».
+                WalkStep::Done => return self.finish_session(&key, Ending::NoCursor),
             }
-            // Сервер сказал «неполная страница», но не дал курсора
-            // (нет <after> и нет <first>) — продолжить нечем. Считаем
-            // архив исчерпанным, не показываем «прервана».
-            return self.finish_session(&key, Ending::NoCursor);
         }
 
         // Шаг 2: сегмент завершён (complete:true) → следующий сегмент
-        if complete && !sess.pending_segments.is_empty() {
-            let seg = sess.pending_segments.remove(0);
-            sess.completed_segments += 1;
-            sess.current_segment = Some(seg.clone());
-            let current = sess.completed_segments;
-            let remaining = sess.pending_segments.len();
-            let msg = if remaining > 0 {
-                format!(
-                    "→ Сегмент {current} [{} – {}], осталось {remaining}",
-                    fmt_ts(seg.start),
-                    fmt_ts(seg.end),
+        if complete {
+            if let Some((cmd, message)) = sess.walker.next_segment(target) {
+                return MamResult::event_and_cmd(
+                    MamEvent::Progress {
+                        jid: key.clone(),
+                        message,
+                    },
+                    cmd,
                 )
-            } else {
-                format!(
-                    "→ Сегмент {current} [{} – {}], последний",
-                    fmt_ts(seg.start),
-                    fmt_ts(seg.end),
-                )
-            };
-            let cmd = time_range_cmd(
-                target,
-                self.config.page_size,
-                seg.start,
-                seg.end,
-                sess.groupchat,
-                seg.no_with_filter,
-            );
-            return MamResult::event_and_cmd(
-                MamEvent::Progress {
-                    jid: key.clone(),
-                    message: msg,
-                },
-                cmd,
-            )
-            .with_leading(gap_event.take());
+                .with_leading(gap_event.take());
+            }
         }
 
         // Шаг 3: Expand — если не хватает сообщений, сигнализируем App
@@ -1485,7 +1579,7 @@ mod tests {
         let key = jid.to_bare().to_string();
         let sess = eng.sessions.get(&key).expect("сессия должна существовать");
         assert!(
-            !sess.pending_segments.is_empty(),
+            !sess.walker.pending_segments.is_empty(),
             "должны быть отложенные сегменты"
         );
     }
