@@ -1839,6 +1839,21 @@ impl App {
         format!("  {dir} [{}] {}", self.format_stamp(item.timestamp), item.body)
     }
 
+    /// Набрана ли в поле ввода слэш-команда. Нужна навигационному Enter —
+    /// прыжку по строке hotlist-а, незнакомцев или выдачи `/search`: пустое
+    /// поле означает «человек листает», а `/close`, `/copy` и следующий
+    /// `/search` он набирает, глядя ровно на эту выдачу. Раньше перехват
+    /// случался при любом состоянии поля, и пока под серединой панели стояла
+    /// строка-совпадение (в выдаче их десятки), Enter прыгал вместо исполнения
+    /// команды — вкладка выдачи оставалась без способа закрыться (Ш30).
+    pub(crate) fn command_pending(&self) -> bool {
+        self.input
+            .lines()
+            .first()
+            .map(|line| line.trim_start().starts_with('/'))
+            .unwrap_or(false)
+    }
+
     /// Найти элемент поискового результата, к которому относится строка буфера
     /// `line` — или ближайшая к ней строка совпадения (вниз, затем вверх):
     /// якорем бывает середина панели, а там стоит заголовок группы или пустая
@@ -4239,9 +4254,12 @@ async fn run_loop(
                                 // неполном вводе: адресат у списка чужой (последняя
                                 // цель), так что Enter отправил бы реплику не туда,
                                 // а в открытый разговор она уйдёт вторым Enter —
-                                // поле ввода переход не стирает.
-                                if app.buffers.active().kind
-                                    == crate::buffer::BufferKind::Hotlist
+                                // поле ввода переход не стирает. Команду это не
+                                // касается: у неё адресата нет (см.
+                                // [`App::command_pending`]).
+                                if !app.command_pending()
+                                    && app.buffers.active().kind
+                                        == crate::buffer::BufferKind::Hotlist
                                 {
                                     let target = app_screen(terminal, app).and_then(|screen| {
                                         let middle =
@@ -4265,8 +4283,13 @@ async fn run_loop(
                                 // собеседник, заводи чат». Строка при этом из
                                 // списка уходит: с открытым чатом реплики едут
                                 // в чат, а не в список.
-                                if app.buffers.active().kind
-                                    == crate::buffer::BufferKind::Strangers
+                                // То же для незнакомцев: Enter разворачивает
+                                // приславшего их в разговор, а не отправляет текст
+                                // в чужой контакт (адресат — предыдущая цель, как в
+                                // Hotlist). Команду пропускаем: у неё адресата нет.
+                                if !app.command_pending()
+                                    && app.buffers.active().kind
+                                        == crate::buffer::BufferKind::Strangers
                                 {
                                     let target = app_screen(terminal, app).and_then(|screen| {
                                         let middle =
@@ -4285,7 +4308,16 @@ async fn run_loop(
                                         continue;
                                     }
                                 }
-                                if app.buffers.active().kind == crate::buffer::BufferKind::Search {
+                                // Выдача `/search`: прыжок к совпадению напротив
+                                // середины панели. Здесь гейт важнее всего — в
+                                // выдаче строк-совпадений десятки, и пока под
+                                // серединой стоит хоть одна (а она стоит почти
+                                // всегда), Enter прыгал вместо исполнения набранной
+                                // команды, и вкладка не закрывалась никогда (Ш30).
+                                if !app.command_pending()
+                                    && app.buffers.active().kind
+                                        == crate::buffer::BufferKind::Search
+                                {
                                     let hit = app_screen(terminal, app).and_then(|screen| {
                                         let middle =
                                             screen.chat_inner.y + screen.chat_inner.height / 2;

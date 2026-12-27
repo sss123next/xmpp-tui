@@ -2654,6 +2654,37 @@ use crate::test_harness::*;
     }
 
 
+    /// Вкладка выдачи `/search` обязана закрываться по `/close` — и закрывалась
+    /// в модели всегда; ломал её Enter. В Search-буфере Enter перехвачен
+    /// «прыжком к совпадению напротив середины панели», а в выдаче таких строк
+    /// десятки: под серединой почти всегда стояла одна из них, прыжок
+    /// срабатывал, и до `submit_input` очередь не доходила никогда —
+    /// `/close` не исполнялся, вкладка оставалась навсегда (Ш30). Перехват
+    /// (Hotlist, незнакомцы, выдача) теперь уступает, когда в поле набрана
+    /// слэш-команда; связка «Enter → предикат → исполнение» клавиатурного
+    /// цикла проверяется симуляцией Ш30
+    /// (`research/sim/scenarios/p30-search.txt`), а здесь — сам предикат и
+    /// то, что вкладка действительно закрывается.
+    #[test]
+    fn test_search_tab_is_closable_and_enter_yields_to_a_command() {
+        let mut app = make_app();
+        let (cmd_tx, _rx) = mpsc::unbounded_channel();
+        handle_command("/search док", &mut app, &cmd_tx);
+        assert_eq!(app.buffers.active().kind, BufferKind::Search, "нет вкладки выдачи");
+        let before = app.buffers.buffers.len();
+
+        // Пустое поле = человек листает выдачу мышью: перехват обязан остаться.
+        assert!(!app.command_pending(), "пустое поле — не команда");
+        // Набранная команда = человек хочет её исполнить, а не прыгать.
+        app.input.insert_str("/close");
+        assert!(app.command_pending(), "`/close` в поле — команда");
+
+        handle_command("/close", &mut app, &cmd_tx);
+        assert_eq!(app.buffers.buffers.len(), before - 1, "вкладка выдачи не закрылась");
+        assert_ne!(app.buffers.active().kind, BufferKind::Search, "выдача осталась активной");
+    }
+
+
     #[test]
     fn test_bare_command_shows_usage_not_unknown() {
         for line in ["/say", "/target", "/join", "/leave", "/theme"] {
