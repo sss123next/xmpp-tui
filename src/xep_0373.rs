@@ -6,6 +6,8 @@
 //! - Генерация ключей (Ed25519 signing + X25519 encryption subkey)
 //! - Armor-сериализация/десериализация
 //! - Создание и верификация detached-подписей для сообщений
+//! - Signcrypt: шифрование тела на ключ собеседника (и на себя) с проверкой
+//!   подписанта при дешифровке — XEP-0373 §3, случай `<signcrypt/>`
 //! - Построение `<openpgp>` payload (XEP-0373)
 //!
 //! ## Хранение
@@ -256,6 +258,107 @@ impl OxManager {
     pub fn public_key(&self) -> Option<&SignedPublicKey> {
         self.public_key.as_ref()
     }
+
+    /// Зашифровать тело сообщения — случай `<signcrypt/>` из XEP-0373 §3.
+    ///
+    /// Открытым текстом лежит сама строка тела, без XML-контейнера
+    /// `<signcrypt><payload>`: подписываемые данные у нас уже сырые байты тела
+    /// ([`OxManager::sign`]), а второй формат контейнера в одном клиенте
+    /// породил бы лишь два несовместимых профиля. Отступления собраны в
+    /// `docs/design/OX_ENCRYPTION_PLAN.md`.
+    ///
+    /// Шифрует на ключ получателя **и на свой** — спека требует второго (SHOULD),
+    /// иначе собственные carbon-копии и история не читаются. Подпись — наша
+    /// primary; проверять её будет получатель против кэша ключей (TOFU).
+    pub fn encrypt(
+        &self,
+        recipient_armor: &str,
+        text: &str,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        use pgp::composed::MessageBuilder;
+        use pgp::crypto::sym::SymmetricKeyAlgorithm;
+
+        let secret = self
+            .secret_key
+            .as_ref()
+            .ok_or("OX keys not generated yet")?;
+        let mine = self
+            .public_key
+            .as_ref()
+            .ok_or("OX keys not generated yet")?;
+        let (theirs, _) = SignedPublicKey::from_string(recipient_armor)?;
+
+        // Подключ шифрования — последний в ключе: так его публикует и наш клиент
+        // (один X25519-subkey), и GnuPG (шифрующий subkey идёт после подписывающего),
+        // и переизданный ключ — тоже дописан последним.
+        let their_enc = theirs
+            .public_subkeys
+            .last()
+            .ok_or("в ключе собеседника нет подключа шифрования")?;
+        let my_enc = mine
+            .public_subkeys
+            .last()
+            .ok_or("в моём ключе нет подключа шифрования")?;
+
+        // `Bytes` одалживает данные только со `'static`, так что тело уходит
+        // копией: иначе `text: &str` из пути отправки не переживает сборку
+        // станса.
+        let mut builder = MessageBuilder::from_bytes("", text.as_bytes().to_vec())
+            .seipd_v1(OsRng, SymmetricKeyAlgorithm::AES128);
+        builder.encrypt_to_key(OsRng, their_enc)?;
+        builder.encrypt_to_key(OsRng, my_enc)?;
+        builder.sign(&secret.primary_key, Password::empty(), HashAlgorithm::Sha256);
+        Ok(builder.to_vec(OsRng)?)
+    }
+
+    /// Расшифровать входящий `<openpgp>`-payload и сказать, кто его подписал.
+    ///
+    /// `sender_armor` — закэшированный ключ собеседника с `from`-адреса станции:
+    /// именно против него сверяется подпись. Это та привязка адреса к ключу,
+    /// которую спека делает атрибутами `from`/`to` content element. Без ключа
+    /// текст читается, но `signature_ok` остаётся `false` — сверять нечем.
+    pub fn decrypt(
+        &self,
+        blob: &[u8],
+        sender_armor: Option<&str>,
+    ) -> Result<OxDecrypted, Box<dyn std::error::Error>> {
+        use pgp::composed::Message;
+
+        let secret = self
+            .secret_key
+            .as_ref()
+            .ok_or("OX keys not generated yet")?;
+        let message = Message::from_bytes(blob)?;
+        let mut plain = message.decrypt(&Password::empty(), secret)?;
+        let text = plain.as_data_string()?;
+
+        let mut signer = None;
+        let mut signature_ok = false;
+        if let Some(armor) = sender_armor {
+            let (key, _) = SignedPublicKey::from_string(armor)?;
+            signer = Some(fingerprint_hex(&key));
+            signature_ok = plain.verify(&key).is_ok();
+        }
+
+        Ok(OxDecrypted {
+            text,
+            signer,
+            signature_ok,
+        })
+    }
+}
+
+/// Расшифрованное OX-сообщение: текст и то, что удалось сказать о подписанте.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OxDecrypted {
+    /// Открытый текст тела.
+    pub text: String,
+    /// Отпечаток ключа, против которого проверялась подпись (`sender_armor`),
+    /// либо `None` — сверять было нечем.
+    pub signer: Option<String>,
+    /// Подпись собрана именно этим ключом. `false` и когда подписант другой, и
+    /// когда сообщение вообще не подписано: для ленты это один и тот же ⚠.
+    pub signature_ok: bool,
 }
 
 /// OpenPGP v4 fingerprint уже разобранного ключа: 20 байт → 40 hex-символов.
@@ -772,5 +875,163 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600, "права не починены при открытии хранилища");
         assert!(mgr.secret_key().is_some(), "ключ обязан остаться читаемым");
+    }
+
+    // -----------------------------------------------------------------------
+    // Шифрование (XEP-0373 §3, `<signcrypt/>`)
+    // -----------------------------------------------------------------------
+
+    /// Менеджер с уже созданным ключом — шифрование без ключа тестится отдельно.
+    fn keyed(prefix: &str) -> (OxManager, TempDir) {
+        let (mut mgr, dir) = open_test_manager(prefix);
+        mgr.ensure_key().expect("ключ");
+        (mgr, dir)
+    }
+
+    #[test]
+    fn test_encrypted_body_reaches_the_recipient_intact() {
+        let (alice, _da) = keyed("enc-alice");
+        let (bob, _db) = keyed("enc-bob");
+        let alice_armor = alice.public_key_armored().expect("armor alice");
+        let alice_fpr = alice.fingerprint().expect("fpr alice");
+
+        let blob = alice
+            .encrypt(&bob.public_key_armored().expect("armor bob"), "привет, Боб")
+            .expect("шифрование");
+
+        // «Шифрование», которое оставляет текст в стансе, — не шифрование.
+        let needle = "привет, Боб".as_bytes();
+        assert!(
+            !blob.windows(needle.len()).any(|w| w == needle),
+            "открытый текст угадывается в шифротексте"
+        );
+
+        let got = bob
+            .decrypt(&blob, Some(&alice_armor))
+            .expect("дешифровка адресатом");
+        assert_eq!(got.text, "привет, Боб");
+        assert!(
+            got.signature_ok,
+            "подпись обязана сходиться с ключом отправителя"
+        );
+        assert_eq!(
+            got.signer.as_deref(),
+            Some(alice_fpr.as_str()),
+            "ленте показывают отпечаток подписанта, а не наблюдателя"
+        );
+    }
+
+    /// XEP-0373 §3: signcrypt SHOULD быть зашифрован и себе. Без этого
+    /// carbon-копия собственной станции и её же запись в истории достаются
+    /// кому угодно, кроме меня.
+    #[test]
+    fn test_the_sender_can_read_its_own_ciphertext() {
+        let (alice, _da) = keyed("enc-self");
+        let (bob, _db) = keyed("enc-peer");
+        let alice_armor = alice.public_key_armored().expect("armor");
+
+        let blob = alice.encrypt(&bob.public_key_armored().expect("armor"), "эхо").unwrap();
+        let got = alice
+            .decrypt(&blob, Some(&alice_armor))
+            .expect("отправитель обязан читать своё же сообщение");
+        assert_eq!(got.text, "эхо");
+        assert!(got.signature_ok);
+    }
+
+    #[test]
+    fn test_a_stranger_cannot_read_it() {
+        let (alice, _da) = keyed("enc-s-alice");
+        let (bob, _db) = keyed("enc-s-bob");
+        let (carol, _dc) = keyed("enc-s-carol");
+
+        let blob = alice.encrypt(&bob.public_key_armored().unwrap(), "секрет").unwrap();
+        assert!(
+            carol.decrypt(&blob, None).is_err(),
+            "посторонний ключ распаковал чужое сообщение"
+        );
+    }
+
+    /// SEIPD несёт пакет целостности: битый шифротекст обязан быть отвергнут, а
+    /// не выдать мусор, который лента покажет как «сообщение от собеседника».
+    #[test]
+    fn test_tampered_ciphertext_is_rejected() {
+        let (alice, _da) = keyed("enc-tamper-alice");
+        let (bob, _db) = keyed("enc-tamper-bob");
+        let mut blob = alice
+            .encrypt(&bob.public_key_armored().unwrap(), "не трогать")
+            .unwrap();
+        let mid = blob.len() / 2;
+        blob[mid] ^= 0xff;
+        assert!(
+            bob.decrypt(&blob, None).is_err(),
+            "изменённый шифротекст прошёл как настоящий"
+        );
+    }
+
+    /// Ключ собеседника в кэше — единственный якорь «это написал он». Если
+    /// подпись собрана другим ключом, текст всё равно прочитается (он адресован
+    /// мне), но ⚠ обязано встать: без этого MITM, приславший зашифрованное от
+    /// своего имени, выглядел бы как собеседник.
+    #[test]
+    fn test_a_signature_from_another_key_is_flagged() {
+        let (mallory, _dm) = keyed("enc-wrong-mallory");
+        let (bob, _db) = keyed("enc-wrong-bob");
+        let (carol, _dc) = keyed("enc-wrong-carol");
+
+        let blob = mallory
+            .encrypt(&bob.public_key_armored().unwrap(), "я — не Малory")
+            .unwrap();
+        let got = bob
+            .decrypt(&blob, Some(&carol.public_key_armored().unwrap()))
+            .expect("текст адресован мне и читается");
+        assert!(!got.signature_ok, "чужая подпись не должна сходиться");
+    }
+
+    #[test]
+    fn test_empty_multiline_and_long_bodies_survive() {
+        let (alice, _da) = keyed("enc-shape-alice");
+        let (bob, _db) = keyed("enc-shape-bob");
+        let armor = bob.public_key_armored().unwrap();
+
+        for text in [
+            "",
+            "🔑 эмодзи и ⚠ предупреждения",
+            "первая строка\nвторая строка\tи таб",
+            &"длинное тело ".repeat(500),
+        ] {
+            let blob = alice.encrypt(&armor, text).expect("шифрование");
+            let got = bob.decrypt(&blob, None).expect("дешифровка");
+            assert_eq!(got.text, text, "тело исказилось при round-trip");
+        }
+    }
+
+    /// Detached-подпись (её шлют все версии клиента и все входящие без
+    /// шифрования) — не шифротекст. Если бы `decrypt` её «распаковывал»,
+    /// входящая подпись ушла бы в ленту base64-мусором вместо текста.
+    #[test]
+    fn test_a_detached_signature_is_not_readable_as_ciphertext() {
+        let (alice, _da) = keyed("enc-detached-alice");
+        let (bob, _db) = keyed("enc-detached-bob");
+        let sig = alice.sign("просто подпись".as_bytes()).expect("подпись");
+        assert!(
+            bob.decrypt(&sig, None).is_err(),
+            "detached-подпись притворилась шифротекстом"
+        );
+    }
+
+    /// ОX выключен или ключ не создан — `encrypt` обязан ответить ошибкой,
+    /// а не паникой: вызов идёт из пути отправки сообщения.
+    #[test]
+    fn test_encrypting_without_own_or_their_key_fails_loudly() {
+        let (bare, _d) = open_test_manager("enc-nokey");
+        let (bob, _db) = keyed("enc-nokey-peer");
+        let armor = bob.public_key_armored().unwrap();
+        assert!(bare.encrypt(&armor, "текст").is_err(), "нет своего ключа");
+
+        let (alice, _da) = keyed("enc-badarmor");
+        assert!(
+            alice.encrypt("не бронированный ключ", "текст").is_err(),
+            "нераспарсившийся armor собеседника не должен проходить"
+        );
     }
 }
