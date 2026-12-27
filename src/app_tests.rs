@@ -142,6 +142,47 @@ use crate::test_harness::*;
     }
 
 
+    /// Гонка архива и живого сообщения (п.9 запроса): MAM-выгрузка успевает
+    /// принести строку раньше, чем по тому же адресу приходит живая станция
+    /// (сервер доигрывает офлайн-хран). Буфер получал реплику дважды — один
+    /// раз помеченной архивной меткой и с полным JID, второй раз чистой;
+    /// после `/close`+открытия перерисовка из SQLite показывала одну. Живая
+    /// реплика, совпадающая с уже стоящей АРХИВНОЙ, — повтор той же мысли,
+    /// а не новый разговор; живые дубли (кто-то дважды сказал «ok») дедуп
+    /// обязан пропускать.
+    #[test]
+    fn t_живая_реплика_не_дублирует_уже_пришедшую_из_архива() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("peer@x.test");
+        let full = Jid::from_str("peer@x.test/Phone").unwrap();
+        let mk = |from: Jid| {
+            let mut m = xmpp_parsers::message::Message::new(Some(from.clone()));
+            m.bodies
+                .insert(xmpp_parsers::message::Lang::default(), "одни и те же слова".to_string());
+            m
+        };
+        // Сначала архивная страница (со штампом), потом живая станция.
+        app.handle_xmpp_event(XmppEvent::Message(mk(full.clone()), full.clone(), Some(1_700_000_100)));
+        let bare = Jid::from_str("peer@x.test").unwrap();
+        app.handle_xmpp_event(XmppEvent::Message(mk(bare.clone()), bare.clone(), None));
+        let idx = app.buffers.find_by_jid("peer@x.test").expect("буфер контакта");
+        let hits = app.buffers.buffers[idx]
+            .messages
+            .iter()
+            .filter(|m| m.contains("одни и те же слова"))
+            .count();
+        assert_eq!(hits, 1, "архив + живое — одна строка, а не две");
+        // Живой повтор тех же слов без архивной метки — законное второе
+        // «одни и те же слова»: дедуп трогает только архивные дубли.
+        app.handle_xmpp_event(XmppEvent::Message(mk(full.clone()), full.clone(), None));
+        let hits = app.buffers.buffers[idx]
+            .messages
+            .iter()
+            .filter(|m| m.contains("одни и те же слова"))
+            .count();
+        assert_eq!(hits, 2, "живое повторение не режется дедупом");
+    }
+
     #[test]
     fn test_handle_message_second_sender() {
         let mut app = make_app();
@@ -1372,6 +1413,70 @@ use crate::test_harness::*;
         );
     }
 
+
+    /// `/open andr<Tab>` обязан дополнять по уже набранному слову, а не
+    /// показывать все контакты подряд (жалоба: «фильтр по набранному не
+    /// применяется»). Единственный отфильтрованный кандидат подставляется
+    /// сразу; при нескольких в попап не должно протекать ничего без фильтра.
+    #[test]
+    fn t_tab_фильтрует_по_набранному_аргументу() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("andrew@x.test");
+        app.buffers.get_or_create_chat("anna@y.test");
+        app.buffers.get_or_create_chat("bob@z.test");
+
+        let end = "/open andr".chars().count();
+        app.input.set_lines(vec!["/open andr".to_string()], (0, end));
+        app.handle_tab(false);
+        assert_eq!(
+            app.input.lines(),
+            ["/open andrew@x.test"],
+            "по фильтру один кандидат — он и подставляется, а не весь ростер"
+        );
+
+        let end = "/open an".chars().count();
+        app.input.set_lines(vec!["/open an".to_string()], (0, end));
+        app.handle_tab(false);
+        let popup = app.completion_popup.as_ref().expect("два кандидата — попап");
+        let shown = popup.filtered();
+        assert!(
+            shown.iter().any(|c| c == "andrew@x.test")
+                && shown.iter().any(|c| c == "anna@y.test"),
+            "отфильтрованные кандидаты обязаны остаться: {shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|c| c.contains("bob")),
+            "без фильтра в попап протёк чужой контакт: {shown:?}"
+        );
+    }
+
+    /// Второй симптом: попап открыт на пустом слове (`/open `+Tab), человек
+    /// допечатывает `andr` — окно обязано сузиться, а не висеть полным
+    /// списком (fzf-поведение).
+    #[test]
+    fn t_tab_попап_сужается_допечатанным_словом() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("andrew@x.test");
+        app.buffers.get_or_create_chat("anna@y.test");
+        app.buffers.get_or_create_chat("bob@z.test");
+
+        app.input.set_lines(vec!["/open ".to_string()], (0, 6));
+        app.handle_tab(false);
+        assert!(app.completion_popup.is_some(), "пустое слово — полный список");
+
+        let end = "/open andr".chars().count();
+        app.input.set_lines(vec!["/open andr".to_string()], (0, end));
+        app.handle_tab(false);
+        assert!(
+            app.completion_popup.is_none(),
+            "печать не должна прятать окно — она его сужает"
+        );
+        assert_eq!(
+            app.input.lines(),
+            ["/open andrew@x.test"],
+            "один кандидат подставлен без второго Tab"
+        );
+    }
 
     #[test]
     fn test_tab_completion_on_multibyte_line() {

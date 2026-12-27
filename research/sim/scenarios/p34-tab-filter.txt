@@ -1,0 +1,63 @@
+# Ш34 — TAB-дополнение с уже набранным словом (`/open andr<Tab>`) и живой
+# фильтр в открытом окне (п.7 запроса).
+#
+# Юнит-слой (`handle_tab`/`find_candidates`) фильтрует по слову и при одном
+# кандидате подставляет сразу — закрыто тестами app_tests. Здесь проверяется
+# клавиатурный путь tmux, каким им пользуются вживую:
+#   * `raw:/open andr` + Tab — кандидата нет: ввод обязан ОСТАТЬСЯ набранным,
+#     а не замениться первым контактом (именно на это жаловался пункт 7);
+#   * `raw:/open pe` + Tab — один кандидат → подстановка без окна;
+#   * `raw:/open local` + Tab — окно со всеми контактами; буквы при открытом
+#     окне (`pe`) сужают список, Tab подставляет оставшегося.
+#
+# `raw:` без Enter — обязательно: `key:` исполняет строку, и «Tab по
+# неполному слову» превращается в уже отправленную команду (первый прогон
+# это и показал: `/open andr` исполчился, а Tab ждал пустое поле).
+#
+# Репер — тестовый сервер: у tester@localhost в ростере bob, peer, stranger
+# и комната nicktest@muc.localhost. Буква `p` есть только у peer — она и
+# режет список до одного.
+wait-socket:30
+pause:4
+cap:01-старт
+
+# --- набранное слово не под ни на что не меняется ------------------------
+raw:/open andr
+pause:1
+cap:02-набран-andr
+ctl:Tab
+pause:1
+cap:03-tab-po-andr
+check:tail -12 "$R/pane-03-tab-po-andr.txt" | grep -a "/open andr"
+ctl:C-u
+pause:1
+
+# --- один кандидат: подстановка сразу ------------------------------------
+raw:/open pe
+pause:1
+ctl:Tab
+pause:1
+cap:04-один-кандидат
+check:tail -12 "$R/pane-04-один-кандидат.txt" | grep -a "open peer@localhost"
+ctl:C-u
+pause:1
+
+# --- окно: все контакты, живой фильтр, Tab по фильтру ---------------------
+raw:/open local
+pause:1
+ctl:Tab
+pause:2
+cap:05-окно-все
+check:tail -30 "$R/pane-05-окно-все.txt" | grep -a "peer@localhost"
+check:tail -30 "$R/pane-05-окно-все.txt" | grep -a "stranger@localhost"
+raw:pe
+pause:2
+cap:06-фильтр-pe
+ctl:Tab
+pause:1
+cap:07-после-фильтра
+check:tail -12 "$R/pane-07-после-фильтра.txt" | grep -a "open peer@localhost"
+ctl:Escape
+ctl:C-u
+pause:1
+cap:конец
