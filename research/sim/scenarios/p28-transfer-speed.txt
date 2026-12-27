@@ -29,12 +29,12 @@ sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 9437184 /dev/urandom > /tmp/xmpp
 # setsid переживает шаг сценария.
 sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port $SIM_PEER_PORT --timeout 120" >"$R/peer.log" 2>&1 </dev/null &
 pause:30
-raw:/upload /tmp/xmpp-srv/upload-src/up9.bin
+raw:/ft upload /tmp/xmpp-srv/upload-src/up9.bin
 pause:2
 ctl:Enter
 wait-line:https://upload.localhost
 cap:upload-готово
-raw:/ibb /tmp/xmpp-srv/upload-src/ibb4.bin --jid peer@localhost
+raw:/ft ibb /tmp/xmpp-srv/upload-src/ibb4.bin --jid peer@localhost
 pause:2
 ctl:Enter
 wait-line:IBB transfer complete

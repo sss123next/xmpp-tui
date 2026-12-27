@@ -59,7 +59,7 @@ pause:30
 # выбирает proc-snap.sh — по непустому cmdline (под именем xmpp-tui на стенде
 # висят неубиваемые зомби прошлых прогонов, `pgrep | head -1` даёт трупца).
 sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-до.txt"
-raw:/ibb /tmp/xmpp-srv/upload-src/ibb4m.bin --jid peer@localhost
+raw:/ft ibb /tmp/xmpp-srv/upload-src/ibb4m.bin --jid peer@localhost
 pause:2
 ctl:Enter
 wait-line:IBB transfer complete

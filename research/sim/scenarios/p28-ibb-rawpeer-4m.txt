@@ -33,7 +33,7 @@ wait-socket:30
 sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 4194304 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb4m.bin
 sh:setsid nohup nix-shell -p python3 --command "python '$REPO/research/sim/ibb-rawpeer.py' peer $SIM_PEER_PORT" >"$R/rawpeer.log" 2>&1 </dev/null &
 pause:30
-raw:/ibb /tmp/xmpp-srv/upload-src/ibb4m.bin --jid peer@localhost
+raw:/ft ibb /tmp/xmpp-srv/upload-src/ibb4m.bin --jid peer@localhost
 pause:2
 ctl:Enter
 wait-line:IBB transfer complete

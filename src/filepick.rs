@@ -13,14 +13,20 @@
 
 use std::path::PathBuf;
 
-/// Команды, у которых аргумент — файл на диске: `/upload` и `/ibb` берут его
-/// первым словом, `/ox import` — вторым (после подкоманды), `/ox export` —
-/// третьим (перед ним необязательный адрес). Список короткий нарочно:
-/// `/open <jid>` дополняется адресами, `/config [example]` — ключами, и
-/// файловый список там только мешал бы под кареткой. Сторож
+/// Команды корня, у которых аргумент — файл на диске: `/ox import` берёт его
+/// вторым словом (после подкоманды), `/ox export` — третьим (перед ним
+/// необязательный адрес). Список короткий нарочно: `/open <jid>` дополняется
+/// адресами, `/config [example]` — ключами, и файловый список там только
+/// мешал бы под кареткой. Сторож
 /// `test_the_picker_covers_every_command_that_takes_a_file` не даст списку
-/// отстать от справочника.
-const PATH_ARG_COMMANDS: [&str; 3] = ["upload", "ibb", "ox"];
+/// отстать от справочника. Файловые аргументы `/ft` живут отдельно:
+/// [`FT_FILE_SUBS`] — подкоманды раздела не команды, и в справочнике корня
+/// их нет.
+const PATH_ARG_COMMANDS: [&str; 1] = ["ox"];
+
+/// Подкоманды `/ft`, у которых просят файл: `/ft upload`, `/ft ibb`. У
+/// `/ft status` файла нет, и список под ним показывать нечего.
+const FT_FILE_SUBS: [&str; 2] = ["upload", "ibb"];
 
 /// Что раскрыть в список: каталог на диске, как он набран и что уже набрано
 /// после него.
@@ -39,7 +45,7 @@ pub struct Target {
 /// Разбирает дополняемое слово на каталог и хвост.
 ///
 /// `~` раскрываем сами ([`crate::expand_tilde`]): шелла между нами нет, и
-/// `/upload ~/plot.png` читает аргументы клиент. Раскрытие живёт только в
+/// `/ft upload ~/plot.png` читает аргументы клиент. Раскрытие живёт только в
 /// [`Target::dir`] — набранное написание остаётся в строке ввода.
 pub fn split(word: &str) -> Target {
     let (prefix, tail) = match word.rfind('/') {
@@ -73,7 +79,7 @@ impl Target {
 /// поэтому `sub/` стоит перед `notes.txt`, а не там, где её поставила бы
 /// сортировка по имени.
 ///
-/// Набранное после слэша фильтрует имя, а не путь: `/upload /tmp/s2probe/s2` —
+/// Набранное после слэша фильтрует имя, а не путь: `/ft upload /tmp/s2probe/s2` —
 /// просьба про файлы на `s2`, а не про всё, что лежит в каталоге, где встречены
 /// `s` и `2`. Окно Tab-дополнения фильтрует тот же список теми же руками
 /// ([`crate::app::CompletionPopup::filtered`]), и там правило читается по
@@ -133,11 +139,11 @@ fn name_of(item: &Entry) -> &str {
 }
 
 /// Сколько первых токенов строки — имя команды, у которой просят файл, и
-/// сколько positional-слов файл вправе предварять: `/upload` — один токен и
-/// ноль слов, `/ft upload` — два токена, `/ox export alice@x` — два токена и
-/// одно слово (необязательный адрес). `None` — строка не про файл:
-/// `strip_prefix` требует ведущей косой черты, так что сообщение «upload the
-/// file» пикер не ловит.
+/// сколько positional-слов файл вправе предварять: `/ft upload` — два токена
+/// и ноль слов, `/ox export alice@x` — два токена и одно слово (необязательный
+/// адрес). `None` — строка не про файл: `strip_prefix` требует ведущей косой
+/// черты, так что сообщение «upload the file» пикер не ловит. Голых `/upload`
+/// и `/ibb` больше нет: подкоманды раздела — в [`FT_FILE_SUBS`].
 fn path_command(line: &str) -> Option<(usize, usize)> {
     let mut tokens = line.split_whitespace();
     let head = tokens.next()?.strip_prefix('/')?;
@@ -151,7 +157,7 @@ fn path_command(line: &str) -> Option<(usize, usize)> {
         }
     } else if head == "ft" {
         let sub = tokens.next()?.trim_start_matches('/');
-        PATH_ARG_COMMANDS.contains(&sub).then_some((2, 0))
+        FT_FILE_SUBS.contains(&sub).then_some((2, 0))
     } else {
         PATH_ARG_COMMANDS.contains(&head).then_some((1, 0))
     }
@@ -172,7 +178,7 @@ pub fn word_under_cursor(line: &str, col: usize) -> Option<String> {
         return None;
     }
     let head = &line[..start];
-    // Между именем команды и словом обязан быть пробел: `/upload<Tab>` про саму
+    // Между именем команды и словом обязан быть пробел: `/ft upload<Tab>` про саму
     // команду, а не про файлы текущего каталога.
     if !head.chars().any(char::is_whitespace) {
         return None;
@@ -300,7 +306,7 @@ mod tests {
     }
 
     /// Каталог, в имени которого набрано то же, что и в фильтре, не имеет
-    /// права показать своё содержимое: `/upload /tmp/s2probe/s2` — просьба про
+    /// права показать своё содержимое: `/ft upload /tmp/s2probe/s2` — просьба про
     /// файлы на `s2`, а не про всё, что лежит в каталоге, где встречены `s` и
     /// `2`. Пока список ранжировался путём целиком, окно зависело от того, в
     /// какой TMPDIR гоняется тест, — и `notes.txt` попадал в него на ровном месте.
@@ -351,21 +357,20 @@ mod tests {
 
     #[test]
     fn test_only_the_free_file_slot_asks_for_a_listing() {
-        assert_eq!(word("/upload "), Some(String::new()));
-        assert_eq!(word("/ibb plot"), Some("plot".to_string()));
-        assert_eq!(
-            word("/ft upload "),
-            Some(String::new()),
-            "раздел `/ft` делегирует голой команде — список тот же"
-        );
-        // Имя команды дополняется списком команд, а не каталогом.
-        assert_eq!(word("/upload"), None);
+        assert_eq!(word("/ft upload "), Some(String::new()));
+        assert_eq!(word("/ft ibb plot"), Some("plot".to_string()));
+        // Имя подкоманды дополняется списком подкоманд, а не каталогом.
+        assert_eq!(word("/ft upload"), None);
+        // Голые формы пикера больше не знают: команды уехали под `/ft`, и
+        // каталог под несуществующей командой показывать не за чем.
+        assert_eq!(word("/upload "), None);
+        assert_eq!(word("/ibb plot"), None);
         // Слот файла занят — под кареткой уже второй аргумент.
-        assert_eq!(word("/upload plot.png notes"), None);
+        assert_eq!(word("/ft upload plot.png notes"), None);
         // У флага своё дополнение.
-        assert_eq!(word("/upload plot.png --jid "), None);
-        assert_eq!(word("/upload plot.png --jid alice@ex.org "), None);
-        assert_eq!(word("/upload plot.png --mime "), None);
+        assert_eq!(word("/ft upload plot.png --jid "), None);
+        assert_eq!(word("/ft upload plot.png --jid alice@ex.org "), None);
+        assert_eq!(word("/ft upload plot.png --mime "), None);
     }
 
     /// `/ox import <file>` и `/ox export [jid] <file>` просят файл не на первом
@@ -413,21 +418,21 @@ mod tests {
     /// ничего не предложил бы по делу.
     #[test]
     fn test_a_caret_inside_the_word_completes_nothing() {
-        let typed = "/upload /etc";
+        let typed = "/ft upload /etc";
         assert_eq!(word(typed), Some("/etc".to_string()));
-        assert_eq!(word("/upload /et"), Some("/et".to_string()));
+        assert_eq!(word("/ft upload /et"), Some("/et".to_string()));
         assert_eq!(
-            word_under_cursor("/upload /etc/hosts", "/upload /et".chars().count()),
+            word_under_cursor("/ft upload /etc/hosts", "/ft upload /et".chars().count()),
             None,
             "каретка не в конце слова"
         );
     }
 
     /// Разделители слов не косая черта, а пробел: путь читается одним словом,
-    /// иначе `/upload /etc/hosts` дополнялся бы по кусочкам.
+    /// иначе `/ft upload /etc/hosts` дополнялся бы по кусочкам.
     #[test]
     fn test_a_path_is_one_word() {
-        assert_eq!(word("/upload /etc/hos"), Some("/etc/hos".to_string()));
+        assert_eq!(word("/ft upload /etc/hos"), Some("/etc/hos".to_string()));
     }
 
     /// Кавычки склеивают путь в одно слово, но пикеру нужно значение без кавычек:
@@ -436,15 +441,15 @@ mod tests {
     #[test]
     fn test_a_quoted_word_is_one_path_without_its_quotes() {
         assert_eq!(
-            word("/upload '/tmp/my file'"),
+            word("/ft upload '/tmp/my file'"),
             Some("/tmp/my file".to_string())
         );
         assert_eq!(
-            word(r#"/upload "/tmp/my file""#),
+            word(r#"/ft upload "/tmp/my file""#),
             Some("/tmp/my file".to_string())
         );
         assert_eq!(
-            word("/upload '/tmp/my fi"),
+            word("/ft upload '/tmp/my fi"),
             Some("/tmp/my fi".to_string()),
             "незакрытая кавычка — середина набора, не ошибка"
         );
@@ -459,7 +464,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("one file.txt"), b"x").unwrap();
 
-        let quoted = format!("/upload '{}/'", dir.display());
+        let quoted = format!("/ft upload '{}/'", dir.display());
         let target = split(&word(&quoted).unwrap());
         assert_eq!(target.dir, dir);
         assert_eq!(names(&target), vec!["one file.txt".to_string()]);

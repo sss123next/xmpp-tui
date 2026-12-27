@@ -32,7 +32,7 @@ wait-socket:30
 sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 9437184 /dev/urandom > /tmp/xmpp-srv/upload-src/up9.bin
 pause:5
 sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-до.txt"
-raw:/upload /tmp/xmpp-srv/upload-src/up9.bin
+raw:/ft upload /tmp/xmpp-srv/upload-src/up9.bin
 pause:2
 ctl:Enter
 wait-line:https://upload.localhost

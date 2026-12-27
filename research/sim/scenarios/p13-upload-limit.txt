@@ -28,7 +28,7 @@ wait-socket:30
 sh:mkdir -p /tmp/xmpp-srv/upload-src && truncate -s 2G '/tmp/xmpp-srv/upload-src/гигант.bin' && ls -l --block-size=1 '/tmp/xmpp-srv/upload-src/гигант.bin'
 pause:6
 cap:старт
-raw:/upload /tmp/xmpp-srv/upload-src/гигант.bin
+raw:/ft upload /tmp/xmpp-srv/upload-src/гигант.bin
 ctl:Enter
 pause:10
 cap:отказ

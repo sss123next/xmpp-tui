@@ -5996,14 +5996,14 @@ use crate::test_harness::*;
 
         let mut app = make_app();
         // Слово уже в кавычках — их снял пикер, и список строится по настоящему пути.
-        let line = format!("/upload '{}/'", root.path().display());
+        let line = format!("/ft upload '{}/'", root.path().display());
         app.input.set_lines(vec![line.clone()], (0, line.chars().count()));
 
         app.handle_tab(false);
         assert!(app.completion_popup.is_none(), "кандидат один — окно не нужно");
         assert_eq!(
             app.input.lines(),
-            [format!("/upload '{}/'", root.path().join("my dir").display())],
+            [format!("/ft upload '{}/'", root.path().join("my dir").display())],
             "путь с пробелом обязан приехать в кавычках"
         );
     }
@@ -8758,7 +8758,7 @@ fn test_an_unhandled_iq_set_is_refused_not_ignored() {
     }
 }
 
-// --- /ibb: адресат берётся из открытого разговора, jid необязателен ---------
+// --- /ft ibb: адресат берётся из открытого разговора, jid необязателен ---------
 
 /// Временный файл, который команда способна прочитать.
 fn ibb_fixture(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -8787,7 +8787,7 @@ fn test_ibb_sends_to_the_open_conversation() {
     app.current_target = Some("alice@example.org".into());
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
 
-    handle_command(&format!("/ibb {}", file.display()), &mut app, &cmd_tx);
+    handle_command(&format!("/ft ibb {}", file.display()), &mut app, &cmd_tx);
 
     assert_eq!(
         ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
@@ -8806,7 +8806,7 @@ fn test_ibb_still_accepts_the_jid_first_form() {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
 
     handle_command(
-        &format!("/ibb bob@example.org {}", file.display()),
+        &format!("/ft ibb bob@example.org {}", file.display()),
         &mut app,
         &cmd_tx,
     );
@@ -8814,7 +8814,7 @@ fn test_ibb_still_accepts_the_jid_first_form() {
     assert_eq!(
         ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
         Some("bob@example.org"),
-        "прежняя форма `/ibb <jid> <file>` обязана продолжать работать"
+        "прежняя форма `/ft ibb <jid> <file>` обязана продолжать работать"
     );
 }
 
@@ -8827,7 +8827,7 @@ fn test_ibb_accepts_an_explicit_jid_flag() {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
 
     handle_command(
-        &format!("/ibb {} --jid carol@example.org", file.display()),
+        &format!("/ft ibb {} --jid carol@example.org", file.display()),
         &mut app,
         &cmd_tx,
     );
@@ -8835,7 +8835,7 @@ fn test_ibb_accepts_an_explicit_jid_flag() {
     assert_eq!(
         ibb_peer(drain_commands(&mut cmd_rx)).as_deref(),
         Some("carol@example.org"),
-        "`--jid` перебивает открытый разговор, как у /upload"
+        "`--jid` перебивает открытый разговор, как у /ft upload"
     );
 }
 
@@ -8846,7 +8846,7 @@ fn test_ibb_without_a_target_and_without_a_jid_says_so() {
     let mut app = make_app();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
 
-    handle_command(&format!("/ibb {}", file.display()), &mut app, &cmd_tx);
+    handle_command(&format!("/ft ibb {}", file.display()), &mut app, &cmd_tx);
 
     assert!(
         drain_commands(&mut cmd_rx).is_empty(),
@@ -9002,6 +9002,56 @@ fn test_an_unknown_ft_subcommand_is_named_and_refused() {
     assert!(log.contains("status"), "и перечислить настоящие: {log}");
 }
 
+/// FT-операции убраны из корня команд. Голые имена обязаны указывать на
+/// `/ft`, а не исполняться — и не отвечать «Unknown»: работа за префиксом
+/// выполняется как раньше, и отрицать её существование хуже, чем навести на
+/// новую форму.
+#[test]
+fn test_bare_ft_names_point_at_the_ft_prefix() {
+    for (bare, target) in [
+        ("/upload /tmp/x.bin", "/ft upload"),
+        ("/ibb /tmp/x.bin", "/ft ibb"),
+        ("/ft-status", "/ft status"),
+    ] {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command(bare, &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "`{bare}` не обязан ничего отправлять"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(
+            log.contains("moved under /ft") && log.contains(target),
+            "`{bare}` обязан указать новую форму `{target}`: {log}"
+        );
+        assert!(
+            !log.contains("Unknown"),
+            "`{bare}` — не неизвестная команда, а устаревшая форма: {log}"
+        );
+    }
+}
+
+/// Голые имена больше не кандидаты Tab-дополнения корня: команда остаётся
+/// в корне ровно тем способом, которым её туда набирают. Список строится
+/// из справочника (`completion` ← `COMMAND_HELP`), так что проверка бьёт
+/// и по справочнику, и по Tab одним выстрелом.
+#[test]
+fn test_ft_words_left_the_root_completion() {
+    let root: Vec<String> = crate::completion::find_candidates("/", &[], &[], None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| w.trim_start_matches('/').to_string())
+        .collect();
+    for gone in ["upload", "ibb", "ft-status"] {
+        assert!(
+            !root.iter().any(|c| c == gone),
+            "`{gone}` остался в корне дополнения: {root:?}"
+        );
+    }
+    assert!(root.iter().any(|c| c == "ft"), "`/ft` обязан остаться в корне");
+}
+
 /// Сторож: то, что обещано в `/help`, диспатчится. Список берётся из
 /// справочника, а не из диспатчера — иначе сверка тавтологична.
 #[test]
@@ -9050,7 +9100,7 @@ fn with_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// `/upload ~/plot.png` — то, что печатают руками и что выдаёт выбор файла.
+/// `/ft upload ~/plot.png` — то, что печатают руками и что выдаёт выбор файла.
 /// Клиент не шелл, `~` за него никто не раскрывает, и клиент отвечал
 /// «File not found», хотя файл лежал в домашнем каталоге.
 #[test]
@@ -9061,7 +9111,7 @@ fn test_a_tilde_in_the_upload_path_means_the_home_directory() {
     let (slot, log) = with_home(home.path(), || {
         let mut app = make_app();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        handle_command("/upload ~/plot.png", &mut app, &cmd_tx);
+        handle_command("/ft upload ~/plot.png", &mut app, &cmd_tx);
         (
             ft_slot_filename(drain_commands(&mut cmd_rx)),
             app.buffers.active().messages.join("\n"),
@@ -9075,7 +9125,7 @@ fn test_a_tilde_in_the_upload_path_means_the_home_directory() {
     );
 }
 
-/// Та же команда для `/ibb`: у неё тот же аргумент-файл, и разойтись по
+/// Та же команда для `/ft ibb`: у неё тот же аргумент-файл, и разойтись по
 /// пониманию пути две команды передачи не имеют права.
 #[test]
 fn test_a_tilde_in_the_ibb_path_means_the_home_directory() {
@@ -9086,14 +9136,14 @@ fn test_a_tilde_in_the_ibb_path_means_the_home_directory() {
         let mut app = make_app();
         app.current_target = Some("alice@example.org".into());
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        handle_command("/ibb ~/diff.txt", &mut app, &cmd_tx);
+        handle_command("/ft ibb ~/diff.txt", &mut app, &cmd_tx);
         ibb_peer(drain_commands(&mut cmd_rx))
     });
 
     assert_eq!(
         peer.as_deref(),
         Some("alice@example.org"),
-        "`/ibb ~/diff.txt` обязан увидеть файл в домашнем каталоге"
+        "`/ft ibb ~/diff.txt` обязан увидеть файл в домашнем каталоге"
     );
 }
 
@@ -9121,14 +9171,14 @@ fn candidate_at(candidates: &[String], suffix: &str) -> usize {
         .unwrap_or_else(|| panic!("в окне нет кандидата на {suffix}: {candidates:?}"))
 }
 
-/// Tab над `/upload <каталог>/` обязан показывать содержимое. До пикера слово с
-/// косой чертой читалось как имя команды: `/upload /tmp/` искало команду `tmp`.
+/// Tab над `/ft upload <каталог>/` обязан показывать содержимое. До пикера слово с
+/// косой чертой читалось как имя команды: `/ft upload /tmp/` искало команду `tmp`.
 #[test]
 fn test_tab_over_the_file_argument_lists_the_directory() {
     let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
     filepick_fixture(dir.path());
     let mut app = make_app();
-    let line = format!("/upload {}/", dir.path().display());
+    let line = format!("/ft upload {}/", dir.path().display());
     app.input
         .set_lines(vec![line.clone()], (0, line.chars().count()));
 
@@ -9161,7 +9211,7 @@ fn test_enter_over_a_directory_goes_deeper() {
     let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
     filepick_fixture(dir.path());
     let mut app = make_app();
-    let line = format!("/upload {}/", dir.path().display());
+    let line = format!("/ft upload {}/", dir.path().display());
     app.input
         .set_lines(vec![line.clone()], (0, line.chars().count()));
     app.handle_tab(false);
@@ -9172,7 +9222,7 @@ fn test_enter_over_a_directory_goes_deeper() {
 
     assert_eq!(
         app.input.lines().join("\n"),
-        format!("/upload {}/sub/", dir.path().display()),
+        format!("/ft upload {}/sub/", dir.path().display()),
         "Enter не подставил путь каталога"
     );
     let candidates = app.filtered_candidates();
@@ -9188,7 +9238,7 @@ fn test_enter_over_a_file_fills_the_argument_and_closes_the_window() {
     let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
     filepick_fixture(dir.path());
     let mut app = make_app();
-    let line = format!("/upload {}/", dir.path().display());
+    let line = format!("/ft upload {}/", dir.path().display());
     app.input
         .set_lines(vec![line.clone()], (0, line.chars().count()));
     app.handle_tab(false);
@@ -9199,7 +9249,7 @@ fn test_enter_over_a_file_fills_the_argument_and_closes_the_window() {
 
     assert_eq!(
         app.input.lines().join("\n"),
-        format!("/upload {}/plot.png", dir.path().display()),
+        format!("/ft upload {}/plot.png", dir.path().display()),
         "Enter не подставил выбранный файл"
     );
     assert!(
@@ -9214,7 +9264,7 @@ fn test_the_picker_does_not_hijack_the_flag_value() {
     let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
     filepick_fixture(dir.path());
     let mut app = make_app();
-    let line = format!("/upload {}/plot.png --jid ", dir.path().display());
+    let line = format!("/ft upload {}/plot.png --jid ", dir.path().display());
     app.input
         .set_lines(vec![line.clone()], (0, line.chars().count()));
 
@@ -9259,7 +9309,7 @@ fn test_the_file_window_filters_the_name_not_the_path_it_lives_in() {
     filepick_fixture(dir.path());
     std::fs::create_dir(dir.path().join("s2-cache")).expect("каталог создаётся");
     let mut app = make_app();
-    let line = format!("/upload {}/", dir.path().display());
+    let line = format!("/ft upload {}/", dir.path().display());
     app.input
         .set_lines(vec![line.clone()], (0, line.chars().count()));
     app.handle_tab(false);
@@ -9285,7 +9335,7 @@ fn test_a_unique_directory_completes_without_a_window() {
     let dir = tempfile::TempDir::with_prefix("xmpp-tui-pick-").unwrap();
     std::fs::create_dir(dir.path().join("screenshots")).expect("каталог создаётся");
     let mut app = make_app();
-    let line = format!("/upload {}/screens", dir.path().display());
+    let line = format!("/ft upload {}/screens", dir.path().display());
     app.input
         .set_lines(vec![line.clone()], (0, line.chars().count()));
 
@@ -9297,7 +9347,7 @@ fn test_a_unique_directory_completes_without_a_window() {
     );
     assert_eq!(
         app.input.lines().join("\n"),
-        format!("/upload {}/screenshots/", dir.path().display()),
+        format!("/ft upload {}/screenshots/", dir.path().display()),
         "выбранный каталог обязан закончиться слэшем — следующий Tab покажет, что внутри"
     );
 }

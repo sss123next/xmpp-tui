@@ -41,7 +41,7 @@ pause:1
 ctl:Enter
 pause:3
 cap:ft-status
-raw:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+raw:/ft upload /tmp/xmpp-srv/upload-src/снимок-трès.png
 pause:2
 cap:ввод-поднят
 ctl:Enter

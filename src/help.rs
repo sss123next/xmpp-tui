@@ -783,10 +783,10 @@ See also: /mood, presence, roster",
     },
     HelpTopic {
         key: "upload",
-        title: "/upload — put a file on an HTTP upload service",
-        summary: "upload  send a file: upload service (XEP-0363) + offer",
+        title: "/ft upload — put a file on an HTTP upload service",
+        summary: "upload  file over HTTP Upload (XEP-0363): link + offer",
         body: "\
-Usage: /upload <file> [--jid JID] [--mime MIME]
+Usage: /ft upload <file> [--jid JID] [--mime MIME]
 
 What it does
    Uploads a file to the HTTP upload service your server advertises (or the
@@ -801,33 +801,36 @@ Where it goes on the wire
    `<propose>` element (XEP-0363 §11).
 
 Examples
-   /upload ~/shots/plot.png
-   /upload ~/shots/plot.png --jid alice@example.org
-   /upload report.pdf --mime application/pdf
-   /upload <Tab>              browse for the file instead of typing the path
+   /ft upload ~/shots/plot.png
+   /ft upload ~/shots/plot.png --jid alice@example.org
+   /ft upload report.pdf --mime application/pdf
+   /ft upload <Tab>            browse for the file instead of typing the path
 
 Gotchas
-   No service, no upload: a server that does not advertise one makes the
-   command fail before any bytes move, and the fix is either the server's
-   configuration or /ibb, which is slow enough to hurt. Size is weighed
+   The bare `/upload` is gone: file transfers live under `/ft`, and the old
+   spelling is answered with a pointer, not executed. No service, no upload:
+   a server that does not advertise one makes the command fail before any
+   bytes move, and the fix is either the server's configuration or /ft ibb,
+   which is slow enough to hurt. Size is weighed
    before it is read — from the file's metadata, against the tighter of
    [account.upload].max_size (50 MiB by default; 0 removes our cap) and the
    max_file_size the service announced. The refusal names which of the two
    bound you hit, and raising max_size is pointless when the bound belongs
    to the component.
 
-See also: /ibb, /ft-status, file-transfer",
-        see_also: &["ibb", "ft-status", "file-transfer"],
+See also: /ft, ibb, ft-status, file-transfer",
+        see_also: &["ft", "ibb", "ft-status", "file-transfer"],
     },
     HelpTopic {
         key: "ibb",
-        title: "/ibb — send a file through the server",
+        title: "/ft ibb — send a file through the server",
         summary: "ibb     file over XEP-0047, no public URL, slow but always works",
         body: "\
-Usage: /ibb <file> [--jid JID]
+Usage: /ft ibb <file> [--jid JID]
 
 The recipient defaults to the conversation that is open on screen. Pass --jid
-(or use the older `/ibb <jid> <file>` order) to send somewhere else.
+(or put the address before the file: `/ft ibb alice@example.org file`) to send
+somewhere else.
 
 What it does
    Sends a file to one contact by chopping it into small chunks wrapped in
@@ -843,21 +846,23 @@ Where it goes on the wire
    round-tripped stanzas.
 
 Examples
-   /ibb ~/notes/diff.txt
-   /ibb ~/notes/diff.txt --jid alice@example.org
-   /ibb alice@example.org ~/notes/diff.txt
-   /ibb <Tab>                 browse for the file instead of typing the path
+   /ft ibb ~/notes/diff.txt
+   /ft ibb ~/notes/diff.txt --jid alice@example.org
+   /ft ibb alice@example.org ~/notes/diff.txt
+   /ft ibb <Tab>                browse for the file instead of typing the path
 
 Gotchas
-   Slow is not an exaggeration — prefer /upload when a service exists. The
-   transfer runs in the background and shows in /ft-status; closing the tab
+   The bare `/ibb` is gone — the transfer lives under `/ft`, and the old
+   spelling is answered with a pointer. Slow is not an exaggeration — prefer
+   /ft upload when a service exists. The
+   transfer runs in the background and shows in /ft status; closing the tab
    does not cancel it. A file bigger than [account.upload].ibb_max_size (10
    MiB by default) is refused before anything is sent: raise the limit, set it
-   to 0 for no limit, or use /upload. Both sides must stay online for the
+   to 0 for no limit, or use /ft upload. Both sides must stay online for the
    whole transfer.
 
-See also: /upload, /ft-status, file-transfer",
-        see_also: &["upload", "ft-status", "file-transfer"],
+See also: /ft, upload, ft-status, file-transfer",
+        see_also: &["ft", "upload", "ft-status", "file-transfer"],
     },
     HelpTopic {
         key: "ft",
@@ -867,10 +872,10 @@ See also: /upload, /ft-status, file-transfer",
 Usage: /ft <upload|ibb|status>
 
 What it does
-   A prefix, not a feature. Each subcommand runs the same code as the bare
-   command, so /ft ibb and /ibb behave identically — recipient included, which
-   means it still defaults to the conversation on screen. The bare commands
-   stay the shorter way to say the same thing.
+   The one address for file transfers. `upload` puts a file on an HTTP upload
+   service and sends the link, `ibb` streams the bytes through the server,
+   `status` lists what is in flight. The recipient defaults to the
+   conversation on screen for both senders.
 
    Which of the routes to pick, and what a server has to offer for each, is
    the subject of /help file-transfer.
@@ -881,38 +886,40 @@ Examples
    /ft status                           what is in flight, and how far
 
 Gotchas
-   An unknown subcommand is refused with the list of real ones. The standalone
-   command is /ft-status; as a subcommand it answers to `status`, because
-   `/ft ft-status` reads like a slip of the finger.
+   An unknown subcommand is refused with the list of real ones. The status
+   report answers to `status`, not `ft-status` — behind the prefix the extra
+   dash would just read like a slip of the finger. The old bare spellings
+   (`/upload`, `/ibb`, `/ft-status`) are gone: they answer with a pointer here
+   rather than execute twice under different names.
 
-See also: /upload, /ibb, /ft-status, file-transfer",
-        see_also: &["upload", "ibb", "ft-status", "file-transfer"],
+See also: /ft, upload, ibb, file-transfer",
+        see_also: &["ft", "upload", "ibb", "file-transfer"],
     },
     HelpTopic {
         key: "ft-status",
-        title: "/ft-status — what is transferring right now",
+        title: "/ft status — what is transferring right now",
         summary: "ft-status  file transfers in flight, progress, failures",
         body: "\
-Usage: /ft-status
+Usage: /ft status
 
 What it does
    Lists the file transfers this session knows about — offered, accepted,
    in progress, finished, failed — with how far each one has got. Uploads and
-   /ibb sends run in the background, so this is how you find out what happened
+   /ft ibb sends run in the background, so this is how you find out what happened
    after you continued reading.
 
 Examples
-   /ft-status
-   /ft status                   the same report behind the section prefix
+   /ft status
 
 Gotchas
+   The bare `/ft-status` is gone — the report lives under `/ft`.
    The list lives in the application, not on the server: after a restart the
    status of an interrupted transfer is not recoverable, and a transfer that
    died with the connection may still be shown as in progress. Nothing here
    cancels a transfer — the commands stop at reporting.
 
-See also: /ft, /upload, /ibb, file-transfer",
-        see_also: &["ft", "upload", "ibb", "file-transfer"],
+See also: upload, ibb, file-transfer",
+        see_also: &["upload", "ibb", "file-transfer"],
     },
     HelpTopic {
         key: "ox",
@@ -1187,13 +1194,13 @@ Examples
 
 Gotchas
    There is no confirmation and no prompt about transfers still running — an
-   /upload or /ibb in flight dies with the process, and the other side is left
-   with an offer that never completes. Check /ft-status first if that matters.
+   /ft upload or /ft ibb in flight dies with the process, and the other side is left
+   with an offer that never completes. Check /ft status first if that matters.
    Ctrl+Q with text in the input line does nothing on purpose: the keystroke
    is reserved for an empty line so a mid-sentence exit is not one keypress
    away.
 
-See also: /close, /ft-status",
+See also: /close, ft-status",
         see_also: &["close", "ft-status"],
     },
     HelpTopic {
@@ -1379,16 +1386,16 @@ See also: /mam, /search, /remove, search-syntax",
     HelpTopic {
         key: "file-transfer",
         title: "File transfer — three routes, and how to choose",
-        summary: "file-transfer  how a file gets there: /upload, /ibb, offers, /ft-status",
+        summary: "file-transfer  how a file gets there: /ft upload, /ft ibb, offers, /ft status",
         body: "\
-Usage: /upload <file> [--jid JID] | /ibb <file> [--jid JID]
+Usage: /ft upload <file> [--jid JID] | /ft ibb <file> [--jid JID]
 
 What it does
    Two working routes, chosen by what the server offers. Both take the
    recipient from the conversation that is open, or from --jid:
-     /upload   the file goes to an HTTP upload service and comes back as a
+     /ft upload  the file goes to an HTTP upload service and comes back as a
                short URL; with --jid the URL is also offered to that contact
-     /ibb      the file is chopped into chunks ([account.upload].ibb_block_size,
+     /ft ibb     the file is chopped into chunks ([account.upload].ibb_block_size,
                4 KiB by default) and sent through the server as messages —
                slow, but needs nothing from anyone
    The path is named with the same window as everything else: Tab after the
@@ -1397,16 +1404,16 @@ What it does
    `screenshot_2026.png`.
 
 Where it goes on the wire
-   /upload asks for a slot (XEP-0363 §6) and then PUTs the bytes over plain
-   HTTPS to a URL that anyone who knows it can fetch. /ibb streams
+   /ft upload asks for a slot (XEP-0363 §6) and then PUTs the bytes over plain
+   HTTPS to a URL that anyone who knows it can fetch. /ft ibb streams
    `<data xmlns='http://jabber.org/protocol/ibb'>` stanzas (XEP-0047), each
    acknowledged before the next.
 
 Examples
-   /upload ~/shots/plot.png --jid alice@example.org
-   /ibb ~/notes/diff.txt                -- to whoever is on screen
-   /ibb ~/notes/diff.txt --jid alice@example.org
-   /ft-status                 what is in flight, and how far
+   /ft upload ~/shots/plot.png --jid alice@example.org
+   /ft ibb ~/notes/diff.txt                -- to whoever is on screen
+   /ft ibb ~/notes/diff.txt --jid alice@example.org
+   /ft status                   what is in flight, and how far
 
 Gotchas
    An upload URL is public in the ordinary sense: it is a link, and a link is
@@ -1414,7 +1421,7 @@ Gotchas
    closing the tab does not stop them, /quit does, mid-transfer. There is no
    resume: an interrupted transfer starts again from the beginning.
 
-See also: /upload, /ibb, /ft-status, stanza",
+See also: upload, ibb, ft-status, stanza",
         see_also: &["upload", "ibb", "ft-status", "stanza"],
     },
     HelpTopic {
@@ -1605,13 +1612,6 @@ pub static ARG_HELP: &[(&str, &[(&str, &str)])] = &[
             ("history", "load a page older than what the buffer has"),
             ("more", "next page further back, following the server's cursor"),
             ("fillgaps", "ask about the holes between loaded pages"),
-        ],
-    ),
-    (
-        "upload",
-        &[
-            ("--jid", "offer the uploaded file to this contact in private"),
-            ("--mime", "content type to announce instead of the guessed one"),
         ],
     ),
     (

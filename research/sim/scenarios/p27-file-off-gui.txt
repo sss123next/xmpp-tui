@@ -33,7 +33,7 @@ wait-socket:30
 sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 1048576 /dev/urandom > /tmp/xmpp-srv/upload-src/mb1.bin && head -c 41943040 /dev/zero > /tmp/xmpp-srv/upload-src/big40.bin
 pause:6
 cap:старт
-raw:/upload /tmp/xmpp-srv/upload-src/mb1.bin
+raw:/ft upload /tmp/xmpp-srv/upload-src/mb1.bin
 pause:2
 cap:ввод-поднят
 ctl:Enter
@@ -52,7 +52,7 @@ cap:загрузка-готова
 check:find "$SIM_ROOT/prosody/data" -path '*http_file_share*' -name '*.bin' -size +1040000c -size -1100000c | grep -q .
 # Сверх лимита компонента: GUI отказывает по metadata, не читая (строка с
 # русским «В память не читаю» — invariant Ш24), и диспатчер тут же отвечает.
-raw:/upload /tmp/xmpp-srv/upload-src/big40.bin
+raw:/ft upload /tmp/xmpp-srv/upload-src/big40.bin
 pause:2
 ctl:Enter
 wait-line:В память не читаю
@@ -65,7 +65,7 @@ cap:отказ-gui
 # не найти — он под контролем юнит-теста
 # t_the_reader_refuses_to_bite_off_more_than_the_cap. JID задаём явно —
 # открытого буфера в этом прогоне нет.
-raw:/ibb /tmp/xmpp-srv/upload-src/big40.bin --jid peer@localhost
+raw:/ft ibb /tmp/xmpp-srv/upload-src/big40.bin --jid peer@localhost
 pause:2
 ctl:Enter
 wait-line:while being read

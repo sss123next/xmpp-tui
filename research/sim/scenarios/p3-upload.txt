@@ -32,7 +32,7 @@ cap:старт
 raw:/join muc-mam@conference.localhost tester
 ctl:Enter
 pause:6
-raw:/upload /tmp/xmpp-srv/upload-src/снимок-трès.png
+raw:/ft upload /tmp/xmpp-srv/upload-src/снимок-трès.png
 ctl:Enter
 pause:14
 cap:загрузка

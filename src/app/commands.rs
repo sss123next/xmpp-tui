@@ -383,27 +383,9 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
-        name: "upload",
-        usage: "/upload <file> [--jid JID] [--mime MIME]",
-        about: "upload a file over HTTP Upload (XEP-0363)",
-        requires_args: true,
-    },
-    CommandHelp {
-        name: "ibb",
-        usage: "/ibb <file> [--jid JID]",
-        about: "send a file inline over In-Band Bytestreams (XEP-0047)",
-        requires_args: true,
-    },
-    CommandHelp {
-        name: "ft-status",
-        usage: "/ft-status",
-        about: "list file transfers and their progress",
-        requires_args: false,
-    },
-    CommandHelp {
         name: "ft",
         usage: "/ft <upload|ibb|status>",
-        about: "file transfers; upload, ibb and ft-status also work bare",
+        about: "file transfers: upload (XEP-0363), ibb (XEP-0047), status",
         requires_args: true,
     },
     CommandHelp {
@@ -496,6 +478,16 @@ pub const MUC_SUBCOMMANDS: &[&str] = &[
 /// Подкоманды `/ft` — тот же порядок, что у `/muc`: один список для ветки,
 /// отказа с перечнем и Tab-дополнения (`src/completion.rs`).
 pub const FT_SUBCOMMANDS: &[&str] = &["upload", "ibb", "status"];
+
+/// Прежние голые имена FT-операций и их новые формы. Команд больше нет в
+/// корне: у них нет ни ветки в диспатчере, ни строки в справочнике, ни
+/// места в Tab-дополнении. Голый вызов обязан указывать новую форму, а не
+/// отвечать «Unknown» о работе, которая за `/ft` выполняется как раньше.
+const MOVED_FT_COMMANDS: &[(&str, &str)] = &[
+    ("/upload", "/ft upload <file> [--jid JID] [--mime MIME]"),
+    ("/ibb", "/ft ibb <file> [--jid JID]"),
+    ("/ft-status", "/ft status"),
+];
 
 /// Команда из справочника, которую вызвали без обязательных аргументов: её
 /// ветка отфильтрована guard'ом, так что в `_` она попала не потому, что её не
@@ -821,6 +813,249 @@ fn ox_key_owner(app: &App, explicit: Option<Jid>) -> Option<Jid> {
     target.parse::<Jid>().ok()
 }
 
+/// `/ft upload <file> [--jid JID] [--mime MIME]` — файл на HTTP Upload
+/// сервис (XEP-0363), а с `--jid` ещё и личное предложение контакта.
+/// Когда-то это была ветка корневого диспатчера; тела переехали в функции,
+/// а голые имена убраны из веток, справочника и Tab (см.
+/// `MOVED_FT_COMMANDS`) — иначе `/ft` звал бы их рекурсивно через
+/// `handle_command` и проваливался бы в перехват уехавшей формы.
+fn ft_upload_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let mut filepath = String::new();
+    let mut target_jid: Option<String> = None;
+    let mut mime_override: Option<String> = None;
+
+    let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "--jid" | "-j" => {
+                i += 1;
+                if i < tokens.len() {
+                    target_jid = Some(tokens[i].clone());
+                }
+            }
+            "--mime" | "-m" => {
+                i += 1;
+                if i < tokens.len() {
+                    mime_override = Some(tokens[i].clone());
+                }
+            }
+            token if filepath.is_empty() => {
+                filepath = token.to_string();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if filepath.is_empty() {
+        active_chat_log_mut(app)
+            .push("Usage: /ft upload <file> [--jid JID] [--mime MIME]".into());
+        return;
+    }
+
+    // `~` раскрываем до проверки: клиент читает аргументы сам, шелла
+    // между нами нет, а `~/plot.png` — путь и из рук, и из пикера.
+    let expanded = crate::expand_tilde(&filepath);
+    let path = std::path::Path::new(&expanded);
+    if !path.exists() {
+        active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+        return;
+    }
+    if !path.is_file() {
+        active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+        return;
+    }
+
+    let file_size = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) => {
+            active_chat_log_mut(app).push(format!("⚠ Cannot read file metadata: {e}"));
+            return;
+        }
+    };
+
+    if file_size == 0 {
+        active_chat_log_mut(app).push("⚠ Cannot upload an empty file.".into());
+        return;
+    }
+
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+
+    // Кап проверяется по метаданным и именно здесь: до `fs::read` файл —
+    // только число в записи каталога. Проверка после чтения, как было
+    // раньше, предупреждала о 50 MiB тогда, когда память уже занята, и
+    // остановить заход не могла: слот запрошен, PUT отдан.
+    if let UploadSize::Refuse { limit, component } =
+        upload_size_verdict(file_size, app.upload_component_limit, app.upload_cap)
+    {
+        let whose = if component {
+            "максимум компонента"
+        } else {
+            "[account.upload] max_size"
+        };
+        // Строка умещается в ширину панели (140 колонок на стенде):
+        // перенос разорвал бы и её саму, и иглу сценария `П.13`.
+        active_chat_log_mut(app).push(format!(
+            "⚠ Файл {filename}: {} — больше предела {} ({whose}). В память не читаю.",
+            human_size(file_size),
+            human_size(limit),
+        ));
+        return;
+    }
+
+    let mime_type = match mime_override {
+        Some(m) => m,
+        None => {
+            // Пытаемся угадать MIME по расширению
+            mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .to_string()
+        }
+    };
+
+    // Определяем, кому отправить ссылку
+    let peer: Option<xmpp_parsers::jid::Jid> = match target_jid {
+        Some(j) => j.parse::<xmpp_parsers::jid::Jid>().ok(),
+        None => app
+            .current_target
+            .clone()
+            .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok()),
+    };
+
+    // Файл читает соединение, не GUI: цикл с отрисовкой не должен
+    // вставать на считывании десятков MiB — у MAM-страниц эта болезнь
+    // уже была (Ш23), теперь очередь файлов (Ш27). Сюда доехал только
+    // путь; metadata GUI проверил выше, остальное решит читатель.
+    let id = format!(
+        "upload-{}",
+        UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+
+    let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlotPath {
+        id: id.clone(),
+        filename,
+        file_size,
+        mime_type,
+        path: path.to_path_buf(),
+        peer,
+    });
+
+    let _ = cmd_tx.send(cmd);
+    active_chat_log_mut(app)
+        .push(format!("→ Queued upload (id={id}) — file is read in the background"));
+}
+
+/// `/ft ibb <file> [--jid JID]` — файл inline через XEP-0047. Адресат по
+/// умолчанию — открытый разговор; прежний порядок `<jid> <file>` принят и
+/// здесь. Голос про голую ветку — в комментарии к [`ft_upload_command`].
+fn ft_ibb_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
+    let mut jid_override: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "--jid" | "-j" => {
+                i += 1;
+                if i < tokens.len() {
+                    jid_override = Some(tokens[i].clone());
+                }
+            }
+            token => positional.push(token.to_string()),
+        }
+        i += 1;
+    }
+
+    let n = positional.len();
+    let (target, filepath) = match (jid_override, n) {
+        (j, 1) => (j, positional.remove(0)),
+        // Два слова исторически значили `<jid> <file>`.
+        (None, 2) => (positional.first().cloned(), positional.remove(1)),
+        _ => {
+            active_chat_log_mut(app).push(
+                "Usage: /ft ibb <file> [--jid JID] (or /ft ibb <jid> <file>)".into(),
+            );
+            return;
+        }
+    };
+
+    let jid = match target {
+        Some(raw) => match raw.parse::<xmpp_parsers::jid::Jid>() {
+            Ok(j) => j,
+            Err(e) => {
+                active_chat_log_mut(app).push(format!("⚠ Invalid JID '{raw}': {e}"));
+                return;
+            }
+        },
+        None => match app
+            .current_target
+            .as_ref()
+            .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
+        {
+            Some(j) => j,
+            None => {
+                active_chat_log_mut(app).push(
+                    "⚠ No conversation is open — pass a JID: /ft ibb <jid> <file> or /ft ibb <file> --jid JID"
+                        .into(),
+                );
+                return;
+            }
+        },
+    };
+
+    let expanded = crate::expand_tilde(&filepath);
+    let path = std::path::Path::new(&expanded);
+    if !path.exists() {
+        active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+        return;
+    }
+    if !path.is_file() {
+        active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+        return;
+    }
+
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+
+    // `jid` уходит в команду, а в журнал строку готовим заранее.
+    let peer_label = jid.to_string();
+
+    // Ни байта файла здесь: читает соединение (Ш27 — тот же класс,
+    // что Ш23 для MAM-страниц). Включённость транспорта и кап по
+    // размеру решит его сторона, до `<open/>`.
+    let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSendPath {
+        peer: jid,
+        filename,
+        path: path.to_path_buf(),
+    });
+    let _ = cmd_tx.send(cmd);
+    active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {peer_label}…"));
+}
+
+/// `/ft status` — журнал закачек этого сеанса. Голос про голую ветку — в
+/// комментарии к [`ft_upload_command`].
+fn ft_status_command(app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
+    let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus);
+    let _ = cmd_tx.send(cmd);
+    active_chat_log_mut(app).push("→ Querying file transfer status…".into());
+}
+
 pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
     let parts: Vec<&str> = input.splitn(2, ' ').collect();
     let cmd = parts[0].to_lowercase();
@@ -831,6 +1066,15 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
     // бы несколько экранов ленты и сработал от клика, сделанного полчаса назад.
     if cmd != "/remove" {
         app.pending_removal = None;
+    }
+
+    // FT-операции живут только под `/ft`. Голые `/upload`, `/ibb` и
+    // `/ft-status` — не неизвестные команды (ветки убраны осознанно), а
+    // устаревшая форма: дешевле указать новую строку, чем оставить
+    // «Unknown» про работу, которая за префиксом делает ровно то же.
+    if let Some((_, usage)) = MOVED_FT_COMMANDS.iter().find(|(old, _)| *old == cmd) {
+        active_chat_log_mut(app).push(format!("ℹ {cmd} moved under /ft — use: {usage}"));
+        return;
     }
 
     match cmd.as_str() {
@@ -1821,147 +2065,12 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 }
             }
         }
-        "/upload" if !args.is_empty() => {
-            // /upload <filepath> [--jid JID] [--mime MIME]
-            let mut filepath = String::new();
-            let mut target_jid: Option<String> = None;
-            let mut mime_override: Option<String> = None;
-
-            let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
-            let mut i = 0;
-            while i < tokens.len() {
-                match tokens[i].as_str() {
-                    "--jid" | "-j" => {
-                        i += 1;
-                        if i < tokens.len() {
-                            target_jid = Some(tokens[i].clone());
-                        }
-                    }
-                    "--mime" | "-m" => {
-                        i += 1;
-                        if i < tokens.len() {
-                            mime_override = Some(tokens[i].clone());
-                        }
-                    }
-                    token if filepath.is_empty() => {
-                        filepath = token.to_string();
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-
-            if filepath.is_empty() {
-                active_chat_log_mut(app)
-                    .push("Usage: /upload <file> [--jid JID] [--mime MIME]".into());
-                return;
-            }
-
-            // `~` раскрываем до проверки: клиент читает аргументы сам, шелла
-            // между нами нет, а `~/plot.png` — путь и из рук, и из пикера.
-            let expanded = crate::expand_tilde(&filepath);
-            let path = std::path::Path::new(&expanded);
-            if !path.exists() {
-                active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
-                return;
-            }
-            if !path.is_file() {
-                active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
-                return;
-            }
-
-            let file_size = match std::fs::metadata(path) {
-                Ok(m) => m.len(),
-                Err(e) => {
-                    active_chat_log_mut(app).push(format!("⚠ Cannot read file metadata: {e}"));
-                    return;
-                }
-            };
-
-            if file_size == 0 {
-                active_chat_log_mut(app).push("⚠ Cannot upload an empty file.".into());
-                return;
-            }
-
-            let filename = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file")
-                .to_string();
-
-            // Кап проверяется по метаданным и именно здесь: до `fs::read` файл —
-            // только число в записи каталога. Проверка после чтения, как было
-            // раньше, предупреждала о 50 MiB тогда, когда память уже занята, и
-            // остановить заход не могла: слот запрошен, PUT отдан.
-            if let UploadSize::Refuse { limit, component } =
-                upload_size_verdict(file_size, app.upload_component_limit, app.upload_cap)
-            {
-                let whose = if component {
-                    "максимум компонента"
-                } else {
-                    "[account.upload] max_size"
-                };
-                // Строка умещается в ширину панели (140 колонок на стенде):
-                // перенос разорвал бы и её саму, и иглу сценария `П.13`.
-                active_chat_log_mut(app).push(format!(
-                    "⚠ Файл {filename}: {} — больше предела {} ({whose}). В память не читаю.",
-                    human_size(file_size),
-                    human_size(limit),
-                ));
-                return;
-            }
-
-            let mime_type = match mime_override {
-                Some(m) => m,
-                None => {
-                    // Пытаемся угадать MIME по расширению
-                    mime_guess::from_path(path)
-                        .first_or_octet_stream()
-                        .to_string()
-                }
-            };
-
-            // Определяем, кому отправить ссылку
-            let peer: Option<xmpp_parsers::jid::Jid> = match target_jid {
-                Some(j) => j.parse::<xmpp_parsers::jid::Jid>().ok(),
-                None => app
-                    .current_target
-                    .clone()
-                    .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok()),
-            };
-
-            // Файл читает соединение, не GUI: цикл с отрисовкой не должен
-            // вставать на считывании десятков MiB — у MAM-страниц эта болезнь
-            // уже была (Ш23), теперь очередь файлов (Ш27). Сюда доехал только
-            // путь; metadata GUI проверил выше, остальное решит читатель.
-            let id = format!(
-                "upload-{}",
-                UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            );
-
-            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlotPath {
-                id: id.clone(),
-                filename,
-                file_size,
-                mime_type,
-                path: path.to_path_buf(),
-                peer,
-            });
-
-            let _ = cmd_tx.send(cmd);
-            active_chat_log_mut(app)
-                .push(format!("→ Queued upload (id={id}) — file is read in the background"));
-        }
-        "/ft-status" => {
-            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus);
-            let _ = cmd_tx.send(cmd);
-            active_chat_log_mut(app).push("→ Querying file transfer status…".into());
-        }
         "/ft" => {
-            // Раздел файлообмена по образцу `/muc`: своей реализации у
-            // подкоманд здесь нет и быть не должно — префикс делегирует тем же
-            // веткам, что и голое написание, иначе `/ft ibb` и `/ibb` разошлись
-            // бы по поведению.
+            // Раздел файлообмена по образцу `/muc`. Операции живут только
+            // здесь: их тела переехали в `ft_upload_command` /
+            // `ft_ibb_command` / `ft_status_command`, а голые ветки убраны —
+            // иначе `/ft` вызывал бы диспатчер рекурсивно и в обход
+            // перехвата «голая форма уехала под /ft».
             let sub = args.trim();
             if sub.is_empty() {
                 let cmd = command_without_args("/ft");
@@ -1973,104 +2082,19 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 Some((c, rest)) => (c, rest.trim()),
                 None => (sub, ""),
             };
-            if FT_SUBCOMMANDS.contains(&sub_cmd) {
-                // `status` — человеческое имя подкоманды; команда называется
-                // `/ft-status`, дефис в подкоманде читается как опечатка.
-                let target = if sub_cmd == "status" { "ft-status" } else { sub_cmd };
-                handle_command(&format!("/{target} {sub_args}"), app, cmd_tx);
-            } else {
-                active_chat_log_mut(app).push(format!(
-                    "ℹ Unknown file transfer subcommand '{sub_cmd}'. Use: {}",
-                    FT_SUBCOMMANDS.join(", ")
-                ));
-            }
-        }
-        "/ibb" => {
-            // /ibb <file> [--jid JID]. Адресат по умолчанию — открытый
-            // разговор; историческая форма `/ibb <jid> <file>` цела.
-            let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
-            let mut jid_override: Option<String> = None;
-            let mut positional: Vec<String> = Vec::new();
-            let mut i = 0;
-            while i < tokens.len() {
-                match tokens[i].as_str() {
-                    "--jid" | "-j" => {
-                        i += 1;
-                        if i < tokens.len() {
-                            jid_override = Some(tokens[i].clone());
-                        }
-                    }
-                    token => positional.push(token.to_string()),
-                }
-                i += 1;
-            }
-
-            let n = positional.len();
-            let (target, filepath) = match (jid_override, n) {
-                (j, 1) => (j, positional.remove(0)),
-                // Два слова исторически значили `<jid> <file>`.
-                (None, 2) => (positional.first().cloned(), positional.remove(1)),
+            match sub_cmd {
+                "upload" => ft_upload_command(sub_args, app, cmd_tx),
+                "ibb" => ft_ibb_command(sub_args, app, cmd_tx),
+                // `status` — человеческое имя подкоманды: `/ft ft-status`
+                // читается как опечатка с лишним дефисом.
+                "status" => ft_status_command(app, cmd_tx),
                 _ => {
-                    active_chat_log_mut(app)
-                        .push("Usage: /ibb <file> [--jid JID] (or /ibb <jid> <file>)".into());
-                    return;
+                    active_chat_log_mut(app).push(format!(
+                        "ℹ Unknown file transfer subcommand '{sub_cmd}'. Use: {}",
+                        FT_SUBCOMMANDS.join(", ")
+                    ));
                 }
-            };
-
-            let jid = match target {
-                Some(raw) => match raw.parse::<xmpp_parsers::jid::Jid>() {
-                    Ok(j) => j,
-                    Err(e) => {
-                        active_chat_log_mut(app).push(format!("⚠ Invalid JID '{raw}': {e}"));
-                        return;
-                    }
-                },
-                None => match app
-                    .current_target
-                    .as_ref()
-                    .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
-                {
-                    Some(j) => j,
-                    None => {
-                        active_chat_log_mut(app).push(
-                            "⚠ No conversation is open — pass a JID: /ibb <jid> <file> or /ibb <file> --jid JID"
-                                .into(),
-                        );
-                        return;
-                    }
-                },
-            };
-
-            let expanded = crate::expand_tilde(&filepath);
-            let path = std::path::Path::new(&expanded);
-            if !path.exists() {
-                active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
-                return;
             }
-            if !path.is_file() {
-                active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
-                return;
-            }
-
-            let filename = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file")
-                .to_string();
-
-            // `jid` уходит в команду, а в журнал строку готовим заранее.
-            let peer_label = jid.to_string();
-
-            // Ни байта файла здесь: читает соединение (Ш27 — тот же класс,
-            // что Ш23 для MAM-страниц). Включённость транспорта и кап по
-            // размеру решит его сторона, до `<open/>`.
-            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSendPath {
-                peer: jid,
-                filename,
-                path: path.to_path_buf(),
-            });
-            let _ = cmd_tx.send(cmd);
-            active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {peer_label}…"));
         }
         "/mood" => {
             if args.is_empty() {
@@ -2835,7 +2859,7 @@ mod tests {
         let mut app = make_app();
         let (tx, mut rx) = mpsc::unbounded_channel();
         handle_command(
-            &format!("/upload '{}'", dir.path().join("my file.txt").display()),
+            &format!("/ft upload '{}'", dir.path().join("my file.txt").display()),
             &mut app,
             &tx,
         );
@@ -3080,7 +3104,7 @@ mod tests {
         app.upload_cap = 64 * 1024;
         let (tx, mut rx) = mpsc::unbounded_channel();
         handle_command(
-            &format!("/upload {}", path.display()),
+            &format!("/ft upload {}", path.display()),
             &mut app,
             &tx,
         );
@@ -3104,7 +3128,7 @@ mod tests {
         let mut app = make_app();
         app.upload_cap = 64 * 1024;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        handle_command(&format!("/upload {}", path.display()), &mut app, &tx);
+        handle_command(&format!("/ft upload {}", path.display()), &mut app, &tx);
         drain_commands(&mut rx);
 
         assert_log_contains(
