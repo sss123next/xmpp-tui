@@ -186,14 +186,19 @@ async fn store_secret_from_stdin(cfg: &config::Config, key: &str) -> color_eyre:
 // XMPP I/O вместе с таймерами SM/ping. Секреты multi-thread уже не требуют —
 // Secrets нативно async, block_in_place из кода убран.
 //
-// Стеки воркеров — 512 КБ вместо дефолтных 2 МБ: tokio-задачи XMPP-клиента
-// имеют tiny стек (парсинг XML, отправка станций), 2 МБ на поток — роскошь.
-// 2 воркера достаточно: TUI-цикл блокирует один (`event::poll`), второй
-// возит XMPP I/O; третий стоял бы без дела.
+// Стеки воркеров — 8 МБ. Раньше стояло 512 КБ («парсинг XML, отправка
+// станций — tiny стек»), пока в воркерах не поселился OpenPGP: rPGP в debug
+// профиле разворачивает на кадр разбора сообщения гирлянду итераторных
+// адаптеров, и 383-байтовый signcrypt-блоб с двумя получателями снёс 512 КБ
+// без разгона (симуляция П.31: `thread 'tokio-runtime-worker' has
+// overflowed its stack`, SIGABRT, код 134 — а юнит-тесты того же кода зелены
+// на 8-МБ потоках тестового харнеса). 8 МБ — та глубина, на которой rPGP
+// проверен тестами; резерв виртуальный, резидентно платится только реально
+// использованное.
 fn main() -> color_eyre::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_stack_size(512 * 1024)
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()?;
     runtime.block_on(main_async())
