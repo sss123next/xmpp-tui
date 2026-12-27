@@ -1093,6 +1093,21 @@ impl App {
                     ),
                 );
             }
+            XmppEvent::OxKeyChanged { jid, old, new } => {
+                // Подмена ключа — не «ключ обновился»: это тот самый случай,
+                // ради которого TOFU и существует, и молчать о нём нельзя.
+                let jid_str = jid.to_string();
+                let bare = crate::xmpp::bare_key(&jid_str);
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ {nick}: отпечаток OpenPGP сменился {old:.16}… → {new:.16}…"),
+                );
+                self.buffers.push_message(
+                    status_idx,
+                    format!("   → шифрование остановлено; подтвердить: /ox trust {bare}"),
+                );
+            }
             XmppEvent::SmStatus { active, resumed } => {
                 self.sm_active = active;
                 if resumed {

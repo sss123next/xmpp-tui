@@ -12,7 +12,7 @@ pub mod ox;
 
 // Ре-экспорт ключевых утилит для обратной совместимости.
 pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, presence_type_name, default_jid, format_ts, format_rfc3339, is_own, archived_peer, extract_iq_error_text, stanza_error_reason};
-pub use ox::{OxState, OxKeyCache};
+pub use ox::{KeyStore, OxKeyCache, OxKeyOutcome, OxState};
 
 use futures::stream::StreamExt;
 use futures::TryFutureExt;
@@ -253,6 +253,10 @@ pub enum XmppEvent {
     /// TUI говорит об этом не чаще раза на контакт — иначе лента авто-режима
     /// превращается в одну повторяющуюся строку.
     OxEncryptUnencrypted { jid: Jid },
+    /// TOFU (XEP-0373): отпечаток ключа контакта изменился. Старый ключ
+    /// сохранён и остаётся подтверждённым, новый лёг на диск, но не заслужил:
+    /// шифрование контакту остановлено до подтверждения (`/ox trust`).
+    OxKeyChanged { jid: Jid, old: String, new: String },
     /// Статус Stream Management (XEP-0198).
     SmStatus { active: bool, resumed: bool },
     /// Статус OpenPGP для XMPP (XEP-0373).
@@ -1831,12 +1835,42 @@ fn cache_pep_key(
     if ox_state.enabled {
         let bare = from.to_bare();
         let jid_s = bare.to_string();
-        tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше");
-        ox_state.key_cache.insert(bare, armored);
-        let _ = event_tx.send(XmppEvent::OxKeyCached {
-            jid: jid_s,
-            fingerprint: fpr,
-        });
+        let outcome = match &mut ox_state.keystore {
+            Some(store) => match store.record(&bare, &armored, "pep", &mut ox_state.key_cache) {
+                Ok(outcome) => Some(outcome),
+                Err(e) => {
+                    // Ключ без дисковой опоры всё ещё годен для проверки этого
+                    // сообщения, но TOFU здесь не гарантирован — молчать нельзя.
+                    tracing::warn!("OX: ключ {fpr} не записан в хранилище: {e}");
+                    ox_state.key_cache.insert(bare.clone(), armored.clone());
+                    None
+                }
+            },
+            None => {
+                ox_state.key_cache.insert(bare.clone(), armored.clone());
+                None
+            }
+        };
+        match outcome {
+            Some(OxKeyOutcome::Changed { old, new }) => {
+                // Новый ключ НЕ встал на место старого: контакт в лист
+                // ожидания, шифрование остановлено до /ox trust.
+                ox_state.key_pending.insert(bare.clone());
+                tracing::warn!("OX: отпечаток контакта {bare} сменился: {old} → {new}");
+                let _ = event_tx.send(XmppEvent::OxKeyChanged { jid: from.clone(), old, new });
+            }
+            Some(OxKeyOutcome::Added { fingerprint }) => {
+                tracing::debug!("OX: ключ {fingerprint} контакта {bare} в кэше");
+                let _ = event_tx.send(XmppEvent::OxKeyCached { jid: jid_s, fingerprint });
+            }
+            Some(OxKeyOutcome::Same) => {
+                tracing::debug!("OX: ключ {fpr} контакта {bare} — уже известен");
+            }
+            None => {
+                tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше (без хранилища)");
+                let _ = event_tx.send(XmppEvent::OxKeyCached { jid: jid_s, fingerprint: fpr });
+            }
+        }
     }
     true
 }
@@ -3292,11 +3326,23 @@ enum OxSendPlan {
     Refused,
 }
 
-fn ox_encrypt_plan(mode: OxEncryptMode, groupchat: bool, can_encrypt: bool) -> OxSendPlan {
+fn ox_encrypt_plan(
+    mode: OxEncryptMode,
+    groupchat: bool,
+    can_encrypt: bool,
+    key_pending: bool,
+) -> OxSendPlan {
     // Комната — не адресат: ключ у каждого участника свой, а ключа у
     // `room@conf` не бывает в принципе. В MUC остаётся только подпись.
     if groupchat {
         return OxSendPlan::Sign;
+    }
+    // TOFU: отпечаток сменился — на старый шифровать нельзя (возможно, его
+    // подменили), на новый тоже (не подтверждён). Открытый текст при
+    // сменившемся ключе — не отступной вариант, а ровно тот даунгрейд, от
+    // которого TOFU и защищает. `off` шифрования не касается вовсе.
+    if key_pending && mode != OxEncryptMode::Off {
+        return OxSendPlan::Refused;
     }
     match mode {
         OxEncryptMode::Off => OxSendPlan::Sign,
@@ -3327,10 +3373,18 @@ async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &
     } else {
         ox_state.key_cache.get(&to.to_bare())
     };
-    let plan = ox_encrypt_plan(ox_state.encrypt, groupchat, armor.is_some() && ox_state.is_active());
+    let pending = ox_state.key_pending.contains(&to.to_bare());
+    let plan =
+        ox_encrypt_plan(ox_state.encrypt, groupchat, armor.is_some() && ox_state.is_active(), pending);
     let (wire_body, ox_payload): (&str, Option<Vec<u8>>) = match plan {
         OxSendPlan::Refused => {
-            return Err("нет открытого ключа собеседника (encrypt = \"always\")".to_string());
+            return Err(if pending && ox_state.encrypt != OxEncryptMode::Off {
+                "отпечаток ключа собеседника изменился — до подтверждения не шифруем \
+                 и не открываем (TOFU)"
+                    .to_string()
+            } else {
+                "нет открытого ключа собеседника (encrypt = \"always\")".to_string()
+            });
         }
         OxSendPlan::Encrypt => {
             let mgr = ox_state.manager_ref().expect("can_encrypt уже проверил менеджер");
@@ -8258,6 +8312,8 @@ mod tests {
             encrypt: crate::config::OxEncryptMode::Off,
             manager: None,
             key_cache: OxKeyCache::new(),
+            keystore: None,
+            key_pending: Default::default(),
         };
         let from = Jid::from_str("alice@example.org/tel").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8288,6 +8344,8 @@ mod tests {
             encrypt: crate::config::OxEncryptMode::Off,
             manager: None,
             key_cache: OxKeyCache::new(),
+            keystore: None,
+            key_pending: Default::default(),
         };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8309,6 +8367,8 @@ mod tests {
             encrypt: crate::config::OxEncryptMode::Off,
             manager: None,
             key_cache: OxKeyCache::new(),
+            keystore: None,
+            key_pending: Default::default(),
         };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8318,6 +8378,47 @@ mod tests {
             "пустая строка «<alice@example.org> » — плохая замена ключу"
         );
         assert!(ox_state.key_cache.is_empty(), "без менеджера ключи в памяти не нужны");
+    }
+
+    /// Уведомление PEP о новом отпечатке — это подмена, а не обновление:
+    /// старый ключ остаётся в кэше, контакт встаёт в лист ожидания, а TUI
+    /// получает `OxKeyChanged`, а не спокойное `OxKeyCached`.
+    #[test]
+    fn pep_уведомление_о_сменившемся_ключе_не_съедает_старый() {
+        let (fpr1, armor1) = crate::xep_0373::test_public_key();
+        let (mut ox_state, _db) = ox_profile("pep-swap");
+        let ks_dir = TempDir::with_prefix("xmpp-tui-ox-swap-ks-").unwrap();
+        ox_state.keystore =
+            Some(KeyStore::open(&ks_dir.path().join("openpgp")).expect("хранилище"));
+        let from = Jid::from_str("alice@example.org").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        assert!(cache_pep_key(&pep_key_message(&fpr1, &armor1), &from, &mut ox_state, &tx));
+        assert_eq!(
+            ox_state.key_cache.get(&from.to_bare()).map(String::as_str),
+            Some(armor1.trim()),
+            "первый ключ — TOFU, привязываем"
+        );
+
+        let (mallory, _dm) = ox_profile("pep-swap-mallory");
+        let m_armor = mallory.manager_ref().unwrap().public_key_armored().unwrap();
+        let m_fpr = fingerprint_of_armored(&m_armor).unwrap();
+        assert!(cache_pep_key(&pep_key_message(&m_fpr, &m_armor), &from, &mut ox_state, &tx));
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(ev) = rx.blocking_recv() {
+            events.push(ev);
+        }
+        assert!(
+            events.iter().any(|e| matches!(e, XmppEvent::OxKeyChanged { .. })),
+            "смена отпечатка обязана быть озвучена: {events:?}"
+        );
+        assert_eq!(
+            ox_state.key_cache.get(&from.to_bare()).map(String::as_str),
+            Some(armor1.trim()),
+            "старый ключ обязан пережить подмену"
+        );
+        assert!(ox_state.key_pending.contains(&from.to_bare()));
     }
 
     // -------------------------------------------------------------------
@@ -8336,6 +8437,8 @@ mod tests {
                 encrypt: crate::config::OxEncryptMode::Off,
                 manager: Some(mgr),
                 key_cache: OxKeyCache::new(),
+                keystore: None,
+                key_pending: Default::default(),
             },
             dir,
         )
@@ -8521,17 +8624,23 @@ mod tests {
         use crate::config::OxEncryptMode::*;
         // Off — только подпись, даже когда ключ под рукой: включить OX и
         // включить шифрование — два разных решения пользователя.
-        assert_eq!(ox_encrypt_plan(Off, false, true), OxSendPlan::Sign);
-        assert_eq!(ox_encrypt_plan(Off, false, false), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Off, false, true, false), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Off, false, false, false), OxSendPlan::Sign);
         // Комната не шифруется никогда, даже при `always` с ключом.
-        assert_eq!(ox_encrypt_plan(Auto, true, true), OxSendPlan::Sign);
-        assert_eq!(ox_encrypt_plan(Always, true, true), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Auto, true, true, false), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Always, true, true, false), OxSendPlan::Sign);
         // auto: есть ключ — шифруем; нет — уходит открытым (с предупреждением).
-        assert_eq!(ox_encrypt_plan(Auto, false, true), OxSendPlan::Encrypt);
-        assert_eq!(ox_encrypt_plan(Auto, false, false), OxSendPlan::Plaintext);
+        assert_eq!(ox_encrypt_plan(Auto, false, true, false), OxSendPlan::Encrypt);
+        assert_eq!(ox_encrypt_plan(Auto, false, false, false), OxSendPlan::Plaintext);
         // always: есть ключ — шифруем; нет — не уходит вовсе.
-        assert_eq!(ox_encrypt_plan(Always, false, true), OxSendPlan::Encrypt);
-        assert_eq!(ox_encrypt_plan(Always, false, false), OxSendPlan::Refused);
+        assert_eq!(ox_encrypt_plan(Always, false, true, false), OxSendPlan::Encrypt);
+        assert_eq!(ox_encrypt_plan(Always, false, false, false), OxSendPlan::Refused);
+        // TOFU-ожидание (ключ сменился, не подтверждён): auto/always — отказ,
+        // открытый текст здесь был бы даунгрейдом; off — подпись, как раньше.
+        assert_eq!(ox_encrypt_plan(Auto, false, true, true), OxSendPlan::Refused);
+        assert_eq!(ox_encrypt_plan(Always, false, true, true), OxSendPlan::Refused);
+        assert_eq!(ox_encrypt_plan(Off, false, true, true), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Always, true, true, true), OxSendPlan::Sign);
     }
 
     /// Станция зашифрованного сообщения: `<body/>` — заглушка, `<openpgp/>` —

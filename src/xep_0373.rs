@@ -379,9 +379,6 @@ pub fn fingerprint_of_armored(armored_key: &str) -> Result<String, Box<dyn std::
 // OX Payload (XEP-0373)
 // ---------------------------------------------------------------------------
 
-/// Построить `<openpgp xmlns='urn:xmpp:openpgp:0'>` элемент с payload.
-///
-/// `payload_bytes` — бинарные OpenPGP данные (например detached-подпись).
 /// Что кладём в `<body/>` зашифрованной станции вместо текста.
 ///
 /// Открытым текст не течёт, а пустой пузырёк выглядел бы потерянным
@@ -389,6 +386,9 @@ pub fn fingerprint_of_armored(armored_key: &str) -> Result<String, Box<dyn std::
 /// Заодно это предсказуемый якорь для `wait-line:` в симуляции.
 pub const ENCRYPTED_STUB_BODY: &str = "This message is OpenPGP-encrypted.";
 
+/// Построить `<openpgp xmlns='urn:xmpp:openpgp:0'>` элемент с payload.
+///
+/// `payload_bytes` — бинарные OpenPGP данные (например detached-подпись).
 pub fn build_ox_element(payload_bytes: &[u8]) -> minidom::Element {
     use base64::Engine;
 

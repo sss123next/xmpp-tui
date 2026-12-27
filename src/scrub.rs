@@ -288,6 +288,7 @@ pub fn scrub_event(event: &mut XmppEvent) {
         | XmppEvent::SmStatus { .. }
         | XmppEvent::OxStatus { .. }
         | XmppEvent::OxKeyCached { .. }
+        | XmppEvent::OxKeyChanged { .. }
         | XmppEvent::OxEncryptUnencrypted { .. }
         | XmppEvent::TofuChallenge { .. }
         | XmppEvent::RosterRemove { .. }
