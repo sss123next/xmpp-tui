@@ -1,0 +1,127 @@
+# П.34 — тот же OpenPGP end-to-end, что П.31, но сервер — ejabberd 26.09.
+#
+# Смысл прогона — серверная независимость OX, а не повтор клиентской логики:
+# PEP ведёт mod_pubsub (plugin pep) с другим движком хранения, доступом и
+# публикацией notify, чем Prosody. Клиент, пир (gpg + slixmpp) и все проверки
+# идентичны p31-ox-encrypt.txt; специфичны ровно два места — путь к
+# серверному журналу для отрицательной проверки «маркера нет на проводе»
+# (здесь ejabberd.log c loglevel 4: он печатает принятые станции целым
+# XML, так что заглушка вместо маркера видна буквально) и force_node_config
+# `urn:xmpp:openpgp:0` + persist_items в конфиге сервера — без неё ejabberd
+# сносит item сразу после публикации, и `/ox fetch` читает пустоту (та же
+# грабли, что с bookmark:1; краснеет как «ключей OpenPGP получено» — нет).
+#
+# Кольцевую /tmp/p31-gnupghome НЕ пересоздавать: ключ пира с тем же
+# отпечатком живёт в хранилище клиента — новый ключ сломал бы TOFU-проверку
+# «сменившийся отпечаток останавливает шифрование», которая тут не проверяется.
+#
+# Запуск (ejabberd :5322 plaintext, ejabberd.log loglevel 4):
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   XMPP_TUI_BIN=/tmp/xmpp-tui-target/release/xmpp-tui \
+#   SIM_CLIENT_ENV="RUST_LOG=debug" \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-ox-ej.toml \
+#        /home/sss/git/.xmpp-srv/run-p34b <абсолютный путь к этому файлу>
+
+#ejabberd 26.09 (:5322 plaintext, mod_pubsub+pep), sim-ox-ejabberd.toml,
+#tester@localhost ↔ peer@localhost; SIM_CLIENT_ENV=RUST_LOG=debug.
+wait-socket:30
+pause:6
+cap:старт
+# Метка среза серверного журнала. Отрицательная проверка «маркера нет на
+# проводе» обязана смотреть ТОЛЬКО на байты этого прогона: ejabberd.log
+# дописывается из прогона в прогон, и маркер вчерашнего запуска сделал бы
+# проверку вечно красной (в P.31 это объяснено на примере Prosody —这里 то же).
+sh:stat -c%s "$SIM_ROOT/ejabberd/logs/ejabberd.log" > "$R/dbg-off.txt"
+sh:stat -c%s "$LIVE" > "$R/log-off.txt" 2>/dev/null || echo 0 > "$R/log-off.txt"
+raw:/ox status
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:ox-до-публикации
+raw:/ox publish
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+# Вердикт сервера (событие OxKeyPublished) ждём здесь, а не в 120-секундном
+# таймауте пира: мёртвый узел обязан свалить сценарий на месте поломки.
+wait-line:PEP: ключ
+pause:2
+cap:ключ-опубликован
+raw:/open peer@localhost
+pause:1
+ctl:Enter
+wait-line:▸ peer@localhost
+sh:nohup nix-shell -p python313Packages.slixmpp --command "python3 $REPO/research/sim/peer.py --jid peer@localhost --host 127.0.0.1 --port $SIM_PEER_PORT --mode openpgp --to tester@localhost --text ПРИВЕТ-ОТ-ПИРА --reply ОТ-ПИРА-СКВОЗЬ-GPG --gnupg /tmp/p31-gnupghome --key-file $R/peer-ox.asc --client-key-file $R/client-from-pep.asc --key-deadline 120 --timeout 300 --exit-after-reply 10" > "$R/peer.log" 2>&1 & echo "пир поднят"
+wait-line:ПРИВЕТ-ОТ-ПИРА
+pause:5
+cap:приветствие-пира
+raw:/ox fetch peer@localhost
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+wait-line:ключей OpenPGP получено
+cap:ключ-пира-в-хранилище
+raw:/ox keys
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:1
+cap:список-ключей
+raw:/ox key peer@localhost
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:1
+cap:armor-ключа-пира
+raw:/ox encrypt always
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:1
+cap:режим-always
+raw:П34-МАРКЕР-ОТ-ТЕСТЕРА
+pause:1
+ctl:Enter
+wait-line:ОТ-ПИРА-СКВОЗЬ-GPG
+pause:4
+cap:двусторонний-обмен
+raw:/ox status
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:ox-после
+# (а) независимая реализация прочитала наш шифротект
+check:grep -q 'РАСШИФРОВАНО: П34-МАРКЕР-ОТ-ТЕСТЕРА' "$R/peer.log"
+# (б) и подпись под ним верна именно от нашего ключа, а не «дешифровка
+# вернула какие-то байты»
+check:grep -q 'GOODSIG' "$R/peer.log" && grep -q 'VALIDSIG' "$R/peer.log"
+# (в1) в открытой части нашей станции — заглушка, а не текст
+check:grep -q "открытое тело: 'This message is OpenPGP-encrypted.'" "$R/peer.log"
+# (в2) на проводе маркера нет. В отличие от Prosody, ejabberd при loglevel 4
+# печатает принятые станции целым XML — проверка смотрит на настоящие
+# байты протокола. Положительная половина — за пиром: он обязан объявить
+# о приёме нашего блоба.
+check:of=$(cat "$R/dbg-off.txt"); tail -c +$((of+1)) "$SIM_ROOT/ejabberd/logs/ejabberd.log" > "$R/dbg-slice.txt"; ! grep -q 'П34-МАРКЕР-ОТ-ТЕСТЕРА' "$R/dbg-slice.txt"
+check:grep -Eq 'OPENPGP: станс от tester@localhost[^ ]* несёт [0-9]+ байт' "$R/peer.log"
+# (г) клиент сам достал ключ пира из PEP и положил в хранилище
+check:grep -q 'PEP: ключ клиента импортирован' "$R/peer.log"
+check:ls "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/keys" | grep -qi '\.asc$'
+# armor ключа пира показан на экране — его человек сверяет вне полосы
+check:grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$R/pane-armor-ключа-пира.txt"
+# (д) обратный ход: шифротекст пира расшифрован и показан (это `wait-line:`
+# выше), а отказов дешифровки и ложных подписей в журнале нет ни одной
+check:grep -q 'ИСХОД: signcrypt' "$R/peer.log"
+check:off=$(cat "$R/log-off.txt" 2>/dev/null || echo 0); tail -c +$((off+1)) "$LIVE" > "$R/log-slice.txt"; ! grep -q 'сообщение не расшифровано' "$R/log-slice.txt"
+check:! grep -q 'OX signature INVALID' "$R/log-slice.txt"
+check:! grep -q 'НЕ отправлено (OpenPGP)' "$R/log-slice.txt"
+# (е) приватные материалы закрыты от чужих чтений
+check:test "$(stat -c%a "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/secret.key")" = 600
