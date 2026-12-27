@@ -1,0 +1,11 @@
+warning: Nix search path entry '/home/sss/.nix-defexpr/channels' does not exist, ignoring
+КОЛЬЦЕВАЯ: уже есть 99DC866A5697042B595502C7BC18F28B02D3A056 — перегенерации нет
+ОТПЕЧАТОК: 99DC866A5697042B595502C7BC18F28B02D3A056
+КЛЮЧ: armor 632 байт → /home/sss/git/.xmpp-srv/run-p32/peer-ox.asc
+PEP: публикация urn:xmpp:openpgp:0:public-keys:99DC866A5697042B595502C7BC18F28B02D3A056 → result
+ИСХОД: открытое приветствие → tester@localhost: 'привет со скриптуемого пиринга'
+ИСХОД: subscribe -> tester@localhost
+PEP: узел urn:xmpp:openpgp:0:public-keys:719d9a537b50d98857d2fff369465d5281c35c15
+PEP: ключ клиента импортирован → /home/sss/git/.xmpp-srv/run-p32/client-from-pep.asc (отпечаток 719D9A537B50D98857D2FFF369465D5281C35C15)
+ИСХОД: signcrypt → tester@localhost (292 байт OpenPGP, 392 base64), plaintext: 'ОТ-ПИРА-РЕСТАРТ-V2'
+ГОТОВ: сцена сыграна, пир уходит

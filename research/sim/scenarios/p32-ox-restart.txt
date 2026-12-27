@@ -1,0 +1,84 @@
+# П.32 — ключи переживают рестарт (продолжение П.31, тот же стенд).
+#
+# П.31 доказал, что шифрование работает. Само по себе это не доказывает, что
+# хранилище не фикция: ключ мог жить в памяти процесса, а на диске лежать
+# decorations'ом. Здесь клиент поднимается заново на том же XDG_CONFIG_HOME —
+# с пустой памятью и полным набором файлов — и должен:
+#   (а) показать чужой ключ в `/ox keys`, никого не спрашивая (файл, не сеть);
+#   (б) расшифровать прилетевший шифротекст секретом с диска;
+#   (в) подтвердить подписью того же ключа — 🔑, а не «не расшифровано» и не
+#     `OX signature INVALID`;
+#   (г) не объявить TOFU-сдвиг: отпечаток обязан остаться прежним.
+#
+# Пир запускается с `--reply-now`: он берёт ключ клиента из PEP и тут же шлёт
+# шифротекст, не дожидаясь маркера. Ждать нашего исходящего здесь незачем —
+# отправка проверена в П.31, а смешивать две проверки в одном прогоне значит
+# потом гадать, какая из двух сломалась.
+#
+# Кольцевая пира (/tmp/p31-gnupghome) НЕ пересоздаётся: тот же ключ, тот же
+# отпечаток. Новый ключ сломал бы проверку (г) — и это ровно то, что ловит
+# TOFU-предупреждение у живых людей.
+
+#Prosody 13.0.8 (:5292), sim-ox.toml, тестер перезапущен, ключи — с диска П.31.
+wait-socket:30
+pause:6
+# Метка журнала клиента: xmpp-tui.log переживает рестарт и дописывается из
+# прогона в прогон — проверки «здесь ничего не запрашивали» без среза
+# читали бы строку П.31 про fetch и краснели впустую.
+sh:stat -c%s "$LIVE" > "$R/log-off.txt" 2>/dev/null || echo 0 > "$R/log-off.txt"
+cap:старт
+# (а) ключ виден сразу, до всякой сетевой активности: fetch не вызывался.
+raw:/ox keys
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:ключи-без-fetch
+raw:/ox status
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:статус
+# Активная вкладка решает всё: `wait-line:` смотрит только её, а без `/open`
+# расшифрованный текст падал в неактивный чат пира — прогон 2026-12-27 честно
+# «НЕ ДОЖДАЛИСЬ» при полностью доставленном сообщении и тикавшем [unread].
+raw:/open peer@localhost
+pause:1
+ctl:Enter
+wait-line:▸ peer@localhost
+# Пир: ключ в кольцевой уже есть, ключ клиента — на сервере с П.31.
+# Маркер уникальный для прогона: сообщение с прежним текстом уже лежит в MAM
+# и локальной истории, и на рестарте кэтч показал бы его в ленте — `wait-line`
+# позеленел бы на остатке, даже если живая дешифровка сломана. При перепрогоне
+# после Зелёного — завести новый суффикс.
+sh:nohup nix-shell -p python313Packages.slixmpp --command "python3 $REPO/research/sim/peer.py --jid peer@localhost --host 127.0.0.1 --port $SIM_PEER_PORT --mode openpgp --to tester@localhost --reply ОТ-ПИРА-РЕСТАРТ-V2 --reply-now --gnupg /tmp/p31-gnupghome --key-file $R/peer-ox.asc --client-key-file $R/client-from-pep.asc --key-deadline 90 --timeout 240 --exit-after-reply 10" > "$R/peer.log" 2>&1 & echo "пир поднят"
+# (б) единственный источник текста — секретный ключ, прочитанный при старте.
+wait-line:ОТ-ПИРА-РЕСТАРТ-V2
+pause:4
+cap:расшифровано-с-диска
+raw:/ox keys
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:ключи-после
+# (а) ключ на месте до сети: в ленте есть отпечаток, и он не из сети — fetch
+# за прогон не выполнялся ни разу.
+check:grep -q 'ключи контактов' "$R/pane-ключи-без-fetch.txt"
+check:off=$(cat "$R/log-off.txt" 2>/dev/null || echo 0); tail -c +$((off+1)) "$LIVE" > "$R/log-slice.txt"; ! grep -qi 'fetch' "$R/log-slice.txt"
+# (г) отпечаток на диске = отпечатку ключа пира из П.31, а не новый.
+check:fpr=$(gpg --homedir /tmp/p31-gnupghome --with-colons --list-keys peer@localhost 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'); test -n "$fpr"; ls "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/keys" | grep -qi "${fpr:0:16}"
+# (в) подпись сошлась (🔑), расшифровка удалась, отказов нет.
+check:grep -q 'ИСХОД: signcrypt' "$R/peer.log"
+check:! grep -q 'сообщение не расшифровано' "$R/log-slice.txt"
+check:! grep -q 'OX signature INVALID' "$R/log-slice.txt"
+# Сдвига ключа не было: подмена записана в журнал строкой «сменился»
+# (`warn!` в remember_ox_key) — именно её здесь и нет.
+check:! grep -qi 'сменился' "$R/log-slice.txt"
+# Приватные материалы по-прежнему 0600 после перезаписи при старте.
+check:test "$(stat -c%a "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/secret.key")" = 600
+check:test "$(stat -c%a "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/contacts.json")" = 600

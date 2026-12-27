@@ -1,0 +1,40 @@
+ts-exec run: cgroup migrate to /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/tool-sandbox/pool/ts-8899-11634: No such file or
+directory (os error 2)
+--- клиент завершился, код 0 ---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
