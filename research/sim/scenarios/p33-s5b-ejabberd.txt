@@ -1,0 +1,75 @@
+# П.33-нд — тот же SOCKS5-полный прогон, что p33-s5b-full, но сервер —
+# ejabberd 26.09 (mod_proxy65 на proxy.localhost:5296).
+#
+# Отличие прогона от prosody-оригинала — не декорация, а предмет проверки:
+# ejabberd НЕ роутит bare-IQ на сессии юзера (ejabberd_sm отдаёт такие
+# станции в gen_iq_handler, а тот на bytestreams/ibb отвечает
+# service-unavailable). Prosody вещает bare на все ресурсы — поэтому
+# оригинальный П.33 с голыми адресами проходил, а здесь голый адресат
+# означал бы «оффер утонул в сервере». Все офферы идут полным JID'ом —
+# ровно так, как предписывает XEP-0065 §2.3 и делают живые клиенты:
+#   (Б)(Г) клиент брал бы живый ресурс из кэша presence (App::transfer_target,
+#        тестировано юнитами); стенд грубит детерминизмом — ресурс пира
+#        известен заранее: s5b-пир биндит `s5b`, ibb-пир — `raw`;
+#   (В) пир шлёт на tester@localhost/sim — ресурс клиента запинен в
+#        sim-ejabberd.toml (без пина его выдал бы сервер и угадать нельзя).
+# Клетка (Д) на этом сервере уже проходила в первом прогоне; повторяем для
+# полноты картины.
+#
+# Запуск (ejabberd :5322 plaintext, proxy65 :5296):
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   XMPP_TUI_BIN=/tmp/xmpp-tui-target/release/xmpp-tui \
+#   SIM_CLIENT_ENV="FT_S5B_ACCEPT=to FT_S5B_INBOX=$R/inbox RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/ejabberd/logs/ejabberd.log \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-2.toml \
+#        /home/sss/git/.xmpp-srv/run-p33ej <абсолютный путь к этому файлу>
+
+#ejabberd 26.09 (:5322 plaintext, mod_proxy65 proxy.localhost:5296), sim-2.toml,
+#клиент tester@localhost/sim, s5b-пир peer@localhost/s5b, ibb-пир peer@localhost/raw.
+wait-socket:30
+wait-line:SOCKS5 proxy ready
+sh:mkdir -p "$R/inbox" && rm -f "$R"/inbox/* && mkdir -p /tmp/xmpp-srv/upload-src && head -c 307200 /dev/urandom > /tmp/xmpp-srv/upload-src/s5b-a.bin && head -c 262144 /dev/urandom > /tmp/xmpp-srv/upload-src/s5b-b.bin && head -c 65536 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb64k.bin
+# IBB-пир стартует сразу и прогревается фоном (cold nix-shell — десятки
+# секунд; ждать надо фактом в логе, не паузой).
+sh:setsid nohup nix-shell -p python3 --command "python '$REPO/research/sim/ibb-rawpeer.py' peer $SIM_PEER_PORT" >"$R/ibbpeer.log" 2>&1 </dev/null &
+
+# (Б) TUI → сырой пир. Оффер — на peer@localhost/s5b: полный адресат,
+# DST.ADDR (§6.7) сходится с хешем mod_proxy65 только при одном написании
+# `from`/`to` у всех троих, а сервер ставит from полным JID'ом сессии.
+sh:setsid nohup nix-shell -p python3 --command "S5B_OUT='$R/inbox/from-tui.bin' S5B_TIMEOUT=240 python '$REPO/research/sim/s5b-rawpeer.py' recv $SIM_PEER_PORT peer" >"$R/rawpeer-recv.log" 2>&1 </dev/null &
+check:for i in $(seq 90); do grep -q 'PEER онлайн' "$R/rawpeer-recv.log" && exit 0; sleep 2; done; exit 1
+raw:/ft s5b /tmp/xmpp-srv/upload-src/s5b-a.bin --jid peer@localhost/s5b
+pause:2
+ctl:Enter
+wait-line:S5B transfer complete
+sh:grep -q 'connect→ 05010003' "$R/rawpeer-recv.log" || exit 1; sid=$(grep -oE 'OFFER sid=[^ ]+' "$R/rawpeer-recv.log" | head -1 | cut -d= -f2); frm=$(grep -oE 'from=[^ ]+' "$R/rawpeer-recv.log" | head -1 | cut -d= -f2); ato=$(grep -oE ' to=[^ ]+' "$R/rawpeer-recv.log" | head -1 | tr -d ' ' | cut -d= -f2); for to in "$ato" "peer@localhost"; do h=$(printf '%s' "${sid}${frm}${to}" | sha1sum | cut -d' ' -f1); a=$(printf '%s' "$h" | od -An -tx1 | tr -dc '0-9a-f'); grep -qi "$a" "$R/rawpeer-recv.log" && { echo "HASH-OK sid=$sid to=$to" > "$R/hash-ok.txt"; exit 0; }; done; exit 1
+check:test -s "$R/hash-ok.txt" && grep -q HASH-OK "$R/hash-ok.txt"
+check:sha256sum /tmp/xmpp-srv/upload-src/s5b-a.bin "$R/inbox/from-tui.bin" | awk '{print $1}' | uniq -c | awk '$1==2{ok=1} END{exit !ok}'
+
+# (В) сырой пир → TUI. Цель — tester@localhost/sim: bare-оффер ejabberd
+# не доставил бы вовсе (см. шапку), а responder-логика клиента от полного
+# адреса не меняется.
+sh:head -c 262144 /dev/urandom > /tmp/xmpp-srv/upload-src/s5b-c.bin
+sh:setsid nohup nix-shell -p python3 --command "S5B_SENDFILE=/tmp/xmpp-srv/upload-src/s5b-c.bin S5B_SID=s5bpeer-full S5B_TARGET=tester@localhost/sim S5B_TIMEOUT=240 python '$REPO/research/sim/s5b-rawpeer.py' send $SIM_PEER_PORT peer" >"$R/rawpeer-send.log" 2>&1 </dev/null &
+wait-line:S5B file from
+check:sha256sum /tmp/xmpp-srv/upload-src/s5b-c.bin "$R/inbox/s5b-s5bpeer-full.bin" | awk '{print $1}' | uniq -c | awk '$1==2{ok=1} END{exit !ok}'
+check:grep -q 'ACTIVATE.*type=.result' "$R/rawpeer-send.log"
+
+# (Г) соседство: IBB живёт рядом; оффер — peer@localhost/raw (голый ns
+# jabber:x:ibb ejabberd не знает вовсе, bare не роутится — тем более).
+check:for i in $(seq 90); do grep -q 'пир: онлайн' "$R/ibbpeer.log" && exit 0; sleep 2; done; exit 1
+raw:/ft ibb /tmp/xmpp-srv/upload-src/ibb64k.bin --jid peer@localhost/raw
+pause:2
+ctl:Enter
+wait-line:IBB transfer complete
+cap:ibb-сосед
+
+# (Д) сломанный прокси: пин на несуществующий компонент. Ответ локальный
+# (несуществующий поддомен localhost — не s2s-висяк), ждём секунд, не минут.
+cmd:/ft s5b-proxy proxy.broken.localhost
+wait-line:No SOCKS5 proxy found
+cmd:/ft s5b-proxy auto
+wait-line:SOCKS5 proxy ready
+cap:итог
+pause:2
+cap:конец

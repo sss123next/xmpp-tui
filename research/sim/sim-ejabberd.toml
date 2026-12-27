@@ -12,6 +12,11 @@
 [[account]]
 jid = "tester@localhost"
 password_command = ["/run/current-system/sw/bin/echo", "секрет123"]
+# Ресурс запинен: ejabberd не роутит bare-IQ на сессии юзера, поэтому
+# сценарий П.33 на ejabberd шлёт оффер пира на tester@localhost/sim — адрес,
+# который сырой пир может знать заранее. Без пина ресурс выдал бы сервер —
+# и он менялся бы от прогона к прогону.
+resource = "sim"
 
   [account.network]
   server = "127.0.0.1"
