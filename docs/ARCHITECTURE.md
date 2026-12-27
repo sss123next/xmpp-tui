@@ -31,8 +31,11 @@ MAM, SM, Carbons, OMEMO, PubSub, HTTP Upload, Push, Reactions. Не надо с�
 *Оговорка:* это про библиотеку, а не про клиент. Клиентом используются
 `chatstates`, `muc`, `rsm`, `carbons:2`, `delay`, `forward`, `mam:2`,
 `openpgp:0:public-keys`, `ping`, `receipts`, `sid:0` (+ SM внутри `tokio-xmpp`
-и `mood` из парсеров). PubSub, HTTP Upload, Push, Reactions и OMEMO не
-подключены.
+и `mood` из парсеров). Часть XEP реализована руками поверх сырого
+`send_stanza`, а не парсерами: HTTP Upload (XEP-0363), IBB (XEP-0047),
+SOCKS5 Bytestreams (XEP-0065), закладки (XEP-0402) и PEP-операции
+(ключи OpenPGP, настроение). Не подключено: generic PubSub сверх PEP, Push,
+Reactions, OMEMO.
 
 ### 3. Хранилище: SQLite + FTS5
 
@@ -214,13 +217,13 @@ safety без потери производительности.
 ## Быстрый план
 
 PM — оценка из проектирования, оставлена для истории; «статус» — что реально в
-коде на HEAD ветки `feat/tab-bar` (детали: [`CLIENT.md`](design/CLIENT.md) §9).
+коде на HEAD `master` (детали: [`CLIENT.md`](design/CLIENT.md) §9).
 
 | Веха | PM | Что даёт | Статус |
 |---|---|---|---|
 | **M0** | 2.5 | Соединение, SASL, 1-на-1, ростер, примитивный TUI | ✅ |
 | **M1** | 5 | SQLite-история + MAM-backfill + Stream Management + TOML-конфиг | 🟡 ~90 %: дедуп сделан, SM-resume через рестарт невозможен (`previd` не выходит наружу из `tokio-xmpp`) — окно офлайна закрывает MAM-докачка |
-| **M2** | 10 | MUC, Carbons, OpenPGP, управляющий сокет, темы, `/search` | 🟡 ~75 %: hotlist есть с 2026-12-20 (вкладка `☰ Hotlist`), MUC без affiliations/invite, сокет односторонний; OpenPGP = подпись исходящих + проверка входящих, чужой ключ берётся только из PEP-уведомления |
+| **M2** | 10 | MUC, Carbons, OpenPGP, управляющий сокет, темы, `/search` | 🟡 ~75 %: hotlist есть с 2026-12-20 (вкладка `☰ Hotlist`), MUC без affiliations/invite, сокет односторонний; OpenPGP доработан до двустороннего signcrypt: режимы `off`/`auto`/`always` (общий и на контакт), TOFU с остановкой при смене отпечатка, активный `/ox fetch`, импорт/экспорт ключей в gpg-формате (декабрь 2026) |
 | **M3** | 19.5–25.5 | OMEMO, миграция из mcabber/profanity/gajim, обкатка | 🔴 ~5 %: OMEMO не подключён, миграции нет ни в каком виде |
 
 **M1 — точка превосходства над mcabber.** Достигнута почти: MAM, дедуп истории,
@@ -329,12 +332,15 @@ paste, focus events). Проверено под настоящим pty: в жу�
 
 ### Slash-команды
 
-`/quit` (`/q`), `/say`, `/msg`, `/target`, `/join`, `/leave`, `/nick`, `/muc`, `/search`,
-`/clear`, `/occupants [room]` (`/who`), `/theme`, `/notify`, `/mood`, `/topic`, `/rawxml`, `/help` (`/h`).
+`/bookmark`, `/bookmarks`, `/clear`, `/close`, `/config`, `/copy`, `/ft`,
+`/help`, `/join`, `/lang`, `/leave`, `/mam`, `/memory`, `/mood`, `/msg`, `/muc`,
+`/nick`, `/notify`, `/open`, `/ox`, `/occupants`, `/quit`, `/rawxml`, `/roster`,
+`/say`, `/search`, `/status`, `/target`, `/theme`, `/topic`, `/whois` —
+31 команда; алиасы `/h`, `/q`, `/o`, `/who`.
 Полный список — `/help` внутри клиента и таблица в `docs/USAGE.md`.
 Команда, которой нужен аргумент, без него печатает свою строку usage (`/say <text>`), а не «Unknown»: `/help` и Tab-дополнение строятся из одного списка (`COMMAND_HELP`, алиасы — `COMMAND_ALIASES`), и сторож сверяет его с ветками диспатчера.
 Из запланированного не реализовано ничего лишнего: `/connect`, `/disconnect`,
-`/room`, `/prio`, `/roster`, `/block`, `/info`, `/xml`,
+`/room`, `/prio`, `/block`, `/info`, `/xml`,
 `/binds`, `/secrets`, `/alias`, `/history`, `/save`,
 `/last` — нет.
 
