@@ -161,8 +161,14 @@ use crate::test_harness::*;
                 .insert(xmpp_parsers::message::Lang::default(), "одни и те же слова".to_string());
             m
         };
+        // Гонка офлайн-храна: штамп архивной строки — мгновения назад
+        // (сервер сохранил её при доставке, а не годы назад).
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("часы")
+            .as_secs() as i64;
         // Сначала архивная страница (со штампом), потом живая станция.
-        app.handle_xmpp_event(XmppEvent::Message(mk(full.clone()), full.clone(), Some(1_700_000_100)));
+        app.handle_xmpp_event(XmppEvent::Message(mk(full.clone()), full.clone(), Some(now - 20)));
         let bare = Jid::from_str("peer@x.test").unwrap();
         app.handle_xmpp_event(XmppEvent::Message(mk(bare.clone()), bare.clone(), None));
         let idx = app.buffers.find_by_jid("peer@x.test").expect("буфер контакта");
@@ -181,6 +187,40 @@ use crate::test_harness::*;
             .filter(|m| m.contains("одни и те же слова"))
             .count();
         assert_eq!(hits, 2, "живое повторение не режется дедупом");
+    }
+
+    /// Регресс p30: MAM-раскопка притащила строку с ДАВНИМ штампом, а
+    /// собеседник ровно сейчас сказал те же слова всерьёз. Токен эха от
+    /// архивной строки недельной давности живое сообщение касаться не
+    /// вправе — иначе реплика исчезает с экрана, оставив лишь след в базе
+    /// (так и было: `p30живой` записался, но не отрисовался).
+    #[test]
+    fn t_старый_архив_не_проглатывает_живое_повторение() {
+        let mut app = make_app();
+        app.buffers.get_or_create_chat("old@x.test");
+        let mk = |from: Jid, body: &str| {
+            let mut m = xmpp_parsers::message::Message::new(Some(from));
+            m.bodies
+                .insert(xmpp_parsers::message::Lang::default(), body.to_string());
+            m
+        };
+        let full = Jid::from_str("old@x.test/Phone").unwrap();
+        let bare = Jid::from_str("old@x.test").unwrap();
+        // Архивная строка из прошлого (штамп — ноябрь 2023).
+        app.handle_xmpp_event(XmppEvent::Message(
+            mk(full.clone(), "те же слова"),
+            full.clone(),
+            Some(1_700_000_100),
+        ));
+        // И та же фраза, сказанная сегодня живьём.
+        app.handle_xmpp_event(XmppEvent::Message(mk(bare.clone(), "те же слова"), bare, None));
+        let idx = app.buffers.find_by_jid("old@x.test").expect("буфер контакта");
+        let hits = app.buffers.buffers[idx]
+            .messages
+            .iter()
+            .filter(|m| m.contains("те же слова"))
+            .count();
+        assert_eq!(hits, 2, "давний архив и живая реплика — две разные мысли");
     }
 
     #[test]
