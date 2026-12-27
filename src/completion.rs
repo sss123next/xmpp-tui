@@ -106,7 +106,7 @@ fn ox_expects_jid(prefix: &str) -> bool {
 /// Подкоманды `/muc` — не свой список, а тот же, что у ветки диспатчера и у
 /// отказа «Unknown MUC subcommand»: два списка расходятся, и расхождение видно
 /// пользователю (Tab обещает то, что диспатчер отказывается выполнять).
-use crate::app::commands::{FT_SUBCOMMANDS, MUC_SUBCOMMANDS};
+use crate::app::commands::{FT_SUBCOMMANDS, MUC_SUBCOMMANDS, ROSTER_SUBCOMMANDS};
 
 /// Допустимые show-значения для `/status`.
 const STATUS_SHOWS: &[&str] = &["chat", "away", "dnd", "xa"];
@@ -186,6 +186,9 @@ pub fn find_candidates(
             if prefix.ends_with("/ft ") || prefix.ends_with("/ft\t") {
                 return Some(FT_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
             }
+            if prefix.ends_with("/roster ") || prefix.ends_with("/roster\t") {
+                return Some(ROSTER_SUBCOMMANDS.iter().map(|c| c.to_string()).collect());
+            }
             // `/join` — только MUC-комнаты (букмарки + открытые MUC). `/muc join`
             // — та же команда за префиксом раздела, значит и список тот же.
             if prefix.ends_with("/join ")
@@ -208,13 +211,21 @@ pub fn find_candidates(
                     return Some(all);
                 }
             }
-            // Команды, где первый аргумент — JID (ростер/буферы)
+            // Команды, где первый аргумент — JID (ростер/буферы). У `/roster`
+            // адрес называют четыре подкоманды; у `rename`/`move` за адресом
+            // идёт имя/группа — свободный текст, списка для него нет.
             if prefix.ends_with("/msg ")
                 || prefix.ends_with("/msg\t")
                 || prefix.ends_with("/target ")
                 || prefix.ends_with("/target\t")
-                || prefix.ends_with("/remove ")
-                || prefix.ends_with("/remove\t")
+                || prefix.ends_with("/roster add ")
+                || prefix.ends_with("/roster add\t")
+                || prefix.ends_with("/roster remove ")
+                || prefix.ends_with("/roster remove\t")
+                || prefix.ends_with("/roster rename ")
+                || prefix.ends_with("/roster rename\t")
+                || prefix.ends_with("/roster move ")
+                || prefix.ends_with("/roster move\t")
                 || ox_expects_jid(prefix)
             {
                 return Some(jid_candidates.to_vec());
@@ -275,6 +286,20 @@ pub fn find_candidates(
     if let Some(prefix) = prefix {
         if prefix.ends_with("/ft ") || prefix.ends_with("/ft\t") {
             let sub_matches: Vec<String> = FT_SUBCOMMANDS
+                .iter()
+                .filter(|c| c.starts_with(word))
+                .map(|c| c.to_string())
+                .collect();
+            if !sub_matches.is_empty() {
+                return Some(sub_matches);
+            }
+        }
+    }
+
+    // Контекстная подсказка: после `/roster ` дополняем подкоманды раздела
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/roster ") || prefix.ends_with("/roster\t") {
+            let sub_matches: Vec<String> = ROSTER_SUBCOMMANDS
                 .iter()
                 .filter(|c| c.starts_with(word))
                 .map(|c| c.to_string())

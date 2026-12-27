@@ -1382,7 +1382,7 @@ pub fn execute_menu_action(action: MenuAction, app: &mut App) {
             };
             match jid {
                 Some(jid) if app.input.is_empty() => {
-                    app.input.insert_str(format!("/remove {jid}"));
+                    app.input.insert_str(format!("/roster remove {jid}"));
                     app.focus = FocusTarget::Input;
                     // П.7: клик по пункту — уже первое из двух действий,
                     // поэтому взводит подтверждение сразу: иначе мышь получила

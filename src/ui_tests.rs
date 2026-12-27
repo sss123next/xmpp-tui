@@ -1958,7 +1958,7 @@ use crate::test_harness::*;
         execute_menu_action(remove, &mut app);
         assert_eq!(
             app.input.lines()[0],
-            "/remove alice@example.org",
+            "/roster remove alice@example.org",
             "команда подставлена, но не выполнена"
         );
         let log = app.buffers.active().messages.join("\n");

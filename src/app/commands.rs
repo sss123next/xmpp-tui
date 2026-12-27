@@ -371,10 +371,10 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
         requires_args: true,
     },
     CommandHelp {
-        name: "remove",
-        usage: "/remove <jid>",
-        about: "remove contact from roster and archive (asks first)",
-        requires_args: true,
+        name: "roster",
+        usage: "/roster <list|add|rename|move|remove|groups>",
+        about: "roster: list, add/rename/move contacts, groups, remove",
+        requires_args: false,
     },
     CommandHelp {
         name: "mam",
@@ -479,15 +479,24 @@ pub const MUC_SUBCOMMANDS: &[&str] = &[
 /// отказа с перечнем и Tab-дополнения (`src/completion.rs`).
 pub const FT_SUBCOMMANDS: &[&str] = &["upload", "ibb", "status"];
 
-/// Прежние голые имена FT-операций и их новые формы. Команд больше нет в
-/// корне: у них нет ни ветки в диспатчере, ни строки в справочнике, ни
-/// места в Tab-дополнении. Голый вызов обязан указывать новую форму, а не
-/// отвечать «Unknown» о работе, которая за `/ft` выполняется как раньше.
-const MOVED_FT_COMMANDS: &[(&str, &str)] = &[
-    ("/upload", "/ft upload <file> [--jid JID] [--mime MIME]"),
-    ("/ibb", "/ft ibb <file> [--jid JID]"),
-    ("/ft-status", "/ft status"),
+/// Прежние голые имена и их новые формы. Команд нет в корне: у них нет ни
+/// ветки в диспатчере, ни строки в справочнике, ни места в Tab-дополнении.
+/// Голый вызов обязан указывать новую форму, а не отвечать «Unknown» о
+/// работе, которая за префиксом выполняется как раньше.
+/// Каждая строка обязана лежать на одной строке файла: сторож
+/// `test_the_help_and_tab_lists_cover_exactly_the_real_commands` парсит файл
+/// построчно и принимает первую строку многострочного кортежа за ветку `match`.
+const MOVED_COMMANDS: &[(&str, &str, &str)] = &[
+    ("/upload", "/ft", "/ft upload <file> [--jid JID] [--mime MIME]"),
+    ("/ibb", "/ft", "/ft ibb <file> [--jid JID]"),
+    ("/ft-status", "/ft", "/ft status"),
+    ("/remove", "/roster", "/roster remove <jid>"),
 ];
+
+/// Подкоманды `/roster` — один список для ветки, отказа с перечнем,
+/// Tab-дополнения (`src/completion.rs`) и строки аргументов в справочнике.
+pub const ROSTER_SUBCOMMANDS: &[&str] =
+    &["list", "add", "rename", "move", "remove", "groups"];
 
 /// Команда из справочника, которую вызвали без обязательных аргументов: её
 /// ветка отфильтрована guard'ом, так что в `_` она попала не потому, что её не
@@ -501,7 +510,7 @@ pub fn command_without_args(cmd: &str) -> Option<&'static CommandHelp> {
 
 /// Двухходовое подтверждение разрушающего действия: первый вызов взводит слот
 /// и отвечает `false`, второй вызов с тем же ключом снимает слот и отвечает
-/// `true`. Общий для `/mam history --all` и `/remove` — одинаковое поведение
+/// `true`. Общий для `/mam history --all` и `/roster remove` — одинаковое поведение
 /// должно и называться одинаково, иначе команды начнут разъезжаться в том,
 /// сколько раз их надо набрать.
 fn confirm_twice<T: PartialEq + Clone>(slot: &mut Option<T>, key: T) -> bool {
@@ -817,7 +826,7 @@ fn ox_key_owner(app: &App, explicit: Option<Jid>) -> Option<Jid> {
 /// сервис (XEP-0363), а с `--jid` ещё и личное предложение контакта.
 /// Когда-то это была ветка корневого диспатчера; тела переехали в функции,
 /// а голые имена убраны из веток, справочника и Tab (см.
-/// `MOVED_FT_COMMANDS`) — иначе `/ft` звал бы их рекурсивно через
+/// `MOVED_COMMANDS`) — иначе `/ft` звал бы их рекурсивно через
 /// `handle_command` и проваливался бы в перехват уехавшей формы.
 fn ft_upload_command(
     args: &str,
@@ -1056,24 +1065,315 @@ fn ft_status_command(app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>)
     active_chat_log_mut(app).push("→ Querying file transfer status…".into());
 }
 
+/// `/roster remove <jid>` — прежняя голая `/remove`: ростер + локальная
+/// история, с окном подтверждения (П.7). Голос про голую ветку — в
+/// комментарии к [`MOVED_COMMANDS`].
+fn roster_remove_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let jid = match args.split_whitespace().next() {
+        Some(j) if !j.is_empty() => j.trim().to_string(),
+        _ => {
+        // Без аргумента — удаляем текущий буфер
+        match app.buffers.active().jid.clone() {
+            Some(j) => j,
+            None => {
+                active_chat_log_mut(app)
+                    .push("ℹ No JID for current buffer — cannot remove.".into());
+                return;
+            }
+        }
+        }
+    };
+    // Не даём удалить системные буферы без JID
+    // (с JID они не будут найдены, так что до сюда не дойдут)
+    if let Some(idx) = app.buffers.find_by_jid(&jid) {
+        let kind = app.buffers.buffers[idx].kind;
+        if matches!(
+        kind,
+        BufferKind::Status | BufferKind::Hotlist | BufferKind::Debug
+        ) {
+        active_chat_log_mut(app).push("ℹ Cannot remove system buffer.".into());
+        return;
+        }
+    }
+    // Невалидный адрес отказывает до всяких побочных действий: раньше
+    // лента успевала закрыться, и только потом выяснялось, что отправлять
+    // нечего. Окно подтверждения такой адрес взвести не должен —
+    // подтверждать нечего, а слот остался бы занят.
+    let Ok(j) = jid.parse::<Jid>() else {
+        active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
+        return;
+    };
+    // П.7: удаление необратимо — по ответу сервера идёт
+    // `history.delete_thread`, и лента контакта исчезает вместе с
+    // попаданиями в локальном поиске. Первый вызов только говорит, что
+    // горит; ключ сверки — bare jid, чтобы `Alice@t.org/Mobile` и
+    // `alice@t.org` были одним контактом, а два разных — не подтвердили
+    // друг друга. Спрашиваем только про тех, кто лежит в ростере: у них
+    // рвётся связка «контакт + история». Адреса в ростере нет — из списка
+    // удалять нечего, и окно подтверждения лишь тормозило бы уборку
+    // вкладки; такой адрес действует сразу (окно при этом не взводится).
+    if app.roster.contains_key(&roster_key(&j.to_bare().to_string()))
+        && !confirm_twice(&mut app.pending_removal, j.to_bare().to_string())
+    {
+        active_chat_log_mut(app).push(format!(
+        "⚠ /roster remove {jid} — контакт уйдёт из ростера, а с ним вся его локальная \
+         история, включая поиск. Отменить это нельзя."
+        ));
+        active_chat_log_mut(app).push(
+        "  Серверный архив не тронут: /mam history вернёт текст, если передумаешь."
+            .into(),
+        );
+        active_chat_log_mut(app)
+        .push(format!("  Для подтверждения введите /roster remove {jid} ещё раз."));
+        return;
+    }
+    // Закрываем буфер, если он открыт
+    if let Some(idx) = app.buffers.find_by_jid(&jid) {
+        let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
+        let is_muc = kind == Some(BufferKind::Muc);
+        app.close_buffer(idx);
+        if is_muc {
+        let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: jid.clone() });
+        }
+    }
+    // Удаляем из ростера
+    let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
+    active_chat_log_mut(app).push(format!("→ Removing {jid} from roster and history…"));
+}
+
+/// `/roster add <jid> [имя] [--group G]...` — запись в ростер + подписка.
+/// Подписку сервер заводит тем же IQ (RFC 6121 §2.3.3: `ask='subscribe'`),
+/// отдельный presence не шлём: два станза-хода на одну работу — это окно,
+/// между которым ростер уже успел прилететь пушем, а подписка ещё нет.
+fn roster_add_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
+    if tokens.is_empty() {
+        active_chat_log_mut(app)
+            .push("Usage: /roster add <jid> [name] [--group GROUP]".into());
+        return;
+    }
+    let jid = tokens[0].clone();
+    let mut groups: Vec<String> = Vec::new();
+    let mut name_parts: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "--group" | "-g" => {
+                i += 1;
+                if i < tokens.len() {
+                    groups.push(tokens[i].clone());
+                }
+            }
+            other => name_parts.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let Ok(parsed) = jid.parse::<Jid>() else {
+        active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
+        return;
+    };
+    let bare = roster_key(&parsed.to_bare().to_string());
+    if app.roster.contains_key(&bare) {
+        active_chat_log_mut(app).push(format!(
+            "ℹ {jid} уже в ростере — имя меняет /roster rename, группу — /roster move"
+        ));
+        return;
+    }
+    let name = if name_parts.is_empty() {
+        None
+    } else {
+        Some(name_parts.join(" "))
+    };
+    let target = parsed.to_bare().to_string();
+    let _ = cmd_tx.send(XmppCommand::RosterSet {
+        jid: target.clone(),
+        name: name.clone(),
+        groups,
+        subscribe: true,
+    });
+    let name_label = name.map(|n| format!(" as “{n}”")).unwrap_or_default();
+    active_chat_log_mut(app)
+        .push(format!("→ Adding {target} to roster (subscribe){name_label}…"));
+}
+
+/// `/roster rename <jid> <новое имя...>` — меняет roster-name, группы
+/// сохраняем явно: IQ `set` заменяет запись целиком, и молча отправленный
+/// пустой список групп съедал бы их на сервере.
+fn roster_rename_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
+    let Some(jid_token) = tokens.first() else {
+        active_chat_log_mut(app).push("Usage: /roster rename <jid> <name>".into());
+        return;
+    };
+    let name_parts = tokens[1..].to_vec();
+    if name_parts.is_empty() {
+        active_chat_log_mut(app).push("Usage: /roster rename <jid> <name>".into());
+        return;
+    }
+    let Ok(parsed) = jid_token.parse::<Jid>() else {
+        active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid_token}'"));
+        return;
+    };
+    let target = parsed.to_bare().to_string();
+    let Some(entry) = app.roster.get(&roster_key(&target)).cloned() else {
+        active_chat_log_mut(app).push(format!(
+            "ℹ {target} нет в ростере — переименовывать нечего; добавить: /roster add"
+        ));
+        return;
+    };
+    let name = name_parts.join(" ");
+    let _ = cmd_tx.send(XmppCommand::RosterSet {
+        jid: target.clone(),
+        name: Some(name.clone()),
+        groups: entry.groups.clone(),
+        subscribe: false,
+    });
+    active_chat_log_mut(app)
+        .push(format!("→ Renaming {target} to “{name}”…"));
+}
+
+/// `/roster move <jid> <группа>...` — запись получает ровно названные
+/// группы: «переезд» означает, что старых не остаётся. Несколько групп
+/// одним `set` — чтобы перевод в два хода не показывал серверу ростер
+/// без единой группы в промежутке.
+fn roster_move_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
+    let Some(jid_token) = tokens.first() else {
+        active_chat_log_mut(app)
+            .push("Usage: /roster move <jid> <group> [group...]".into());
+        return;
+    };
+    let groups: Vec<String> = tokens[1..].to_vec();
+    if groups.is_empty() {
+        active_chat_log_mut(app)
+            .push("Usage: /roster move <jid> <group> [group...]".into());
+        return;
+    }
+    let Ok(parsed) = jid_token.parse::<Jid>() else {
+        active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid_token}'"));
+        return;
+    };
+    let target = parsed.to_bare().to_string();
+    let Some(entry) = app.roster.get(&roster_key(&target)).cloned() else {
+        active_chat_log_mut(app).push(format!(
+            "ℹ {target} нет в ростере — переводить нечего; добавить: /roster add"
+        ));
+        return;
+    };
+    let _ = cmd_tx.send(XmppCommand::RosterSet {
+        jid: target.clone(),
+        name: entry.roster_name.clone(),
+        groups: groups.clone(),
+        subscribe: false,
+    });
+    active_chat_log_mut(app).push(format!(
+        "→ Moving {target} to group{} “{}”…",
+        if groups.len() > 1 { "s" } else { "" },
+        groups.join(", ")
+    ));
+}
+
+/// `/roster list` — ростер текстом: панель узкая, группы в ней влезают не
+/// все, а перед удалением хочется увидеть запись целиком. Только локальное
+/// состояние: серверный список приходит на коннекте и пушами.
+fn roster_list_command(app: &mut App) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut entries: Vec<&crate::app::RosterEntry> = app.roster.values().collect();
+    entries.sort_by(|a, b| a.jid.cmp(&b.jid));
+    lines.push(format!("── Roster ({} entries) ──", entries.len()));
+    if entries.is_empty() {
+        lines.push("  пусто".into());
+    }
+    for entry in entries {
+        let name = entry
+            .roster_name
+            .as_deref()
+            .map(|n| format!(" — {n}"))
+            .unwrap_or_default();
+        let groups = if entry.groups.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", entry.groups.join(", "))
+        };
+        lines.push(format!(
+            "  {} {}{}{}",
+            crate::app::presence_icon(entry.presence),
+            entry.jid,
+            name,
+            groups
+        ));
+    }
+    let log = active_chat_log_mut(app);
+    for line in lines {
+        log.push(line);
+    }
+}
+
+/// `/roster groups` — группы с числом контактов: «сколько их вообще и где
+/// кто» перед `/roster move`.
+fn roster_groups_command(app: &mut App) {
+    let mut counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut ungrouped = 0usize;
+    for entry in app.roster.values() {
+        if entry.groups.is_empty() {
+            ungrouped += 1;
+        }
+        for group in &entry.groups {
+            *counts.entry(group.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut lines: Vec<String> =
+        vec![format!("── Roster groups ({}) ──", counts.len())];
+    for (group, count) in &counts {
+        lines.push(format!("  {group} — {count}"));
+    }
+    if ungrouped > 0 {
+        lines.push(format!("  (без группы — {ungrouped})"));
+    }
+    let log = active_chat_log_mut(app);
+    for line in lines {
+        log.push(line);
+    }
+}
+
 pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
     let parts: Vec<&str> = input.splitn(2, ' ').collect();
     let cmd = parts[0].to_lowercase();
     let args = parts.get(1).copied().unwrap_or("");
 
-    // Окно подтверждения `/remove` живёт ровно одну команду: любая другая
-    // (`/help`, `/status`, …) снимает намерение. Иначе взведённый флаг пережил
-    // бы несколько экранов ленты и сработал от клика, сделанного полчаса назад.
-    if cmd != "/remove" {
+    // Окно подтверждения `/roster remove` живёт ровно одну команду: любая
+    // другая (`/help`, `/status`, …) снимает намерение. Иначе взведённый флаг
+    // пережил бы несколько экранов ленты и сработал от клика, сделанного
+    // полчаса назад.
+    let confirming_removal =
+        cmd == "/roster" && args.split_whitespace().next() == Some("remove");
+    if !confirming_removal {
         app.pending_removal = None;
     }
 
-    // FT-операции живут только под `/ft`. Голые `/upload`, `/ibb` и
-    // `/ft-status` — не неизвестные команды (ветки убраны осознанно), а
-    // устаревшая форма: дешевле указать новую строку, чем оставить
-    // «Unknown» про работу, которая за префиксом делает ровно то же.
-    if let Some((_, usage)) = MOVED_FT_COMMANDS.iter().find(|(old, _)| *old == cmd) {
-        active_chat_log_mut(app).push(format!("ℹ {cmd} moved under /ft — use: {usage}"));
+    // Операции живут только под своими префиксами. Голые `/upload`, `/ibb`,
+    // `/ft-status` и `/remove` — не неизвестные команды (ветки убраны
+    // осознанно), а устаревшая форма: дешевле указать новую строку, чем
+    // оставить «Unknown» про работу, которая за префиксом делает ровно то же.
+    if let Some((_, dest, usage)) = MOVED_COMMANDS.iter().find(|(old, _, _)| *old == cmd) {
+        active_chat_log_mut(app).push(format!("ℹ {cmd} moved under {dest} — use: {usage}"));
         return;
     }
 
@@ -1656,77 +1956,25 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 active_chat_log_mut(app).push("ℹ Cannot close this buffer (system buffer).".into());
             }
         }
-        "/remove" => {
-            let jid = match args.split_whitespace().next() {
-                Some(j) if !j.is_empty() => j.trim().to_string(),
+        "/roster" => {
+            let (sub_cmd, sub_args) = match args.split_once(' ') {
+                Some((sub, rest)) => (sub.to_lowercase(), rest.trim()),
+                None => (args.to_lowercase(), ""),
+            };
+            match sub_cmd.as_str() {
+                "" | "list" => roster_list_command(app),
+                "groups" => roster_groups_command(app),
+                "add" => roster_add_command(sub_args, app, cmd_tx),
+                "rename" => roster_rename_command(sub_args, app, cmd_tx),
+                "move" => roster_move_command(sub_args, app, cmd_tx),
+                "remove" => roster_remove_command(sub_args, app, cmd_tx),
                 _ => {
-                    // Без аргумента — удаляем текущий буфер
-                    match app.buffers.active().jid.clone() {
-                        Some(j) => j,
-                        None => {
-                            active_chat_log_mut(app)
-                                .push("ℹ No JID for current buffer — cannot remove.".into());
-                            return;
-                        }
-                    }
-                }
-            };
-            // Не даём удалить системные буферы через /remove без JID
-            // (с JID они не будут найдены, так что до сюда не дойдут)
-            if let Some(idx) = app.buffers.find_by_jid(&jid) {
-                let kind = app.buffers.buffers[idx].kind;
-                if matches!(
-                    kind,
-                    BufferKind::Status | BufferKind::Hotlist | BufferKind::Debug
-                ) {
-                    active_chat_log_mut(app).push("ℹ Cannot remove system buffer.".into());
-                    return;
+                    active_chat_log_mut(app).push(format!(
+                        "ℹ Unknown roster subcommand '{sub_cmd}'. Use: {}",
+                        ROSTER_SUBCOMMANDS.join(", ")
+                    ));
                 }
             }
-            // Невалидный адрес отказывает до всяких побочных действий: раньше
-            // лента успевала закрыться, и только потом выяснялось, что отправлять
-            // нечего. Окно подтверждения такой адрес взвести не должен —
-            // подтверждать нечего, а слот остался бы занят.
-            let Ok(j) = jid.parse::<Jid>() else {
-                active_chat_log_mut(app).push(format!("ℹ Invalid JID: '{jid}'"));
-                return;
-            };
-            // П.7: удаление необратимо — по ответу сервера идёт
-            // `history.delete_thread`, и лента контакта исчезает вместе с
-            // попаданиями в локальном поиске. Первый вызов только говорит, что
-            // горит; ключ сверки — bare jid, чтобы `Alice@t.org/Mobile` и
-            // `alice@t.org` были одним контактом, а два разных — не подтвердили
-            // друг друга. Спрашиваем только про тех, кто лежит в ростере: у них
-            // рвётся связка «контакт + история». Адреса в ростере нет — из списка
-            // удалять нечего, и окно подтверждения лишь тормозило бы уборку
-            // вкладки; такой адрес действует сразу (окно при этом не взводится).
-            if app.roster.contains_key(&roster_key(&j.to_bare().to_string()))
-                && !confirm_twice(&mut app.pending_removal, j.to_bare().to_string())
-            {
-                active_chat_log_mut(app).push(format!(
-                    "⚠ /remove {jid} — контакт уйдёт из ростера, а с ним вся его локальная \
-                     история, включая поиск. Отменить это нельзя."
-                ));
-                active_chat_log_mut(app).push(
-                    "  Серверный архив не тронут: /mam history вернёт текст, если передумаешь."
-                        .into(),
-                );
-                active_chat_log_mut(app)
-                    .push(format!("  Для подтверждения введите /remove {jid} ещё раз."));
-                return;
-            }
-            // Закрываем буфер, если он открыт
-            if let Some(idx) = app.buffers.find_by_jid(&jid) {
-                let kind = app.buffers.buffers.get(idx).map(|b| b.kind);
-                let is_muc = kind == Some(BufferKind::Muc);
-                app.close_buffer(idx);
-                if is_muc {
-                    let _ = cmd_tx.send(XmppCommand::LeaveRoom { room: jid.clone() });
-                }
-            }
-            // Удаляем из ростера
-            let _ = cmd_tx.send(XmppCommand::RosterRemove { jid: j });
-            active_chat_log_mut(app).push(format!("→ Removing {jid} from roster and history…"));
         }
         "/occupants" | "/who" => {
             // Комнату отличает от 1-на-1 чата тип буфера, а не наличие JID:
@@ -2878,7 +3126,7 @@ mod tests {
         );
     }
 
-    /// Контакт в ростере — единственный случай, где `/remove` обязан спросить.
+    /// Контакт в ростере — единственный случай, где `/roster remove` обязан спросить.
     fn in_roster(app: &mut App, jid: &str) {
         app.roster.insert(
             roster_key(jid),
@@ -2901,7 +3149,7 @@ mod tests {
         assert!(app.roster.is_empty(), "предпосылка: ростер пуст");
         app.buffers.get_or_create_chat("stranger@example.org");
 
-        handle_command("/remove stranger@example.org", &mut app, &tx);
+        handle_command("/roster remove stranger@example.org", &mut app, &tx);
 
         let cmds = drain_commands(&mut rx);
         assert!(
@@ -2923,16 +3171,16 @@ mod tests {
         app.buffers
             .get_or_create_chat("someone@example.org");
         // Первый вызов — только предупреждение, никакого RosterRemove
-        handle_command("/remove someone@example.org", &mut app, &tx);
+        handle_command("/roster remove someone@example.org", &mut app, &tx);
 
         assert_eq!(
             app.pending_removal,
             Some("someone@example.org".into())
         );
-        assert_log_contains(&app, "⚠ /remove someone@example.org");
+        assert_log_contains(&app, "⚠ /roster remove someone@example.org");
         assert_log_contains(
             &app,
-            "Для подтверждения введите /remove someone@example.org ещё раз",
+            "Для подтверждения введите /roster remove someone@example.org ещё раз",
         );
         assert!(
             drain_commands(&mut rx).is_empty(),
@@ -2948,12 +3196,12 @@ mod tests {
         app.buffers
             .get_or_create_chat("someone@example.org");
         // Взводим подтверждение
-        handle_command("/remove someone@example.org", &mut app, &tx);
+        handle_command("/roster remove someone@example.org", &mut app, &tx);
         drain_commands(&mut rx); // сброс
         app.buffers.active_mut().messages.clear();
 
         // Повторный вызов — удаление происходит
-        handle_command("/remove someone@example.org", &mut app, &tx);
+        handle_command("/roster remove someone@example.org", &mut app, &tx);
 
         assert_eq!(app.pending_removal, None, "слот сброшен");
         let cmds = drain_commands(&mut rx);
@@ -2975,7 +3223,7 @@ mod tests {
         app.buffers
             .get_or_create_chat("someone@example.org");
         // Взводим
-        handle_command("/remove someone@example.org", &mut app, &tx);
+        handle_command("/roster remove someone@example.org", &mut app, &tx);
         drain_commands(&mut rx);
         app.buffers.active_mut().messages.clear();
 
@@ -2987,8 +3235,8 @@ mod tests {
             "любая другая команда снимает окно подтверждения"
         );
 
-        // повторный /remove — снова просит подтвердить
-        handle_command("/remove someone@example.org", &mut app, &tx);
+        // повторный /roster remove — снова просит подтвердить
+        handle_command("/roster remove someone@example.org", &mut app, &tx);
         assert_eq!(
             app.pending_removal,
             Some("someone@example.org".into())
@@ -3011,12 +3259,12 @@ mod tests {
         app.buffers
             .get_or_create_chat("bob@example.org");
         // Взводим на alice
-        handle_command("/remove alice@example.org", &mut app, &tx);
+        handle_command("/roster remove alice@example.org", &mut app, &tx);
         drain_commands(&mut rx);
         app.buffers.active_mut().messages.clear();
 
         // Пробуем удалить bob — должен сбросить alice и просить для bob
-        handle_command("/remove bob@example.org", &mut app, &tx);
+        handle_command("/roster remove bob@example.org", &mut app, &tx);
 
         assert_eq!(
             app.pending_removal,

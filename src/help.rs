@@ -185,55 +185,87 @@ Gotchas
    is written to Status, not to the tab you just shut: the server echoes your
    own exit back, and following it blindly would reopen the tab and pull its
    history from MAM. Until that echo lands, room events go to Status too. If
-   you want the conversation gone, use /remove — and read what it really
+   you want the conversation gone, use /roster remove — and read what it really
    deletes before you do.
 
-See also: /remove, /leave, /mam",
-        see_also: &["remove", "leave", "mam"],
+See also: /roster, /leave, /mam",
+        see_also: &["roster", "leave", "mam"],
     },
     HelpTopic {
-        key: "remove",
-        title: "/remove — unsubscribe, and erase the local history",
-        summary: "remove  delete a contact: roster entry + local history (destructive, asks twice)",
+        key: "roster",
+        title: "/roster — the contacts list: list, add, rename, move, groups, remove",
+        summary: "roster  manage contacts: list, add/rename/move, groups, remove (destructive, asks twice)",
         body: "\
-Usage: /remove <jid>
+Usage: /roster <list|add|rename|move|remove|groups>
 
 What it does
-   The destructive one, and it asks first: the first /remove only prints what
-   is at stake, the second one for the same bare JID closes the buffer, sends
-   the unsubscription to the server and drops every stored message of that
-   thread from the local database, including its search index. For a room, you
-   also leave it.
+   Your roster is the server-side list of contacts — display names,
+   groups and a subscription state — stored on the account, not in this
+   machine, so every client shows the same list. The left pane is the
+   roster plus any chat you opened that is not in it. Each entry
+   carries a subscription: `both` means you see each other's presence,
+   `from`/`to` one way only, `none` nothing. Rooms are not roster
+   entries; they live in bookmarks.
+
+The subcommands
+   list      every entry with its presence, roster name and groups
+   add       <jid> [name] [--group G] — write the entry and ask for the
+             subscription in the same IQ (RFC 6121 §2.3.3)
+   rename    <jid> <name> — change the roster name; the groups it has
+             stay where they are
+   move      <jid> <group> [group...] — afterwards the entry sits in
+             exactly the named groups, no others
+   remove    <jid> — the destructive one, read below
+   groups    every group with its count of contacts (no args — same list)
 
 Where it goes on the wire
-   An IQ-set to the server with `<item jid='...' subscription='remove'/>` in
-   the roster namespace (RFC 6120 §8.3). Nothing leaves the client until you
-   confirm. After that the local purge follows the send, not the answer: the
-   client deletes the transcript as soon as the stanza is out, so a server that
-   refuses the item still leaves the local copy gone.
+   The list arrives as one `<iq type='result'>` with a
+   `<query xmlns='jabber:iq:roster'>` at login, then as single-item
+   pushes when anything changes (RFC 6121 §2). Every change you make is
+   one IQ-set in that same namespace (RFC 6121 §2.3). `set` replaces the
+   whole entry, so rename resends the groups and move resends the name —
+   what the command does not name, the server would otherwise consider
+   erased. The server answers with a roster push, and the roster pane
+   redraws from it: what you see is what the server stored, not what you
+   asked for.
+
+Removal, the destructive one
+   It asks first: the first call only prints what is at stake, the second
+   one for the same bare JID closes the buffer, sends the unsubscription
+   (`<item jid='...' subscription='remove'/>`) and drops every stored
+   message of that thread from the local database, including its search
+   index. For a room, you also leave it.
 
 The confirmation window
-   Lives exactly one command. Any other slash command, or naming a different
-   contact, drops it and you are asked again. The roster context menu is the
-   deliberate exception: clicking “Remove from roster…” arms the window, so
-   the Enter that follows is enough — a click and a keypress already are two
-   acts.
+   Lives exactly one command. Any other slash command, or naming a
+   different contact, drops it and you are asked again. The roster context
+   menu is the deliberate exception: clicking “Remove from roster…” arms
+   the window, so the Enter that follows is enough — a click and a
+   keypress already are two acts.
 
 Examples
-   /remove alice@example.org
-   /remove                 the current buffer's contact (refused for system tabs)
+   /roster list
+   /roster add alice@example.org Alice --group work
+   /roster rename alice@example.org Alice Liddell
+   /roster move alice@example.org friends
+   /roster remove alice@example.org
+   /roster remove            the current buffer's contact (refused for
+                             system tabs)
 
 Gotchas
-   There is no undo: the local transcript is gone, and /search stops finding it
-   (its cache is cleared for that thread). The server's archive is not touched
-   — XEP-0313 offers this client no way to purge it, so /mam history can bring
-   the text back from the server even after the local copy is gone.
-   A resource does not make a new contact for the confirmation (the key is the
-   bare JID), but it does for the buffer lookup: /remove alice@example.org/res
-   unrosters Alice and leaves her open tab standing.
+   There is no undo: the local transcript is gone, and /search stops
+   finding it (its cache is cleared for that thread). The server's archive
+   is not touched — XEP-0313 offers this client no way to purge it, so
+   /mam history can bring the text back from the server even after the
+   local copy is gone. A resource does not make a new contact for the
+   confirmation (the key is the bare JID), but it does for the buffer
+   lookup: removing alice@example.org/res unrosters Alice and leaves her
+   open tab standing. A contact with no chat tab and a chat tab with no
+   contact are both normal — writing to a stranger opens the tab, and
+   the server does not add them to the roster for you.
 
-See also: /close, /mam, archive",
-        see_also: &["close", "mam", "archive"],
+See also: /close, /mam, archive, /bookmarks, presence",
+        see_also: &["close", "mam", "archive", "bookmarks", "presence"],
     },
     HelpTopic {
         key: "clear",
@@ -778,7 +810,7 @@ Gotchas
    set in another client is not visible here until you set it again. Any word
    you invent ('brb') is refused; put that in the text instead.
 
-See also: /mood, presence, roster",
+See also: /mood, presence, /roster",
         see_also: &["mood", "presence", "roster"],
     },
     HelpTopic {
@@ -1239,7 +1271,7 @@ Gotchas
    is `room@service/nick`, so the nick you see is not an address you can
    write to directly — write to the room, with the nick in the payload.
 
-See also: /target, /msg, /occupants, /muc, roster",
+See also: /target, /msg, /occupants, /muc, /roster",
         see_also: &["target", "msg", "occupants", "muc", "roster"],
     },
     HelpTopic {
@@ -1309,43 +1341,8 @@ Gotchas
    phone is not read back. An occupant list that looks empty right after
    /join means the presences have not arrived yet, not that the room is empty.
 
-See also: /status, /occupants, /mood, roster, stanza",
+See also: /status, /occupants, /mood, /roster, stanza",
         see_also: &["status", "occupants", "mood", "roster", "stanza"],
-    },
-    HelpTopic {
-        key: "roster",
-        title: "Roster — the contact list, and what subscribing means",
-        summary: "roster  the contact list, groups, subscriptions, why contacts appear",
-        body: "\
-Usage: the left panel; edited with /remove, filled by the server
-
-What it does
-   Your roster is the server-side list of contacts, with display names, groups
-   and a subscription state. It is stored on the account, not in this
-   machine, so every client shows the same list. The left panel is the roster
-   plus any chat you opened that is not in it.
-
-Where it goes on the wire
-   The list arrives as one `<iq type='result'>` with
-   `<query xmlns='jabber:iq:roster'>` at login, then as single-item pushes
-   when anything changes (RFC 6121 §2). Each item carries a subscription:
-   `both` means you see each other's presence, `from`/`to` one way only,
-   `none` nothing.
-
-Examples
-   /remove alice@example.org      take a contact off the list
-   /help presence                 what subscribing buys you
-
-Gotchas
-   A contact can be in your roster with no chat tab, and a chat tab can exist
-   for someone who is not in the roster at all — writing to a stranger does
-   that, and the server does not stop you. Removing a contact from the roster
-   deletes the local transcript of that conversation too (/remove), which is
-   not the case in most other clients. Rooms are not roster entries; they live
-   in bookmarks.
-
-See also: /remove, /bookmarks, presence, stanza",
-        see_also: &["remove", "bookmarks", "presence", "stanza"],
     },
     HelpTopic {
         key: "archive",
@@ -1378,10 +1375,10 @@ Gotchas
    why /copy copies what is on screen and not the whole thread. A server that
    does not archive, or an account with archiving switched off, answers with
    nothing at all, and 'nothing' looks exactly like an empty conversation.
-   /remove deletes the local copy only.
+   /roster remove deletes the local copy only.
 
-See also: /mam, /search, /remove, search-syntax",
-        see_also: &["mam", "search", "remove", "search-syntax"],
+See also: /mam, /search, /roster, search-syntax",
+        see_also: &["mam", "search", "roster", "search-syntax"],
     },
     HelpTopic {
         key: "file-transfer",
@@ -1466,7 +1463,7 @@ Gotchas
    grep would find it, and punctuation is not part of the term. The results
    are the local database only: nothing is asked of the server, so a
    conversation that was never on this machine has to be pulled with /mam
-   history first. Deleting a thread (/remove) also clears its search index and
+   history first. Deleting a thread (/roster remove) also clears its search index and
    the cached result set, so it stops showing up immediately.
 
 See also: /search, archive, /mam",
@@ -1635,6 +1632,17 @@ pub static ARG_HELP: &[(&str, &[(&str, &str)])] = &[
             ("who", "alias of occupants"),
             ("bookmark", "save this room as a bookmark"),
             ("bookmarks", "open the bookmarks tab"),
+        ],
+    ),
+    (
+        "roster",
+        &[
+            ("list", "every entry with presence, roster name and groups"),
+            ("add", "add a contact and ask for the subscription"),
+            ("rename", "change the roster name, groups kept"),
+            ("move", "put the contact into exactly the named groups"),
+            ("remove", "delete from roster and local history (asks twice)"),
+            ("groups", "list groups with their contact counts"),
         ],
     ),
     (

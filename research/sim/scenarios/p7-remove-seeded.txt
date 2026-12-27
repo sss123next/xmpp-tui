@@ -1,4 +1,4 @@
-# П.7 — подтверждение `/remove` на НАПОЛНЕННОМ ростере (посев вторым ресурсом).
+# П.7 — подтверждение `/roster remove` на НАПОЛНЕННОМ ростере (посев вторым ресурсом).
 #
 # Прежний прогон (`p7-remove-confirm.txt`) был вакуумным: окно подтверждения
 # взводится только у контакта, который лежит в ростере
@@ -6,7 +6,7 @@
 # засеять ростер на стенде было нечем — клиент ростер читает и удаляет, но не
 # добавляет (`/roster add` нет, входящий `subscribe` только печатается в Status,
 # approve'а нет). ghost@localhost и other@localhost в ростере не значились,
-# `/remove` шёл сразу по ветке «удаляем», и зелёный вердикт доказывал лишь это.
+# `/roster remove` шёл сразу по ветке «удаляем», и зелёный вердикт доказывал лишь это.
 #
 # Посев: `peer.py --mode roster` подключается ВТОРЫМ РЕСУРСОМ владельца
 # (`tester@localhost/seed`) и шлёт законный IQ-set ростера (RFC 6121 §2.3.3).
@@ -20,8 +20,8 @@
 #   SIM_PEER_PORT=5322 SIM_ROOT=$S bash research/sim/drive.sh \
 #        $S/sim-2.toml <каталог-артефактов> \
 #        research/sim/scenarios/p7-remove-seeded.txt
-# Ожидание: после посева в ростере появляется `peer`; первый `/remove` печатает
-# «…введите /remove peer@localhost ещё раз» и НЕ удаляет; второй удаляет
+# Ожидание: после посева в ростере появляется `peer`; первый `/roster remove` печатает
+# «…введите /roster remove peer@localhost ещё раз» и НЕ удаляет; второй удаляет
 # («Removing peer@localhost from roster and history…»).
 
 wait-socket:30
@@ -46,7 +46,7 @@ wait-line:Input → peer@localhost
 pause:2
 
 # Первый вызов: только предупреждение.
-raw:/remove peer@localhost
+raw:/roster remove peer@localhost
 pause:1
 ctl:Enter
 pause:4
@@ -56,7 +56,7 @@ cap:спрашивает-подтверждение
 check:grep -qa 'ещё раз' "$R/pane-спрашивает-подтверждение.txt"
 
 # Второй вызов: удаляет.
-raw:/remove peer@localhost
+raw:/roster remove peer@localhost
 pause:1
 ctl:Enter
 pause:6

@@ -7904,10 +7904,10 @@ fn test_closing_another_buffer_keeps_the_search_alive() {
     app.search_matches = vec![hit];
     app.search_match_pos = Some(0);
 
-    // П.7: `/remove` спрашивает подтверждение — второй вызов за тот же контакт
+    // П.7: `/roster remove` спрашивает подтверждение — второй вызов за тот же контакт
     // действительно удаляет. Этому тесту важна вторая, исполняющая половина.
-    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
-    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove bob@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove bob@t.org", &mut app, &cmd_tx);
 
     assert!(
         app.buffers.find_by_jid("bob@t.org").is_none(),
@@ -7989,8 +7989,8 @@ fn test_closing_a_tab_to_the_left_of_the_open_one_keeps_the_search() {
 
     // Два вызова: первый только предупреждает (П.7), второй закрывает вкладку
     // Алисы и сдвигает индекс Боба — ровно то, на что рассчитан тест.
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
 
     let bob_now = app
         .buffers
@@ -8009,9 +8009,9 @@ fn test_closing_a_tab_to_the_left_of_the_open_one_keeps_the_search() {
     assert_eq!(app.search_query, "отчёт");
 }
 
-// --- /remove: подтверждение разрушающего удаления --------------------------
+// --- /roster remove: подтверждение разрушающего удаления --------------------------
 
-/// П.7: `/remove` рвёт локальную историю безвозвратно — по
+/// П.7: `/roster remove` рвёт локальную историю безвозвратно — по
 /// `XmppEvent::RosterRemove` идёт `delete_thread`, а воркер эмитит это событие
 /// сразу после отправки iq, не дожидаясь ответа. Первый вызов потому обязан
 /// только сказать, что горит. Ни буфер не закрыт, ни воркеру ничего не ушло —
@@ -8025,11 +8025,11 @@ fn test_remove_first_call_warns_and_changes_nothing() {
     app.buffers.push_message(alice, "отчёт готов".into());
     app.activate_buffer(alice);
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
 
     assert!(
         app.buffers.find_by_jid("alice@t.org").is_some(),
-        "первый /remove закрыл буфер до подтверждения"
+        "первый /roster remove закрыл буфер до подтверждения"
     );
     assert!(
         cmd_rx.try_recv().is_err(),
@@ -8081,7 +8081,7 @@ fn test_closing_the_active_tab_moves_the_recipient_with_it() {
 }
 
 /// Повтор той же команды за тот же jid удаляет; флаг снимается, чтобы третье
-/// `/remove alice@t.org` снова спросило, а не ударило молча.
+/// `/roster remove alice@t.org` снова спросило, а не ударило молча.
 #[test]
 fn test_remove_second_call_same_jid_removes() {
     let mut app = make_app();
@@ -8090,19 +8090,19 @@ fn test_remove_second_call_same_jid_removes() {
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.activate_buffer(alice);
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
 
     match cmd_rx
         .try_recv()
-        .expect("повтор /remove обязан поставить RosterRemove в очередь")
+        .expect("повтор /roster remove обязан поставить RosterRemove в очередь")
     {
         XmppCommand::RosterRemove { jid } => assert_eq!(jid.to_string(), "alice@t.org"),
         other => panic!("ожидался RosterRemove, получен {other:?}"),
     }
     assert!(
         app.buffers.find_by_jid("alice@t.org").is_none(),
-        "подтверждённый /remove не закрыл буфер"
+        "подтверждённый /roster remove не закрыл буфер"
     );
     assert_eq!(
         app.pending_removal, None,
@@ -8112,7 +8112,7 @@ fn test_remove_second_call_same_jid_removes() {
 
 /// Подтверждение привязано к контакту: «сначала за alice, потом за bob» — это
 /// два независимых предупреждения, а не подтверждение alice. Иначе один набранный
-/// `/remove` снял бы защиту с разговора, который человек не собирался трогать.
+/// `/roster remove` снял бы защиту с разговора, который человек не собирался трогать.
 #[test]
 fn test_remove_confirmation_is_per_jid() {
     let mut app = make_app();
@@ -8123,15 +8123,15 @@ fn test_remove_confirmation_is_per_jid() {
     let bob = app.buffers.get_or_create_chat("bob@t.org");
     app.activate_buffer(bob);
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
-    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove bob@t.org", &mut app, &cmd_tx);
     assert_eq!(
         app.pending_removal.as_deref(),
         Some("bob@t.org"),
         "вторая команда обязана переставить подтверждение на нового контакта"
     );
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
     assert!(
         cmd_rx.try_recv().is_err(),
         "подтверждение перетекло с bob на alice"
@@ -8144,7 +8144,7 @@ fn test_remove_confirmation_is_per_jid() {
     // Третья команда переставила окно на alice — значит четвёртый вызов за
     // alice удаляет alice. Боб, которого не подтверждавали ни разу, обязан
     // пережить чужое удаление.
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
     match cmd_rx
         .try_recv()
         .expect("повтор за alice обязан удалить alice@t.org")
@@ -8169,7 +8169,7 @@ fn test_remove_confirmation_is_reset_by_another_command() {
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.activate_buffer(alice);
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
     assert_eq!(app.pending_removal.as_deref(), Some("alice@t.org"));
 
     handle_command("/help", &mut app, &cmd_tx);
@@ -8179,7 +8179,7 @@ fn test_remove_confirmation_is_reset_by_another_command() {
         "другая команда не сняла подтверждение"
     );
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
     assert!(
         cmd_rx.try_recv().is_err(),
         "снятое подтверждение всё равно удалило контакт"
@@ -8208,7 +8208,7 @@ fn test_close_buffer_still_closes_without_confirmation() {
 }
 
 /// Ресурс — тот же контакт: подтверждение сверяется по bare jid, иначе
-/// `/remove alice@t.org/Mobile` заставил бы перечатывать адрес целиком.
+/// `/roster remove alice@t.org/Mobile` заставил бы перечатывать адрес целиком.
 #[test]
 fn test_remove_confirmation_matches_the_bare_jid() {
     let mut app = make_app();
@@ -8217,14 +8217,14 @@ fn test_remove_confirmation_matches_the_bare_jid() {
     let alice = app.buffers.get_or_create_chat("alice@t.org");
     app.activate_buffer(alice);
 
-    handle_command("/remove alice@t.org/Mobile", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org/Mobile", &mut app, &cmd_tx);
     assert_eq!(
         app.pending_removal.as_deref(),
         Some("alice@t.org"),
         "подтверждение запомнило адрес вместе с ресурсом"
     );
 
-    handle_command("/remove alice@t.org", &mut app, &cmd_tx);
+    handle_command("/roster remove alice@t.org", &mut app, &cmd_tx);
     assert!(
         matches!(
             cmd_rx
@@ -8251,7 +8251,7 @@ fn test_remove_system_buffer_does_not_arm_confirmation() {
         .expect("отладочный буфер создаётся на старте");
     app.activate_buffer(debug);
 
-    handle_command("/remove", &mut app, &cmd_tx);
+    handle_command("/roster remove", &mut app, &cmd_tx);
 
     assert!(
         app.pending_removal.is_none(),
@@ -8288,7 +8288,7 @@ fn test_menu_click_then_enter_removes_in_two_acts() {
     execute_menu_action(MenuAction::RemoveContact, &mut app);
 
     let staged = app.input.lines().join("\n");
-    assert_eq!(staged, "/remove bob@t.org", "пункт не подставил команду");
+    assert_eq!(staged, "/roster remove bob@t.org", "пункт не подставил команду");
     assert_eq!(
         app.pending_removal.as_deref(),
         Some("bob@t.org"),
@@ -9050,6 +9050,206 @@ fn test_ft_words_left_the_root_completion() {
         );
     }
     assert!(root.iter().any(|c| c == "ft"), "`/ft` обязан остаться в корне");
+}
+
+fn entry(jid: &str, name: Option<&str>, groups: &[&str]) -> crate::app::RosterEntry {
+    crate::app::RosterEntry {
+        jid: jid.into(),
+        display: jid.split('@').next().unwrap_or(jid).into(),
+        presence: crate::app::RosterPresence::Online,
+        groups: groups.iter().map(|g| g.to_string()).collect(),
+        roster_name: name.map(str::to_string),
+    }
+}
+
+/// `/roster add` — запись и подписка одним IQ (`ask='subscribe'` везёт
+/// сетевой слой), имя и группы берутся из строки.
+#[test]
+fn test_roster_add_sends_one_roster_set_with_subscription() {
+    let mut app = make_app();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command(
+        "/roster add alice@t.org Alice Liddell --group work",
+        &mut app,
+        &cmd_tx,
+    );
+
+    let cmds = drain_commands(&mut cmd_rx);
+    assert_eq!(cmds.len(), 1, "`add` — один IQ, не два");
+    match &cmds[0] {
+        XmppCommand::RosterSet { jid, name, groups, subscribe } => {
+            assert_eq!(jid, "alice@t.org");
+            assert_eq!(name.as_deref(), Some("Alice Liddell"), "имя — всё, что после jid");
+            assert_eq!(groups, &["work".to_string()]);
+            assert!(*subscribe, "add обязан просить подписку тем же IQ");
+        }
+        other => panic!("ожидался RosterSet, получено: {other:?}"),
+    }
+    let log = app.buffers.active().messages.join("\n");
+    assert!(log.contains("→ Adding alice@t.org"), "нет эха постановки: {log}");
+}
+
+/// Контакт уже в ростере — `add` не плодит вторую запись и не шлёт
+/// повторную подписку: для имени и групп есть `rename`/`move`.
+#[test]
+fn test_roster_add_refuses_a_contact_already_in_the_roster() {
+    let mut app = make_app();
+    app.roster.insert("bob@t.org".into(), entry("bob@t.org", None, &[]));
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/roster add bob@t.org", &mut app, &cmd_tx);
+
+    assert!(drain_commands(&mut cmd_rx).is_empty(), "повторный add не шлёт ничего");
+    let log = app.buffers.active().messages.join("\n");
+    assert!(log.contains("уже в ростере"), "отказ обязан подсказать замену: {log}");
+}
+
+/// `set` заменяет запись целиком — переименование без групп съело бы их на
+/// сервере, поэтому тест смотрит именно на сохранённые группы.
+#[test]
+fn test_roster_rename_keeps_the_groups_of_the_entry() {
+    let mut app = make_app();
+    app.roster
+        .insert("alice@t.org".into(), entry("alice@t.org", Some("Alice"), &["work", "fam"]));
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/roster rename alice@t.org Alice Liddell", &mut app, &cmd_tx);
+
+    let cmds = drain_commands(&mut cmd_rx);
+    assert_eq!(cmds.len(), 1);
+    match &cmds[0] {
+        XmppCommand::RosterSet { jid, name, groups, subscribe } => {
+            assert_eq!(jid, "alice@t.org");
+            assert_eq!(name.as_deref(), Some("Alice Liddell"));
+            assert_eq!(groups, &["work".to_string(), "fam".to_string()]);
+            assert!(!subscribe, "переименование не просит подписку");
+        }
+        other => panic!("ожидался RosterSet, получено: {other:?}"),
+    }
+}
+
+/// Чужого в ростере переименовывать нечего — отказ, а не тихое создание
+/// записи (IQ `set` на незнакомца её и создал бы).
+#[test]
+fn test_roster_rename_and_move_refuse_strangers() {
+    for sub in ["rename", "move"] {
+        let mut app = make_app();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command(&format!("/roster {sub} ghost@t.org X"), &mut app, &cmd_tx);
+        assert!(
+            drain_commands(&mut cmd_rx).is_empty(),
+            "`{sub}` чужого адреса не обязан ничего слать"
+        );
+        let log = app.buffers.active().messages.join("\n");
+        assert!(log.contains("нет в ростере"), "`{sub}` обязан отказать словом: {log}");
+    }
+}
+
+/// Переезд — замена групп: старых не остаётся, имя переживает переезд.
+#[test]
+fn test_roster_move_replaces_the_groups_and_keeps_the_name() {
+    let mut app = make_app();
+    app.roster
+        .insert("bob@t.org".into(), entry("bob@t.org", Some("Bobby"), &["old"]));
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/roster move bob@t.org friends", &mut app, &cmd_tx);
+
+    let cmds = drain_commands(&mut cmd_rx);
+    assert_eq!(cmds.len(), 1);
+    match &cmds[0] {
+        XmppCommand::RosterSet { jid, name, groups, subscribe } => {
+            assert_eq!(jid, "bob@t.org");
+            assert_eq!(name.as_deref(), Some("Bobby"), "имя — то, что было на записи");
+            assert_eq!(groups, &["friends".to_string()], "переезд — замена, не добавление");
+            assert!(!subscribe);
+        }
+        other => panic!("ожидался RosterSet, получено: {other:?}"),
+    }
+}
+
+/// `list` и `groups` — локальное состояние: список без единого станза.
+#[test]
+fn test_roster_list_and_groups_never_touch_the_network() {
+    let mut app = make_app();
+    app.roster
+        .insert("alice@t.org".into(), entry("alice@t.org", Some("Alice"), &["work"]));
+    app.roster.insert("bob@t.org".into(), entry("bob@t.org", None, &[]));
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/roster list", &mut app, &cmd_tx);
+    handle_command("/roster groups", &mut app, &cmd_tx);
+
+    assert!(drain_commands(&mut cmd_rx).is_empty());
+    let log = app.buffers.active().messages.join("\n");
+    assert!(log.contains("alice@t.org — Alice") && log.contains("[work]"), "list: {log}");
+    assert!(log.contains("work — 1"), "groups: {log}");
+    assert!(log.contains("без группы — 1"), "несгруппированных тоже видно: {log}");
+}
+
+/// Голый `/remove` — устаревшая форма: указать новую, не удалять и не
+/// взводить подтверждение (слот чист, сеть цела).
+#[test]
+fn test_bare_remove_points_at_the_roster_prefix() {
+    let mut app = make_app();
+    app.roster.insert("bob@t.org".into(), entry("bob@t.org", None, &[]));
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+    handle_command("/remove bob@t.org", &mut app, &cmd_tx);
+
+    assert!(drain_commands(&mut cmd_rx).is_empty(), "голая команда не удаляет");
+    assert!(app.pending_removal.is_none(), "голая команда не взводит подтверждение");
+    let log = app.buffers.active().messages.join("\n");
+    assert!(
+        log.contains("moved under /roster") && log.contains("use: /roster remove"),
+        "указатель на новую форму потерян: {log}"
+    );
+}
+
+/// Подкоманды `/roster` — контекст Tab; адрес под `add`/`remove` — из
+/// ростера; голый `/remove` из корня ушёл.
+#[test]
+fn test_roster_completion_contexts() {
+    let subs = crate::completion::find_candidates("", &[], &[], Some("/roster ")).unwrap();
+    assert_eq!(subs, vec!["list", "add", "rename", "move", "remove", "groups"]);
+    let partial = crate::completion::find_candidates("re", &[], &[], Some("/roster ")).unwrap();
+    assert_eq!(partial, vec!["rename", "remove"]);
+    let jids = ["add", "remove", "rename", "move"];
+    for sub in jids {
+        let got = crate::completion::find_candidates(
+            "",
+            &["alice@t.org".to_string()],
+            &[],
+            Some(&format!("/roster {sub} ")),
+        )
+        .unwrap_or_default();
+        assert_eq!(got, ["alice@t.org"], "`/roster {sub} ` обязан дополнять адресом");
+    }
+    let root: Vec<String> = crate::completion::find_candidates("/", &[], &[], None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| w.trim_start_matches('/').to_string())
+        .collect();
+    assert!(!root.iter().any(|c| c == "remove"), "`/remove` остался в корне: {root:?}");
+    assert!(root.iter().any(|c| c == "roster"), "`/roster` обязан в корне");
+}
+
+/// Сторож: `/roster ` пустой и `/roster <Tab>` дают один и тот же список,
+/// что и отказ ветки, — перечень в отказе не соврёт.
+#[test]
+fn test_roster_usage_lists_every_dispatched_subcommand() {
+    let entry = crate::app::commands::COMMAND_HELP
+        .iter()
+        .find(|c| c.name == "roster")
+        .expect("раздел `/roster` в справочнике");
+    for sub in crate::app::commands::ROSTER_SUBCOMMANDS {
+        assert!(
+            entry.usage.contains(sub),
+            "`{sub}` в списке подкоманд, но не в usage: {}",
+            entry.usage
+        );
+    }
 }
 
 /// Сторож: то, что обещано в `/help`, диспатчится. Список берётся из

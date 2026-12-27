@@ -1,4 +1,4 @@
-# П.7: `/remove` необратим (рвёт локальную историю по ответу сервера), поэтому
+# П.7: `/roster remove` необратим (рвёт локальную историю по ответу сервера), поэтому
 # обязан спрашивать. Здесь проверяется то, что недоступно юнит-тестам: живое
 # сообщение в живой ленте и живая вкладка после вызова команды, и то, что
 # удаление одного контакта не задевает вкладку и ленту другого.
@@ -15,7 +15,7 @@
 # второй ресурс того же владельца (`peer.py --mode roster` — законный IQ-set по
 # RFC 6121 §2.3.3, сервер сам рассылает roster push остальным ресурсам), и на
 # ejabberd 2026-12-24 она доказана: после посева появляется `peer`, первый
-# вызов печатает «…введите /remove peer@localhost ещё раз», второй удаляет.
+# вызов печатает «…введите /roster remove peer@localhost ещё раз», второй удаляет.
 #
 # Здесь же мишень — ghost@localhost и other@localhost: ни того, ни другого в
 # ростере нет (учётки ghost@localhost на Prosody нет вовсе), поэтому ростер
@@ -39,28 +39,28 @@ raw:/msg ghost@localhost привет
 ctl:Enter
 pause:5
 cap:буфер-открыт
-raw:/remove ghost@localhost
+raw:/roster remove ghost@localhost
 ctl:Enter
 pause:4
 cap:первый-вызов
 raw:/msg other@localhost привет
 ctl:Enter
 pause:5
-raw:/remove ghost@localhost
+raw:/roster remove ghost@localhost
 ctl:Enter
 pause:3
 cap:пересброс
-raw:/remove other@localhost
+raw:/roster remove other@localhost
 ctl:Enter
 pause:3
-raw:/remove other@localhost
+raw:/roster remove other@localhost
 ctl:Enter
 pause:5
 cap:other-удалён
-raw:/remove ghost@localhost
+raw:/roster remove ghost@localhost
 ctl:Enter
 pause:3
-raw:/remove ghost@localhost
+raw:/roster remove ghost@localhost
 ctl:Enter
 pause:5
 cap:ghost-удалён
@@ -76,7 +76,7 @@ cap:ghost-удалён
 check:grep -qa '→ Removing ghost@localhost from roster and history' "$R/pane-первый-вызов.txt"
 #
 # 2) Окно подтверждения при этом НЕ взведено: иначе вместо строки удаления в
-#    кадре была бы подсказка «…введите /remove … ещё раз».
+#    кадре была бы подсказка «…введите /roster remove … ещё раз».
 check:! grep -qa 'ещё раз' "$R/pane-первый-вызов.txt"
 #
 # 3) Отказ сервера на сообщение несуществующей учётки клиент показал, а не

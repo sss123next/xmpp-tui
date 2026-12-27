@@ -420,6 +420,17 @@ pub enum XmppCommand {
     SetStatus { show: Option<String>, status: Option<String> },
     /// Удалить контакт из ростера и архив с сервера.
     RosterRemove { jid: Jid },
+    /// Добавить/обновить запись ростера (RFC 6121 §2.3): `/roster add`,
+    /// `rename`, `move`. `subscribe: true` — тот же IQ везёт
+    /// `ask='subscribe'` (§2.3.3), и подписка заводится сервером сама:
+    /// второй станза-ход открыл бы окно, в котором ростер уже прилетел
+    /// пушем, а подписки ещё нет.
+    RosterSet {
+        jid: String,
+        name: Option<String>,
+        groups: Vec<String>,
+        subscribe: bool,
+    },
     /// Опубликовать/обновить PEP-букмарк (XEP-0402).
     PublishBookmark {
         room: String,
@@ -1782,6 +1793,53 @@ async fn run(
                                     }
                                 }
                                 Err(e) => tracing::error!("Roster remove XML parse error: {e}"),
+                            }
+                        }
+                        Some(XmppCommand::RosterSet { jid, name, groups, subscribe }) => {
+                            // RFC 6121 §2.3.1: `set` заменяет запись целиком,
+                            // поэтому имя и группы caller обязан передать теми,
+                            // что у записи есть сейчас, — молча пропущенное
+                            // поле сервер трактует как «стёрто».
+                            let iq_id = format!("roster-set-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                            let esc = |s: &str| {
+                                s.replace('&', "&amp;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;")
+                                    .replace('\'', "&apos;")
+                                    .replace('"', "&quot;")
+                            };
+                            let mut item = format!("<item jid='{}'", esc(&jid));
+                            if let Some(n) = &name {
+                                item.push_str(&format!(" name='{}'", esc(n)));
+                            }
+                            if subscribe {
+                                item.push_str(" ask='subscribe'");
+                            }
+                            if groups.is_empty() {
+                                item.push_str("/>");
+                            } else {
+                                item.push('>');
+                                for g in &groups {
+                                    item.push_str(&format!("<group>{}</group>", esc(g)));
+                                }
+                                item.push_str("</item>");
+                            }
+                            let query_xml =
+                                format!(r#"<query xmlns='jabber:iq:roster'>{item}</query>"#);
+                            match query_xml.parse::<minidom::Element>() {
+                                Ok(query_el) => {
+                                    let header = IqHeader { from: None, to: None, id: iq_id };
+                                    let iq = Iq::assemble(header, IqPayload::Set(query_el));
+                                    if let Err(e) = client.send_stanza(iq.into()).await {
+                                        tracing::error!("Roster set send failed: {e}");
+                                        let _ = event_tx.send(XmppEvent::Error(
+                                            format!("Roster update for '{jid}' failed: {e}")
+                                        ));
+                                    } else {
+                                        tracing::info!("Roster set sent for {jid}");
+                                    }
+                                }
+                                Err(e) => tracing::error!("Roster set XML parse error: {e}"),
                             }
                         }
                         Some(XmppCommand::SetStanzaLog { on }) => {

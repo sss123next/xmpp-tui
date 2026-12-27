@@ -1,0 +1,100 @@
+# П.37 — ростер живьём: `/roster add/rename/move/list/groups/remove` (prosody).
+#
+# Юнит-тесты доказывают, какой IQ уходит в сеть; здесь доказывается то, чего
+# юнит не увидит: сервер принимает записи клиента, сам рассылает roster push,
+# и `list` печатает СОСТОЯНИЕ СЕРВЕРА, а не то, что клиент просил. Имя после
+# rename и группа после move могут приехать только пушем — `app.roster`
+# пишется исключительно из push'ей.
+#
+# Мишень — ghost2@localhost: учётки нет, но запись ростера Prosody хранит и
+# такие (подписка на несуществующего просто никуда не дойдёт, а запись живёт).
+# Сценарий убирает её в конце — ростер стенда возвращается к прежнему виду,
+# чтобы p7-remove-seeded и другие прогоны не видели лишнего контакта.
+#
+# Окно подтверждения на ЗАСЕЯННОМ контакте здесь не проверяется — для этого
+# есть p7-remove-seeded; здесь первое `/roster remove` лишь доказывает, что
+# добавленный клиентом контакт действительно лег в ростер (раз спрашивает).
+#
+# Запуск (prosody):
+#   SIM_ROOT=$S SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=$S/prosody.out SIM_CLIENT_LOG=$S/run-X/client.log \
+#   XMPP_TUI_BIN=... bash research/sim/drive.sh $S/sim-1.toml $S/run-X \
+#     research/sim/scenarios/p37-roster.txt
+#
+#prosody 13.0.8, sim-1.toml, tester@localhost.
+wait-socket:30
+pause:6
+cap:старт
+
+# add: эхо + (главное) roster push от сервера.
+raw:/roster add ghost2@localhost Ghosty --group test
+ctl:Enter
+wait-line:Adding ghost2@localhost
+pause:5
+cap:после-add
+
+# list печатает серверное состояние: строка с именем и группой возможна
+# только если push приехал и app.roster обновлён им.
+raw:/roster list
+ctl:Enter
+pause:3
+cap:список-после-add
+check:grep -qa 'ghost2@localhost — Ghosty \[test\]' "$R/pane-список-после-add.txt"
+
+# rename: группы обязаны пережить перезапись записи целиком.
+raw:/roster rename ghost2@localhost Ghosty2
+ctl:Enter
+wait-line:Renaming ghost2@localhost
+pause:5
+raw:/roster list
+ctl:Enter
+pause:3
+cap:список-после-rename
+check:grep -qa 'ghost2@localhost — Ghosty2 \[test\]' "$R/pane-список-после-rename.txt"
+
+# move: группа заменяется целиком, имя переживает.
+raw:/roster move ghost2@localhost friends
+ctl:Enter
+wait-line:Moving ghost2@localhost
+pause:5
+raw:/roster list
+ctl:Enter
+pause:3
+cap:список-после-move
+check:grep -qa 'ghost2@localhost — Ghosty2 \[friends\]' "$R/pane-список-после-move.txt"
+
+# groups: локальная группировка — friends видна, test исчезла.
+raw:/roster groups
+ctl:Enter
+pause:3
+cap:группы
+check:grep -qa 'friends — 1' "$R/pane-группы.txt"
+check:! grep -qa 'test — 1' "$R/pane-группы.txt"
+
+# Повторный add тот же JID — отказ без сети; эхо «уже в ростере».
+raw:/roster add ghost2@localhost Dup
+ctl:Enter
+wait-line:уже в ростере
+pause:2
+cap:отказ-дубля
+
+# Удаление с подтверждением: контакт в ростере ⇒ первый вызов только просит.
+raw:/roster remove ghost2@localhost
+ctl:Enter
+wait-line:ещё раз
+pause:2
+raw:/roster remove ghost2@localhost
+ctl:Enter
+wait-line:Removing ghost2@localhost from roster and history
+pause:5
+cap:удалён
+
+# Сервер подтвердил удаление пушем — в списке записи больше нет. Иглу
+# отсутствия по кадру в целом писать нельзя: эхо прошлых команд («→ Adding
+# ghost2@localhost…», «→ Removing…») живёт в скролласте. Смотрим блок после
+# СВЕЖЕГО заголовка: в него попадают только строки последней `/roster list`.
+raw:/roster list
+ctl:Enter
+pause:3
+cap:список-после-remove
+check:awk '/── Roster \(/{blk=""} {blk=blk $0 ORS} END{printf "%s", blk}' "$R/pane-список-после-remove.txt" | grep -qav 'ghost2@localhost'
