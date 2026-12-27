@@ -1,5 +1,10 @@
 # OX (OpenPGP for XMPP, XEP-0373) — план реализации
 
+> Пункты 1-5 отсюда разобраны; имена файлов с тех пор переехали
+> (`src/openpgp.rs` → `src/xep_0373.rs`, `src/tui.rs` → `src/ui/`,
+> `src/xmpp.rs` → `src/xmpp/`). Шифрование тела и хранение чужих ключей
+> расписаны в [`OX_ENCRYPTION_PLAN.md`](OX_ENCRYPTION_PLAN.md).
+
 ## Текущее состояние
 
 Уже реализовано:
