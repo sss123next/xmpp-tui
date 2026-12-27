@@ -1,0 +1,113 @@
+# Ш35 — скоуп `/search` на открытый разговор (П.35).
+#
+# Что проверяется:
+#   * Голый запрос из статусного буфера — глобальный (группы всех разговоров).
+#   * Тот же запрос из открытого чата — только эта беседа: тела чужих
+#     разговоров в выдаче быть не может.
+#   * Из пустого на глаз среза выдача честно говорит «ничего не найдено» —
+#     а окно выдачи цель не помнит: оттуда запрос уходит глобально (шаг 08).
+#   * Явный from: важнее активного буфера (из чата stranger — попадается в
+#     peer).
+#   * Комната скоупится столь же честно: в базе разговор лежит по голому
+#     адресу комнаты.
+#   * Повторный `/search` из буфера выдачи — новый глобальный запрос.
+#
+# Маркеры — ОТДЕЛЬНЫЕ СЛОВА (урок первого прогона): FTS5 MATCH матчит слова,
+# `sc35` внутри `sc35альфа` — не токен, запрос по подстроке законно пуст.
+# Глобальный шаг ищет слово `скоуптест`, и оно стоит РОВНО в одной строке
+# каждого разговора: каждый хит разрастается контекстом (±3), и шесть хитов
+# выталкивают шапку выдачи за край 40-строчного экрана — capture-pane видит
+# только экран, scrollback не входит (урок второго прогона). Скоупированные
+# шаги ищут уникальные слова (альфа/одиночка/гамма/дельта/бета).
+# Иглы — ТЕЛА засеванных реплик, никогда — соседняя строка того же разговора:
+# контекст (±3) приносит соседей в выдачу (соседей чужого разговора — нет,
+# скоупу это не меняет). Живых скоуптест-реплик нет вовсе: MAM-возврат
+# накопленного сделал бы отрицательные иглы лотереей (урок Ш30).
+#
+# Фикстура сеется ВНЕ прогона (внутри drive.sh клиент уже жив, а писатель в
+# SQLite должен быть один):
+#   S=/home/sss/git/.xmpp-srv
+#   SIM_ROOT=$S bash research/sim/seed-scope.sh   # при выключенном клиенте
+#   SIM_ROOT=$S SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem RUST_LOG=info" \
+#     SIM_SERVER_LOG=$S/prosody.out SIM_CLIENT_LOG=$S/run-p35-scope/client.log \
+#     XMPP_TUI_BIN=/tmp/xmpp-tui-target/release/xmpp-tui \
+#     bash research/sim/drive.sh $S/sim-1.toml $S/run-p35-scope \
+#       research/sim/scenarios/p35-search-scope.txt
+wait-socket:30
+pause:4
+cap:01-старт
+
+# --- глобальный запрос из статуса: все разговоры --------------------------
+cmd:/search скоуптест
+wait-line:Search results for 'скоуптест'
+pause:1
+cap:02-глобально-из-статуса
+check:tail -60 "$R/pane-02-глобально-из-статуса.txt" | grep -qa '── peer@localhost (1) ──'
+check:tail -60 "$R/pane-02-глобально-из-статуса.txt" | grep -qa '── stranger@localhost (1) ──'
+check:tail -60 "$R/pane-02-глобально-из-статуса.txt" | grep -qa '── nicktest@muc.localhost (1) ──'
+
+# --- тот же запрос из чата: только беседа ---------------------------------
+cmd:/open peer@localhost
+wait-line:→ Opened chat with peer@localhost
+pause:1
+cmd:/search скоуптест
+wait-line:Search results for 'peer@localhost скоуптест'
+pause:1
+cap:03-скоуп-в-чате
+check:tail -45 "$R/pane-03-скоуп-в-чате.txt" | grep -qa 'скоуптест альфа от peer в личке'
+check:tail -45 "$R/pane-03-скоуп-в-чате.txt" | grep -qa '── peer@localhost (1) ──'
+check:! tail -45 "$R/pane-03-скоуп-в-чате.txt" | grep -qa 'скоуптест бета из чужой лички'
+check:! tail -45 "$R/pane-03-скоуп-в-чате.txt" | grep -qa 'скоуптест дельта из комнаты'
+
+# --- пусто из чата -----------------------------------------------------------
+# УРОК: окно выдачи цель НЕ помнит — `/search` из него есть «без выбранной
+# цели», то есть глобальный (это поведение по ТЗ, и шаг 08 это проверяет).
+# За пустой выдачей возвращаемся в чат; слово `пустослов` не засеяно нигде,
+# а сам скоуп доказан шагом 03 (чужие тела из него не утекают).
+cmd:/open peer@localhost
+wait-line:→ Opened chat with peer@localhost
+pause:1
+cmd:/search пустослов
+wait-line:ничего не найдено
+pause:1
+cap:04-пусто-в-чате
+cmd:/open stranger@localhost
+wait-line:→ Opened chat with stranger@localhost
+pause:1
+cmd:/search одиночка
+wait-line:Search results for 'stranger@localhost одиночка
+pause:1
+cap:05-слово-живёт-у-владельца
+check:tail -45 "$R/pane-05-слово-живёт-у-владельца.txt" | grep -qa 'одиночка только у stranger'
+check:! tail -45 "$R/pane-05-слово-живёт-у-владельца.txt" | grep -qa 'скоуптест альфа от peer в личке'
+
+# --- явный from: важнее активного буфера ----------------------------------
+cmd:/search from:peer@localhost гамма
+wait-line:Search results for 'from:peer@localhost гамма'
+pause:1
+cap:06-from-важнее-буфера
+check:tail -45 "$R/pane-06-from-важнее-буфера.txt" | grep -qa 'гамма так я ответил peer'
+check:! tail -45 "$R/pane-06-from-важнее-буфера.txt" | grep -qa 'скоуптест бета из чужой лички'
+
+# --- комната скоупится по голому адресу ------------------------------------
+cmd:/join nicktest@muc.localhost
+wait-line:Joining nicktest@muc.localhost
+pause:6
+cmd:/search дельта
+wait-line:Search results for 'nicktest@muc.localhost дельта'
+pause:1
+cap:07-скоуп-в-комнате
+check:tail -45 "$R/pane-07-скоуп-в-комнате.txt" | grep -qa 'скоуптест дельта из комнаты'
+check:tail -45 "$R/pane-07-скоуп-в-комнате.txt" | grep -qa '── nicktest@muc.localhost (1) ──'
+check:! tail -45 "$R/pane-07-скоуп-в-комнате.txt" | grep -qa 'скоуптест альфа от peer в личке'
+
+# --- повторный /search из выдачи — новый глобальный запрос -----------------
+cmd:/search бета
+wait-line:Search results for 'бета'
+pause:1
+cap:08-из-выдачи-глобально
+check:tail -45 "$R/pane-08-из-выдачи-глобально.txt" | grep -qa 'скоуптест бета из чужой лички'
+
+key:/quit
+pause:2
+cap:конец
