@@ -1,0 +1,138 @@
+# SOCKS5 Bytestreams (XEP-0065) в `/ft` — план интеграции
+
+Статус: план принят, реализация идёт. Референсы: `research/xeps/xep-0065.xml`
+(1.8.2, Stable), `research/xeps/xep-0260.xml` (1.0.3, Stable — для сводки
+ниже), slixmpp 1.17 `plugins/xep_0065/proxy.py` (эталон interop, читан исходник).
+
+## 1. Что такое «прокси на сервере»
+
+`mod_proxy65` (Prosody) / `mod_s5b_proxy` (ejabberd) — встроенный в сервер
+SOCKS5-компонент (`proxy.<domain>`, Prosody: TCP 5000, UDP 5010). XEP-0260 —
+это Jingle-транспорт (XEP-0166+0234+0260), нам не нужен: Jingle-стека нет.
+Берём чистый XEP-0065 поверх уже готового приёма файлов (`/ft ibb`).
+
+## 2. Протокол (строго по XEP + проверено об живую конфигурацию)
+
+### 2.1 Обнаружение прокси (цепочка, как slixmpp)
+
+1. `disco#items` на домен → список сервисов (у Prosody items **без** аттрибута
+   `features` — фильтровать по feature нельзя).
+2. `disco#info` каждого кандидата (потолок 10) → ищем identity
+   `category='proxy', type='bytestreams'` (+ feature `.../bytestreams`).
+3. IQ-get `<query xmlns='http://jabber.org/protocol/bytestreams'/>` на JID
+   прокси → ответ `<streamhost jid host port/>` — **сетевой адрес приходит
+   только здесь**, не в disco (slixmpp `get_network_address`).
+
+### 2.2 DST.ADDR
+
+`SHA1hex(SID + RequesterJID + TargetJID)` — полный JID с ресурсом, каким
+видит его сервер (XMPP-строка; для наших симов всё lowercase; Prosody
+нормализует сам). Векторы в тестах:
+- sha1("abc") = a9993e364706816aba3e25717850c26c9cd0d89d
+- sha1("sid1requester@example.com/foo" + "target@example.org/bar") =
+  416781edf1ae50bad01cb8509ba35b43952bc345 (§7 MUC-пример, та же функция).
+
+### 2.3 Отправка (мы Requester)
+
+1. `/ft s5b <file> [@jid]`: файл читает соединение (read_capped, лимит как у
+   IBB), прокси берём из кэша (или `/ft s5b-proxy` override).
+2. IQ-set пиру: `<query xmlns sid='s5b-N-...'><streamhost jid='proxy.localhost'
+   host='127.0.0.1' port='5000'/></query>` (без `mode` — tcp дефолт; slixmpp
+   mode не шлёт).
+3. IQ-result **приходит только после того, как пир установил SOCKS-соединение**
+   (slixmpp ждёт коннект до ответа). В ответе `<streamhost-used jid/>`.
+4. SOCKS5 к host:port: greeting `05 01 00` → ожидаем `05 00`; CONNECT
+   `05 01 00 03 28 <40 ASCII hex-символов SHA1> 00 00` (0x28=40: FQDN =
+   hex-представление хеша, НЕ 20 сырых байт; slixmpp:
+   `digest.hexdigest().encode()`) → ожидаем `05 00 ...` (ATYP=BND.PORT:
+   05 00 00 03 <len FQDN> <port>; прокси ОБЯЗАН вернуть DST.ADDR/DST.PORT
+   клиента — §6.7). DST.PORT=0.
+5. По тому же сокету — IQ-set `<query sid><activate>peer-full-jid</activate></query>`
+   (НЕ через XMPP-поток!). Ответ IQ-result/ошибка матчится по id **внутри
+   сокета** (minidom). Только после этого — поток байт файла; закрытие сокета
+   = EOF у пира.
+
+### 2.4 Приём (мы Target)
+
+1. Входящий IQ-set/query/bytestreams (роут в handle_ft_iq до прочих веток).
+2. Фильтр: приём **выключен по умолчанию** (как IBB): `FT_S5B_ACCEPT=1|to|jids`
+   — иначе отклон `<error type='modify'><not-acceptable/></error>`.
+3. Хеш `sha1(sid + iq.from + iq.to)`, коннект+CONNECT к каждому streamhost
+   (первый успешный) **до** ответа; затем IQ-result `<query sid><streamhost-used
+   jid/></query>`.
+4. Активацию делает Requester через сокет — нас не касается. После activate
+   прокси льёт байты: читаем до EOF, пишем в `$FT_S5B_INBOX` (дефолт
+   `~/Downloads/s5b/` как IBB-наследник; в симе env), лимит max_file_size.
+   Прокси рвёт обе стороны при закрытии одной — EOF = конец приёма.
+
+### 2.5 Ошибки (матрица)
+
+| Место | Что | Действие |
+|---|---|---|
+| нет прокси | disco ничего не дал | `S5bProxyNotFound`, подсказка `/ft s5b-proxy` |
+| прокси-адрес недоступен | TCP/CONNREFUSED | `S5bFailed{step:socks}` (гипотеза обрыва — как upload: не переиспользовать) |
+| SOCKS-хендшейк | не `05 00` | `S5bFailed{step:socks-handshake}` |
+| activate | IQ-error (`not-authorized`=хеш не совпал, `not-allowed`=один конец, `item-not-found`=from не тот) | `S5bFailed{step:activate, error}` — текст условия из станзы |
+| таймауты | коннект 10с, activate 15с, idle 60с (proxy65 `stream_timeout`=30 — сервер быстрее нас, ок) | `S5bFailed{step:timeout}` |
+
+## 3. Места кода (по образцам IBB/upload)
+
+- `src/xep_0065.rs` (новый, чистые функции): `dest_hash`, `socks_greeting`,
+  `socks_connect_frame`, `parse_socks_reply`, `build_offer_xml`,
+  `build_activate_xml`, `build_result_xml(streamhost_used)`, `error_xml`
+  переиспользуется; `is_s5b_service(identity)`, `parse_streamhost_query`,
+  `parse_streamhost_used`, `s5b_route` (чистая state-машина: offer-фильтр,
+  pending, счётчики), `new_s5b_sid` (`s5b-<n>-<hex8>`).
+- `FtState` += `s5b_proxies: HashMap<jid,(host,port)>`, `s5b_proxy:
+  Option<(host,port,jid)>` (+ override), `s5b_probe_*`, `s5b_pending`,
+  `s5b_active: usize`, `s5b_recv_in_flight: usize`.
+- Сокеты: `S5B_SESSIONS: Lazy<Registry<SidKey, SocketHolder>>` (шаблон
+  UPLOAD_CONNECTIONS/PEP_REQUESTS). Задача-владелец держит сокет; отмена —
+  drop/shutdown (защита от утечки соединений, §8.4.1 — обязаны закрывать).
+- `FtEvent` += S5bProxyDiscovered/NotFound/DiscoveryFailed, S5bOfferSent,
+  S5bPairing, S5bActivated, S5bSent, S5bFailed{step,error}, S5bRecvStarted,
+  S5bRecvComplete.
+- Команды: `/ft s5b <file> [@jid]`, `/ft s5b-proxy [<jid>|auto]`,
+  `/ft status` += прокси + активные сессии.
+- Disco: `probe_s5b_service(iq)` (info-identity) + `probe_s5b_host(iq)`
+  (query-ответ) в ft-ветку handle_ft_iq; items-кандидаты без feature-фильтра.
+- rAF-слой: в `poll()` вставить шаг S5B-маршрутизации по образцу ft-шага
+  (завершённые задачи/сигналы стейт-машины → события).
+
+## 4. Симуляция
+
+Стенд: Prosody **с включённым proxy65** (включено: `proxy65_interfaces={{
+address='127.0.0.1'}}`, ACL open — только локальный стенд; порт 5000
+LISTEN). peer.py: режим `s5b` (slixmpp xep_0065: accept+приём в файл /
+инициация+отправка с sha1-хешем). drive.sh: `raw:<file>` (байтовый дамп
+кадра/файла в файл) и `cap:<file> <игла>` (захват pane в файл) — grep-уровень
+SHA1, порогов, хвостов, «05 00». Сценарий `p33-ft-s5b.txt`:
+1. прокси-обнаружение → streamhost 127.0.0.1:5000 в кадре;
+2. TUI→peer: offer (capture: шаблон query/sid/streamhost), кадр SOCKS у
+   proxy65 (grep SHA1-хеша SID+отправителя+получателя — считаем ожидаемый
+   хеш в сценарии), activate по сокету (grep id='s5bact-N'), файл на диске
+   у пира + sha256-совпадение;
+3. peer→TUI: peer инициирует, TUI принимает (FT_S5B_ACCEPT=to), inbox-файл
+   + sha256, порог лимита (`FT_MAX_FILE_SIZE` — превышение → СБРОШЕН,
+   хеш-файл НЕ создан);
+4. битый прокси: `/ft s5b-proxy dead:1` → SocksConnectFailed, потом `auto`
+   → восстановление; отказ приёмого фильтра (accept=off) → not-acceptable у
+   пира; `/ft status` строка S5B;
+5. соседство: ibb/upload/OX-трафик в том же прогоне — ни одного ERROR-фрейма,
+   ни одного незакрытого S5B-сокета (`ss -tn` до/после).
+
+## 5. Шаги (ритуал на каждый: тест → код → сборка → симуляция где применимо → коммит)
+
+| Шаг | Содержимое | Доказательство |
+|---|---|---|
+| Ш0 | этот план + фик свотча «0260 = внешний прокси» в FILE_TRANSFER.md | docs-коммит |
+| Ш1 | xep_0065.rs: хеш (2 вектора), кадры (частичные буферы, мусор), XML-билдеры/парсеры, s5b_route (offer/pairing/activate/fail/счётчики) | юниты + `cargo test --lib` зелёные |
+| Ш2 | сокет-реестр, задачи initiator/responder, activate-ридер, FtEvent+dispatch+poll-вставка, disco-цепочка, команды+status | юниты (route/фильтры) + сборка |
+| Ш3 | peer.py s5b + drive.sh raw/cap + p33-ft-s5b на живом proxy65 | прогон ВЕРДИКТ OK |
+| Ш4 | полная симуляция всех применений (п.4 все кейсы, p30/p31/p32 регрессии) + README/FILE_TRANSFER/DEVELOPMENT | финальный прогон OK + доки |
+
+Границы доверия: приём выключен по умолчанию; лимит размера общий с IBB;
+файлы в отдельный inbox-каталог; сокет-пиры не участвуют в TLS-пиннинге
+(локальный прокси, трафик внутри него не шифруется — XEP §8 честно про
+отсутствие E2E; оговорка в README обязательна); override прокси валидируется
+как адрес (без слэшей/пробелов), JID — через JidRef.
