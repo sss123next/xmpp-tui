@@ -373,6 +373,8 @@ PEP-узел (XEP-0373 §4):
 /ox export alice@example.org /tmp/alice.asc   # сохранить ключ в файл (права 600)
 /ox trust alice@example.org              # подтвердить ключ после сверки
 /ox forget alice@example.org             # забыть ключ контакта целиком
+/ox republish alice@example.org          # опубликовать её ключ в её же PEP
+                                         # (диагностика: ключ утерян на сервере)
 ```
 
 Режим шифрования — общий и на конкретного собеседника:
