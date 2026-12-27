@@ -201,6 +201,66 @@ impl OxManager {
         Ok(fingerprint_hex(pub_key))
     }
 
+    /// Armor собственного секретного ключа — для `/ox export --secret`.
+    /// Файл на диске и есть этот armor, но экспорт обязан отвечать на
+    /// вопрос «что у меня сейчас в памяти», а не «что когда-то легло».
+    pub fn secret_key_armored(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let secret = self
+            .secret_key
+            .as_ref()
+            .ok_or("секретного ключа OX пока нет")?;
+        Ok(secret.to_armored_string(ArmorOptions::default())?)
+    }
+
+    /// Поставить чужой (или вынесенный ранее) секретный ключ как свой:
+    /// `secret.key`/`public.key` переписываются, менеджер с этого момента
+    /// подписывает и расшифровывает им. Принимается armor и бинарь — то, что
+    /// умеет выносить gpg.
+    ///
+    /// Перезапись ДРУГОГО ключа разрушительна: со старой секреткой уедут и
+    /// расшифровка истории, и доверенные к ней подписи собеседников. Поэтому
+    /// без `force` отказываем, а при совпадении отпечатка операция — no-op.
+    pub fn import_secret_key(
+        &mut self,
+        bytes: &[u8],
+        force: bool,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let secret = parse_secret_key_bytes(bytes)?;
+        if secret.primary_key.secret_params().is_encrypted() {
+            tracing::warn!(
+                "OX: импортирован ключевой материал с паролем — клиент подписывает \
+                 пустым паролем, и такой ключ для подписи непригоден"
+            );
+        }
+        let public = secret.to_public_key();
+        let fpr = fingerprint_hex(&public);
+        if let Some(existing) = self.secret_key.as_ref() {
+            let current = fingerprint_hex(&existing.to_public_key());
+            if current != fpr && !force {
+                return Err(format!(
+                    "на этом аккаунте уже есть секретный ключ …{:.16} — перезапись только с --force",
+                    current
+                )
+                .into());
+            }
+            if current != fpr {
+                tracing::warn!(
+                    "OX: секретный ключ …{:.16} заменён на …{:.16} по --force",
+                    current,
+                    fpr
+                );
+            }
+        }
+        let sec_armor = secret.to_armored_string(ArmorOptions::default())?;
+        crate::secret::write_private(&self.dir.join("secret.key"), sec_armor.as_bytes())?;
+        let pub_armor = public.to_armored_string(ArmorOptions::default())?;
+        // Публичный открыт по определению — обычная запись, как в generate_key.
+        std::fs::write(self.dir.join("public.key"), pub_armor)?;
+        self.secret_key = Some(secret);
+        self.public_key = Some(public);
+        Ok(fpr)
+    }
+
     /// Подписать данные detached-подписью.
     ///
     /// Возвращает бинарную подпись (не armored).
@@ -379,6 +439,51 @@ fn fingerprint_hex(pub_key: &SignedPublicKey) -> String {
 pub fn fingerprint_of_armored(armored_key: &str) -> Result<String, Box<dyn std::error::Error>> {
     let (pub_key, _) = SignedPublicKey::from_string(armored_key)?;
     Ok(fingerprint_hex(&pub_key))
+}
+
+/// Публичный ключ из байтов: ASCII-armor или бинарный OpenPGP. gpg по
+/// умолчанию выносит `--export` именно бинарём (armor — только с `--armor`),
+/// и человек принесёт то, что дала его usual-команда.
+pub fn parse_public_key_bytes(bytes: &[u8]) -> Result<SignedPublicKey, Box<dyn std::error::Error>> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if text.contains("-----BEGIN PGP") {
+            let (key, _) = SignedPublicKey::from_string(text)?;
+            return Ok(key);
+        }
+    }
+    Ok(SignedPublicKey::from_bytes(bytes)?)
+}
+
+/// Секретный ключ из байтов — armor или бинарь, см. [`parse_public_key_bytes`].
+pub fn parse_secret_key_bytes(bytes: &[u8]) -> Result<SignedSecretKey, Box<dyn std::error::Error>> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if text.contains("-----BEGIN PGP") {
+            let (key, _) = SignedSecretKey::from_string(text)?;
+            return Ok(key);
+        }
+    }
+    Ok(SignedSecretKey::from_bytes(bytes)?)
+}
+
+/// Ключ контакта из байтов → armor, готовый к хранилищу. Храним всегда
+/// бронёй: сверять ключ вне полосы надо текстом, а не дампом, и TOFU-индекс
+/// (`fingerprint_of_armored`) говорит с armor.
+///
+/// Секретный ключ на этом пути — отказ: чужую секретку импортировать
+/// некуда (шифровать на неё нельзя), а свою зовут иначе.
+pub fn normalize_public_armor(bytes: &[u8]) -> Result<String, String> {
+    match parse_public_key_bytes(bytes) {
+        Ok(key) => key
+            .to_armored_string(ArmorOptions::default())
+            .map_err(|e| format!("не бронится: {e}")),
+        Err(e) => {
+            if parse_secret_key_bytes(bytes).is_ok() {
+                Err("это секретный ключ — для своего /ox import --secret <файл>".to_string())
+            } else {
+                Err(format!("ключ не читается: {e}"))
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -887,6 +992,155 @@ mod tests {
         assert!(
             armored.contains("END PGP PUBLIC KEY BLOCK"),
             "should contain PGP footer"
+        );
+    }
+
+    /// Экспорт секретки → импорт в свежее хранилище = переезд аккаунта:
+    /// отпечаток тот же, диск 0600, и на новый ключ по-прежнему шифруют.
+    #[test]
+    fn test_import_secret_roundtrip() {
+        let (mut mgr, _dir) = open_test_manager("secexp");
+        mgr.generate_key().expect("generate key");
+        let armor = mgr.secret_key_armored().expect("secret armor");
+        assert!(
+            armor.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK"),
+            "секретка выехала не секреткой: {armor:.50}"
+        );
+
+        let (mut other, dir2) = open_test_manager("secimp");
+        let fpr = other
+            .import_secret_key(armor.as_bytes(), false)
+            .expect("импортarmor-секретки");
+        assert_eq!(
+            fpr,
+            mgr.fingerprint().expect("fpr"),
+            "отпечаток уехал при переезде"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir2.path().join("secret.key"))
+                .expect("secret.key на диске")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "секретка выписана с правами {mode:o}");
+        }
+
+        // Переезд полный: менеджер подписывает ввезённым ключом…
+        let msg = "переезд".as_bytes();
+        let sig = other.sign(msg).expect("подпись ввезённым");
+        assert!(
+            OxManager::verify(&mgr.public_key_armored().expect("armor"), msg, &sig)
+                .expect("верификация"),
+            "подпись новым менеджером не сходит со старой публичной"
+        );
+        // …и на его публичную ключ шифруют, а читает — ввезённая секретка.
+        let blob = mgr
+            .encrypt(&other.public_key_armored().expect("armor"), "переезд")
+            .expect("шифрование");
+        assert_eq!(
+            other.decrypt(&blob, None).expect("дешифровка").text,
+            "переезд"
+        );
+
+        // И на диске осело то, что в памяти.
+        let reopened = OxManager::open_at(dir2.path()).expect("reopen");
+        assert_eq!(reopened.fingerprint().expect("fpr"), fpr);
+    }
+
+    /// gpg без `--armor` выносит бинарный OpenPGP — его тоже принимаем.
+    #[test]
+    fn test_import_secret_accepts_binary() {
+        let (mut src, _dir) = open_test_manager("binsec");
+        src.generate_key().expect("generate key");
+        let armor = src.secret_key_armored().expect("armor");
+        use pgp::ser::Serialize as _;
+        let (sk, _) = SignedSecretKey::from_string(&armor).expect("расбронировать");
+        let bytes = sk.to_bytes().expect("сериализовать");
+
+        let (mut dst, _dir2) = open_test_manager("binin");
+        let fpr = dst.import_secret_key(&bytes, false).expect("бинарь принят");
+        assert_eq!(fpr, src.fingerprint().expect("fpr"));
+    }
+
+    /// Перезапись ДРУГОГО ключа — только `--force`; отказ ничего не трогает,
+    /// а свой же ключ — молчаливый no-op (повторный экспорт-импорт легален).
+    #[test]
+    fn test_import_secret_requires_force() {
+        let (mut a, _da) = open_test_manager("fca");
+        a.generate_key().expect("gen a");
+        let (mut b, _db) = open_test_manager("fcb");
+        b.generate_key().expect("gen b");
+        let fpr_b = b.fingerprint().expect("fpr b");
+        let armor_a = a.secret_key_armored().expect("armor a");
+
+        let err = b
+            .import_secret_key(armor_a.as_bytes(), false)
+            .expect_err("чужая секретка без --force обязана отказывать");
+        assert!(
+            err.to_string().contains("--force"),
+            "отказ не про перезапись: {err}"
+        );
+        assert_eq!(
+            b.fingerprint().expect("fpr b"),
+            fpr_b,
+            "отказ обязан оставить прежний ключ"
+        );
+
+        assert_eq!(
+            b.import_secret_key(armor_a.as_bytes(), true)
+                .expect("с --force проходит"),
+            a.fingerprint().expect("fpr a")
+        );
+        assert_eq!(
+            b.fingerprint().expect("fpr b"),
+            a.fingerprint().expect("fpr a"),
+            "менеджер обязан переключиться на ввезённый ключ"
+        );
+
+        let armor_b = b.secret_key_armored().expect("armor b");
+        assert_eq!(
+            b.import_secret_key(armor_b.as_bytes(), false)
+                .expect("тот же ключ — не перезапись"),
+            b.fingerprint().expect("fpr b"),
+            "повторный импорт своего ключа обязан быть тихим no-op"
+        );
+    }
+
+    /// Чужой публичный ключ приходит откуда угодно и в любом виде; секретный
+    /// на этом пути — отказ с подсказкой, мусор — честная ошибка чтения.
+    #[test]
+    fn test_normalize_public_armor() {
+        let (mut mgr, _dir) = open_test_manager("norm");
+        mgr.generate_key().expect("generate key");
+        let armor = mgr.public_key_armored().expect("armor");
+        let fpr = mgr.fingerprint().expect("fpr");
+
+        assert_eq!(
+            fingerprint_of_armored(&normalize_public_armor(armor.as_bytes()).expect("armor"))
+                .expect("fpr брони"),
+            fpr
+        );
+
+        use pgp::ser::Serialize as _;
+        let (pk, _) = SignedPublicKey::from_string(&armor).expect("расбронировать");
+        let bin = pk.to_bytes().expect("сериализовать");
+        assert_eq!(
+            fingerprint_of_armored(&normalize_public_armor(&bin).expect("бинарь")).expect("fpr"),
+            fpr
+        );
+
+        let secret = mgr.secret_key_armored().expect("secret armor");
+        let err = normalize_public_armor(secret.as_bytes()).expect_err("секретка — отказ");
+        assert!(
+            err.contains("секретный"),
+            "отказ не объясняет подмену: {err}"
+        );
+        assert!(
+            normalize_public_armor("не ключ вовсе".as_bytes()).is_err(),
+            "мусор не обязан притворяться ключом"
         );
     }
 

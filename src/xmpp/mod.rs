@@ -454,6 +454,10 @@ pub enum XmppCommand {
     /// Импортировать публичный ключ контакта вручную (`/ox import`): `armored`
     /// TUI прочитал из файла сам — XMPP-задача за файлами не ходит.
     ImportOxKey { to: Jid, armored: String },
+    /// Поставить свой секретный ключ (`/ox import --secret`): `bytes` — как
+    /// вынес gpg, armor или бинарь; `force` — согласие перезаписать другой
+    /// ключ. Менеджер живёт в движке, потому что с этого момента им подписывать.
+    ImportOxSecretKey { bytes: Vec<u8>, force: bool },
     /// Подтвердить кандидата TOFU (`/ox trust`).
     TrustOxKey(BareJid),
     /// Забыть ключ контакта (`/ox forget`): диск, память, TOFU-ожидание.
@@ -2001,6 +2005,50 @@ async fn run(
                                         });
                                     }
                                 }
+                            }
+                        }
+                        Some(XmppCommand::ImportOxSecretKey { bytes, force }) => {
+                            let me = Jid::from(bare_jid.clone());
+                            // Менеджер лениво: с выключенным OX его обычно нет,
+                            // а восстановить ключ человек хочет как раз чтобы
+                            // потом всё включить. Каталог аккаунта — то же
+                            // место, где ключ лежал бы всегда.
+                            if ox_state.manager.is_none() {
+                                ox_state.manager =
+                                    match crate::xep_0373::OxManager::open_for(&account.jid) {
+                                        Ok(mgr) => Some(mgr),
+                                        Err(e) => {
+                                            tracing::warn!("OX: хранилище ключей не открылось: {e}");
+                                            None
+                                        }
+                                    };
+                            }
+                            match ox_state.manager.as_mut() {
+                                None => {
+                                    let _ = event_tx.send(XmppEvent::OxKeyImported {
+                                        jid: me,
+                                        fingerprint: String::new(),
+                                        detail: "хранилище ключей не открылось \
+                                                 (проверьте XDG_CONFIG_HOME)"
+                                            .to_string(),
+                                    });
+                                }
+                                Some(mgr) => match mgr.import_secret_key(&bytes, force) {
+                                    Ok(fpr) => {
+                                        let _ = event_tx.send(XmppEvent::OxKeyImported {
+                                            jid: me,
+                                            fingerprint: fpr,
+                                            detail: String::new(),
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = event_tx.send(XmppEvent::OxKeyImported {
+                                            jid: me,
+                                            fingerprint: String::new(),
+                                            detail: e.to_string(),
+                                        });
+                                    }
+                                },
                             }
                         }
                         Some(XmppCommand::TrustOxKey(bare)) => {

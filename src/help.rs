@@ -1019,7 +1019,7 @@ See also: upload, s5b, ibb, file-transfer",
         title: "/ox — OpenPGP keys for instant messaging",
         summary: "ox      OpenPGP key on your account (XEP-0373), fingerprints",
         body: "\
-Usage: /ox [status|publish|fingerprint|fetch <jid>|keys|key <jid>|import <file> [jid]|export [jid] <file>|trust <jid>|forget <jid>|encrypt <off|auto|always> [jid]|republish <jid>|help]
+Usage: /ox [status|publish|fingerprint|fetch <jid>|keys|key <jid>|import <file> [jid]|import --secret [--force] <file>|export [jid] <file>|export --self|--secret <file>|trust <jid>|forget <jid>|encrypt <off|auto|always> [jid]|republish <jid>|help]
 
 What it does
    OpenPGP keys on your XMPP account (XEP-0373) and what to do with them: your
@@ -1041,6 +1041,8 @@ Examples
    /ox fetch alice@example.org   ask her account for her keys
    /ox keys                 what is stored, with trust and age
    /ox key alice@example.org   the armored key, to compare out of band
+   /ox export --secret my.asc   my own secret key, armored, for moving hosts
+   /ox import --secret my.asc   ...and installing it here (--force to replace)
    /ox encrypt auto         encrypt whenever the contact has a key
    /ox trust bob@example.org   accept a new fingerprint after a change
 
@@ -1051,7 +1053,12 @@ Gotchas
    contact until `/ox trust` confirms it, and the old key is kept, so old
    messages keep reading. History on disk stays in the clear: whatever is
    decrypted lands in the local database as plain text, and room traffic is
-   not encrypted at all.
+   not encrypted at all. Key files are plain OpenPGP — what `gpg --export` /
+   `gpg --armor --export-secret-keys` writes is accepted, and what `/ox export`
+   writes gpg can read. The exported secret key has no passphrase and lands
+   with 0600; a keyring that is worth anything lives on a smartcard, not in
+   someone's home directory. Replacing a secret key (`--force`) means old
+   encrypted history is unreadable unless it is the same key.
 
 See also: encryption, pep, jid",
         see_also: &["encryption", "pep", "jid"],

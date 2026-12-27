@@ -342,7 +342,7 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "ox",
-        usage: "/ox [status|publish|fingerprint|fetch <jid>|keys|key <jid>|import <file> [jid]|export [jid] <file>|trust <jid>|forget <jid>|encrypt <off|auto|always> [jid]|republish <jid>|help]",
+        usage: "/ox [status|publish|fingerprint|fetch <jid>|keys|key <jid>|import <file> [jid]|import --secret [--force] <file>|export [jid] <file>|export --self|--secret <file>|trust <jid>|forget <jid>|encrypt <off|auto|always> [jid]|republish <jid>|help]",
         about: "OX (XEP-0373) keys & encryption mode",
         requires_args: false,
     },
@@ -597,8 +597,12 @@ enum OxSub {
     Key(Jid),
     /// `/ox import <файл> [jid]`
     Import { path: String, to: Option<Jid> },
+    /// `/ox import --secret [--force] <файл>` — поставить свой секретный ключ
+    ImportSelfSecret { path: String, force: bool },
     /// `/ox export [jid] <файл>`
     Export { path: String, to: Option<Jid> },
+    /// `/ox export --self|--secret <файл>` — свой ключ (публичный или секретный)
+    ExportSelf { path: String, secret: bool },
     /// `/ox trust <jid>`
     Trust(Jid),
     /// `/ox forget <jid>`
@@ -667,36 +671,87 @@ fn parse_ox_sub(args: &str) -> OxSub {
         // Файл всегда последний: `/ox import alice.asc alice@x.org` и
         // `/ox export alice@x.org alice.asc` читаются одинаково — адрес стоит
         // ближе к той части, которой его зовут, а путь заканчивает строку.
+        // Флаги (`--secret`, `--self`, `--force`) разбираются до позиционных:
+        // человек ставит их то там, то тут, и разбор не должен этого придираться.
         "import" => {
-            let usage = "/ox import <файл> [jid]";
-            let Some(path) = rest.next() else {
+            let usage = "/ox import <файл> [jid] | /ox import --secret [--force] <файл>";
+            let mut secret = false;
+            let mut force = false;
+            let mut pos: Vec<&String> = Vec::new();
+            for w in rest.by_ref() {
+                match w.as_str() {
+                    "--secret" => secret = true,
+                    "--force" => force = true,
+                    other if other.starts_with("--") => {
+                        return OxSub::Bad(format!("ℹ не знаю флага «{other}»: {usage}"))
+                    }
+                    _ => pos.push(w),
+                }
+            }
+            if secret {
+                if pos.len() != 1 {
+                    return OxSub::Bad(format!("ℹ с --secret нужен ровно один файл: {usage}"));
+                }
+                return OxSub::ImportSelfSecret {
+                    path: crate::expand_tilde(pos[0]),
+                    force,
+                };
+            }
+            if force {
+                return OxSub::Bad(format!("ℹ --force имеет смысл только с --secret: {usage}"));
+            }
+            let Some(path) = pos.first() else {
                 return OxSub::Bad(format!("ℹ нужен файл: {usage}"));
             };
-            let to = match rest.next() {
+            let to = match pos.get(1) {
                 None => None,
                 Some(raw) => match Jid::from_str(raw) {
                     Ok(jid) => Some(jid),
                     Err(e) => return OxSub::Bad(format!("ℹ «{raw}» не JID: {e}")),
                 },
             };
-            if let Some(extra) = rest.next() {
+            if let Some(extra) = pos.get(2) {
                 return OxSub::Bad(format!("ℹ лишний аргумент «{extra}»: {usage}"));
             }
             OxSub::Import { path: crate::expand_tilde(path), to }
         }
         "export" => {
-            let usage = "/ox export [jid] <файл>";
-            let Some(first) = rest.next() else {
+            let usage = "/ox export [jid] <файл> | /ox export --self|--secret <файл>";
+            let mut secret = false;
+            let mut me = false;
+            let mut pos: Vec<&String> = Vec::new();
+            for w in rest.by_ref() {
+                match w.as_str() {
+                    "--secret" => secret = true,
+                    "--self" => me = true,
+                    other if other.starts_with("--") => {
+                        return OxSub::Bad(format!("ℹ не знаю флага «{other}»: {usage}"))
+                    }
+                    _ => pos.push(w),
+                }
+            }
+            if secret || me {
+                if pos.len() != 1 {
+                    return OxSub::Bad(format!(
+                        "ℹ своего ключа адресом не зовут — нужен ровно один файл: {usage}"
+                    ));
+                }
+                return OxSub::ExportSelf {
+                    path: crate::expand_tilde(pos[0]),
+                    secret,
+                };
+            }
+            let Some(first) = pos.first() else {
                 return OxSub::Bad(format!("ℹ нужен файл: {usage}"));
             };
-            let (to, path) = match rest.next() {
+            let (to, path) = match pos.get(1) {
                 None => (None, first),
                 Some(path) => match Jid::from_str(first) {
                     Ok(jid) => (Some(jid), path),
                     Err(e) => return OxSub::Bad(format!("ℹ «{first}» не JID: {e}")),
                 },
             };
-            if let Some(extra) = rest.next() {
+            if let Some(extra) = pos.get(2) {
                 return OxSub::Bad(format!("ℹ лишний аргумент «{extra}»: {usage}"));
             }
             OxSub::Export { path: crate::expand_tilde(path), to }
@@ -2694,8 +2749,15 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                                 meta.len()
                             ))
                         }
-                        Ok(_) => match std::fs::read_to_string(&path) {
-                            Err(e) => active_chat_log_mut(app).push(format!("ℹ {path}: {e}")),
+                        // Байты, не строка: `gpg --export` по умолчанию пишет
+                        // бинарный OpenPGP, а read_to_string на нём честится
+                        // UTF-8-ошибкой. Нормализуем в armor здесь — движку и
+                        // хранилищу текст нужен всегда.
+                        Ok(_) => match std::fs::read(&path)
+                            .map_err(|e| format!("{path}: {e}"))
+                            .and_then(|bytes| crate::xep_0373::normalize_public_armor(&bytes))
+                        {
+                            Err(e) => active_chat_log_mut(app).push(format!("ℹ {e}")),
                             Ok(armored) => {
                                 let _ = cmd_tx.send(XmppCommand::ImportOxKey {
                                     to: to.clone(),
@@ -2747,6 +2809,96 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                         }
                     }
                 },
+                OxSub::ExportSelf { path, secret } => {
+                    // Свой ключ берём из менеджера, а не из файла вслепую:
+                    // `public.key` мог не дожить до наших дней, а менеджер
+                    // выводит публичный из секретного. Открыть его можно и без
+                    // соединения — на диск смотрим, не на сервер.
+                    match crate::xep_0373::OxManager::open_for(&app.jid) {
+                        Err(e) => active_chat_log_mut(app)
+                            .push(format!("ℹ хранилище ключей не открылось: {e}")),
+                        Ok(mgr) => {
+                            let armor = if secret {
+                                mgr.secret_key_armored()
+                            } else {
+                                mgr.public_key_armored()
+                            };
+                            match armor {
+                                Err(e) => active_chat_log_mut(app)
+                                    .push(format!("ℹ ключа пока нет ({e}) — появится после /ox publish")),
+                                Ok(armor) => {
+                                    let fpr = mgr.fingerprint().unwrap_or_default();
+                                    let written = (|| -> Result<(), String> {
+                                        if let Some(parent) =
+                                            std::path::Path::new(&path).parent()
+                                        {
+                                            if !parent.as_os_str().is_empty() {
+                                                std::fs::create_dir_all(parent)
+                                                    .map_err(|e| format!("{path}: {e}"))?;
+                                            }
+                                        }
+                                        // Секретку — только под 0600 (она без
+                                        // пароля), публичную — как обычный вывод.
+                                        if secret {
+                                            crate::secret::write_private(
+                                                std::path::Path::new(&path),
+                                                armor.as_bytes(),
+                                            )
+                                            .map_err(|e| format!("{path}: {e}"))?;
+                                        } else {
+                                            std::fs::write(&path, armor.as_bytes())
+                                                .map_err(|e| format!("{path}: {e}"))?;
+                                        }
+                                        Ok(())
+                                    })();
+                                    match written {
+                                        Err(e) => active_chat_log_mut(app)
+                                            .push(format!("⚠ {e}")),
+                                        Ok(()) => {
+                                            let log = active_chat_log_mut(app);
+                                            if secret {
+                                                log.push(format!(
+                                                    "🔑 секретный ключ (…{fpr:.16}) записан в {path} — файл без пароля, 0600: берегите от чужих глаз"
+                                                ));
+                                            } else {
+                                                log.push(format!(
+                                                    "🔑 публичный ключ (…{fpr:.16}) записан в {path}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                OxSub::ImportSelfSecret { path, force } => {
+                    match std::fs::metadata(&path) {
+                        Err(e) => active_chat_log_mut(app).push(format!("ℹ {path}: {e}")),
+                        Ok(meta) if meta.len() > MAX_OX_KEY_FILE => {
+                            active_chat_log_mut(app).push(format!(
+                                "⚠ {path}: {} байт — секретный ключ весит единицы KiB, \
+                                 читать это в ленту не буду",
+                                meta.len()
+                            ))
+                        }
+                        Ok(_) => match std::fs::read(&path) {
+                            Err(e) => active_chat_log_mut(app).push(format!("ℹ {path}: {e}")),
+                            Ok(bytes) => {
+                                // Проверка ключа, перезапись и права — на стороне
+                                // движка: там же, где живёт менеджер, который
+                                // начнёт этим ключом подписывать.
+                                let _ = cmd_tx.send(XmppCommand::ImportOxSecretKey {
+                                    bytes,
+                                    force,
+                                });
+                                active_chat_log_mut(app).push(format!(
+                                    "→ импортирую свой секретный ключ из {path}…"
+                                ));
+                            }
+                        },
+                    }
+                }
                 OxSub::Trust(jid) => {
                     let _ = cmd_tx.send(XmppCommand::TrustOxKey(jid.to_bare()));
                 }
@@ -2795,7 +2947,10 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     log.push("  /ox keys                   — что лежит в хранилище".into());
                     log.push("  /ox key <jid>              — armor-ключ (сверить вне полосы)".into());
                     log.push("  /ox import <файл> [jid]    — импортировать публичный ключ".into());
+                    log.push("  /ox import --secret [--force] <файл> — поставить свой секретный".into());
                     log.push("  /ox export [jid] <файл>    — сохранить armor на диск".into());
+                    log.push("  /ox export --self <файл>   — свой публичный ключ".into());
+                    log.push("  /ox export --secret <файл> — свой секретный (0600, без пароля)".into());
                     log.push("  /ox trust <jid>            — принять новый отпечаток".into());
                     log.push("  /ox forget <jid>           — удалить ключ из хранилища".into());
                     log.push("  /ox encrypt <off|auto|always> [jid] — режим шифрования".into());
@@ -3613,7 +3768,10 @@ mod tests {
     fn test_ox_import_отдаёт_содержимое_файла() {
         let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-").unwrap();
         let path = dir.path().join("alice.asc");
-        std::fs::write(&path, b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nxyz\n").unwrap();
+        // Ключ настоящий: на пути от файла к движку байты проходят
+        // `normalize_public_armor`, который неключ больше не пропускает.
+        let (fpr, armor) = crate::xep_0373::test_public_key();
+        std::fs::write(&path, armor.as_bytes()).unwrap();
 
         let mut app = make_app();
         app.current_target = Some("alice@localhost".into());
@@ -3627,7 +3785,11 @@ mod tests {
             }
             other => panic!("импорт уехал не той командой: {other:?}"),
         };
-        assert!(armored.contains("xyz"), "файл прочитан не целиком: {armored:?}");
+        assert_eq!(
+            crate::xep_0373::fingerprint_of_armored(&armored).ok().as_deref(),
+            Some(fpr.as_str()),
+            "ключ изменился в дороге"
+        );
     }
 
     /// Файл сверх капа не читается вовсе: публичный ключ весит единицы KiB, а
@@ -3756,7 +3918,8 @@ mod tests {
     fn test_ox_import_читает_путь_с_пробелом() {
         let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-").unwrap();
         let path = dir.path().join("my key.asc");
-        std::fs::write(&path, b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n").unwrap();
+        let (_fpr, armor) = crate::xep_0373::test_public_key();
+        std::fs::write(&path, armor.as_bytes()).unwrap();
 
         let mut app = make_app();
         app.current_target = Some("alice@localhost".into());
@@ -3768,9 +3931,184 @@ mod tests {
         );
         let cmds = drain_commands(&mut rx);
         assert!(
-            matches!(&cmds[..], [XmppCommand::ImportOxKey { armored, .. }] if armored.contains("abc")),
+            matches!(&cmds[..], [XmppCommand::ImportOxKey { armored, .. }]
+                if armored.contains("BEGIN PGP PUBLIC KEY")),
             "путь с пробелом развалился, лог: {:?}",
             active_chat_log(&app)
         );
+    }
+
+    /// Флаги не имеют прописки: `--secret`/`--force` читаются с любой стороны
+    /// от файла. При этом разбор не поддается на абсурд: `--force` без
+    /// `--secret`, второй файл, неизвестный флаг — отказ с usage.
+    #[test]
+    fn test_parse_ox_флаги_импорта_и_экспорта() {
+        assert!(
+            matches!(
+                parse_ox_sub("import --secret /tmp/ключ.asc"),
+                OxSub::ImportSelfSecret { ref path, force: false }
+                    if path == "/tmp/ключ.asc"
+            ),
+            "/ox import --secret <файл> не разбирается"
+        );
+        assert!(
+            matches!(
+                parse_ox_sub("import --force --secret /tmp/ключ.asc"),
+                OxSub::ImportSelfSecret { force: true, .. }
+            ),
+            "порядок флагов сломал разбор"
+        );
+        assert!(
+            matches!(
+                parse_ox_sub("import /tmp/ключ.asc --secret --force"),
+                OxSub::ImportSelfSecret { force: true, .. }
+            ),
+            "флаги после файла потерялись"
+        );
+        assert!(
+            matches!(parse_ox_sub("import --force /tmp/x.asc"), OxSub::Bad(_)),
+            "--force без --secret обязан отказывать"
+        );
+        assert!(
+            matches!(parse_ox_sub("import --secret a.asc b.asc"), OxSub::Bad(_)),
+            "с --секретом второй файл лишний"
+        );
+        assert!(
+            matches!(parse_ox_sub("import --шмальга a.asc"), OxSub::Bad(_)),
+            "неизвестный флаг проглочен молча"
+        );
+
+        assert!(
+            matches!(
+                parse_ox_sub("export --secret /tmp/выйдет.asc"),
+                OxSub::ExportSelf { ref path, secret: true }
+                    if path == "/tmp/выйдет.asc"
+            ),
+            "/ox export --secret <файл> не разбирается"
+        );
+        assert!(
+            matches!(parse_ox_sub("export --self out.asc"), OxSub::ExportSelf { secret: false, .. }),
+            "--self обязан выносить публичный"
+        );
+        assert!(
+            matches!(parse_ox_sub("export --self alice@x.org out.asc"), OxSub::Bad(_)),
+            "своего ключа адресом не зовут"
+        );
+        // Старые пути не двинулись.
+        assert!(
+            matches!(parse_ox_sub("import alice.asc alice@localhost"), OxSub::Import { .. }),
+            "импорт контакта развалился"
+        );
+        assert!(
+            matches!(parse_ox_sub("export alice@localhost alice.asc"), OxSub::Export { .. }),
+            "экспорт контакта развалился"
+        );
+    }
+
+    /// `/ox export --secret` выписывает секретку под 0600, `--self` —
+    /// публичный ключ; оба читаются бронёй, лента объясняет риски.
+    #[test]
+    fn test_ox_export_self_пишет_секретку_и_публичный() {
+        let _env = crate::EnvGuard::lock();
+        let config = tempfile::TempDir::with_prefix("xmpp-tui-cfg-").unwrap();
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", config.path());
+
+        let mut app = make_app();
+        let dir = crate::paths::openpgp_dir_in(config.path(), &app.jid).expect("каталог ключей");
+        {
+            let mut mgr =
+                crate::xep_0373::OxManager::open_at(&dir).expect("менеджер");
+            mgr.generate_key().expect("ключ");
+        }
+        let out = tempfile::TempDir::with_prefix("xmpp-tui-out-").unwrap();
+        let sec_path = out.path().join("секрет.asc");
+        let pub_path = out.path().join("публичный.asc");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/ox export --secret {}", sec_path.display()),
+            &mut app,
+            &tx,
+        );
+        handle_command(
+            &format!("/ox export --self {}", pub_path.display()),
+            &mut app,
+            &tx,
+        );
+
+        match saved_xdg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+
+        let sec = std::fs::read_to_string(&sec_path)
+            .expect("секретка не выписана");
+        assert!(
+            sec.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK"),
+            "под видом секретки выехало: {sec:.50}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&sec_path).expect("метаданные").permissions().mode() & 0o777,
+                0o600,
+                "секретка выписана наружу"
+            );
+        }
+        assert!(
+            std::fs::read_to_string(&pub_path)
+                .expect("публичный не выписан")
+                .starts_with("-----BEGIN PGP PUBLIC KEY BLOCK"),
+            "не публичный ключ"
+        );
+        assert_log_contains(&app, "берегите от чужих глаз");
+    }
+
+    /// `/ox import --secret` не проверяет ключ в UI — байты и флаг `--force`
+    /// уезжают движку, где живёт менеджер. Проверка на глаз (кап файла)
+    /// остаётся здесь: гигабайтный дамп не должен уходить в канал.
+    #[test]
+    fn test_ox_import_self_шлёт_байты_и_force() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-").unwrap();
+        let path = dir.path().join("secret.asc");
+        std::fs::write(&path, b"-----BEGIN PGP PRIVATE KEY BLOCK-----\nxyz\n").unwrap();
+
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/ox import --secret --force '{}'", path.display()),
+            &mut app,
+            &tx,
+        );
+        match &drain_commands(&mut rx)[..] {
+            [XmppCommand::ImportOxSecretKey { bytes, force }] => {
+                assert!(
+                    bytes.starts_with(b"-----BEGIN PGP PRIVATE"),
+                    "байты подменились: {bytes:?}"
+                );
+                assert!(force, "--force потерялся в дороге");
+            }
+            other => panic!("импорт секретки уехал не той командой: {other:?}"),
+        }
+        assert_log_contains(&app, "импортирую свой секретный ключ");
+
+        // Кап действует и здесь: файл-монстр не уезжает в канал.
+        let big = dir.path().join("дамп.bin");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_OX_KEY_FILE + 1)
+            .unwrap();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/ox import --secret {}", big.display()),
+            &mut app,
+            &tx2,
+        );
+        assert!(
+            drain_commands(&mut rx2).is_empty(),
+            "секретка сверх капа ушла движку"
+        );
+        assert_log_contains(&app, "единицы KiB");
     }
 }
