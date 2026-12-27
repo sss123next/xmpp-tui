@@ -2687,7 +2687,16 @@ use crate::test_harness::*;
 
     #[test]
     fn test_bare_command_shows_usage_not_unknown() {
-        for line in ["/say", "/target", "/join", "/leave", "/theme"] {
+        for line in [
+            "/say",
+            "/target",
+            "/join",
+            "/leave",
+            "/theme",
+            // Ветка есть, а без аргументов она отвечала «Unknown: /search» —
+            // тот же defect, что уже чинили у `/upload`.
+            "/search",
+        ] {
             let mut app = make_app();
             let (cmd_tx, _rx) = mpsc::unbounded_channel();
             handle_command(line, &mut app, &cmd_tx);

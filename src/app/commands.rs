@@ -749,7 +749,21 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 ));
             }
         }
-        "/search" if !args.is_empty() => {
+        "/search" => {
+            if args.is_empty() {
+                // Голый `/search` — не «неизвестная команда»: ветка есть,
+                // а отрицание её печатало «Unknown: /search» о команде,
+                // которая работает (тот же defect, что уже чинили у `/upload`).
+                // Человек хотел синтаксис — ему синтаксис, а не отписка
+                // «попробуй /help»: фильтров тут четыре, и угадать их нельзя.
+                active_chat_log_mut(app).push(
+                    "ℹ Usage: /search <words> [peer@example.org | from:peer@example.org] \
+                     [myself | dir:in | dir:out] [after:YYYY-MM-DD] [before:YYYY-MM-DD] \
+                     — details in /help search-syntax"
+                        .into(),
+                );
+                return;
+            }
             // `search_buffer_for` и чистит старый ответ, и заводит буфер: правило
             // живёт в одном месте, потому что результат может прийти и из сокета,
             // где этой ветки нет.

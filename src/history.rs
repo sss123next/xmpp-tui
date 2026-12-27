@@ -34,6 +34,9 @@ pub struct SearchFilter {
 ///
 /// Пример: `from:alice@example.org after:2026-12-01 привет`
 /// → текст "привет", фильтр from_jid = "alice@example.org", after = 1704067200.
+///
+/// Голый адрес контакта (`/search alice@example.org привет`) — тот же
+/// `from:`; подробности в [`jid_hint`].
 pub fn parse_search_query(input: &str) -> (String, SearchFilter) {
     let mut filter = SearchFilter::default();
     let mut terms: Vec<String> = Vec::new();
@@ -50,6 +53,12 @@ pub fn parse_search_query(input: &str) -> (String, SearchFilter) {
             if dir_lower == "in" || dir_lower == "out" {
                 filter.direction = Some(dir_lower);
             }
+        } else if let Some(peer) = jid_hint(token) {
+            if peer.eq_ignore_ascii_case("myself") {
+                filter.direction = Some("out".to_string());
+            } else {
+                filter.from_jid = Some(peer.to_string());
+            }
         } else {
             terms.push(token.to_string());
         }
@@ -57,6 +66,39 @@ pub fn parse_search_query(input: &str) -> (String, SearchFilter) {
 
     let text = terms.join(" ");
     (text, filter)
+}
+
+/// Голый токен запроса, который надо читать как **адрес контакта**, а не как
+/// слово для полнотекстового поиска.
+///
+/// Разбор знает только `from:`/`after:`/`before:`/`dir:`, а человек печатает
+/// `/search stranger@localhost p30beta`. Без этого адрес уехал бы в `MATCH`,
+/// где ищется **тело** сообщения, — и человек получил бы «ничего не найдено»
+/// о переписке, которая у него перед глазами. Тот же адрес в `from:` работает
+/// правильно; значит `/search stranger@localhost http` и
+/// `/search from:stranger@localhost http` — два разных ответа, что и выглядело
+/// как «поиск внутри контакта не работает» (Ш30).
+///
+/// Берётся любой токен с `@` (в том числе с `@` в начале — отвыкать от
+/// упоминаний не просим); ресурс в хвосте (`alice@сервер/Тел`) отбрасывается:
+/// в базе разговор лежит по булосу. Правило намеренно грубое — «слово с `@`
+/// есть адрес, остальное слово»: домен без `@` (`example.org`) остаётся
+/// обычным словом, а кириллица в адресе не запрещена — IDN-домены существуют,
+/// и `иван@яндекс.ру` человек пишет как адрес. `myself` — тоже адрес: «только
+/// мои реплики», разворачивается в `dir:out` (колонка `jid_local` одна на все
+/// разговоры и фильтром не покрыта). Ника формой `@ник` разбор не понимает:
+/// ника в базе нет — есть подпись комнатной реплики (`sender_nick`), и «Алиса»
+/// из двух комнат — две разные подписи, обещать фильтр по имени нечестно.
+fn jid_hint(token: &str) -> Option<&str> {
+    let t = token.strip_prefix('@').unwrap_or(token);
+    let bare = t.split('/').next().unwrap_or(t);
+    if bare.contains('@') {
+        return Some(bare);
+    }
+    if bare.eq_ignore_ascii_case("myself") {
+        return Some("myself");
+    }
+    None
 }
 
 /// Парсинг даты `YYYY-MM-DD` в Unix-метку (начало дня по UTC).
@@ -966,6 +1008,60 @@ impl History {
             results.push(row?);
         }
         Ok(results)
+    }
+
+    /// Поиск **внутри одного контакта**: `jid` уходит параметром в `WHERE`, а
+    /// слова — в `MATCH`. Иначе адрес искался бы в теле чужих сообщений
+    /// (FTS5-таблица построена только по `body`), и `/search stranger@localhost
+    /// слово` отвечало бы «ничего не найдено» о переписке, которая у человека
+    /// перед глазами (Ш30). Пустые `query` — «покажи, что у контакта вообще
+    /// есть»: пустой `MATCH` для FTS5 запрещён, поэтому там обычная выборка.
+    pub fn search_peer(
+        &self,
+        jid: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
+        let q = query.trim();
+        if !q.is_empty() {
+            let filter = SearchFilter {
+                from_jid: Some(jid.to_string()),
+                ..Default::default()
+            };
+            return self.search_with_context(q, limit, 3, &filter);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.jid_local, m.jid_remote, m.body AS body_hl, m.direction,
+                    m.timestamp, m.stanza_id, m.mam_id
+             FROM messages m
+             WHERE m.jid_remote = ?1
+             ORDER BY m.timestamp DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![jid.to_string(), limit as i64], |row| {
+            let body: String = row.get(3)?;
+            Ok(SearchResultItem {
+                id: row.get(0)?,
+                jid_local: row.get(1)?,
+                jid_remote: row.get(2)?,
+                body_hl: body.clone(),
+                body,
+                direction: match row.get::<_, String>(4)?.as_str() {
+                    "out" => Direction::Outgoing,
+                    _ => Direction::Incoming,
+                },
+                timestamp: row.get(5)?,
+                stanza_id: row.get(6)?,
+                mam_id: row.get(7)?,
+                context_before: vec![],
+                context_after: vec![],
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Поиск с контекстом — N строк до и после каждого совпадения.
@@ -3108,6 +3204,42 @@ mod tests {
         assert_eq!(filter.direction.as_deref(), Some("in"));
     }
 
+    /// Голый адрес контакта — фильтр, а не слово для поиска по телу.
+    ///
+    /// До Ш30 `/search stranger@localhost p30beta` означало «найди в ТЕЛАХ
+    /// строку `stranger@localhost` И строку `p30beta`»: ответ — «ничего не
+    /// найдено» о переписке, которая у человека перед глазами, тогда как
+    /// `from:stranger@localhost p30beta` работал исправно. Две записи одного
+    /// запроса не имели права отвечать по-разному.
+    #[test]
+    fn test_parse_search_query_bare_peer_jid_is_the_filter() {
+        let (text, filter) = parse_search_query("stranger@localhost p30beta");
+        assert_eq!(text, "p30beta", "адрес не должен уезжать в MATCH");
+        assert_eq!(filter.from_jid.as_deref(), Some("stranger@localhost"));
+
+        // Ресурс относится к устройству, разговор лежит по булосу.
+        let (text, filter) = parse_search_query("alice@host/Тел слово");
+        assert_eq!(text, "слово");
+        assert_eq!(filter.from_jid.as_deref(), Some("alice@host"));
+
+        // Домен без `@` — обычное слово: `/search example.org` ищет
+        // упоминание домена в текстах, а не контакт.
+        let (text, filter) = parse_search_query("example.org почта");
+        assert_eq!(text, "example.org почта");
+        assert!(filter.from_jid.is_none());
+    }
+
+    /// `myself` — «только мои реплики». Колонка `jid_local` одна на все
+    /// разговоры (аккаунт в клиенте один), поэтому контактом это не выразить;
+    /// смысл живёт в направлении.
+    #[test]
+    fn test_parse_search_query_myself_means_own_messages() {
+        let (text, filter) = parse_search_query("myself договор");
+        assert_eq!(text, "договор");
+        assert_eq!(filter.direction.as_deref(), Some("out"));
+        assert!(filter.from_jid.is_none(), "myself — не контакт");
+    }
+
     // -----------------------------------------------------------------------
     // search_with_context + filter
     // -----------------------------------------------------------------------
@@ -3147,6 +3279,37 @@ mod tests {
             .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].jid_remote, "alice@t");
+    }
+
+    /// Поиск внутри контакта: адрес идёт параметром в `WHERE`, а слова — в
+    /// `MATCH`. Пустые слова — отдельная ветка: пустой `MATCH` FTS5 запрещён,
+    /// и общий путь ответил бы «ничего не найдено» о живом разговоре, куда
+    /// человек пришёл именно за содержимым (`/search stranger@localhost`).
+    #[test]
+    fn test_search_peer_searches_inside_one_conversation() {
+        let (history, _dir) = open_test_db("search_peer");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@t", "alice@t", "hello from alice", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "bob@t", "hello from bob", Direction::Incoming, now + 1)
+            .unwrap();
+
+        let items = history.search_peer("alice@t", "hello", 10).unwrap();
+        assert_eq!(items.len(), 1, "чужая переписка не в выдаче");
+        assert_eq!(items[0].jid_remote, "alice@t");
+
+        let everything = history.search_peer("alice@t", "", 10).unwrap();
+        assert_eq!(everything.len(), 1, "пустой запрос = всё, что есть у контакта");
+        assert_eq!(everything[0].body, "hello from alice");
+        assert!(
+            history.search_peer("carol@t", "", 10).unwrap().is_empty(),
+            "у неизвестного контакта брать нечего"
+        );
     }
 
     #[test]

@@ -4775,7 +4775,20 @@ pub(crate) fn search_items(
         tracing::error!("Search refused: history lock is poisoned");
         return vec![];
     };
-    let results = match store.search_with_context(&text, 50, 3, &filter) {
+    let results = match filter.from_jid.as_deref() {
+        // Поиск внутри контакта идёт отдельным запросом: адрес попадает в
+        // `WHERE`, а не в `MATCH` (см. `History::search_peer`). Здесь только
+        // «чистый» фильтр по контакту — с `after:`/`before:`/`dir:` справляется
+        // общий путь, у `search_peer` таких параметров нет.
+        Some(jid)
+            if text.is_empty()
+                || (filter.after.is_none() && filter.before.is_none() && filter.direction.is_none()) =>
+        {
+            store.search_peer(jid, &text, 50)
+        }
+        _ => store.search_with_context(&text, 50, 3, &filter),
+    };
+    let results = match results {
         Ok(items) => items,
         Err(e) => {
             tracing::error!("Search failed: {e}");
