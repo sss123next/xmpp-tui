@@ -91,7 +91,14 @@ VirtualHost "localhost"
       "roster"; "saslauth"; "tls"; "dialback"; "carbons"; "smacks";
       "private"; "blocklist"; "vcard4"; "vcard_legacy"; "version"; "uptime";
       "time"; "ping"; "register"; "admin_adhoc";
-      "mam"; "bookmarks"; "pep"; "ibb";
+      -- "disco" здесь не для порядка: без него Prosody не отвечает на disco
+      -- вообще, в том числе на disco#items голого JID — обработчики
+      -- `iq-get/bare/…disco#items` вешает mod_disco, а mod_pep дописывает к
+      -- ним PEP-узлы через событие `account-disco-items`. Без модуля сервер
+      -- отвечал `service-unavailable` («Unhandled c2s stanza» в debug.log), и
+      -- узел OpenPGP из PEP (XEP-0373 §4) оказывался недостижим: П.31 краснел
+      -- по вине конфигурации стенда, а не кода клиента.
+      "mam"; "bookmarks"; "pep"; "ibb"; "disco";
    }
    Component "muc.localhost" "muc"
       name = "Тестовый MUC"

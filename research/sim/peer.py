@@ -34,6 +34,21 @@
                прогоны (см. про `both` выше)
   muc        — войти в комнату --to и отправить groupchat
   watch      — ничего не слать, только печатать входящее (--timeout секунд)
+  openpgp    — независимая OpenPGP-половина (XEP-0373): ключ живёт в отдельном
+               каталоге --keyring (GNUPGHOME) и сделан **gpg**, а не клиентом,
+               поэтому проверка настоящая — читает наш шифротект чужая
+               реализация. Пир публикует свой armor в PEP (`urn:xmpp:openpgp:0:
+               public-keys:<fpr>`), ждёт, пока клиент вывесит свой, достаёт его
+               оттуда же (`disco#items` + `pubsub items`) и импортирует; ждёт
+               от клиента `<openpgp>`, расшифровывает gpg-ем и печатает
+               `РАСШИФРОВАНО: <текст>` вместе с `GPG: [GNUPG:] SIG_ID/GOODSIG/
+               VALIDSIG` — это доказательство и чтения, и того, что подпись
+               сошлась; затем шлёт в ответ свой signcrypt. Перед публикацией
+               заводит --to в своём ростере (`from`): доступ к PEP-узлу сервер
+               считает по ростеру публикатора (XEP-0163 §5.3.3, модель
+               `presence`), а без записи в ростере `disco#items` отвечает
+               пустотой — клиент честно рапортует «не публикует ключей», и
+               виноват был бы клиент, которого нет.
 
 Входящий `subscribe` пир всегда подтверждает сам — без этого живой клиент
 не получал бы нашего присутствия даже после своей подписки на нас.
@@ -42,14 +57,28 @@
 """
 import argparse
 import asyncio
+import base64
+import os
+import re
+import subprocess
 import sys
 import time
 
 import slixmpp
+from slixmpp.exceptions import IqError, IqTimeout
+from slixmpp.stanza.iq import Iq
 from slixmpp.xmlstream import ET
 
 MOOD_NS = "http://jabber.org/protocol/mood"
 PUBSUB_EVENT_NS = "http://jabber.org/protocol/pubsub#event"
+PUBSUB_NS = "http://jabber.org/protocol/pubsub"
+DISCO_ITEMS_NS = "http://jabber.org/protocol/disco#items"
+OX_NS = "urn:xmpp:openpgp:0"
+OX_PUBKEYS_NS = "urn:xmpp:openpgp:0:public-keys"
+# Тот же текст, что кладёт в `<body/>` клиент (`ENCRYPTED_STUB_BODY`);
+# пир печатает его в журнал как есть — это и есть доказательство, что в
+# открытой части станции текста нет.
+OX_STUB_BODY = "This message is OpenPGP-encrypted."
 
 
 async def configure_room(plugin, room):
@@ -115,6 +144,15 @@ class Peer(slixmpp.ClientXMPP):
         # Рапорт присутствия в режиме presence — ровно один раз, на первое
         # встречное подтверждение.
         self.reported = False
+        # OpenPGP-режим: приходящие `<openpgp>` копятся здесь, пока не найден
+        # ключ клиента (без него подпись не сверить), и обрабатываются сразу,
+        # когда ключ уже в руках. Порядок на проводе не гарантирован: клиент
+        # успевает выслать маркер раньше, чем мы допросим его PEP.
+        self.ox_blobs = []
+        self.ox_peer_fpr = None
+        self.ox_ready = False
+        self.ox_pending = {}
+        self.ox_replied = False
         self.add_event_handler("session_start", self.on_start)
         self.add_event_handler("message", self.on_message)
         # Событие называется `presence_<type>` (slixmpp/basexmpp.py:830-831),
@@ -136,6 +174,12 @@ class Peer(slixmpp.ClientXMPP):
         a = self.args
         if a.mode == "watch":
             print("ГОТОВ: сессия", flush=True)
+            return
+        if a.mode == "openpgp":
+            # Вся сцена — одной задачей: публикация, ростер, поиск ключа
+            # клиента, дешифровка и ответ. В event-колбэке блокироваться
+            # нельзя (вешает джойн — см. muc-режим), поэтому в цикл.
+            asyncio.ensure_future(self.openpgp_flow())
             return
         if a.mode == "subscribe":
             self.send_presence_subscription(pto=a.to, ptype="subscribe")
@@ -245,8 +289,20 @@ class Peer(slixmpp.ClientXMPP):
         body = msg["body"]
         state = msg.get("chat_state") if msg.get("chat_state") else ""
         print(f"ВХОД: {msg['from']} {state} {body!r}", flush=True)
+        if self.args.mode == "openpgp":
+            blob = self.ox_extract_blob(msg)
+            if blob is not None:
+                # Тело при шифровании — заглушка: то, что в открытой части
+                # станции текста нет, видно прямо здесь, в журнале.
+                print(f"OPENPGP: станс от {msg['from']} несёт {len(blob)} байт "
+                      f"OpenPGP, открытое тело: {body!r}", flush=True)
+                self.ox_blobs.append((str(msg["from"]), blob))
+                if self.ox_ready:
+                    asyncio.ensure_future(self.ox_open_all())
 
     def on_iq(self, iq):
+        # Ответы на собственные запросы сюда не попадают: их забирает slixmpp
+        # (см. `ask`), и это событие — только для входящих запросов.
         # IBB сюда не доходит: xep_0047 зарегистрирован с auto_accept и
         # съедает <open/>/<data/>/<close/> раньше, чем диспатч коснётся
         # событий ('iq' с неизвестным ns slixmpp вообще не зовёт — Ш28).
@@ -314,6 +370,328 @@ class Peer(slixmpp.ClientXMPP):
         msg.send()
         print(f"ИСХОД: mood PEP {mood} ({text!r}) -> {to}", flush=True)
 
+    # ------------------------------------------------------------------
+    # OpenPGP (XEP-0373) — независимая половина на gpg
+    # ------------------------------------------------------------------
+
+    def gpg(self, *args, stdin=b""):
+        """Вызов системного gpg в отдельном GNUPGHOME.
+
+        Ключи, шифрование и дешифровку делает НЕ клиент и не slixmpp, а
+        gpg: «интероп», сыгранный одной и той же библиотекой с двух сторон,
+        ничего не проверяет.
+        """
+        env = dict(os.environ, GNUPGHOME=self.args.gnupg)
+        return subprocess.run(
+            ["gpg", "--batch", "--yes", "--no-tty", "--pinentry-mode", "loopback",
+             *args],
+            input=stdin, env=env, capture_output=True)
+
+    def ox_primary_fprs(self):
+        """Отпечатки первичных ключей кольцевой (подключей тут нет).
+
+        В `--with-colons` отпечаток идёт строкой `fpr:` и для primary, и для
+        каждого subkey; первичный — первый после строки `pub:`.
+        """
+        proc = self.gpg("--with-colons", "--list-keys")
+        fprs, want = [], False
+        for row in proc.stdout.decode(errors="replace").splitlines():
+            f = row.split(":")
+            if f[0] == "pub":
+                want = True
+            elif f[0] == "fpr" and want:
+                fprs.append(f[9])
+                want = False
+        return fprs
+
+    async def ask(self, xml, timeout=10):
+        """Отправить IQ и дождаться ответа сервера (None — только по таймауту).
+
+        `send_raw` для этого не годится, и это не догадка, а замер: на живом
+        Prosody событие `iq` не вызывается НИ РАЗУ на ответы — зонд, поднявший
+        за 30 с disco#info самого сервера, насчитал 0 событий. slixmpp забирает
+        `result`/`error` себе, и станция до обработчиков не доходит: пир видел
+        «нет ответа» ровно там, где сервер уже отдал `result` (видно в его
+        debug.log). Отсюда единственный честный путь — штатный
+        `await iq.send(timeout=)`, который возвращает станцию ответа.
+
+        Ошибку сервера slixmpp превращает в IqError; её печатаем, а не глотаем:
+        молчаливое `service-unavailable` неотличимо от «клиент не выложил
+        ключ», а это ровно тот случай, ради которого сценарий и затеян.
+        """
+        try:
+            return await Iq(self, xml=ET.fromstring(xml)).send(timeout=timeout)
+        except IqTimeout:
+            print(f"IQ: нет ответа за {timeout} с на {xml[:50]}…", flush=True)
+            return None
+        except IqError as e:
+            print(f"IQ: сервер ответил ошибкой {e.etype}/{e.condition}",
+                  flush=True)
+            return e.iq
+
+    async def openpgp_flow(self):
+        """Публикация → поиск ключа клиента → дешифровка → ответ шифром."""
+        a = self.args
+        os.makedirs(a.gnupg, exist_ok=True)
+        os.chmod(a.gnupg, 0o700)
+        known = self.ox_primary_fprs()
+        if a.fpr:
+            fpr = a.fpr
+        elif known:
+            fpr = known[0]
+            print(f"КОЛЬЦЕВАЯ: уже есть {fpr} — перегенерации нет", flush=True)
+        else:
+            # Отпечаток обязан переживать перезапуск стенда: с новым ключом
+            # прежняя запись клиента падает на TOFU («отпечаток сменился») и
+            # шифрование останавливается — прогон покраснел бы не по вине
+            # проверяемого кода.
+            proc = self.gpg("--passphrase", "", "--quick-gen-key",
+                            a.gpg_name, "default", "default", "never")
+            if proc.returncode != 0:
+                print("КЛЮЧ: gpg не создал ключ: "
+                      + proc.stderr.decode(errors="replace").strip()[-300:],
+                      flush=True)
+                return
+            fresh = [f for f in self.ox_primary_fprs() if f not in known]
+            if not fresh:
+                print("КЛЮЧ: создан, но в кольцевой не найден", flush=True)
+                return
+            fpr = fresh[0]
+        a.fpr = fpr
+        print(f"ОТПЕЧАТОК: {fpr}", flush=True)
+
+        proc = self.gpg("--armor", "--export", fpr)
+        if proc.returncode != 0:
+            print("КЛЮЧ: экспорт armor не удался: "
+                  + proc.stderr.decode(errors="replace").strip()[-300:],
+                  flush=True)
+            return
+        armor = proc.stdout.decode()
+        with open(a.key_file, "w") as fh:
+            fh.write(armor)
+        print(f"КЛЮЧ: armor {len(armor)} байт → {a.key_file}", flush=True)
+
+        # XEP-0373 §4: узел `urn:xmpp:openpgp:0:public-keys:<fpr>`, предмет с
+        # id=отпечаток и `<public-key>` внутри `<openpgp/>`.
+        node = f"{OX_PUBKEYS_NS}:{fpr}"
+        iq = await self.ask(
+            "<iq type='set' id='ox-pub-1'>"
+            f"<pubsub xmlns='{PUBSUB_NS}'>"
+            f"<publish node='{node}'>"
+            f"<item id='{fpr}'>"
+            f"<openpgp xmlns='{OX_NS}'><public-key>{armor}</public-key></openpgp>"
+            "</item></publish></pubsub></iq>")
+        print(f"PEP: публикация {node} → "
+              f"{iq['type'] if iq is not None else 'нет ответа'}", flush=True)
+
+        # Открытое приветствие + просьба подписки. Это не вежливость, а
+        # протокольная необходимость: доступ к PEP-узлу сервер считает по
+        # ростеру публикатора (XEP-0163 §5.3.3, модель `presence`), а записи
+        # в ростере пира не появятся, пока клиент сам не попросит подписку.
+        # Просьбу он шлёт сам — implicit subscription RFC 6121 §3.2 на первое
+        # личное сообщение (`implicit_subscribe` в `src/xmpp/mod.rs`), а пир
+        # подтверждает её автоматически (`on_presence`). Вот с этого момента
+        # `disco#items` и начинает отвечать.
+        hello = self.Message(sto=a.to, stype="chat")
+        hello["body"] = a.text
+        hello.send()
+        print(f"ИСХОД: открытое приветствие → {a.to}: {a.text!r}", flush=True)
+        self.send_presence_subscription(pto=a.to, ptype="subscribe")
+        print("ИСХОД: subscribe ->", a.to, flush=True)
+
+        got = await self.ox_find_client_key()
+        if got is None:
+            print("PEP: ключ клиента не найден — входящие расшифруем, "
+                  "подпись сверить будет нечем", flush=True)
+        else:
+            self.ox_peer_fpr = got
+            self.ox_ready = True
+        if a.reply_now and self.ox_peer_fpr:
+            # Ответ, не дожидаясь маркера: сценарию после рестарта нужно
+            # проверить только одно — читает ли клиент шифротекст ключом,
+            # загруженным с диска. Ждать для этого его исходящее — значило бы
+            # проверять заодно и отправку, то есть ровно то, что уже
+            # проверено в p31-ox-encrypt.
+            self.ox_replied = True
+            self.ox_send_encrypted(a.reply, self.ox_peer_fpr)
+            if a.exit_after_reply > 0:
+                asyncio.ensure_future(self.ox_go_away())
+        await self.ox_open_all()
+
+    async def ox_find_client_key(self):
+        """disco#items → pubsub items → armor → gpg --import (XEP-0373 §4).
+
+        Клиент публикует ключ по команде, а не по таймеру, поэтому опрос с
+        дедлайном, а не одна попытка: иначе гонка стартов решилась бы
+        временем, а не протоколом.
+        """
+        a = self.args
+        deadline = time.time() + a.key_deadline
+        attempt = 0
+        while time.time() < deadline:
+            attempt += 1
+            iq = await self.ask(
+                f"<iq type='get' to='{a.to}' id='ox-disco-{attempt}'>"
+                f"<query xmlns='{DISCO_ITEMS_NS}'/></iq>")
+            nodes = []
+            if iq is not None:
+                for item in iq.xml.iter(f"{{{DISCO_ITEMS_NS}}}item"):
+                    node = item.get("node") or ""
+                    if node.startswith(OX_PUBKEYS_NS + ":"):
+                        nodes.append(node)
+            if not nodes:
+                print(f"PEP: у {a.to} пока нет узла OpenPGP "
+                      f"(попытка {attempt})", flush=True)
+                await asyncio.sleep(2)
+                continue
+            node = nodes[0]
+            print(f"PEP: узел {node}", flush=True)
+            iq = await self.ask(
+                f"<iq type='get' to='{a.to}' id='ox-items-{attempt}'>"
+                f"<pubsub xmlns='{PUBSUB_NS}'>"
+                f"<items node='{node}'/></pubsub></iq>")
+            armor = ""
+            if iq is not None:
+                # Формат два. Легаси `<openpgp><public-key>`armor` — публикуем
+                # так сами (и клиент читает эту ветку). Спековый §4.1
+                # `<pubkey><data>` base64 — публикует клиент; без её разбора
+                # клиентский узел оставался бы пустым при живом PEP.
+                for pk in iq.xml.iter(f"{{{OX_NS}}}public-key"):
+                    armor = (pk.text or "").strip()
+                    if armor:
+                        break
+            if not armor and iq is not None:
+                for pk in iq.xml.iter(f"{{{OX_NS}}}pubkey"):
+                    for d in pk.iter(f"{{{OX_NS}}}data"):
+                        raw = "".join((d.text or "").split())
+                        try:
+                            armor = base64.b64decode(raw).decode("utf-8", "replace").strip()
+                        except Exception:
+                            continue
+                        if armor:
+                            break
+                    if armor:
+                        break
+            if not armor:
+                print("PEP: в узле нет ни `<public-key>`, ни `<pubkey><data>` "
+                      "— ждём дальше", flush=True)
+                await asyncio.sleep(2)
+                continue
+            with open(a.client_key_file, "w") as fh:
+                fh.write(armor + "\n")
+            if self.gpg("--import", stdin=armor.encode()).returncode != 0:
+                print("PEP: gpg не принял ключ клиента", flush=True)
+                return None
+            # Отпечаток читается прямо из брони, а не диффом кольцевой: на
+            # втором прогоне ключ клиента уже в keyring, gpg молча отвечает
+            # «не изменено», список «свежих» пуст — и пир объявлял существующий
+            # ключ «не найденным», глухо молчал на входящий шифротекст и
+            # красил весь П.31 (прогон 2026-12-27).
+            rep = self.gpg("--with-colons", "--show-keys", stdin=armor.encode())
+            fpr = next((row.split(":")[9] for row in
+                        rep.stdout.decode(errors="replace").splitlines()
+                        if row.startswith("fpr:") and len(row.split(":")) > 9),
+                       None)
+            print(f"PEP: ключ клиента импортирован → {a.client_key_file}"
+                  + (f" (отпечаток {fpr})" if fpr else " (отпечаток не прочитан)"),
+                  flush=True)
+            return fpr
+        print(f"PEP: за {a.key_deadline} с узла OpenPGP у {a.to} не дождались",
+              flush=True)
+        return None
+
+    def ox_extract_blob(self, msg):
+        """Бинарный OpenPGP-блоб из `<openpgp><payload>base64</payload></openpgp>`.
+
+        Профиль клиента (и наш) держит base64 в `<payload>`-потомке, а не
+        текстом самого `<openpgp/>`, как §3 спеки; читаем обе раскладки, чтобы
+        пир не отверг станс другой реализации.
+        """
+        for el in msg.xml.iter(f"{{{OX_NS}}}openpgp"):
+            texts = [(c.text or "").strip()
+                     for c in el.iter(f"{{{OX_NS}}}payload")]
+            text = next((t for t in texts if t), (el.text or "").strip())
+            if not text:
+                continue
+            try:
+                return base64.b64decode(text)
+            except Exception as e:
+                print(f"OPENPGP: base64 не разобрался ({e})", flush=True)
+                return None
+        return None
+
+    async def ox_open_all(self):
+        while self.ox_blobs:
+            frm, blob = self.ox_blobs.pop(0)
+            self.ox_open_one(frm, blob)
+
+    def ox_open_one(self, frm, blob):
+        """Расшифровать пришедший контейнер и показать, что внутри.
+
+        Статус gpg (`[GNUPG:] GOODSIG/VALIDSIG/ERRSIG/NO_PUBKEY`) печатается
+        отдельными строками: он и есть доказательство, что подпись под
+          шифротекстом сошлась с ключом отправителя, а не «дешифровка
+        вернула какие-то байты».
+        """
+        proc = self.gpg("--status-fd", "2", "--decrypt", stdin=blob)
+        if proc.returncode == 0:
+            print(f"РАСШИФРОВАНО: {proc.stdout.decode('utf-8', 'replace')}",
+                  flush=True)
+        else:
+            print(f"РАСШИФРОВАНО: НЕ ВЫШЛО (код {proc.returncode})", flush=True)
+        for row in proc.stderr.decode(errors="replace").splitlines():
+            if "[GNUPG:]" in row and any(k in row for k in
+                                         ("GOODSIG", "VALIDSIG", "ERRSIG",
+                                          "NO_PUBKEY", "TRUST_")):
+                print("GPG:", row.strip()[:200], flush=True)
+        if self.ox_ready and not self.ox_replied and proc.returncode == 0:
+            self.ox_replied = True
+            self.ox_send_encrypted(self.args.reply, self.ox_peer_fpr)
+            if self.args.exit_after_reply > 0:
+                asyncio.ensure_future(self.ox_go_away())
+
+    async def ox_go_away(self):
+        """Уйти через N секунд после ответа.
+
+        Пир поднимается `nohup … &` и переживает свой `sh:`-шаг; без ухода он
+        досиживал до `--timeout`, оставаясь сиротой после драйвера и держал
+        сокет — следующий прогон видел живое соединение там, где его уже не
+        должно быть.
+        """
+        await asyncio.sleep(self.args.exit_after_reply)
+        print("ГОТОВ: сцена сыграна, пир уходит", flush=True)
+        self.disconnect()
+        await asyncio.sleep(0.3)
+        os._exit(0)
+
+    def ox_send_encrypted(self, text, recipient_fpr):
+        """signcrypt от gpg: подписать своим и зашифровать на ключ клиента."""
+        if not recipient_fpr:
+            print("ШИФР: ключа клиента нет — отвечать шифротекстом нечем",
+                  flush=True)
+            return
+        # Без «!» на хвосте: он велит gpg не искать шифрующий подключ и
+        # брать ключ как назван — а первичный ключ клиента [SC] для
+        # шифрования непригоден («Непригодный открытый ключ», прогон
+        # П.31 2026-12-27). Полный 40-символьный отпечаток первичного
+        # ключа и так исключает чужую кольцевую.
+        proc = self.gpg("--trust-model", "always", "--compress-algo", "zip",
+                        "--recipient", recipient_fpr,
+                        "--local-user", self.args.fpr,
+                        "--sign", "--encrypt", "--output", "-",
+                        stdin=text.encode("utf-8"))
+        if proc.returncode != 0:
+            print("ШИФР: gpg не зашифровал", flush=True)
+            return
+        b64 = base64.b64encode(proc.stdout).decode()
+        self.send_raw(
+            f"<message to='{self.args.to}' type='chat'>"
+            f"<body>{OX_STUB_BODY}</body>"
+            f"<openpgp xmlns='{OX_NS}'>"
+            f"<payload xmlns='{OX_NS}'>{b64}</payload></openpgp></message>")
+        print(f"ИСХОД: signcrypt → {self.args.to} ({len(proc.stdout)} байт "
+              f"OpenPGP, {len(b64)} base64), plaintext: {text!r}", flush=True)
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -345,6 +723,26 @@ def main():
     p.add_argument("--report-after", type=float, default=5.0,
                    help="страховочная задержка рапорта в presence-режиме, сек "
                         "(0 — рапортовать только по подписочной станции)")
+    # --- openpgp-режим ---
+    p.add_argument("--gnupg", default="/tmp/peer-gnupghome",
+                   help="GNUPGHOME кольцевой пира (создаётся, ключ генерируется один раз)")
+    p.add_argument("--gpg-name", default="Peer Bot <peer@localhost>",
+                   help="UID генерируемого ключа")
+    p.add_argument("--fpr", default="",
+                   help="отпечаток ключа пира (пусто — взять из кольцевой или создать)")
+    p.add_argument("--key-file", default="/tmp/peer-ox.asc",
+                   help="куда положить armor публичного ключа пира")
+    p.add_argument("--client-key-file", default="/tmp/client-ox.asc",
+                   help="куда сохранить armor ключа клиента, вытащенный из его PEP")
+    p.add_argument("--key-deadline", type=float, default=60.0,
+                   help="сколько секунд опрашивать PEP клиента на узел OpenPGP")
+    p.add_argument("--reply", default="ОТ-ПИРА-СКВОЗЬ-GPG",
+                   help="текст, который пир зашифрует и пришлёт клиенту")
+    p.add_argument("--reply-now", action="store_true",
+                   help="ответить шифром сразу, как только найден ключ клиента, "
+                        "не дожидаясь входящего шифротекста (сценарий после рестарта)")
+    p.add_argument("--exit-after-reply", type=float, default=0.0,
+                   help="уйти через N секунд после отправки шифротекста (0 — сидеть до --timeout)")
     a = p.parse_args()
     if a.text_bytes:
         # Размер считаем в байтах UTF-8, не в знаках: кап на стороне клиента

@@ -1,0 +1,38 @@
+# Конфиг стенда для П.31 (OpenPGP, XEP-0373): тот же tester@localhost, что и в
+# sim-1.toml, но с включённым OpenPGP.
+#
+# Порты Prosody выводятся из расположения стенда: живой инстанс слушает 5292
+# (5222 держит прошлый инстанс — drive.sh выводит порт пира из этой же строки
+# `port`, поэтому расхождение сюда не закрадывается).
+#
+# `auto_publish = false` — не为了方便, а по существу: публикация ключа должна
+# быть следствием команды `/ox publish`, иначе сценарий проверял бы только
+# автопубликацию, а команды публикации не существовало бы ни в одной проверке.
+#
+# `encrypt = "off"` — стартовое состояние; режим `always` ставится сценарием
+# через `/ox encrypt always`, чтобы попутно проверить саму команду.
+
+[[account]]
+jid = "tester@localhost"
+password_command = ["/run/current-system/sw/bin/echo", "секрет123"]
+
+  [account.network]
+  server = "127.0.0.1"
+  port = 5292
+  tls = "disabled"
+
+  [account.mam]
+  enabled = true
+  max_stanzas = 50
+  overlap_minutes = 0
+
+  [account.openpgp]
+  enabled = true
+  auto_publish = false
+  encrypt = "off"
+
+[ui]
+roster_width = 24
+
+[control]
+enabled = true

@@ -1,0 +1,146 @@
+# П.31 — OpenPGP end-to-end против независимой реализации (Prosody 13.0.8).
+#
+# Чем это НЕ является. Юнит-тесты шагов 1–6 проверяли OpenPGP крейтом `pgp` с
+# обеих сторон: `OxManager` шифровал сам себе и сам себя читал. Такой тест
+# ловит регрессии в собственной логике, но не замечает, что шифротекст никто
+# чужой не откроет, — а это ровно тот способ, каким OX ломается у живых людей.
+# Здесь вторую половину делает системный gpg 2.4 в отдельной кольцевой
+# (`--gnupg`), а не `pgp`: он генерирует свой ключ, публикует его в PEP,
+# читает НАШ шифротекст, проверяет НАШУ подпись и отвечает своим signcrypt.
+#
+# Что считается доказанным (артефакты в $R, `check:`-строки внизу):
+#   (а) gpg прочитал наш шифротект           → `РАСШИФРОВАНО: <маркер>`
+#   (б) подпись под ним сошлась с нашим ключом → `[GNUPG:] GOODSIG/VALIDSIG`
+#   (в) текста в открытой части нет            → открытое тело = заглушка +
+#                                                срез серверного журнала без маркера
+#   (г) клиент достал ключ пира из его PEP    → `/ox fetch` + ключ в хранилище
+#   (д) клиент прочитал шифротекст пира и показал его в ленте → `wait-line:`
+#   (е) ключи на диске закрыты для чужих      → 0600 на secret.key
+#
+# ГОНКИ, решённые порядком сценария, а не паузами:
+#   * пир публикует ключ ДО открытого приветствия, а клиент берёт его после
+#     `wait-line:` на это приветствие — значит узел к моменту `/ox fetch` уже
+#     существует, и пустой ответ означает отказ сервера, а не опоздание;
+#   * доступ к чужому PEP сервер считает по ростеру публикатора (XEP-0163
+#     §5.3.3, модель `presence`), поэтому между приветствием и `/ox fetch`
+#     обязана состояться implicit-подписка клиента (RFC 6121 §3.2) и её
+#     автоматическое подтверждение пиром — на это отведён `pause:5`;
+#   * клиент публикует свой ключ командой, пир опрашивает его PEP до
+#     `--key-deadline` — кто раньше успеет, значения не имеет.
+#
+# Проспекты на будущее, о которых этот прогон молчит сознательно: история на
+# диске остаётся открытым текстом (решение, см. README), комнаты шифрованию не
+# подлежат, и PEP-узел виден всем, кто пиру подписан, — это XEP-0163, а не баг.
+#
+# Просьба к читающему артефакты: `--timeout 300` — это потолок жизни пира, а
+# не длительность сцены; пир уходит сам через 10 с после ответа
+# (`--exit-after-reply`), иначе он переживал бы драйвера и держал сокет.
+
+#Prosody 13.0.8 (:5292), sim-ox.toml, tester@localhost ↔ peer@localhost;
+#SIM_CLIENT_ENV=RUST_LOG=debug; артефакты — $S/run-p31.
+wait-socket:30
+pause:6
+cap:старт
+# Метка среза серверного журнала. Отрицательная проверка «маркера нет на
+# проводе» обязана смотреть ТОЛЬКО на байты этого прогона: debug.log дописывается
+# из прогона в прогон, и маркер вчерашнего запуска сделал бы проверку
+# вечно красной — а соблазн «просто убрать проверку» ровно поэтому и возникает.
+sh:stat -c%s "$SIM_ROOT/prosody/logs-sim/debug.log" > "$R/dbg-off.txt"
+# То же для журнала клиента: xmpp-tui.log дописывается из прогона в прогон,
+# и отрицательные проверки («отказов дешифровки нет») без среза смотрели бы
+# на все прошлые прогоны сразу.
+sh:stat -c%s "$LIVE" > "$R/log-off.txt" 2>/dev/null || echo 0 > "$R/log-off.txt"
+raw:/ox status
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:ox-до-публикации
+raw:/ox publish
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+# Вердикт сервера (событие OxKeyPublished) ждём здесь, а не в 120-секундном
+# таймауте пира: мёртвый узел обязан свалить сценарий на месте поломки.
+wait-line:PEP: ключ
+pause:2
+cap:ключ-опубликован
+raw:/open peer@localhost
+pause:1
+ctl:Enter
+wait-line:▸ peer@localhost
+sh:nohup nix-shell -p python313Packages.slixmpp --command "python3 $REPO/research/sim/peer.py --jid peer@localhost --host 127.0.0.1 --port $SIM_PEER_PORT --mode openpgp --to tester@localhost --text ПРИВЕТ-ОТ-ПИРА --reply ОТ-ПИРА-СКВОЗЬ-GPG --gnupg /tmp/p31-gnupghome --key-file $R/peer-ox.asc --client-key-file $R/client-from-pep.asc --key-deadline 120 --timeout 300 --exit-after-reply 10" > "$R/peer.log" 2>&1 & echo "пир поднят"
+wait-line:ПРИВЕТ-ОТ-ПИРА
+pause:5
+cap:приветствие-пира
+raw:/ox fetch peer@localhost
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+wait-line:ключей OpenPGP получено
+cap:ключ-пира-в-хранилище
+raw:/ox keys
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:1
+cap:список-ключей
+raw:/ox key peer@localhost
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:1
+cap:armor-ключа-пира
+raw:/ox encrypt always
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:1
+cap:режим-always
+raw:П31-МАРКЕР-ОТ-ТЕСТЕРА
+pause:1
+ctl:Enter
+wait-line:ОТ-ПИРА-СКВОЗЬ-GPG
+pause:4
+cap:двусторонний-обмен
+raw:/ox status
+pause:1
+ctl:Enter
+pause:1
+ctl:Enter
+pause:2
+cap:ox-после
+# (а) независимая реализация прочитала наш шифротект
+check:grep -q 'РАСШИФРОВАНО: П31-МАРКЕР-ОТ-ТЕСТЕРА' "$R/peer.log"
+# (б) и подпись под ним верна именно от нашего ключа, а не «дешифровка
+# вернула какие-то байты»
+check:grep -q 'GOODSIG' "$R/peer.log" && grep -q 'VALIDSIG' "$R/peer.log"
+# (в1) в открытой части нашей станции — заглушка, а не текст
+check:grep -q "открытое тело: 'This message is OpenPGP-encrypted.'" "$R/peer.log"
+# (в2) на проводе маркера нет. Положительную половину («станция с нашим
+# шифроблобом всё-таки ушла») по debug.log не доказать: Prosody печатает там
+# только теги, а `urn:xmpp:openpgp:0` попадала в срез из pep-строк про УЗЕЛ
+# ПИРА — три красных прогона давали этой проверке зелёный свет при мёртвом
+# клиентском узле. Доказательство доставки — сам получатель: пир обязан
+# объявить о приёме нашего блоба.
+check:of=$(cat "$R/dbg-off.txt"); tail -c +$((of+1)) "$SIM_ROOT/prosody/logs-sim/debug.log" > "$R/dbg-slice.txt"; ! grep -q 'П31-МАРКЕР-ОТ-ТЕСТЕРА' "$R/dbg-slice.txt"
+check:grep -Eq 'OPENPGP: станс от tester@localhost[^ ]* несёт [0-9]+ байт' "$R/peer.log"
+# (г) клиент сам достал ключ пира из PEP и положил в хранилище
+check:grep -q 'PEP: ключ клиента импортирован' "$R/peer.log"
+check:ls "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/keys" | grep -qi '\.asc$'
+# armor ключа пира показан на экране — его человек сверяет вне полосы
+check:grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$R/pane-armor-ключа-пира.txt"
+# (д) обратный ход: шифротекст пира расшифрован и показан (это `wait-line:`
+# выше), а отказов дешифровки и ложных подписей в журнале нет ни одной
+check:grep -q 'ИСХОД: signcrypt' "$R/peer.log"
+check:off=$(cat "$R/log-off.txt" 2>/dev/null || echo 0); tail -c +$((off+1)) "$LIVE" > "$R/log-slice.txt"; ! grep -q 'сообщение не расшифровано' "$R/log-slice.txt"
+check:! grep -q 'OX signature INVALID' "$R/log-slice.txt"
+check:! grep -q 'НЕ отправлено (OpenPGP)' "$R/log-slice.txt"
+# (е) приватные материалы закрыты от чужих чтений
+check:test "$(stat -c%a "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/secret.key")" = 600
