@@ -93,6 +93,11 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   enabled = false
   # Auto-publish public key via PEP on connect.
   auto_publish = false
+  # Encrypt 1:1 message bodies: "off" (sign only, as before), "auto" (encrypt
+  # when the contact's public key is known, plaintext otherwise), "always"
+  # (never leak plaintext — a message to a contact without a known key is not
+  # sent at all). Groupchat messages are only ever signed.
+  encrypt = "off"
 
   [account.upload]
   # HTTP File Upload (XEP-0363) — enabled by default.

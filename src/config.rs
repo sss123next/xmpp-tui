@@ -724,6 +724,25 @@ fn default_mam_log_muc() -> bool {
     false
 }
 
+/// Режим шифрования исходящих 1-на-1 (`account.openpgp.encrypt`).
+///
+/// Дефолт — `off`: обновление клиента не должно включать шифрование само, у
+/// собеседника может не быть ключа, а молча зашифрованное ему сообщение читает
+/// только он.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub enum OxEncryptMode {
+    /// Только подпись, как раньше.
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// Шифровать, если ключ собеседника есть; нет ключа — открыть текст.
+    #[serde(rename = "auto")]
+    Auto,
+    /// Шифровать всегда: без ключа собеседника сообщение не уходит вовсе.
+    #[serde(rename = "always")]
+    Always,
+}
+
 /// Настройки OpenPGP (XEP-0373).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -734,6 +753,9 @@ pub struct OxConfig {
     /// Автоматически публиковать публичный ключ через PEP при подключении.
     #[serde(default)]
     pub auto_publish: bool,
+    /// Шифровать тело исходящих 1-на-1: `"off" | "auto" | "always"`.
+    #[serde(default)]
+    pub encrypt: OxEncryptMode,
 }
 
 /// Настройки PEP-букмарков (XEP-0402).
@@ -1224,6 +1246,54 @@ tls = "super-duper"
         }
         let w: Wrapper = toml::from_str("tls = \"disabled\"").expect("disabled");
         assert!(matches!(w.tls, TlsPolicy::Disabled));
+    }
+
+    // -----------------------------------------------------------------------
+    // openpgp.encrypt (XEP-0373, Ш3)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ox_encrypt_deser_off_auto_always() {
+        // TOML требует структуру, не голое значение; тестируем в контексте поля.
+        #[derive(Deserialize)]
+        struct Wrapper {
+            openpgp: OxConfig,
+        }
+        for (lit, want) in [
+            ("off", OxEncryptMode::Off),
+            ("auto", OxEncryptMode::Auto),
+            ("always", OxEncryptMode::Always),
+        ] {
+            let w: Wrapper = toml::from_str(&format!("openpgp = {{ encrypt = \"{lit}\" }}"))
+                .unwrap_or_else(|e| panic!("encrypt = \"{lit}\" обязана разбираться: {e}"));
+            assert_eq!(w.openpgp.encrypt, want);
+        }
+    }
+
+    #[test]
+    fn test_ox_encrypt_absent_means_off() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            openpgp: OxConfig,
+        }
+        let w: Wrapper = toml::from_str("openpgp = { enabled = true }").expect("пустой openpgp");
+        assert_eq!(
+            w.openpgp.encrypt,
+            OxEncryptMode::Off,
+            "обновление клиента не вправе включать шифрование само"
+        );
+    }
+
+    #[test]
+    fn test_ox_encrypt_rejects_garbage() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            openpgp: OxConfig,
+        }
+        assert!(
+            toml::from_str::<Wrapper>("openpgp = { encrypt = \"давай\" }").is_err(),
+            "выдуманное значение encrypt не обязан кто-то молча трактовать как off"
+        );
     }
 
     // -----------------------------------------------------------------------

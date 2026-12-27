@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use xmpp_parsers::jid::BareJid;
 
+use crate::config::OxEncryptMode;
 use crate::xep_0373::OxManager;
 
 /// Кэш публичных ключей контактов (BareJid → ASCII-armored public key).
@@ -13,6 +14,8 @@ pub type OxKeyCache = HashMap<BareJid, String>;
 pub struct OxState {
     /// OX включён в конфиге аккаунта.
     pub enabled: bool,
+    /// Режим шифрования исходящих (`account.openpgp.encrypt`).
+    pub encrypt: OxEncryptMode,
     /// Менеджер ключей (генерация, подпись, верификация).
     pub manager: Option<OxManager>,
     /// Кэш публичных ключей контактов (BareJid → ASCII-armor).
@@ -23,7 +26,7 @@ impl OxState {
     /// Открыть OX-состояние по конфигу аккаунта. `jid` — bare JID: ключи
     /// живут в каталоге аккаунта, иначе два аккаунта подписывались бы одним
     /// профилем.
-    pub fn from_config(jid: &str, ox_enabled: bool) -> Self {
+    pub fn from_config(jid: &str, ox_enabled: bool, encrypt: OxEncryptMode) -> Self {
         let manager = if ox_enabled {
             match OxManager::open_for(jid) {
                 Ok(mut mgr) => {
@@ -42,6 +45,7 @@ impl OxState {
         };
         OxState {
             enabled: ox_enabled,
+            encrypt,
             manager,
             key_cache: OxKeyCache::new(),
         }

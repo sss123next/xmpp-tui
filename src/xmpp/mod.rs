@@ -31,7 +31,7 @@ use xmpp_parsers::{
     stanza::Stanza,
 };
 
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, OxEncryptMode};
 use crate::xep_0363::{self, FtCommand, FtEvent};
 use crate::xep_0334::{payloads_no_store, stanza_no_store};
 use crate::xep_0441::{parse_prefs, prefs_get_xml};
@@ -44,7 +44,8 @@ use crate::history::{
 };
 use crate::xep_0373::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored,
-    ox_incoming, ox_payload_from_element, ox_payload_kind, OxIncoming, OxManager, OxPayloadKind,
+    ox_incoming, ox_payload_from_element, ox_payload_kind, ENCRYPTED_STUB_BODY, OxIncoming,
+    OxManager, OxPayloadKind,
 };
 
 /// Поисковый кеш на 20 запросов (FIFO). Ключ — строка запроса + фильтры.
@@ -243,6 +244,15 @@ pub enum XmppEvent {
     /// нужного ключа, блоб битый, ключ собеседника не совпадает с шифрованным.
     /// Тело остаётся заглушкой, `reason` — человеку в статус-буфер.
     OxUndecryptable { from: Jid, reason: String },
+    /// Исходящее сообщение НЕ отправлено политикой (XEP-0373): `encrypt =
+    /// "always"`, а открытого ключа собеседника нет — или шифрование сорвалось.
+    /// Молчаливый plaintext здесь был бы ровно той ложью, ради которой `always`
+    /// и включают: человек ждёт отказа, а не утечки.
+    OxEncryptRefused { jid: Jid, reason: String },
+    /// При `encrypt = "auto"` ключ собеседника не найден, и тело ушло открытым.
+    /// TUI говорит об этом не чаще раза на контакт — иначе лента авто-режима
+    /// превращается в одну повторяющуюся строку.
+    OxEncryptUnencrypted { jid: Jid },
     /// Статус Stream Management (XEP-0198).
     SmStatus { active: bool, resumed: bool },
     /// Статус OpenPGP для XMPP (XEP-0373).
@@ -1071,7 +1081,8 @@ async fn run(
     warn_about_tls(&account.network.tls, &account.network.tls_pins, event_tx);
 
     // OX (XEP-0373) — инициализация
-    let mut ox_state = OxState::from_config(bare_jid.as_str(), account.openpgp.enabled);
+    let mut ox_state =
+        OxState::from_config(bare_jid.as_str(), account.openpgp.enabled, account.openpgp.encrypt);
 
     // Основной reconnect-цикл
     #[allow(unused_assignments)]
@@ -1399,24 +1410,46 @@ async fn run(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body, groupchat, id }) => {
-                            let id = send_message(&mut client, &to, &body, &current_mood, ox_state.manager_ref(), groupchat, id).await;
-                            // В историю — с `@id` ушедшей станции: по нему
-                            // carbon-копия и архивная копия того же сообщения не
-                            // заведут вторую строку.
-                            let ids = id.map(|v| vec![(v, IdKind::Origin)]).unwrap_or_default();
-                            store_message(
-                                history,
-                                &account.jid,
-                                &to.to_string(),
-                                &body,
-                                Direction::Outgoing,
-                                None,
-                                &ids,
-                                // Автора не указываем: адрес с ресурсом нам
-                                // здесь неизвестен — `@id` станции рисует
-                                // сервер, а наш `jid_local` уже лежит в строке.
-                                &Author::UNKNOWN,
-                            );
+                            match send_message(&mut client, &to, &body, &current_mood, &ox_state, groupchat, id).await {
+                                Err(reason) => {
+                                    // Политика не пустила станцию в сеть. В
+                                    // историю — ничего: записать то, чего не
+                                    // было, значит соврать архиву.
+                                    let _ = event_tx.send(XmppEvent::OxEncryptRefused {
+                                        jid: to.clone(),
+                                        reason,
+                                    });
+                                }
+                                Ok((id, plan)) => {
+                                    // В историю — с `@id` ушедшей станции: по
+                                    // нему carbon-копия и архивная копия того
+                                    // же сообщения не заведут вторую строку.
+                                    // Сюда всегда летит ОРИГИНАЛЬНЫЙ текст, а
+                                    // не заглушка из `<body/>`: лента и поиск
+                                    // читаются человеком, а не собеседником.
+                                    let ids = id.map(|v| vec![(v, IdKind::Origin)]).unwrap_or_default();
+                                    store_message(
+                                        history,
+                                        &account.jid,
+                                        &to.to_string(),
+                                        &body,
+                                        Direction::Outgoing,
+                                        None,
+                                        &ids,
+                                        // Автора не указываем: адрес с ресурсом нам
+                                        // здесь неизвестен — `@id` станции рисует
+                                        // сервер, а наш `jid_local` уже лежит в строке.
+                                        &Author::UNKNOWN,
+                                    );
+                                    if plan == OxSendPlan::Plaintext {
+                                        // Ключа нет, текст ушёл. Повторы
+                                        // отсекает TUI — ровно раз на контакт.
+                                        let _ = event_tx.send(XmppEvent::OxEncryptUnencrypted {
+                                            jid: to.to_bare().into(),
+                                        });
+                                    }
+                                }
+                            }
                         }
                         Some(XmppCommand::SendStanza(stanza)) => {
                             if let Err(e) = client.send_stanza(stanza).await {
@@ -3242,31 +3275,92 @@ fn body_message(to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option
     (msg, id)
 }
 
+/// Решение о судьбе тела исходящей станции — чистая функция: режим из конфига
+/// × наличие ключа, без соединения и ключей на диске. Ветка в cmd-цикле
+/// обязана остаться тонкой, а проверять здесь есть чего: тихий plaintext там,
+/// где человек просил `always`, — ровно та ложь, ради которой `always` и
+/// включают.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OxSendPlan {
+    /// Как до шифрования: `<body/>` текстом, рядом detached-подпись.
+    Sign,
+    /// `<body/>` — заглушка, а в `<openpgp/>` лежит signcrypt-блоб.
+    Encrypt,
+    /// Текст ушёл открытым: ключа нет, режим `auto` (предупредить 1×/контакт).
+    Plaintext,
+    /// Не отправлять вовсе: `always`, а шифровать не на что.
+    Refused,
+}
+
+fn ox_encrypt_plan(mode: OxEncryptMode, groupchat: bool, can_encrypt: bool) -> OxSendPlan {
+    // Комната — не адресат: ключ у каждого участника свой, а ключа у
+    // `room@conf` не бывает в принципе. В MUC остаётся только подпись.
+    if groupchat {
+        return OxSendPlan::Sign;
+    }
+    match mode {
+        OxEncryptMode::Off => OxSendPlan::Sign,
+        OxEncryptMode::Auto if can_encrypt => OxSendPlan::Encrypt,
+        OxEncryptMode::Auto => OxSendPlan::Plaintext,
+        OxEncryptMode::Always if can_encrypt => OxSendPlan::Encrypt,
+        OxEncryptMode::Always => OxSendPlan::Refused,
+    }
+}
+
 /// Отправить тело: 1-на-1 или в комнату — см. [`body_message`].
 /// Если `current_mood` установлен — добавляет `<mood>`-элемент (XEP-0107).
-/// Если `ox_manager` установлен — подписывает тело сообщения (XEP-0373).
+/// OpenPGP (XEP-0373): при активном менеджере тело подписывается, а режим
+/// `encrypt` решает, уйдёт ли оно ещё и зашифрованным — см. [`ox_encrypt_plan`].
 ///
-/// Возвращаем id ушедшей станции (или `None` при сбое отправки), чтобы
-/// записать его в базу.
-async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_manager: Option<&OxManager>, groupchat: bool, pregenerated_id: Option<String>) -> Option<String> {
-    // Подпись — единственная часть станции, требующая ключей; собираем её
-    // здесь, чтобы [`body_message`] осталась чистой и проверяемой без соединения.
-    let sig = match ox_manager {
-        Some(mgr) => match mgr.sign(body.as_bytes()) {
-            Ok(sig) => Some(sig),
-            Err(_) => {
-                tracing::warn!("OX signing failed for message to {to}");
-                None
-            }
-        },
-        None => None,
+/// `Ok((id, plan))` — станция отправлена (`id` `None` при сбое отправки);
+/// план нужен вызывающему для предупреждений TUI. `Err(reason)` — станция НЕ
+/// отправлена политикой (`always` без ключа) или сорвалось шифрование.
+/// Откатом к plaintext это не является: `always` оплачивается отказом, а не
+/// утечкой, а полушифрование, включающееся урывками когда rPGP не в духе, —
+/// худший из возможных режимов.
+async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &Option<(MoodVariant, Option<String>)>, ox_state: &OxState, groupchat: bool, pregenerated_id: Option<String>) -> Result<(Option<String>, OxSendPlan), String> {
+    // Подпись и шифрование — единственная часть станции, требующая ключей;
+    // собираем их здесь, чтобы [`body_message`] осталась чистой и проверяемой
+    // без соединения.
+    let armor = if groupchat {
+        None
+    } else {
+        ox_state.key_cache.get(&to.to_bare())
     };
-    let (msg, id) = body_message(to, body, current_mood, sig.as_deref(), groupchat, pregenerated_id);
+    let plan = ox_encrypt_plan(ox_state.encrypt, groupchat, armor.is_some() && ox_state.is_active());
+    let (wire_body, ox_payload): (&str, Option<Vec<u8>>) = match plan {
+        OxSendPlan::Refused => {
+            return Err("нет открытого ключа собеседника (encrypt = \"always\")".to_string());
+        }
+        OxSendPlan::Encrypt => {
+            let mgr = ox_state.manager_ref().expect("can_encrypt уже проверил менеджер");
+            match mgr.encrypt(armor.expect("can_encrypt уже проверил ключ"), body) {
+                Ok(blob) => (ENCRYPTED_STUB_BODY, Some(blob)),
+                Err(e) => return Err(format!("не удалось зашифровать: {e}")),
+            }
+        }
+        OxSendPlan::Sign | OxSendPlan::Plaintext => {
+            let sig = match ox_state.manager_ref() {
+                Some(mgr) => match mgr.sign(body.as_bytes()) {
+                    Ok(sig) => Some(sig),
+                    Err(_) => {
+                        tracing::warn!("OX signing failed for message to {to}");
+                        None
+                    }
+                },
+                None => None,
+            };
+            (body, sig)
+        }
+    };
+    let (msg, id) = body_message(to, wire_body, current_mood, ox_payload.as_deref(), groupchat, pregenerated_id);
     match client.send_stanza(msg.into()).await {
-        Ok(_) => Some(id),
+        Ok(_) => Ok((Some(id), plan)),
         Err(e) => {
             tracing::error!("send_stanza failed: {e}");
-            None
+            // Станция не ушла, но политику мы не нарушили: это сбой
+            // соединения, а не отказ шифрования.
+            Ok((None, plan))
         }
     }
 }
@@ -8161,6 +8255,7 @@ mod tests {
         let (fpr, armor) = crate::xep_0373::test_public_key();
         let mut ox_state = OxState {
             enabled: true,
+            encrypt: crate::config::OxEncryptMode::Off,
             manager: None,
             key_cache: OxKeyCache::new(),
         };
@@ -8190,6 +8285,7 @@ mod tests {
         );
         let mut ox_state = OxState {
             enabled: true,
+            encrypt: crate::config::OxEncryptMode::Off,
             manager: None,
             key_cache: OxKeyCache::new(),
         };
@@ -8210,6 +8306,7 @@ mod tests {
         let (fpr, armor) = crate::xep_0373::test_public_key();
         let mut ox_state = OxState {
             enabled: false,
+            encrypt: crate::config::OxEncryptMode::Off,
             manager: None,
             key_cache: OxKeyCache::new(),
         };
@@ -8236,6 +8333,7 @@ mod tests {
         (
             OxState {
                 enabled: true,
+                encrypt: crate::config::OxEncryptMode::Off,
                 manager: Some(mgr),
                 key_cache: OxKeyCache::new(),
             },
@@ -8412,6 +8510,51 @@ mod tests {
         let to = Jid::from_str("bob@example.org").expect("valid JID");
         let (msg, _) = body_message(&to, "plain body", &None, None, false, None);
         assert!(extract_ox_payload(&msg).is_none(), "без ox_sig payload'а быть не должно");
+    }
+
+    /// Политика исходящего тела — чистая функция, и каждая её клетка
+    /// проверена: тихий plaintext там, где человек просил `always`, после
+    /// факта не поймаешь вообще, а `auto` в комнате не должен шифровать на
+    /// `room@conf` — ключ-то у каждого участника свой.
+    #[test]
+    fn test_ox_encrypt_plan_decisions() {
+        use crate::config::OxEncryptMode::*;
+        // Off — только подпись, даже когда ключ под рукой: включить OX и
+        // включить шифрование — два разных решения пользователя.
+        assert_eq!(ox_encrypt_plan(Off, false, true), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Off, false, false), OxSendPlan::Sign);
+        // Комната не шифруется никогда, даже при `always` с ключом.
+        assert_eq!(ox_encrypt_plan(Auto, true, true), OxSendPlan::Sign);
+        assert_eq!(ox_encrypt_plan(Always, true, true), OxSendPlan::Sign);
+        // auto: есть ключ — шифруем; нет — уходит открытым (с предупреждением).
+        assert_eq!(ox_encrypt_plan(Auto, false, true), OxSendPlan::Encrypt);
+        assert_eq!(ox_encrypt_plan(Auto, false, false), OxSendPlan::Plaintext);
+        // always: есть ключ — шифруем; нет — не уходит вовсе.
+        assert_eq!(ox_encrypt_plan(Always, false, true), OxSendPlan::Encrypt);
+        assert_eq!(ox_encrypt_plan(Always, false, false), OxSendPlan::Refused);
+    }
+
+    /// Станция зашифрованного сообщения: `<body/>` — заглушка, `<openpgp/>` —
+    /// signcrypt-блоб. Блоб берётся не-UTF-8: base64 ловит этим любые попытки
+    /// протащить шифротекст через `String`, а до отправки это единственное
+    /// место, где на него можно посмотреть.
+    #[test]
+    fn test_body_message_with_ciphercontainer_carries_stub_and_blob() {
+        let to = Jid::from_str("alice@example.org").expect("valid JID");
+        let blob: Vec<u8> = vec![0x90, 0x00, 0xC1, 0xFE, 0x7F, 0x00, 0xB3];
+        let (msg, _) =
+            body_message(&to, ENCRYPTED_STUB_BODY, &None, Some(blob.as_slice()), false, None);
+
+        assert_eq!(
+            msg.bodies.get(&Lang::default()).map(String::as_str),
+            Some(ENCRYPTED_STUB_BODY),
+            "<body/> обязан нести заглушку, а не текст"
+        );
+        assert_eq!(
+            extract_ox_payload(&msg).as_deref(),
+            Some(blob.as_slice()),
+            "блоб обязан доехать побайтово"
+        );
     }
 
     /// Полный цикл: сгенерировать ключ → подписать → встроить в XML →

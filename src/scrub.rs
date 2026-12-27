@@ -263,6 +263,9 @@ pub fn scrub_event(event: &mut XmppEvent) {
         // Причина прилетает из разбора чужого блоба: какие именно байты
         // попадут в текст ошибки OpenPGP — дело библиотеки, не наше.
         XmppEvent::OxUndecryptable { reason, .. } => clean(reason),
+        // Причина отказа — наш текст плюс сообщение rPGP: библиотечному
+        // тексту об ошибке в терминале делать нечего.
+        XmppEvent::OxEncryptRefused { reason, .. } => clean(reason),
         XmppEvent::Disconnected(reason) => clean(reason),
         XmppEvent::Error(reason) => clean(reason),
         XmppEvent::StanzaLogged { stanza } => clean(stanza),
@@ -285,6 +288,7 @@ pub fn scrub_event(event: &mut XmppEvent) {
         | XmppEvent::SmStatus { .. }
         | XmppEvent::OxStatus { .. }
         | XmppEvent::OxKeyCached { .. }
+        | XmppEvent::OxEncryptUnencrypted { .. }
         | XmppEvent::TofuChallenge { .. }
         | XmppEvent::RosterRemove { .. }
         | XmppEvent::RosterItemRemoved { .. }

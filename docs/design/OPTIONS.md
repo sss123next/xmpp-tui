@@ -278,6 +278,7 @@ printf 'секрет\n' | xmpp-tui secret set xmpp/password
 | `mam.min_messages` | `u32` | `0` | читается: минимальное количество сообщений, которое надо набрать при MAM-дозагрузке скроллом (`try_auto_load_more`). `0` = одна пачка, расширение окна не делается |
 | `openpgp.enabled` | `bool` | `false` | читается (`XEP-0373`) |
 | `openpgp.auto_publish` | `bool` | `false` | читается — публикация ключа через PEP при коннекте |
+| `openpgp.encrypt` | `String` | `"off"` | шифрование исходящих 1-на-1 (XEP-0373): `"off"` — только подпись; `"auto"` — шифровать, когда ключ собеседника известен, иначе открытый текст (предупреждение 1×/контакт); `"always"` — без ключа сообщение не уходит вовсе. Комнатные реплики не шифруются ни в каком режиме — только подпись |
 
 Секций **`[account.auth]` и `[account.sm]` в схеме больше нет** (были
 `auth.sasl_mechanisms`, `sm.enabled`, `sm.max_resume_time`). Их невозможно
@@ -393,6 +394,7 @@ min_messages = 0                     # минимум сообщений при 
 [account.openpgp]
 enabled = false
 auto_publish = false
+encrypt = "off"                     # off | auto | always — шифрование 1-на-1
 
 [account.bookmarks]
 autojoin = true                     # автоматически входить в комнаты с autojoin=true

@@ -1067,6 +1067,32 @@ impl App {
                     format!("   → /ox key {bare} — проверить, есть ли ключ собеседника"),
                 );
             }
+            XmppEvent::OxEncryptRefused { jid, reason } => {
+                // Сообщение не ушло, а строка ввода уже пуста: без этой строки
+                // чат молчал бы так, будто реплика доставлена.
+                let jid_str = jid.to_string();
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                self.buffers.push_message(
+                    status_idx,
+                    format!("🔒 {nick}: сообщение НЕ отправлено (OpenPGP) — {reason}"),
+                );
+            }
+            XmppEvent::OxEncryptUnencrypted { jid } => {
+                let jid_str = jid.to_string();
+                let bare = crate::xmpp::bare_key(&jid_str);
+                if !self.ox_encrypt_warned.insert(bare.clone()) {
+                    tracing::debug!("OX: {bare} снова без ключа — не повторяемся");
+                    return;
+                }
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                self.buffers.push_message(
+                    status_idx,
+                    format!(
+                        "🔓 {nick}: ключ не найден — сообщение ушло открытым текстом \
+                         (encrypt = \"auto\")"
+                    ),
+                );
+            }
             XmppEvent::SmStatus { active, resumed } => {
                 self.sm_active = active;
                 if resumed {
