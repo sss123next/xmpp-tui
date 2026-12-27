@@ -466,8 +466,9 @@ Usage: /join <room> [nick]
 What it does
    Enters a chat room, creating its tab and making it current. The room is a
    JID like any other — `news@conf.example` — and the nick is the name other
-   people see you as inside it. Without a nick the server picks one (usually
-   the resource of your connection, or the room's default).
+   people see you as inside it. Without the argument the nick is taken from
+   the room's bookmark (`/bookmark --nick`), then from the account login: the
+   server only picks one if neither names it.
 
 Where it goes on the wire
    One `<presence to='room@service/nick'>` (XEP-0045 §7.2.1). The room answers

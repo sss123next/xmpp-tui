@@ -1,0 +1,60 @@
+# П.38 — /help живьём: таблица команд, страницы, отказ, алиас (prosody).
+#
+# Юнит-сторожи держат справочник внутри кода (usage == COMMAND_HELP, ключи
+# уникальны, See also совпадает с ключами), но они не знают, что печатает
+# ЖИВОЙ диспатчер: доехала ли страница до буфера, не молчит ли алиас, есть ли
+# таблица на голом вызове. Иглы берём из нижних частей страниц — `pane()`
+# снимает последние строки экрана, верх длинной страницы уезжает в скролл.
+#
+# Иглы wait-line — только уникальные в истории экрана фразы: «See also:»
+# осталась бы с предыдущей страницы и wait-line лгал бы, не дождавшись новой.
+#
+# Запуск:
+#   SIM_ROOT=$S SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=$S/prosody.out SIM_CLIENT_LOG=$S/run-X/client.log \
+#   XMPP_TUI_BIN=... bash research/sim/drive.sh $S/sim-1.toml $S/run-X \
+#     research/sim/scenarios/p38-help.txt
+#
+#prosody 13.0.8, sim-1.toml, tester@localhost.
+wait-socket:30
+pause:6
+cap:старт
+
+# Голый /help — таблица команд + блок клавиш.
+cmd:/help
+wait-line:── Keys ─
+pause:2
+cap:таблица
+check:tail -45 "$R/pane-таблица.txt" | grep -qa 'Alt+N / Alt+P'
+check:tail -45 "$R/pane-таблица.txt" | grep -qa 'browses'
+
+# Страница команды, приехавшей в этом же заезде (/roster).
+cmd:/help roster
+wait-line:The confirmation window
+pause:2
+cap:страница-roster
+check:tail -45 "$R/pane-страница-roster.txt" | grep -qa 'unrosters Alice'
+check:tail -45 "$R/pane-страница-roster.txt" | grep -qa 'bookmarks, presence'
+
+# Тема, обновлённая Ш6: ник входа — из закладки, а не «выберет сервер».
+cmd:/help join
+wait-line:nick is taken from
+pause:2
+cap:страница-join
+check:tail -45 "$R/pane-страница-join.txt" | grep -qa 'account login'
+
+# Несуществующая тема — отказ с указанием пути, а не пустота.
+cmd:/help nosuchtopic
+wait-line:No help topic named
+pause:2
+cap:отказ
+check:grep -qa "No help topic named 'nosuchtopic'" "$R/pane-отказ.txt"
+
+# Алиас /h ведёт себя как /help.
+cmd:/h search
+wait-line:find old messages
+pause:2
+cap:алиас
+check:tail -45 "$R/pane-алиас.txt" | grep -qa 'search-syntax'
+
+cap:конец
