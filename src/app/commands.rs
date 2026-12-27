@@ -477,7 +477,7 @@ pub const MUC_SUBCOMMANDS: &[&str] = &[
 
 /// Подкоманды `/ft` — тот же порядок, что у `/muc`: один список для ветки,
 /// отказа с перечнем и Tab-дополнения (`src/completion.rs`).
-pub const FT_SUBCOMMANDS: &[&str] = &["upload", "ibb", "status"];
+pub const FT_SUBCOMMANDS: &[&str] = &["upload", "ibb", "s5b", "s5b-proxy", "status"];
 
 /// Прежние голые имена и их новые формы. Команд нет в корне: у них нет ни
 /// ветки в диспатчере, ни строки в справочнике, ни места в Tab-дополнении.
@@ -1063,6 +1063,119 @@ fn ft_status_command(app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>)
     let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus);
     let _ = cmd_tx.send(cmd);
     active_chat_log_mut(app).push("→ Querying file transfer status…".into());
+}
+
+/// `/ft s5b <file> [--jid JID]` (или `/ft s5b <jid> <file>`) — XEP-0065:
+/// файл идёт через SOCKS5-прокси сервера, минуя и XMPP-стрим, и HTTP. Разбор
+/// аргументов — один в один как `/ft ibb`; читает соединение, не GUI.
+fn ft_s5b_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let tokens: Vec<String> = crate::cmdline::split_shell_words(args);
+    let mut jid_override: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "--jid" | "-j" => {
+                i += 1;
+                if i < tokens.len() {
+                    jid_override = Some(tokens[i].clone());
+                }
+            }
+            token => positional.push(token.to_string()),
+        }
+        i += 1;
+    }
+
+    let n = positional.len();
+    let (target, filepath) = match (jid_override, n) {
+        (j, 1) => (j, positional.remove(0)),
+        (None, 2) => (positional.first().cloned(), positional.remove(1)),
+        _ => {
+            active_chat_log_mut(app).push(
+                "Usage: /ft s5b <file> [--jid JID] (or /ft s5b <jid> <file>)".into(),
+            );
+            return;
+        }
+    };
+
+    let jid = match target {
+        Some(raw) => match raw.parse::<xmpp_parsers::jid::Jid>() {
+            Ok(j) => j,
+            Err(e) => {
+                active_chat_log_mut(app).push(format!("⚠ Invalid JID '{raw}': {e}"));
+                return;
+            }
+        },
+        None => match app
+            .current_target
+            .as_ref()
+            .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok())
+        {
+            Some(j) => j,
+            None => {
+                active_chat_log_mut(app).push(
+                    "⚠ No conversation is open — pass a JID: /ft s5b <jid> <file> or /ft s5b <file> --jid JID"
+                        .into(),
+                );
+                return;
+            }
+        },
+    };
+
+    let expanded = crate::expand_tilde(&filepath);
+    let path = std::path::Path::new(&expanded);
+    if !path.exists() {
+        active_chat_log_mut(app).push(format!("⚠ File not found: {filepath}"));
+        return;
+    }
+    if !path.is_file() {
+        active_chat_log_mut(app).push(format!("⚠ Not a file: {filepath}"));
+        return;
+    }
+
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let peer_label = jid.to_string();
+
+    let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::S5bSendPath {
+        peer: jid,
+        filename,
+        path: path.to_path_buf(),
+    });
+    let _ = cmd_tx.send(cmd);
+    active_chat_log_mut(app).push(format!("→ Starting SOCKS5 bytestream transfer to {peer_label}…"));
+}
+
+/// `/ft s5b-proxy [<jid>|auto]` — задать прокси вручную или вернуться к
+/// автоматическому disco. RST-код: кривой JID ловится здесь, а не в петле.
+fn ft_s5b_proxy_command(
+    args: &str,
+    app: &mut App,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+) {
+    let value = args.trim();
+    if !value.is_empty()
+        && !value.eq_ignore_ascii_case("auto")
+        && value.parse::<xmpp_parsers::jid::Jid>().is_err()
+    {
+        active_chat_log_mut(app).push(format!("⚠ Invalid proxy JID '{value}'"));
+        return;
+    }
+    let _ = cmd_tx.send(XmppCommand::S5bProxy(value.to_string()));
+    if value.is_empty() {
+        active_chat_log_mut(app).push("ℹ Current SOCKS5 proxy — see /ft status; set one with /ft s5b-proxy <jid>".into());
+    } else if value.eq_ignore_ascii_case("auto") {
+        active_chat_log_mut(app).push("→ SOCKS5 proxy: back to automatic discovery".into());
+    } else {
+        active_chat_log_mut(app).push(format!("→ SOCKS5 proxy pinned to {value}"));
+    }
 }
 
 /// `/roster remove <jid>` — прежняя голая `/remove`: ростер + локальная
@@ -2333,6 +2446,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             match sub_cmd {
                 "upload" => ft_upload_command(sub_args, app, cmd_tx),
                 "ibb" => ft_ibb_command(sub_args, app, cmd_tx),
+                "s5b" => ft_s5b_command(sub_args, app, cmd_tx),
+                "s5b-proxy" => ft_s5b_proxy_command(sub_args, app, cmd_tx),
                 // `status` — человеческое имя подкоманды: `/ft ft-status`
                 // читается как опечатка с лишним дефисом.
                 "status" => ft_status_command(app, cmd_tx),

@@ -570,6 +570,11 @@ pub struct UploadConfig {
     /// более тесный из двух.
     #[serde(default = "default_upload_max_size")]
     pub max_size: u64,
+    /// SOCKS5 Bytestreams (XEP-0065): `/ft s5b` через серверный прокси
+    /// (`mod_proxy65`/`mod_s5b_proxy`). Локальный кап — общий `max_size`.
+    /// Входящие сессии — отдельный рубеж доверия: переменная `FT_S5B_ACCEPT`.
+    #[serde(default = "default_s5b_enabled")]
+    pub s5b_enabled: bool,
 }
 
 impl Default for UploadConfig {
@@ -581,6 +586,7 @@ impl Default for UploadConfig {
             ibb_block_size: default_ibb_block_size(),
             ibb_max_size: default_ibb_max_size(),
             max_size: default_upload_max_size(),
+            s5b_enabled: default_s5b_enabled(),
         }
     }
 }
@@ -597,6 +603,9 @@ fn default_ibb_block_size() -> u16 {
 fn default_ibb_max_size() -> u64 {
     10_485_760
 } // 10 MiB
+fn default_s5b_enabled() -> bool {
+    true
+}
 
 /// 50 МиБ — та граница, о которой `/upload` раньше только предупреждал уже
 /// после чтения файла; с 2026-12-25 это отказ до чтения.

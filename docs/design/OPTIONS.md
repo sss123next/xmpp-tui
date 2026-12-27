@@ -405,6 +405,7 @@ service = "upload.example.org"      # JID upload-компонента
 ibb_enabled = true                  # In-Band Bytestreams (XEP-0047), по умолчанию включены
 ibb_block_size = 4096               # блок IBB (1-65535; 0 вернёт рекомендованные 4096)
 ibb_max_size = 10485760             # макс. размер файла для IBB (10 MiB; 0 — без лимита)
+s5b_enabled = true                  # SOCKS5 Bytestreams (XEP-0065), по умолчанию включены; приём входящих — за FT_S5B_ACCEPT/FT_S5B_INBOX
 max_size = 52428800                 # кап `/upload` (50 MiB): файл больше — отказ до чтения; 0 — без локального капа
 ```
 

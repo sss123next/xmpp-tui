@@ -24,9 +24,10 @@ use std::path::PathBuf;
 /// их нет.
 const PATH_ARG_COMMANDS: [&str; 1] = ["ox"];
 
-/// Подкоманды `/ft`, у которых просят файл: `/ft upload`, `/ft ibb`. У
-/// `/ft status` файла нет, и список под ним показывать нечего.
-const FT_FILE_SUBS: [&str; 2] = ["upload", "ibb"];
+/// Подкоманды `/ft`, у которых просят файл: `/ft upload`, `/ft ibb`,
+/// `/ft s5b`. У `/ft status` и `/ft s5b-proxy` файла нет, и список под ними
+/// показывать нечего.
+const FT_FILE_SUBS: [&str; 3] = ["upload", "ibb", "s5b"];
 
 /// Что раскрыть в список: каталог на диске, как он набран и что уже набрано
 /// после него.

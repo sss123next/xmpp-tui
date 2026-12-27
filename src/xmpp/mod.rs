@@ -350,6 +350,9 @@ pub enum XmppCommand {
         id: Option<String>,
     },
     SendStanza(Stanza),
+    /// `/ft s5b-proxy [<jid>|auto]` — пришить/отозвать SOCKS5-прокси
+    /// (XEP-0065 §3.2). Пустой аргумент — «покажи, что есть сейчас».
+    S5bProxy(String),
     /// `groupchat` — буфер адресата есть комната (`BufferKind::Muc`). Как и у
     /// [`XmppCommand::SendMessage`], про тип беседы знает только TUI, а от типа
     /// зависит атрибут `type` станции (XEP-0085 §5.4 п.3), поэтому решение
@@ -1367,7 +1370,7 @@ async fn run(
                             // обязан остаться чистым разбором станз.
                             let ping_reply = ping_reply_id(&event);
 
-                            if !handle_event(event, &mut client, event_tx, history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut mam_walks, &bare_jid, &mut bookmark_engine, &mut ft_state).await {
+                            if !handle_event(event, &mut client, event_tx, history, &account.jid, account.nick.as_deref(), &account.mam, &account.bookmarks, &mut ox_state, &mut joined_rooms, &mut presence_wanted, &mut nick_states, &mut mam_targets, &mut mam_walks, &bare_jid, &mut bookmark_engine, &mut ft_state, &cmd_tx, &account.upload).await {
                                 // Отключены — выходим из connection loop для reconnect
                                 if is_online && was_resumed {
                                     tracing::info!("SM resume failed, reconnecting fresh");
@@ -1915,6 +1918,51 @@ async fn run(
                                 }
                             }
                         }
+                        Some(XmppCommand::S5bProxy(value)) => {
+                            if value.is_empty() {
+                                let _ = event_tx.send(XmppEvent::FileTransfer(
+                                    FtEvent::StatusReport {
+                                        pending_slots: ft_state.pending_slots.len(),
+                                        ibb_sessions: ft_state.ibb_sessions.keys().cloned().collect(),
+                                        upload_service: ft_state.upload_service.clone(),
+                                        max_file_size: ft_state.max_file_size,
+                                        s5b_proxy: s5b_proxy_label(&ft_state),
+                                    },
+                                ));
+                            } else if value.eq_ignore_ascii_case("auto") {
+                                ft_state.s5b_override = None;
+                                ft_state.s5b_proxy = None;
+                                ft_state.s5b_discovery_in_flight = false;
+                                s5b_discover(&mut client, &mut ft_state, &account.jid).await;
+                            } else {
+                                match value.parse::<Jid>() {
+                                    Ok(jid) => {
+                                        ft_state.s5b_override = Some(jid.to_string());
+                                        ft_state.s5b_proxy = None;
+                                        ft_state.s5b_discovery_in_flight = true;
+                                        let aid = ft_state.next_s5b_probe_id("addr");
+                                        ft_state.s5b_addr_probes.insert(aid.clone(), jid.clone());
+                                        if let Err(e) = send_disco_get(
+                                            &mut client,
+                                            jid,
+                                            aid.clone(),
+                                            crate::xep_0065::NS_BYTESTREAMS,
+                                        )
+                                        .await
+                                        {
+                                            ft_state.s5b_addr_probes.remove(&aid);
+                                            ft_state.s5b_discovery_in_flight = false;
+                                            let _ = event_tx.send(XmppEvent::FileTransfer(
+                                                FtEvent::S5bProxyNotFound {
+                                                    error: format!("cannot ask the proxy for its address: {e}"),
+                                                },
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => tracing::warn!("ignoring invalid SOCKS5 proxy '{value}': {e}"),
+                                }
+                            }
+                        }
                         Some(XmppCommand::FileTransfer(cmd)) => {
                             handle_ft_command(
                                 cmd, &mut client, event_tx, cmd_tx, &mut ft_state,
@@ -2326,12 +2374,21 @@ async fn handle_event(
     server: &BareJid,
     bookmark_engine: &mut crate::xep_0402::BookmarkEngine,
     ft_state: &mut xep_0363::FtState,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+    upload_config: &crate::config::UploadConfig,
 ) -> bool {
     match event {
         Event::Online { bound_jid, resumed, .. } => {
             let _ = event_tx.send(XmppEvent::Connected {
                 jid: bound_jid.to_string(),
             });
+            // DST.ADDR инициатора считается от полного related-local-JID
+            // (XEP-0065 §6.7); offer же уезжает bare'ом — сервер расставит
+            // ресурс сам. Ресурс known только здесь.
+            ft_state.s5b_local_full = Some(bound_jid.to_string());
+            if upload_config.s5b_enabled && ft_state.s5b_proxy.is_none() {
+                s5b_discover(client, ft_state, local_jid).await;
+            }
 
             if resumed {
                 tracing::info!("Online as {bound_jid} (SM resume succeeded)");
@@ -3447,6 +3504,113 @@ async fn handle_event(
                                     }
                                 }
                                 return true;
+                            }
+
+                            // XEP-0065: offer, ответы прокси и disco-зонды —
+                            // обычные IQ; машина `s5b_route` узнаёт их по id и
+                            // NS запроса, транспорт (зонды, отказы, задачи с
+                            // сокетами) здесь. Политика читается из
+                            // FT_S5B_ACCEPT на каждую станцию: это выключатель
+                            // симуляций и отладки, а не пользовательский конфиг.
+                            {
+                                let accept = std::env::var("FT_S5B_ACCEPT")
+                                    .unwrap_or_else(|_| "off".to_string());
+                                let trusted = match &other {
+                                    Iq::Set { from: Some(from), .. } => s5b_accept_wanted(
+                                        &accept,
+                                        from.to_bare().as_str(),
+                                        history,
+                                    ),
+                                    _ => false,
+                                };
+                                if let Some(step) =
+                                    s5b_route(&other, ft_state, server.as_str(), &accept, trusted)
+                                {
+                                    for probe in step.out {
+                                        if let Err(e) = send_disco_get(
+                                            client,
+                                            probe.to.clone(),
+                                            probe.id.clone(),
+                                            probe.ns,
+                                        )
+                                        .await
+                                        {
+                                            ft_state.s5b_probes.remove(&probe.id);
+                                            ft_state.s5b_addr_probes.remove(&probe.id);
+                                            tracing::warn!(
+                                                "SOCKS5 probe {} failed to send: {e}",
+                                                probe.id
+                                            );
+                                        }
+                                    }
+                                    let mut discovered = false;
+                                    for ev in step.events {
+                                        if matches!(ev, FtEvent::S5bProxyDiscovered { .. }) {
+                                            discovered = true;
+                                        }
+                                        let _ = event_tx.send(XmppEvent::FileTransfer(ev));
+                                    }
+                                    for r in step.reject {
+                                        let stanza = s5b_reject_stanza(r.id, r.cond);
+                                        if cmd_tx.send(XmppCommand::SendStanza(stanza)).is_err() {
+                                            tracing::warn!("S5B refusal dropped: connection gone");
+                                        }
+                                    }
+                                    for (sid, used) in step.wake {
+                                        s5b_session_wake(&sid, S5bCtl::Start { used });
+                                    }
+                                    for (sid, reason) in step.abort {
+                                        s5b_session_wake(&sid, S5bCtl::Abort(reason));
+                                    }
+                                    for recv in step.recv {
+                                        let inbox = match s5b_inbox_dir() {
+                                            Ok(dir) => dir,
+                                            Err(e) => {
+                                                let id = recv.iq_id.clone();
+                                                let _ = cmd_tx.send(XmppCommand::SendStanza(
+                                                    s5b_reject_stanza(id, "internal-server-error"),
+                                                ));
+                                                let _ = event_tx.send(XmppEvent::FileTransfer(
+                                                    FtEvent::S5bFailed {
+                                                        sid: Some(recv.sid),
+                                                        step: "recv".to_string(),
+                                                        error: e,
+                                                    },
+                                                ));
+                                                continue;
+                                            }
+                                        };
+                                        // Резервация sid на время CONNECT:
+                                        // дубль оферты, пришедший, пока мы
+                                        // сидим в сокете, должен быть отбит,
+                                        // а не принят второй раз. Снимает её
+                                        // сам responder (`s5b_session_drop`).
+                                        let _ = s5b_session_register(&recv.sid);
+                                        let cap = if upload_config.max_size == 0 {
+                                            u64::MAX
+                                        } else {
+                                            upload_config.max_size
+                                        };
+                                        tokio::spawn(s5b_run_responder(
+                                            recv,
+                                            inbox,
+                                            cap,
+                                            cmd_tx.clone(),
+                                            event_tx.clone(),
+                                        ));
+                                    }
+                                    if discovered && !ft_state.s5b_queue.is_empty() {
+                                        let queued: Vec<_> =
+                                            std::mem::take(&mut ft_state.s5b_queue);
+                                        for (peer, filename, data) in queued {
+                                            s5b_start_offer(
+                                                client, ft_state, event_tx, &peer, filename, data,
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                    return true;
+                                }
                             }
 
                             // Ростер: ответ на наш запрос или push-обновление
@@ -5794,6 +5958,48 @@ async fn handle_ft_command(
                 }
             });
         }
+        FtCommand::S5bSendPath { peer, filename, path } => {
+            // Тот же порядок, что у IBB: конфиг дешевле диска, а кап держит
+            // читатель — отказ наступает до того, как байты займут память.
+            if !upload_config.s5b_enabled {
+                let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+                    sid: None,
+                    step: "config".to_string(),
+                    error: "SOCKS5 bytestreams disabled ([account.upload].s5b_enabled = false)"
+                        .to_string(),
+                }));
+                return;
+            }
+            let event_tx = event_tx.clone();
+            let cmd_tx = cmd_tx.clone();
+            spawn_file_reader(path, upload_config.max_size, "[account.upload].max_size", move |outcome| match outcome {
+                Ok(data) => {
+                    let loaded = FtCommand::S5bSend {
+                        peer,
+                        filename,
+                        data: std::sync::Arc::new(data),
+                    };
+                    if cmd_tx.send(XmppCommand::FileTransfer(loaded)).is_err() {
+                        let _ = event_tx.send(XmppEvent::FileTransfer(
+                            FtEvent::S5bFailed {
+                                sid: None,
+                                step: "read".to_string(),
+                                error: "connection task is gone — transfer dropped".into(),
+                            },
+                        ));
+                    }
+                }
+                Err(reason) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::S5bFailed {
+                            sid: None,
+                            step: "read".to_string(),
+                            error: reason,
+                        },
+                    ));
+                }
+            });
+        }
         other => {
             ft_transfer_loaded(
                 other, client, event_tx, ft_state, upload_config, history, local_jid,
@@ -6039,13 +6245,34 @@ async fn ft_transfer_loaded(
                     ibb_sessions: ibb_sids,
                     upload_service: ft_state.upload_service.clone(),
                     max_file_size: ft_state.max_file_size,
+                    s5b_proxy: s5b_proxy_label(ft_state),
                 },
             ));
         }
+        FtCommand::S5bSend { peer, filename, data } => {
+            if !upload_config.s5b_enabled {
+                let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+                    sid: None,
+                    step: "config".to_string(),
+                    error: "SOCKS5 bytestreams disabled ([account.upload].s5b_enabled = false)"
+                        .to_string(),
+                }));
+                return;
+            }
+            s5b_send_or_queue(client, ft_state, event_tx, local_jid, peer, filename, data).await;
+        }
         // Path-варианты (Ш27) отработал читатель выше: сюда доезжают только
         // байты. Пути отсюда не видно — и видеть не должно.
-        FtCommand::RequestSlotPath { .. } | FtCommand::IbbSendPath { .. } => {}
+        FtCommand::RequestSlotPath { .. } | FtCommand::IbbSendPath { .. } | FtCommand::S5bSendPath { .. } => {}
     }
+}
+
+/// Метка прокси для статусов: `jid host:port` или None.
+fn s5b_proxy_label(ft_state: &xep_0363::FtState) -> Option<String> {
+    ft_state
+        .s5b_proxy
+        .as_ref()
+        .map(|(jid, host, port)| format!("{jid} {host}:{port}"))
 }
 
 /// Выполнить HTTP PUT для загрузки файла по полученному слоту (XEP-0363 §4-5).
@@ -6337,6 +6564,887 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
     }
 
     None
+}
+
+// ---------------------------------------------------------------------------
+// SOCKS5 Bytestreams (XEP-0065): машина маршрутов и сокеты
+// ---------------------------------------------------------------------------
+
+/// Управление задачей-сокетом по sid: `Start` — пир принял offer и УЖЕ сидит
+/// в сокете прокси (`used` — выбранный streamhost; initiator ждал ровно
+/// этого, §6.7.3); `Abort` — offer отвергнут, задачу сворачивать.
+#[derive(Debug, Clone)]
+pub(crate) enum S5bCtl {
+    Start { used: String },
+    Abort(String),
+}
+
+/// Реестр живых S5B-задач по sid. Владельцы — сами задачи: регистрируются до
+/// отправки offer'а/приёма, снимаются в конце (успех или провал), так что
+/// карта не гниёт между передачами.
+static S5B_SESSIONS: LazyLock<Mutex<HashMap<String, mpsc::UnboundedSender<S5bCtl>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn s5b_session_register(sid: &str) -> mpsc::UnboundedReceiver<S5bCtl> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    if let Ok(mut map) = S5B_SESSIONS.lock() {
+        map.insert(sid.to_string(), tx);
+    }
+    rx
+}
+
+pub(crate) fn s5b_session_known(sid: &str) -> bool {
+    S5B_SESSIONS.lock().is_ok_and(|m| m.contains_key(sid))
+}
+
+fn s5b_session_wake(sid: &str, ctl: S5bCtl) {
+    let tx = S5B_SESSIONS
+        .lock()
+        .ok()
+        .and_then(|m| m.get(sid).cloned());
+    if let Some(tx) = tx {
+        let _ = tx.send(ctl);
+    }
+}
+
+pub(crate) fn s5b_session_drop(sid: &str) {
+    if let Ok(mut map) = S5B_SESSIONS.lock() {
+        map.remove(sid);
+    }
+}
+
+/// Исходящий зонд машины S5B: форма одна, различен только NS — disco#items
+/// домену, disco#info кандидату, IQ-get `<query xmlns=bytestreams/>` прокси
+/// (host:port отдаёт только сам компонент, §3.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct S5bProbe {
+    pub to: Jid,
+    pub id: String,
+    pub ns: &'static str,
+}
+
+/// Входящий offer, принятый политикой: транспорт поднимет responder-задачу.
+#[derive(Debug)]
+pub(crate) struct S5bRecv {
+    pub sid: String,
+    /// Requester — полный JID с провода (DST.ADDR, §6.7).
+    pub from: Jid,
+    /// Мы, как нас написал заявитель: slixmpp хеширует `to` как видел, и
+    /// симметрия держится ровно на том, что обе стороны берут атрибуты
+    /// станции, а не догадки.
+    pub to: String,
+    /// id offer'а — result отправим только после успешного CONNECT (§6.7.3).
+    pub iq_id: String,
+    pub hosts: Vec<(String, String, u16)>,
+}
+
+/// Отказ входящему offer'у (id станции-запроса + condition).
+#[derive(Debug)]
+pub(crate) struct S5bReject {
+    pub id: String,
+    pub cond: &'static str,
+}
+
+/// Реакция чистой машины `s5b_route` — станции и сигналы наружу; сокеты и
+/// задачи на транспорте (по образцу `ibb_route`/`upload_route`).
+#[derive(Debug, Default)]
+pub(crate) struct S5bStep {
+    pub out: Vec<S5bProbe>,
+    pub events: Vec<FtEvent>,
+    /// Принятые входящие offers → responder-задачи.
+    pub recv: Vec<S5bRecv>,
+    /// Отклонённые входящие offers.
+    pub reject: Vec<S5bReject>,
+    /// (sid, streamhost-used) принятых offer'ов — разбудить initiator'ы.
+    pub wake: Vec<(String, String)>,
+    /// (sid, причина) отвергнутых offer'ов — снять initiator'ы.
+    pub abort: Vec<(String, String)>,
+}
+
+/// Отказ на offer — тем же StanzaError-путём, что и остальные ответы (строковые
+/// error-IQ не переживают `Iq::try_from`).
+pub(crate) fn s5b_reject_stanza(id: String, cond: &str) -> Stanza {
+    use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+    let (etype, condition, text) = match cond {
+        "bad-request" => (
+            ErrorType::Modify,
+            DefinedCondition::BadRequest,
+            "Malformed bytestreams offer",
+        ),
+        "item-not-found" => (
+            ErrorType::Cancel,
+            DefinedCondition::ItemNotFound,
+            "No streamhost accepted the connection",
+        ),
+        "internal-server-error" => (
+            ErrorType::Cancel,
+            DefinedCondition::InternalServerError,
+            "Cannot store the incoming file",
+        ),
+        _ => (
+            ErrorType::Modify,
+            DefinedCondition::NotAcceptable,
+            "Bytestream offer declined",
+        ),
+    };
+    let err = StanzaError::new(etype, condition, "en", text);
+    Iq::from_error(id, err).into()
+}
+
+/// Политика приёма входящих S5B (`FT_S5B_ACCEPT`) + «свой» признак для
+/// значения `to`: переписка с этим bare JID'ом у нас уже была — мы сами
+/// писали первыми не раз и не в первый день.
+pub(crate) fn s5b_accept_wanted(
+    accept: &str,
+    peer_bare: &str,
+    history: &Arc<Mutex<History>>,
+) -> bool {
+    let trusted = if accept.trim().eq_ignore_ascii_case("to") {
+        let guard = match history.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard
+            .search_peer(peer_bare, "", 50)
+            .map(|items| {
+                items
+                    .iter()
+                    .any(|i| i.direction == crate::history::Direction::Outgoing)
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    crate::xep_0065::accept_policy(accept, peer_bare, trusted)
+}
+
+/// Машина XEP-0065: disco-цепочка прокси (§3.2) + ответная половина offer'а
+/// (§6.7.3) + входящие offers. Чистая, как `upload_route`: id читается и у
+/// result, и у error; сокеты и станции отказа — на транспорте.
+pub(crate) fn s5b_route(
+    iq: &Iq,
+    ft: &mut xep_0363::FtState,
+    local_bare: &str,
+    accept: &str,
+    trusted: bool,
+) -> Option<S5bStep> {
+    use crate::xep_0065;
+
+    // Входящий offer (мы Target): IQ-set с query/bytestreams и streamhost'ами.
+    // `activate` нам не приходит никогда — он едет по SOCKS-сокету прокси
+    // (§6.7.5), а не по XMPP.
+    if let Iq::Set { id, payload, from, to } = iq {
+        if !payload.is("query", xep_0065::NS_BYTESTREAMS) {
+            return None;
+        }
+        let from = from.clone()?;
+        let mut step = S5bStep::default();
+        // Собственная копия (carbons/чужие ресурсы нашего bare) — молча мимо.
+        if from.to_bare().as_str() == local_bare {
+            return Some(step);
+        }
+        let sid = xep_0065::query_sid(payload).filter(|s| !s.is_empty());
+        let hosts = xep_0065::streamhosts_from_offer(payload);
+        let Some(sid) = sid else {
+            step.reject.push(S5bReject { id: id.clone(), cond: "bad-request" });
+            return Some(step);
+        };
+        if hosts.is_empty() {
+            step.reject.push(S5bReject { id: id.clone(), cond: "bad-request" });
+            return Some(step);
+        }
+        if s5b_session_known(&sid) {
+            step.reject.push(S5bReject { id: id.clone(), cond: "not-acceptable" });
+            return Some(step);
+        }
+        if !xep_0065::accept_policy(accept, from.to_bare().as_str(), trusted) {
+            tracing::info!("S5B offer from {from} declined (FT_S5B_ACCEPT={accept:?})");
+            step.reject.push(S5bReject { id: id.clone(), cond: "not-acceptable" });
+            return Some(step);
+        }
+        let to_written = to
+            .as_ref()
+            .map(|j| j.to_string())
+            .unwrap_or_else(|| local_bare.to_string());
+        step.events.push(FtEvent::S5bRecvStarted { sid: sid.clone(), from: from.clone() });
+        step.recv.push(S5bRecv {
+            sid,
+            from,
+            to: to_written,
+            iq_id: id.clone(),
+            hosts,
+        });
+        return Some(step);
+    }
+
+    let (id, refusal) = match iq {
+        Iq::Result { id, .. } => (id.clone(), None),
+        Iq::Error { id, .. } => (id.clone(), Some(extract_iq_error_text(iq))),
+        _ => return None,
+    };
+
+    // Ответ пира на наш offer. result значит больше, чем кажется: пир отвечает
+    // только отсидевшись в сокете прокси (§6.7.3) — по нему будим initiator.
+    if id.starts_with("s5bof-") {
+        let offer = ft.s5b_offers.remove(&id)?;
+        let mut step = S5bStep::default();
+        match refusal {
+            None => {
+                let used = match iq {
+                    Iq::Result { payload: Some(el), .. } => xep_0065
+                        ::streamhost_used(el)
+                        .unwrap_or_else(|| offer.proxy_jid.clone()),
+                    _ => offer.proxy_jid.clone(),
+                };
+                step.events.push(FtEvent::S5bOfferAccepted {
+                    sid: offer.sid.clone(),
+                    peer: offer.peer.clone(),
+                    used: used.clone(),
+                });
+                step.wake.push((offer.sid, used));
+            }
+            Some(reason) => {
+                step.events.push(FtEvent::S5bFailed {
+                    sid: Some(offer.sid.clone()),
+                    step: "offer".to_string(),
+                    error: format!("peer rejected the offer: {reason}"),
+                });
+                step.abort.push((offer.sid, reason));
+            }
+        }
+        return Some(step);
+    }
+
+    if id.starts_with("s5bdisc-") && ft.s5b_items_id.as_deref() == Some(id.as_str()) {
+        ft.s5b_items_id = None;
+        let mut step = S5bStep::default();
+        let mut cands = match iq {
+            Iq::Result { payload: Some(el), .. } if el.is("query", xep_0363::NS_DISCO_ITEMS) => {
+                xep_0065::proxy_candidates(el)
+            }
+            _ => {
+                ft.s5b_last_error = Some(refusal.clone().unwrap_or_else(|| {
+                    "server answered disco#items with something unexpected".to_string()
+                }));
+                Vec::new()
+            }
+        };
+        // Компонент не обязан показаться в items домена (у Prosody он и
+        // живёт отдельно) — типовые имена пробуем и когда items пустели, и
+        // когда домен отказал вовсе (тот же урок, что у upload).
+        if let Some((_, domain)) = local_bare.split_once('@') {
+            for name in [format!("proxy65.{domain}"), format!("proxy.{domain}")] {
+                if !cands.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+                    cands.push(name);
+                }
+            }
+        }
+        let mut armed = false;
+        for raw in cands.into_iter().take(crate::xep_0065::MAX_PROXY_CANDIDATES) {
+            let Ok(jid) = raw.parse::<Jid>() else { continue };
+            if jid.to_bare().as_str() == local_bare {
+                continue;
+            }
+            let pid = ft.next_s5b_probe_id("probe");
+            ft.s5b_probes.insert(pid.clone(), jid);
+            step.out.push(S5bProbe {
+                to: ft.s5b_probes[&pid].clone(),
+                id: pid,
+                ns: xep_0363::NS_DISCO_INFO,
+            });
+            armed = true;
+        }
+        ft.s5b_discovery_in_flight = armed;
+        if !armed {
+            let detail = ft
+                .s5b_last_error
+                .take()
+                .unwrap_or_else(|| "no plausible proxy candidates".to_string());
+            step.events.push(FtEvent::S5bProxyNotFound { error: detail });
+        }
+        return Some(step);
+    }
+
+    if id.starts_with("s5bprobe-") {
+        let peer = ft.s5b_probes.remove(&id)?;
+        let mut step = S5bStep::default();
+        match &refusal {
+            None => {
+                let good = matches!(iq, Iq::Result { payload: Some(el), .. }
+                    if el.is("query", xep_0363::NS_DISCO_INFO) && xep_0065::is_s5b_service(el));
+                if good {
+                    // Identity совпала — теперь сетевой адрес (§3.2: disco
+                    // host:port не отдаёт, только сам компонент).
+                    let aid = ft.next_s5b_probe_id("addr");
+                    ft.s5b_addr_probes.insert(aid.clone(), peer.clone());
+                    step.out.push(S5bProbe { to: peer, id: aid, ns: xep_0065::NS_BYTESTREAMS });
+                    return Some(step);
+                }
+                ft.s5b_last_error = Some(format!("{peer} is not a SOCKS5 bytestreams proxy"));
+            }
+            Some(reason) => ft.s5b_last_error = Some(format!("{peer}: {reason}")),
+        }
+        if ft.s5b_probes.is_empty() && ft.s5b_addr_probes.is_empty() {
+            ft.s5b_discovery_in_flight = false;
+            let detail = ft
+                .s5b_last_error
+                .take()
+                .unwrap_or_else(|| "no candidate answered".to_string());
+            step.events.push(FtEvent::S5bProxyNotFound { error: detail });
+        }
+        return Some(step);
+    }
+
+    if id.starts_with("s5baddr-") {
+        let peer = ft.s5b_addr_probes.remove(&id)?;
+        let mut step = S5bStep::default();
+        // Ручной пин важнее автоматического: чужой адрес не принимаем, пока
+        // пин не отозван (`/ft s5b-proxy auto`).
+        let wanted = ft
+            .s5b_override
+            .as_ref()
+            .is_none_or(|pin| pin.eq_ignore_ascii_case(&peer.to_string()));
+        let addr = match iq {
+            Iq::Result { payload: Some(el), .. } if wanted => {
+                xep_0065::proxy_addr_from_query_iq(el)
+            }
+            _ => None,
+        };
+        if let (true, Some((host, port))) = (wanted, addr) {
+            ft.s5b_proxies
+                .insert(peer.to_string(), (host.clone(), port));
+            ft.s5b_proxy = Some((peer.to_string(), host.clone(), port));
+            ft.s5b_discovery_in_flight = false;
+            ft.s5b_last_error = None;
+            step.events.push(FtEvent::S5bProxyDiscovered {
+                jid: peer.to_string(),
+                host,
+                port,
+            });
+            return Some(step);
+        }
+        ft.s5b_last_error = Some(match refusal {
+            Some(reason) => format!("{peer}: {reason}"),
+            None => format!("{peer} did not return a usable streamhost address"),
+        });
+        if ft.s5b_probes.is_empty() && ft.s5b_addr_probes.is_empty() && wanted {
+            ft.s5b_discovery_in_flight = false;
+            let detail = ft
+                .s5b_last_error
+                .take()
+                .unwrap_or_else(|| "no proxy answered".to_string());
+            step.events.push(FtEvent::S5bProxyNotFound { error: detail });
+        }
+        return Some(step);
+    }
+
+    None
+}
+
+/// Запуск disco-цепочки (§3.2): items домена → info кандидатов → addr.
+/// Повторный вызов, пока цепочка в полёте или прокси уже есть, — пустой.
+async fn s5b_discover(
+    client: &mut Client,
+    ft_state: &mut xep_0363::FtState,
+    local_jid: &str,
+) {
+    if ft_state.s5b_discovery_in_flight || ft_state.s5b_proxy.is_some() {
+        return;
+    }
+    let Some(target) = upload_server_jid(local_jid) else {
+        tracing::warn!("cannot derive server domain from {local_jid} for S5B discovery");
+        return;
+    };
+    let id = ft_state.next_s5b_probe_id("disc");
+    ft_state.s5b_items_id = Some(id.clone());
+    ft_state.s5b_discovery_in_flight = true;
+    if let Err(e) = send_disco_get(client, target, id.clone(), xep_0363::NS_DISCO_ITEMS).await {
+        ft_state.s5b_discovery_in_flight = false;
+        ft_state.s5b_items_id = None;
+        tracing::warn!("disco#items for SOCKS5 proxy ({id}) failed: {e}");
+    }
+}
+
+/// SOCKS5-клиент по §6.7.1-6.7.2: greeting → метод 0 → CONNECT с DST.ADDR из
+/// 40 ASCII hex (длина 0x28, не 20 сырых байт) → реплай по ATYPO.
+async fn s5b_socks_connect(
+    stream: &mut tokio::net::TcpStream,
+    dest_hex: &str,
+) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream
+        .write_all(&crate::xep_0065::SOCKS_GREETING)
+        .await
+        .map_err(|e| format!("SOCKS greeting: {e}"))?;
+    let mut method = [0u8; 2];
+    stream
+        .read_exact(&mut method)
+        .await
+        .map_err(|e| format!("SOCKS method reply: {e}"))?;
+    match crate::xep_0065::parse_socks_method_reply(&method) {
+        Some(Ok(())) => {}
+        Some(Err(code)) => return Err(format!("SOCKS method rejected (0x{code:02x})")),
+        None => return Err("SOCKS method reply truncated".to_string()),
+    }
+    stream
+        .write_all(&crate::xep_0065::socks_connect_frame(dest_hex))
+        .await
+        .map_err(|e| format!("SOCKS CONNECT: {e}"))?;
+    // Реплай CONNECT растянут ATYPO: 05 REP RSV ATYP + адрес + порт. Статус
+    // смотрим во втором байте, остальной хвост дочитываем, чтобы не оставить
+    // его в потоке перед activate.
+    let mut head = [0u8; 4];
+    stream
+        .read_exact(&mut head)
+        .await
+        .map_err(|e| format!("SOCKS CONNECT reply: {e}"))?;
+    match crate::xep_0065::parse_socks_connect_reply(&head) {
+        Some(Ok(())) => {}
+        Some(Err(code)) => return Err(format!("SOCKS CONNECT failed (0x{code:02x})")),
+        None => return Err("SOCKS CONNECT reply truncated".to_string()),
+    }
+    let tail = match head[3] {
+        0x01 => 6,
+        0x04 => 18,
+        0x03 => 1,
+        _ => return Err(format!("SOCKS reply: unknown ATYP 0x{:02x}", head[3])),
+    };
+    let mut rest = vec![0u8; tail];
+    stream
+        .read_exact(&mut rest)
+        .await
+        .map_err(|e| format!("SOCKS CONNECT reply body: {e}"))?;
+    if head[3] == 0x03 {
+        let mut fqdn = vec![0u8; rest[0] as usize + 2];
+        stream
+            .read_exact(&mut fqdn)
+            .await
+            .map_err(|e| format!("SOCKS CONNECT FQDN: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Прочитать один IQ из SOCKS-потока (activate-ответ, §6.7.5): XML доезжает
+/// до закрывающего тега, читаем пока не замкнётся — таймер держит прокси.
+async fn s5b_read_iq(stream: &mut tokio::net::TcpStream) -> Result<minidom::Element, String> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("activate reply read: {e}"))?;
+        if n == 0 {
+            return Err("proxy closed the stream before answering activate".to_string());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > 64 * 1024 {
+            return Err("activate reply is implausibly large".to_string());
+        }
+        if buf.windows(5).any(|w| w == b"</iq>") {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let start = text
+        .find("<iq")
+        .ok_or_else(|| "activate reply contains no <iq>".to_string())?;
+    let end = text.rfind("</iq>")
+        .map(|i| i + 5)
+        .ok_or_else(|| "activate reply is not closed".to_string())?;
+    text[start..end].parse::<minidom::Element>().map_err(|e| {
+        format!("cannot parse activate reply: {e}")
+    })
+}
+
+/// Раскрыть `FT_S5B_INBOX` (default `~/Downloads/s5b`) и приготовить каталог.
+/// Граница доверия: клиент пишет входящие файлы только сюда, и только когда
+/// offer прошёл `FT_S5B_ACCEPT`.
+fn s5b_inbox_dir() -> Result<std::path::PathBuf, String> {
+    let dir = match std::env::var_os("FT_S5B_INBOX") {
+        Some(raw) if !raw.is_empty() => std::path::PathBuf::from(raw),
+        _ => crate::expand_tilde("~/Downloads/s5b").into(),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create inbox {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Не затирать молча: `имя.ext`, `имя.ext-1`, `имя.ext-2`…
+fn s5b_unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    for n in 1u32.. {
+        let candidate = dir.join(format!("{name}-{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Initiator: мы заявитель. Ждём result'а пира (тот уже в сокете прокси),
+/// затем свой CONNECT с тем же DST.ADDR → `<activate/>` ПО СОКЕТУ → после
+/// result в потоке льём файл и закрываем (§6.7.3-6.7.5).
+#[allow(clippy::too_many_arguments)]
+async fn s5b_run_initiator(
+    mut rx: mpsc::UnboundedReceiver<S5bCtl>,
+    sid: String,
+    peer: Jid,
+    streamhosts: Vec<(String, String, u16)>,
+    fallback: (String, u16),
+    local_full: String,
+    target_written: String,
+    data: Arc<Vec<u8>>,
+    event_tx: mpsc::UnboundedSender<XmppEvent>,
+) {
+    let used = match rx.recv().await {
+        Some(S5bCtl::Start { used }) => used,
+        Some(S5bCtl::Abort(reason)) => {
+            tracing::info!("S5B {sid} aborted before CONNECT: {reason}");
+            return;
+        }
+        None => return,
+    };
+    let (host, port) = streamhosts
+        .iter()
+        .find(|(jid, _, _)| jid == &used)
+        .map(|(_, h, p)| (h.clone(), *p))
+        .unwrap_or_else(|| {
+            tracing::warn!("S5B {sid}: peer used unknown proxy {used}, falling back to offer address");
+            fallback
+        });
+    let dest = crate::xep_0065::dest_hash(&sid, &local_full, &target_written);
+    let outcome: Result<u64, String> = async {
+        let connect = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::net::TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| format!("proxy {host}:{port} did not answer in 10s"))?
+        .map_err(|e| format!("cannot reach proxy {host}:{port}: {e}"))?;
+        let mut stream = connect;
+        s5b_socks_connect(&mut stream, &dest).await?;
+        let activate = crate::xep_0065::build_activate_iq(
+            &format!("s5bact-{sid}"),
+            &used,
+            &sid,
+            &target_written,
+        );
+        use tokio::io::AsyncWriteExt;
+        stream
+            .write_all(activate.as_bytes())
+            .await
+            .map_err(|e| format!("activate write: {e}"))?;
+        let reply = s5b_read_iq(&mut stream).await?;
+        if reply.attr("type") != Some("result") {
+            let reason = extract_iq_error_text_of(&reply);
+            return Err(format!("proxy refused activate: {reason}"));
+        }
+        stream
+            .write_all(&data)
+            .await
+            .map_err(|e| format!("transfer write: {e}"))?;
+        let _ = stream.shutdown().await;
+        Ok(data.len() as u64)
+    }
+    .await;
+    s5b_session_drop(&sid);
+    match outcome {
+        Ok(bytes) => {
+            tracing::info!("S5B sent (sid={sid}, peer={peer}, bytes={bytes})");
+            let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bSent {
+                sid,
+                peer,
+                bytes,
+            }));
+        }
+        Err(error) => {
+            let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+                sid: Some(sid),
+                step: "socks".to_string(),
+                error,
+            }));
+        }
+    }
+}
+
+/// Причина отказа из разобранного error-IQ, пришедшего НЕ из typed-потока
+/// (activate-ответ прокси парсится minidom'ом). Прокси пишут по-разному:
+/// Prosody отдаёт error без корневого NS, условие — в `xmpp-stanzas`;
+/// `jabber:client` на корне тоже встречается — смотрим по имени.
+fn extract_iq_error_text_of(el: &minidom::Element) -> String {
+    let Some(err) = el
+        .children()
+        .find(|c| c.name() == "error")
+    else {
+        return "unknown error".to_string();
+    };
+    let cond = err
+        .children()
+        .find(|c| c.name() != "text" && c.name() != "subject")
+        .map(|c| c.name())
+        .unwrap_or_else(|| "failure");
+    let text = err
+        .children()
+        .find(|c| c.name() == "text")
+        .map(|c| c.text())
+        .unwrap_or_default();
+    let etype = err.attr("type").unwrap_or("cancel");
+    if text.is_empty() {
+        format!("{cond} ({etype})")
+    } else {
+        format!("{cond} ({etype}): {text}")
+    }
+}
+
+/// Responder: мы цель. Контрorder XEP'а: CONNECT к прокси идёт ДО answer'а
+/// (result пир шлёт только сидя в сокете), затем ждём байты до EOF и пишем
+/// в inbox с локальным капом. XMPP-ответы — через cmd_tx (`SendStanza`),
+/// транспортный клиент здесь занят читательным циклом.
+async fn s5b_run_responder(
+    recv: S5bRecv,
+    inbox: std::path::PathBuf,
+    cap: u64,
+    cmd_tx: mpsc::UnboundedSender<XmppCommand>,
+    event_tx: mpsc::UnboundedSender<XmppEvent>,
+) {
+    let S5bRecv { sid, from, to, iq_id, hosts } = recv;
+    let dest = crate::xep_0065::dest_hash(&sid, &from.to_string(), &to);
+    let mut chosen: Option<(String, tokio::net::TcpStream)> = None;
+    let mut last_error = String::new();
+    for (jid, host, port) in &hosts {
+        let outcome: Result<tokio::net::TcpStream, String> = async {
+            let connect = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                tokio::net::TcpStream::connect((host.as_str(), *port)),
+            )
+            .await
+            .map_err(|_| format!("{host}:{port} silent for 10s"))?
+            .map_err(|e| format!("{host}:{port}: {e}"))?;
+            let mut stream = connect;
+            s5b_socks_connect(&mut stream, &dest).await?;
+            Ok(stream)
+        }
+        .await;
+        match outcome {
+            Ok(stream) => {
+                chosen = Some((jid.clone(), stream));
+                break;
+            }
+            Err(e) => last_error = e,
+        }
+    }
+    let Some((used, mut stream)) = chosen else {
+        // Ни один streamhost не пустил — §6.7.3 требует item-not-found, и
+        // заявитель (и человек) должны увидеть причину, а не тишину.
+        let detail = if last_error.is_empty() {
+            "no streamhosts offered".to_string()
+        } else {
+            last_error
+        };
+        let _ = cmd_tx.send(XmppCommand::SendStanza(s5b_reject_stanza(
+            iq_id,
+            "item-not-found",
+        )));
+        s5b_session_drop(&sid);
+        let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+            sid: Some(sid),
+            step: "socks".to_string(),
+            error: format!("no proxy reachable: {detail}"),
+        }));
+        return;
+    };
+    // Пир ждёт именно result со streamhost-used (§6.7.3) — он запускает
+    // свой CONNECT и activate.
+    let xml = crate::xep_0065::build_offer_result_xml(&iq_id, &sid, &used);
+    let answer = xml
+        .parse::<minidom::Element>()
+        .map_err(|e| e.to_string())
+        .and_then(|el| Iq::try_from(el).map_err(|e| e.to_string()));
+    match answer {
+        Ok(iq) => {
+            if cmd_tx.send(XmppCommand::SendStanza(iq.into())).is_err() {
+                s5b_session_drop(&sid);
+                return;
+            }
+        }
+        Err(e) => {
+            s5b_session_drop(&sid);
+            let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+                sid: Some(sid),
+                step: "offer".to_string(),
+                error: format!("cannot build answer: {e}"),
+            }));
+            return;
+        }
+    }
+    let path = s5b_unique_path(&inbox, &s5b_sid_filename(&sid));
+    let outcome: Result<u64, String> = async {
+        use tokio::io::AsyncReadExt;
+        let mut file = std::fs::File::create(&path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        let mut total: u64 = 0;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = stream
+                .read(&mut buf)
+                .await
+                .map_err(|e| format!("proxy stream read: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > cap {
+                let _ = std::fs::remove_file(&path);
+                return Err(format!(
+                    "incoming file exceeds local cap {cap} bytes — aborted"
+                ));
+            }
+            use std::io::Write;
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("inbox write: {e}"))?;
+        }
+        Ok(total)
+    }
+    .await;
+    s5b_session_drop(&sid);
+    match outcome {
+        Ok(bytes) => {
+            tracing::info!(
+                "S5B received (sid={sid}, from={from}, bytes={bytes}, path={})",
+                path.display()
+            );
+            let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bRecvComplete {
+                sid,
+                from,
+                path: path.display().to_string(),
+                bytes,
+            }));
+        }
+        Err(error) => {
+            let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+                sid: Some(sid),
+                step: "recv".to_string(),
+                error,
+            }));
+        }
+    }
+}
+
+/// Имя входящего файла по sid (заявитель имя не сообщает — см. `S5bRecv`).
+fn s5b_sid_filename(sid: &str) -> String {
+    format!("s5b-{sid}.bin")
+}
+
+/// Offer + регистрация initiator-задачи. Прокси уже известен — иначе очередь.
+async fn s5b_start_offer(
+    client: &mut Client,
+    ft_state: &mut xep_0363::FtState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    peer: &Jid,
+    filename: String,
+    data: Arc<Vec<u8>>,
+) {
+    let Some((proxy_jid, host, port)) = ft_state.s5b_proxy.clone() else {
+        let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+            sid: None,
+            step: "discovery".to_string(),
+            error: "no SOCKS5 proxy resolved".to_string(),
+        }));
+        return;
+    };
+    let Some(local_full) = ft_state.s5b_local_full.clone() else {
+        let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+            sid: None,
+            step: "discovery".to_string(),
+            error: "session JID is not bound yet — try again in a moment".to_string(),
+        }));
+        return;
+    };
+    let sid = ft_state.next_s5b_sid();
+    let id = format!("s5bof-{sid}");
+    let target_written = peer.to_string();
+    let xml = crate::xep_0065::build_offer_iq(
+        &id,
+        &target_written,
+        &sid,
+        &[(proxy_jid.clone(), host.clone(), port)],
+    );
+    let stanza: Stanza = match xml
+        .parse::<minidom::Element>()
+        .map_err(|e| e.to_string())
+        .and_then(|el| Iq::try_from(el).map_err(|e| e.to_string()))
+    {
+        Ok(iq) => iq.into(),
+        Err(e) => {
+            let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+                sid: Some(sid),
+                step: "offer".to_string(),
+                error: format!("cannot build offer: {e}"),
+            }));
+            return;
+        }
+    };
+    let rx = s5b_session_register(&sid);
+    ft_state.s5b_offers.insert(
+        id.clone(),
+        xep_0363::PendingS5bOffer {
+            sid: sid.clone(),
+            peer: peer.clone(),
+            target_written: target_written.clone(),
+            filename: filename.clone(),
+            proxy_jid: proxy_jid.clone(),
+            proxy_host: host.clone(),
+            proxy_port: port,
+        },
+    );
+    if let Err(e) = client.send_stanza(stanza).await {
+        ft_state.s5b_offers.remove(&id);
+        s5b_session_drop(&sid);
+        let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
+            sid: Some(sid),
+            step: "offer".to_string(),
+            error: format!("cannot send offer: {e}"),
+        }));
+        return;
+    }
+    let event_tx_task = event_tx.clone();
+    let streamhosts = vec![(proxy_jid.clone(), host.clone(), port)];
+    tokio::spawn(s5b_run_initiator(
+        rx,
+        sid,
+        peer.clone(),
+        streamhosts,
+        (host, port),
+        local_full,
+        target_written,
+        data,
+        event_tx_task,
+    ));
+}
+
+/// Исходящая отправка: есть прокси — offer сразу, нет — discovery + очередь
+/// (разбор по `S5bProxyDiscovered` на транспорте). Без proxy65 на сервере
+/// `/ft s5b` честно доходит до `S5bProxyNotFound`, а не молчит.
+async fn s5b_send_or_queue(
+    client: &mut Client,
+    ft_state: &mut xep_0363::FtState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    local_jid: &str,
+    peer: Jid,
+    filename: String,
+    data: Arc<Vec<u8>>,
+) {
+    if ft_state.s5b_proxy.is_some() && ft_state.s5b_local_full.is_some() {
+        s5b_start_offer(client, ft_state, event_tx, &peer, filename, data).await;
+        return;
+    }
+    ft_state.s5b_queue.push((peer, filename, data));
+    s5b_discover(client, ft_state, local_jid).await;
+    tracing::info!("S5B: no proxy yet — send queued behind discovery");
 }
 
 /// Исходящий disco#info-зонд: проверить кандидата на feature XEP-0363.

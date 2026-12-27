@@ -1673,11 +1673,62 @@ impl App {
                 self.buffers
                     .push_message(status_idx, format!("📤 Uploading (id={id})…"));
             }
+            crate::xep_0363::FtEvent::S5bProxyDiscovered { jid, host, port } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📁 SOCKS5 proxy ready: {jid} ({host}:{port})"),
+                );
+            }
+            crate::xep_0363::FtEvent::S5bProxyNotFound { error } => {
+                self.buffers
+                    .push_message(status_idx, format!("⚠ No SOCKS5 proxy found: {error}"));
+            }
+            crate::xep_0363::FtEvent::S5bOfferAccepted { sid, peer, used } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📤 S5B offer accepted by {peer} via {used} (sid={sid})…"),
+                );
+            }
+            crate::xep_0363::FtEvent::S5bActivated { sid } => {
+                self.buffers
+                    .push_message(status_idx, format!("📤 S5B tunnel open (sid={sid})"));
+            }
+            crate::xep_0363::FtEvent::S5bSent { sid, peer, bytes } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("✓ S5B transfer complete (sid={sid}) to {peer}, {bytes} bytes"),
+                );
+            }
+            crate::xep_0363::FtEvent::S5bFailed { sid, step, error } => {
+                let tag = sid.map(|s| format!(" (sid={s})")).unwrap_or_default();
+                self.buffers.push_message(
+                    status_idx,
+                    format!("⚠ S5B transfer failed{tag} at {step}: {error}"),
+                );
+            }
+            crate::xep_0363::FtEvent::S5bRecvStarted { sid, from } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("📥 S5B incoming file from {from} (sid={sid})…"),
+                );
+            }
+            crate::xep_0363::FtEvent::S5bRecvComplete {
+                sid,
+                from,
+                path,
+                bytes,
+            } => {
+                self.buffers.push_message(
+                    status_idx,
+                    format!("✓ S5B file from {from} saved to {path} ({bytes} bytes, sid={sid})"),
+                );
+            }
             crate::xep_0363::FtEvent::StatusReport {
                 pending_slots,
                 ibb_sessions,
                 upload_service,
                 max_file_size,
+                s5b_proxy,
             } => {
                 let svc = upload_service.as_deref().unwrap_or("(none)");
                 let max = match max_file_size {
@@ -1700,6 +1751,9 @@ impl App {
                             .push_message(status_idx, format!("   IBB session: {sid}"));
                     }
                 }
+                let proxy = s5b_proxy.as_deref().unwrap_or("(none)");
+                self.buffers
+                    .push_message(status_idx, format!("   SOCKS5 proxy: {proxy}"));
             }
         }
     }

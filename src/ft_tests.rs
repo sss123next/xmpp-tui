@@ -950,3 +950,316 @@ fn чужие_id_и_исходящий_get_не_уходят_в_ветки_за�
         "исходящий iq-get — не ответ: роутер обязан его пропустить"
     );
 }
+
+// --- XEP-0065: машина S5B (входящие offers и disco-цепочка прокси) ---------
+
+use crate::xmpp::s5b_route;
+use crate::xep_0363::PendingS5bOffer;
+
+const FRIEND: &str = "friend@example.org/tls";
+const OUR_TO: &str = "me@example.org/tui";
+const ONE_HOST: &str =
+    "<streamhost jid='proxy65.montague.tld' host='192.0.2.7' port='5000'/>";
+
+/// Входящий offer (мы Target) — форма, как её пишет slixmpp/Prosody.
+fn s5b_offer(from: &str, to: &str, sid: &str, hosts: &str) -> Iq {
+    iq(&format!(
+        "<iq type='set' id='offer-1' from='{from}' to='{to}' xmlns='jabber:client'>\
+         <query xmlns='http://jabber.org/protocol/bytestreams' sid='{sid}'>{hosts}</query></iq>"
+    ))
+}
+
+fn route_offer(ft: &mut FtState, station: &Iq, accept: &str, trusted: bool) -> crate::xmpp::S5bStep {
+    s5b_route(station, ft, "me@example.org", accept, trusted)
+        .expect("offer обязан принадлежать машине")
+}
+
+#[test]
+fn t_s5b_offers_obey_the_accept_policy() {
+    let off = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-1", ONE_HOST),
+        "off",
+        false,
+    );
+    assert!(off.recv.is_empty(), "по умолчанию входящие не принимаются");
+    assert_eq!(off.reject[0].cond, "not-acceptable");
+
+    let mut ft = FtState::new();
+    let on = route_offer(
+        &mut ft,
+        &s5b_offer(FRIEND, OUR_TO, "sid-1", ONE_HOST),
+        "on",
+        false,
+    );
+    assert!(on.reject.is_empty());
+    let recv = &on.recv[0];
+    assert_eq!(recv.sid, "sid-1");
+    assert_eq!(
+        recv.to, OUR_TO,
+        "DST.ADDR хеширует `to` ровно так, как написал заявитель (§6.7)"
+    );
+    assert_eq!(recv.hosts.len(), 1);
+    assert!(matches!(
+        &on.events[0],
+        FtEvent::S5bRecvStarted { sid, .. } if sid == "sid-1"
+    ));
+
+    // `to` — только тем, кому мы писали первыми.
+    let stranger = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-1", ONE_HOST),
+        "to",
+        false,
+    );
+    assert_eq!(stranger.reject[0].cond, "not-acceptable");
+    let friend = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-1", ONE_HOST),
+        "to",
+        true,
+    );
+    assert_eq!(friend.recv.len(), 1);
+
+    // Явный список сверяется по bare и без учёта регистра.
+    let listed = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-1", ONE_HOST),
+        "Other.Example, Friend@example.org",
+        false,
+    );
+    assert_eq!(listed.recv.len(), 1);
+    let unlisted = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-1", ONE_HOST),
+        "other@example.org",
+        false,
+    );
+    assert_eq!(unlisted.reject.len(), 1);
+}
+
+#[test]
+fn t_a_malformed_offer_is_refused_as_bad_request() {
+    let no_sid = iq(
+        "<iq type='set' id='offer-2' from='friend@example.org/tls' to='me@example.org/tui' \
+         xmlns='jabber:client'><query xmlns='http://jabber.org/protocol/bytestreams'>\
+         <streamhost jid='proxy65.montague.tld' host='192.0.2.7' port='5000'/></query></iq>",
+    );
+    assert_eq!(
+        route_offer(&mut FtState::new(), &no_sid, "on", false).reject[0].cond,
+        "bad-request",
+        "offer без sid — не оферта (§6.7.3)"
+    );
+    let no_hosts = s5b_offer(FRIEND, OUR_TO, "sid-3", "");
+    assert_eq!(
+        route_offer(&mut FtState::new(), &no_hosts, "on", false).reject[0].cond,
+        "bad-request",
+        "offer без streamhost некому доставить"
+    );
+}
+
+#[test]
+fn t_our_own_offer_returned_by_carbons_is_skipped_silently() {
+    // Карбон нашей же исходящей оферты прилетает тем же query — отказывать
+    // самому себе смешно, молчаливое проглатывание верно.
+    let step = route_offer(
+        &mut FtState::new(),
+        &s5b_offer("me@example.org/tui", "friend@example.org", "sid-4", ONE_HOST),
+        "on",
+        true,
+    );
+    assert!(step.recv.is_empty() && step.reject.is_empty() && step.events.is_empty());
+}
+
+#[test]
+fn t_a_duplicate_sid_is_refused_while_the_session_is_alive() {
+    let _rx = crate::xmpp::s5b_session_register("sid-dup");
+    let dup = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-dup", ONE_HOST),
+        "on",
+        true,
+    );
+    assert_eq!(
+        dup.reject[0].cond, "not-acceptable",
+        "две сессии с одним sid не различимы для прокси"
+    );
+    crate::xmpp::s5b_session_drop("sid-dup");
+    let fresh = route_offer(
+        &mut FtState::new(),
+        &s5b_offer(FRIEND, OUR_TO, "sid-dup", ONE_HOST),
+        "on",
+        true,
+    );
+    assert_eq!(fresh.recv.len(), 1, "освободившийся sid снова жив");
+}
+
+fn pending_offer(ft: &mut FtState, id: &str, sid: &str, proxy_jid: &str) {
+    ft.s5b_offers.insert(
+        id.to_string(),
+        PendingS5bOffer {
+            sid: sid.to_string(),
+            peer: jid("friend@example.org"),
+            target_written: "friend@example.org".into(),
+            filename: "note.txt".into(),
+            proxy_jid: proxy_jid.to_string(),
+            proxy_host: "192.0.2.7".into(),
+            proxy_port: 5000,
+        },
+    );
+}
+
+#[test]
+fn t_the_peers_answer_to_our_offer_drives_the_socket_task() {
+    let mut ft = FtState::new();
+    pending_offer(&mut ft, "s5bof-sid9", "sid9", "proxy65.montague.tld");
+    let used = answer(
+        "s5bof-sid9",
+        "<query xmlns='http://jabber.org/protocol/bytestreams' sid='sid9'>\
+         <streamhost-used jid='proxy65.montague.tld'/></query>",
+    );
+    let step = s5b_route(&used, &mut ft, "me@example.org", "off", false).expect("ответ на offer");
+    assert_eq!(
+        step.wake,
+        vec![("sid9".to_string(), "proxy65.montague.tld".to_string())],
+        "result пира означает: он уже сидит в сокете — будим initiator с его хостом"
+    );
+    assert!(step.abort.is_empty() && ft.s5b_offers.is_empty());
+    assert!(matches!(
+        &step.events[0],
+        FtEvent::S5bOfferAccepted { sid, .. } if sid == "sid9"
+    ));
+
+    // Result без streamhost-used (просроченный компонент) — тот хост, что
+    // предлагали сами; простейший Prosody так и отвечает.
+    pending_offer(&mut ft, "s5bof-sidA", "sidA", "proxy65.montague.tld");
+    let step = s5b_route(&result("s5bof-sidA"), &mut ft, "me@example.org", "off", false).unwrap();
+    assert_eq!(step.wake[0].1, "proxy65.montague.tld");
+
+    // Отказ пира снимает задачу и объясняет причину.
+    pending_offer(&mut ft, "s5bof-sidB", "sidB", "proxy65.montague.tld");
+    let step = s5b_route(
+        &error("s5bof-sidB", "not-acceptable"),
+        &mut ft,
+        "me@example.org",
+        "off",
+        false,
+    )
+    .unwrap();
+    assert_eq!(step.abort[0].0, "sidB");
+    assert!(matches!(
+        &step.events[0],
+        FtEvent::S5bFailed { step, .. } if step.as_str() == "offer"
+    ));
+
+    assert!(
+        s5b_route(&result("s5bof-nothing"), &mut ft, "me@example.org", "off", false).is_none(),
+        "ответ на чужой offer — не наша станция"
+    );
+}
+
+#[test]
+fn t_the_discovery_chain_arms_probes_and_lands_on_an_address() {
+    let mut ft = FtState::new();
+    ft.s5b_items_id = Some("s5bdisc-1".into());
+    ft.s5b_discovery_in_flight = true;
+    let items = items_answer(
+        "s5bdisc-1",
+        "<item jid='proxy65.montague.tld'/><item jid='muc.montague.tld'/>",
+    );
+    let step = s5b_route(&items, &mut ft, "me@example.org", "off", false).unwrap();
+    let names: Vec<String> = step.out.iter().map(|p| p.to.to_string()).collect();
+    assert_eq!(&names[..2], ["proxy65.montague.tld", "muc.montague.tld"]);
+    assert!(
+        names.contains(&"proxy65.example.org".to_string())
+            && names.contains(&"proxy.example.org".to_string()),
+        "типовые имена своего домена пробуем даже когда items их не перечислили: {names:?}"
+    );
+    assert!(step.out.iter().all(|p| p.ns == crate::xep_0363::NS_DISCO_INFO));
+
+    let info = info_answer(
+        &step.out[0].id.clone(),
+        "<identity category='proxy' type='bytestreams' name='Socks5 Bytestreams'/>\
+         <feature var='http://jabber.org/protocol/bytestreams'/>",
+    );
+    let step = s5b_route(&info, &mut ft, "me@example.org", "off", false).unwrap();
+    assert_eq!(step.out.len(), 1, "совпала identity — просим сетевой адрес");
+    assert_eq!(step.out[0].ns, crate::xep_0065::NS_BYTESTREAMS);
+
+    let addr = answer(
+        &step.out[0].id.clone(),
+        "<query xmlns='http://jabber.org/protocol/bytestreams'>\
+         <streamhost host='192.0.2.7' port='5000'/></query>",
+    );
+    let step = s5b_route(&addr, &mut ft, "me@example.org", "off", false).unwrap();
+    assert!(matches!(
+        &step.events[0],
+        FtEvent::S5bProxyDiscovered { host, port, .. }
+            if host.as_str() == "192.0.2.7" && *port == 5000
+    ));
+    assert_eq!(ft.s5b_proxy.as_ref().map(|p| p.2), Some(5000));
+    assert!(!ft.s5b_discovery_in_flight, "цепочка завершена");
+}
+
+#[test]
+fn t_unfit_candidates_end_the_chain_with_a_reason() {
+    let mut ft = FtState::new();
+    ft.s5b_items_id = Some("s5bdisc-2".into());
+    ft.s5b_discovery_in_flight = true;
+    let mut step = s5b_route(
+        &items_answer("s5bdisc-2", ""),
+        &mut ft,
+        "me@example.org",
+        "off",
+        false,
+    )
+    .unwrap();
+    assert_eq!(step.out.len(), 2, "пустой items — два конвенциальных имени");
+    let ids: Vec<String> = step.out.iter().map(|p| p.id.clone()).collect();
+    for (n, id) in ids.iter().enumerate() {
+        let bad = info_answer(
+            id,
+            "<identity category='conference' type='text'/>\
+             <feature var='http://jabber.org/protocol/disco#info'/>",
+        );
+        step = s5b_route(&bad, &mut ft, "me@example.org", "off", false).unwrap();
+        if n + 1 < ids.len() {
+            assert!(step.events.is_empty(), "кандидаты ещё не исчерпаны");
+        }
+    }
+    assert!(matches!(&step.events[0], FtEvent::S5bProxyNotFound { .. }));
+    assert!(!ft.s5b_discovery_in_flight, "незавершённый поиск не должен зависать");
+}
+
+#[test]
+fn t_a_manually_pinned_proxy_is_not_replaced_by_another_ones_address() {
+    let mut ft = FtState::new();
+    ft.s5b_override = Some("proxy65.other.org".into());
+    ft.s5b_addr_probes
+        .insert("s5baddr-7".into(), jid("proxy65.montague.tld"));
+    let addr = answer(
+        "s5baddr-7",
+        "<query xmlns='http://jabber.org/protocol/bytestreams'>\
+         <streamhost host='192.0.2.7' port='5000'/></query>",
+    );
+    let step = s5b_route(&addr, &mut ft, "me@example.org", "off", false).unwrap();
+    assert!(step.events.is_empty(), "адрес непиннутого прокси — не наш прокси");
+    assert!(ft.s5b_proxy.is_none());
+    assert!(ft.s5b_last_error.is_some(), "причина отказа обязана быть видна");
+}
+
+#[test]
+fn t_the_receive_loop_hands_offers_to_the_machine_before_the_roster() {
+    let mod_src = std::fs::read_to_string("src/xmpp/mod.rs").expect("источник читается");
+    let (before_roster, _) = mod_src
+        .split_once("// Ростер:")
+        .expect("блок ростера на месте");
+    assert!(
+        before_roster.contains("s5b_route(&other"),
+        "IQ обязаны отдавать машине S5B раньше ростера"
+    );
+    assert!(
+        before_roster.contains("s5b_session_register(&recv.sid)"),
+        "sid резервируют на время CONNECT, чтобы дубль оферты был отбит, а не принят дважды"
+    );
+}

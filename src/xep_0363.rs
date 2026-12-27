@@ -136,6 +136,23 @@ pub enum FtEvent {
     IbbSessionFailed { sid: String, error: String },
     /// IBB: исходящая передача завершена.
     IbbSent { sid: String, peer: Jid },
+    /// S5B: disco-цепочка нашла прокси (XEP-0065 §3.2) — адрес готов.
+    S5bProxyDiscovered { jid: String, host: String, port: u16 },
+    /// S5B: прокси не найден (кандидаты исчерпаны или домен молчит).
+    S5bProxyNotFound { error: String },
+    /// S5B: offer принят — пир уже сидит в сокете прокси (§6.7.3).
+    S5bOfferAccepted { sid: String, peer: Jid, used: String },
+    /// S5B: activate подтверждён — туннель открыт, льём байты (§6.7.5).
+    S5bActivated { sid: String },
+    /// S5B: исходящая передача завершена.
+    S5bSent { sid: String, peer: Jid, bytes: u64 },
+    /// S5B: передача не состоялась; step — где встали (discovery/offer/
+    /// socks/activate/write/recv).
+    S5bFailed { sid: Option<String>, step: String, error: String },
+    /// S5B: входящая сессия принята политикой, ждём CONNECT прокси.
+    S5bRecvStarted { sid: String, from: Jid },
+    /// S5B: входящий файл сохранён.
+    S5bRecvComplete { sid: String, from: Jid, path: String, bytes: u64 },
     /// Информация о найденном upload-сервисе.
     UploadServiceDiscovered {
         service: String,
@@ -149,6 +166,8 @@ pub enum FtEvent {
         ibb_sessions: Vec<String>,
         upload_service: Option<String>,
         max_file_size: Option<u64>,
+        /// Активный S5B-прокси (`jid host:port`) или None.
+        s5b_proxy: Option<String>,
     },
 }
 
@@ -195,6 +214,19 @@ pub enum FtCommand {
         data: Vec<u8>,
         filename: String,
     },
+    /// S5B: отправить файл через SOCKS5-прокси по пути (XEP-0065) — читает
+    /// соединение, не GUI (см. `RequestSlotPath`).
+    S5bSendPath {
+        peer: Jid,
+        filename: String,
+        path: std::path::PathBuf,
+    },
+    /// S5B: отправить готовые байты (мелочь и тесты).
+    S5bSend {
+        peer: Jid,
+        filename: String,
+        data: std::sync::Arc<Vec<u8>>,
+    },
     /// Запросить статус файлообмена (ответ — FtEvent::StatusReport).
     QueryStatus,
 }
@@ -234,6 +266,22 @@ pub struct PendingSlot {
     pub peer: Option<Jid>,
 }
 
+/// Исходящий S5B-offer в ожидании result'а пира: маршрут нужен машине по
+/// iq id, а сам файл держит фоновая задача — state передаёт только id.
+#[derive(Debug)]
+pub struct PendingS5bOffer {
+    pub sid: String,
+    pub peer: Jid,
+    /// Кому именно ушёл offer — DST.ADDR считается от этого написания `to`
+    /// (slixmpp: инициатор хеширует `to` как написал, responder — как видел).
+    pub target_written: String,
+    pub filename: String,
+    /// Прокси, чей streamhost подставлен в offer (activate адресуют ему).
+    pub proxy_jid: String,
+    pub proxy_host: String,
+    pub proxy_port: u16,
+}
+
 /// Состояние файлообмена (живёт в xmpp.rs event loop).
 #[derive(Debug)]
 pub struct FtState {
@@ -265,6 +313,35 @@ pub struct FtState {
     /// отпечаткам; пустой список оставляет политике reqwest решать по
     /// системным корням (см. `tofu::PinTrustCertVerifier`).
     pub upload_tls_pins: Vec<String>,
+    /// S5B: JID прокси → host:port из IQ-get компонента (§3.2 — disco его
+    /// не отдаёт, только сам компонент).
+    pub s5b_proxies: HashMap<String, (String, u16)>,
+    /// S5B: выбранный прокси (jid, host, port) до первого сбоя.
+    pub s5b_proxy: Option<(String, String, u16)>,
+    /// S5B: ручной выбор `/ft s5b-proxy <jid>` — важнее автоматического.
+    pub s5b_override: Option<String>,
+    /// S5B: discovery уже запущен (не дублировать, как upload-флаг).
+    pub s5b_discovery_in_flight: bool,
+    /// S5B: id disco#items-запроса домену.
+    pub s5b_items_id: Option<String>,
+    /// S5B: disco#info-зонды кандидатов: iq id → JID кандидата.
+    pub s5b_probes: HashMap<String, Jid>,
+    /// S5B: IQ-get адреса прокси в полёте: iq id → JID прокси.
+    pub s5b_addr_probes: HashMap<String, Jid>,
+    /// S5B: offer'ы в ожидании result'а пира: iq id → маршрут.
+    pub s5b_offers: HashMap<String, PendingS5bOffer>,
+    /// S5B: полные JID'ы этой сессии (bound_jid) — DST.ADDR (§6.7) считается
+    /// от них, а не от голого `account.jid`: сервер подписывает станцию
+    /// полным JID'ом, и любая иная форма даёт несовпадение хешей.
+    pub s5b_local_full: Option<String>,
+    /// S5B: отправки, вставшие в очередь до обнаружения прокси; draining —
+    /// по событию S5bProxyDiscovered.
+    pub s5b_queue: Vec<(Jid, String, std::sync::Arc<Vec<u8>>)>,
+    /// Счётчик id машины S5B: один на все префиксы (`s5bdisc-`/`s5bprobe-`/
+    /// `s5baddr-`/sid), чтобы два источника id не могли столкнуться.
+    pub s5b_seq: u64,
+    /// Последняя причина провала — ею объясняем отказ, а не молчим.
+    pub s5b_last_error: Option<String>,
 }
 
 impl FtState {
@@ -282,7 +359,36 @@ impl FtState {
             upload_last_error: None,
             probe_seq: 0,
             upload_tls_pins: Vec::new(),
+            s5b_proxies: HashMap::new(),
+            s5b_proxy: None,
+            s5b_override: None,
+            s5b_discovery_in_flight: false,
+            s5b_items_id: None,
+            s5b_probes: HashMap::new(),
+            s5b_addr_probes: HashMap::new(),
+            s5b_offers: HashMap::new(),
+            s5b_local_full: None,
+            s5b_queue: Vec::new(),
+            s5b_seq: 0,
+            s5b_last_error: None,
         }
+    }
+
+    /// Новый sid S5B-сессии из общего счётчика (пересечений с `ibb-*` и
+    /// `upload-*` нет по построению).
+    pub fn next_s5b_sid(&mut self) -> String {
+        let n = self.s5b_seq;
+        self.s5b_seq += 1;
+        crate::xep_0065::new_s5b_sid(n)
+    }
+
+    /// id disco-запроса машины S5B: `kind` — `disc` (items домену), `probe`
+    /// (info кандидату) или `addr` (query прокси); по префиксу роутер
+    /// опознаёт ответ.
+    pub fn next_s5b_probe_id(&mut self, kind: &str) -> String {
+        let n = self.s5b_seq;
+        self.s5b_seq += 1;
+        format!("s5b{kind}-{n}")
     }
 
     /// Выдать id для следующего disco#info-зонда. Все зонды живут под одним

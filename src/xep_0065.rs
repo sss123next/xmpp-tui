@@ -117,7 +117,14 @@ fn parse_socks_status(buf: &[u8]) -> Option<Result<(), u8>> {
     Some(if buf[1] == 0x00 { Ok(()) } else { Err(buf[1]) })
 }
 
+/// `<query xmlns=bytestreams/>` из станции. Терпимо к уровню: `xmpp_parsers`
+/// в `Iq::Set`/`Iq::Result` кладёт в payload саму `<query/>`, а wire-разбор
+/// (activate-ответ прокси) даёт `<iq/>` целиком — обе формы приходят к одним
+/// экстракторам, и путать их тестами по проводам пришлось бы годами.
 fn s5b_query<'a>(iq: &'a Element) -> Option<&'a Element> {
+    if iq.is("query", NS_BYTESTREAMS) {
+        return Some(iq);
+    }
     iq.children().find(|el| el.is("query", NS_BYTESTREAMS))
 }
 
