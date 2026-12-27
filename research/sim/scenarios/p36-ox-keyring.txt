@@ -1,0 +1,88 @@
+# Ш36 — экспорт/импорт ключей OX в форматах gpg (П.36).
+#
+# Что проверяется живым стендом (юты покрыли логику, здесь — путь человека):
+#   * `/ox export --secret/--self` выписывают armor, которым реально можно
+#     пользоваться: секретка 0600 и побайтово равна тому, что лежит в
+#     хранилище (один и тот же to_armored_string, дрейф заголовков виден);
+#   * чужая секретка без --force НЕ съедает свой ключ: отказ показывает
+#     старый отпечаток, а `secret.key` на диске не двинулся (cmp);
+#   * с --force в аккаунт встаёт именно ключ из gpg-экспорта — сверка по
+#     настоящему отпечатку gpg, а не по «какой-то хекс появился»;
+#   * круг замкнут: возврат вывезенной секретки возвращает родной отпечаток;
+#   * бинарный `gpg --export` (без --armor) импортируется как публичный ключ
+#     контакта и ложится в хранилище бронёй под своим отпечатком.
+#
+# gpg системный (/run/current-system/sw/bin/gpg), кольцевая в /tmp/p36-gnupg
+# создаётся с правами 700 и переживает прогон только в /tmp.
+#
+# Прогон:
+#   S=/home/sss/git/.xmpp-srv
+#   SIM_ROOT=$S SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem RUST_LOG=info" \
+#     SIM_SERVER_LOG=$S/prosody.out SIM_CLIENT_LOG=$S/run-p36/client.log \
+#     XMPP_TUI_BIN=/tmp/xmpp-tui-target/release/xmpp-tui \
+#     bash research/sim/drive.sh $S/sim-ox.toml $S/run-p36 \
+#       research/sim/scenarios/p36-ox-keyring.txt
+wait-socket:30
+pause:4
+cap:01-старт
+
+# --- своя пара: экспорт ----------------------------------------------------
+cmd:/ox publish
+wait-line:PEP: ключ
+pause:2
+cmd:/ox export --secret /tmp/p36-secret.asc
+wait-line:секретный ключ
+pause:1
+cap:02-экспорт-секретки
+cmd:/ox export --self /tmp/p36-public.asc
+wait-line:публичный ключ
+pause:1
+cap:03-экспорт-публичного
+check:head -1 /tmp/p36-secret.asc | grep -q 'BEGIN PGP PRIVATE KEY BLOCK'
+check:head -1 /tmp/p36-public.asc | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'
+check:test "$(stat -c%a /tmp/p36-secret.asc)" = 600
+check:cmp -s /tmp/p36-secret.asc "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/secret.key"
+# Короткий отпечаток из строки экспорта — он же вернётся после кольца --force.
+sh:grep -ao 'секретный ключ (…[0-9a-f]*' "$R/pane-02-экспорт-секретки.txt" | grep -o '[0-9a-f]*$' > "$R/fpr.txt"
+check:test -s "$R/fpr.txt"
+
+# --- кольцо через чужой ключ ------------------------------------------------
+# Секундный ключ gpg (без пароля) в своей кольцевой; егоarmor-секретка и
+# бинарный публичный экспорт — вход для следующих двух актов.
+sh:rm -rf /tmp/p36-gnupg /tmp/p36-other.asc /tmp/p36-peer.bin; mkdir -m 700 -p /tmp/p36-gnupg && gpg --homedir /tmp/p36-gnupg --batch --yes --no-tty --pinentry-mode loopback --passphrase '' --quick-generate-key 'P36 Чужой <p36@localhost>' default default never >/dev/null 2>&1 && gpg --homedir /tmp/p36-gnupg --armor --export-secret-keys > /tmp/p36-other.asc && gpg --homedir /tmp/p36-gnupg --export > /tmp/p36-peer.bin && gpg --homedir /tmp/p36-gnupg --with-colons --list-secret-keys | awk -F: '/^fpr/{print tolower($10); exit}' > "$R/fpr-gpg.txt" && test -s /tmp/p36-other.asc -a -s /tmp/p36-peer.bin -a -s "$R/fpr-gpg.txt"
+cmd:/ox import --secret /tmp/p36-other.asc
+wait-line:импорт не удался
+pause:1
+cap:04-отказ-без-force
+# УРОК: строка отказа длиннее ширины панели — «--force» уехал в перенос за
+# край кадра. Иглы — из НАЧАЛА строки (здесь: «уже есть секретный ключ»
+# и старый отпечаток, он же доказывает, что сравнивали именно его).
+check:grep -q 'уже есть секретный ключ' "$R/pane-04-отказ-без-force.txt"
+check:grep -q "$(cat "$R/fpr.txt")" "$R/pane-04-отказ-без-force.txt"
+check:cmp -s /tmp/p36-secret.asc "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/secret.key"
+
+cmd:/ox import --secret --force /tmp/p36-other.asc
+wait-line:ключ импортирован
+pause:2
+cap:05-gpg-ключ-внутрь
+check:fpr=$(cut -c1-16 "$R/fpr-gpg.txt"); grep -qi "$fpr" "$R/pane-05-gpg-ключ-внутрь.txt"
+
+# --- возврат: экспорт побывал в файле и вернулся целым ----------------------
+cmd:/ox import --secret --force /tmp/p36-secret.asc
+wait-line:ключ импортирован
+pause:2
+cap:06-возврат
+check:grep -q "$(cat "$R/fpr.txt")" "$R/pane-06-возврат.txt"
+check:cmp -s /tmp/p36-secret.asc "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/secret.key"
+
+# --- бинарный публичный экспорт gpg в хранилище контакта ---------------------
+cmd:/ox import /tmp/p36-peer.bin peer@localhost
+wait-line:ключ импортирован
+pause:2
+cap:07-бинарный-экспорт
+check:full=$(cat "$R/fpr-gpg.txt"); test -f "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/keys/$full.asc"
+check:full=$(cat "$R/fpr-gpg.txt"); grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$SIM_ROOT/home/cfg/xmpp-tui/${SIM_JID:-tester@localhost}/openpgp/keys/$full.asc"
+
+key:/quit
+pause:2
+cap:конец
