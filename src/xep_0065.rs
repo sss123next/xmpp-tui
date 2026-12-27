@@ -39,16 +39,18 @@ pub fn build_offer_xml(sid: &str, streamhosts: &[(String, String, u16)]) -> Stri
 
 pub fn build_offer_iq(id: &str, to: &str, sid: &str, streamhosts: &[(String, String, u16)]) -> String {
     format!(
-        "<iq type='set' id='{id}' to='{to}'>{}</iq>",
+        "<iq type='set' xmlns='jabber:client' id='{id}' to='{to}'>{}</iq>",
         build_offer_xml(sid, streamhosts)
     )
 }
 
-/// Ответ Target'а на offer: тот же sid + streamhost-used (§6.7.3).
+/// Ответ Target'а на offer: тот же sid + streamhost-used (§6.7.3). NS на
+/// корне явный: станца собирается строкой и разбирается `Iq::try_from`,
+/// а тот `jabber:client` требует видимым.
 pub fn build_offer_result_xml(id: &str, sid: &str, used_jid: &str) -> String {
     format!(
-        "<iq type='result' id='{id}'><query xmlns='{NS_BYTESTREAMS}' sid='{sid}'>\
-         <streamhost-used jid='{used_jid}'/></query></iq>"
+        "<iq type='result' xmlns='jabber:client' id='{id}'><query xmlns='{NS_BYTESTREAMS}' \
+         sid='{sid}'><streamhost-used jid='{used_jid}'/></query></iq>"
     )
 }
 
@@ -66,7 +68,9 @@ pub fn build_activate_iq(id: &str, proxy_jid: &str, sid: &str, target_jid: &str)
 /// (host:port приходят только отсюда, не из disco; slixmpp
 /// `get_network_address`).
 pub fn build_proxy_addr_iq(id: &str, to: &str) -> String {
-    format!("<iq type='get' id='{id}' to='{to}'><query xmlns='{NS_BYTESTREAMS}'/></iq>")
+    format!(
+        "<iq type='get' xmlns='jabber:client' id='{id}' to='{to}'><query xmlns='{NS_BYTESTREAMS}'/></iq>"
+    )
 }
 
 /// DST.ADDR = SHA1hex(SID + Requester JID + Target JID), §6.7. JID'ы —
@@ -242,19 +246,6 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Ответная ошибка offer'а: `not-acceptable` — отказ политики,
-/// `item-not-found` — ни до одного streamhost не долезли (§6.7.3).
-pub fn offer_error_xml(id: &str, condition: &str) -> String {
-    let etype = if condition == "item-not-found" {
-        "cancel"
-    } else {
-        "modify"
-    };
-    format!(
-        "<iq type='error' id='{id}'><error type='{etype}'><{condition} xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,10 +319,12 @@ mod tests {
             "s5b-1-abcd0123",
             &[("proxy.localhost".into(), "127.0.0.1".into(), 5000u16)],
         );
-        assert!(xml.starts_with("<iq type='set' id='s5bof-1' to='peer@localhost/peer'>"));
+        assert!(xml.starts_with(
+            "<iq type='set' xmlns='jabber:client' id='s5bof-1' to='peer@localhost/peer'>"
+        ));
         // mode отсутствует намеренно (tcp — дефолт).
         assert!(!xml.contains("mode="));
-        let iq = parse(&with_client_ns(&xml));
+        let iq = parse(&xml);
         assert_eq!(query_sid(&iq).as_deref(), Some("s5b-1-abcd0123"));
         let hosts = streamhosts_from_offer(&iq);
         assert_eq!(hosts.len(), 1);
@@ -423,16 +416,6 @@ mod tests {
         assert!(!accept_policy("to", "stranger@localhost", false));
         assert!(accept_policy("a@b, peer@localhost ", "peer@localhost", false));
         assert!(!accept_policy("a@b", "peer@localhost", true));
-    }
-
-    #[test]
-    fn error_shapes() {
-        let declined = offer_error_xml("s5bof-3", "not-acceptable");
-        assert!(declined.starts_with("<iq type='error' id='s5bof-3'>"));
-        assert!(declined.contains("type='modify'"));
-        assert!(declined.contains("not-acceptable"));
-        let gone = offer_error_xml("s5bof-4", "item-not-found");
-        assert!(gone.contains("type='cancel'"));
     }
 
     #[test]
