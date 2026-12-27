@@ -1,0 +1,63 @@
+# П.39 — локализация живьём: `[ui] language = "auto"` + LANG из окружения.
+#
+# Автоопределение и каталоги покрыты юнитами (i18n_tests), но ни один юнит не
+# доказывает, что живой бинарь на старте смотрит в окружение именно того
+# процесса, который поднял tmux, а не наследует язык сборки. Запуск делается с
+# LANG=zh_CN.UTF-8 (SIM_CLIENT_ENV), каталог zh заполнен — значит первое же
+# сообщение /lang обязан напечатать по-китайски, без единой настройки в toml.
+#
+# Дальше — переключение на месте: en печатает английский каталог, отказ на
+# неизвестный код печатается АКТИВНЫМ языком (en), а `auto` возвращает к
+# определению из локали (zh) — то есть автодетект живёт не только на старте.
+#
+# Русская ветка — сама сборка (исходный язык), LANG=C-фолбэк сторожат юниты
+# `autodetect`-цепочки; здесь он доказывал бы то же самое ценой ещё одного
+# полного прогона.
+#
+# Запуск:
+#   SIM_ROOT=$S SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem RUST_LOG=info \
+#     LANG=zh_CN.UTF-8" SIM_SERVER_LOG=$S/prosody.out \
+#   SIM_CLIENT_LOG=$S/run-X/client.log XMPP_TUI_BIN=... \
+#     bash research/sim/drive.sh $S/sim-1.toml $S/run-X \
+#       research/sim/scenarios/p39-i18n.txt
+#
+#prosody 13.0.8, sim-1.toml, tester@localhost, LANG=zh_CN.UTF-8.
+wait-socket:30
+pause:6
+cap:старт
+
+# Старт под LANG=zh_CN.UTF-8: активен zh, каталог заполнен полностью.
+cmd:/lang
+wait-line:界面语言
+pause:2
+cap:авто-китайский
+check:grep -qa '界面语言：zh（中文） — 已翻译 4 / 4' "$R/pane-авто-китайский.txt"
+check:grep -qa '切换语言：/lang' "$R/pane-авто-китайский.txt"
+
+# Переключение на месте — ответ печатается новым языком.
+cmd:/lang en
+wait-line:interface language: en (English) — 4 of 4 translated
+pause:2
+
+# Список печатает и футер-подсказку — именно он обязан быть по-английски
+# (одна строка отчёта `/lang <код>` футера не имеет).
+cmd:/lang
+wait-line:switch with /lang <code>
+pause:2
+cap:английский-список
+check:grep -qa 'interface language: en (English) — 4 of 4 translated' "$R/pane-английский-список.txt"
+check:grep -qa 'switch with /lang <code>; after a restart' "$R/pane-английский-список.txt"
+
+# Отказ печатается активным языком (en), а не языком запроса.
+cmd:/lang de
+wait-line:unknown language 'de', available: ru, en, zh, auto
+pause:2
+cap:отказ-по-английски
+
+# auto — перевычислить по локали: LANG всё ещё zh_CN, значит вернётся zh.
+cmd:/lang auto
+pause:3
+cap:auto-вернул-китайский
+check:grep -qa '界面语言：zh（中文）' "$R/pane-auto-вернул-китайский.txt"
+
+cap:конец

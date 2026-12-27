@@ -12,3 +12,19 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
+
+#: src/app/commands.rs
+msgid "неизвестный язык '{}', доступны: {}"
+msgstr "未知语言 \"{}\"，可用：{}"
+
+#: src/app/commands.rs
+msgid "переведено {} из {}"
+msgstr "已翻译 {} / {}"
+
+#: src/app/commands.rs
+msgid "сменить: /lang <код> · после перезапуска действует [ui] language"
+msgstr "切换语言：/lang <code>；重启后以 [ui] language 为准"
+
+#: src/app/commands.rs
+msgid "язык интерфейса: {} ({})"
+msgstr "界面语言：{}（{}）"
