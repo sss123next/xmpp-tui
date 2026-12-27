@@ -130,10 +130,17 @@ pub fn default_jid() -> Jid {
 /// остаются в UTC.
 pub fn display_offset() -> time::UtcOffset {
     static OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        time::OffsetDateTime::now_local()
-            .map(|dt| dt.offset())
-            .unwrap_or(time::UtcOffset::UTC)
+    *OFFSET.get_or_init(|| match time::OffsetDateTime::now_local() {
+        Ok(dt) => dt.offset(),
+        Err(e) => {
+            // Молчаливый UTC — это жалоба «время в чате по GMT»: пусть
+            // первопричина (нет TZ и нет /etc/localtime) видна в логе.
+            tracing::warn!(
+                "now_local: {e} — пояс не определён, лента уйдёт в UTC; \
+                 выставьте TZ или /etc/localtime"
+            );
+            time::UtcOffset::UTC
+        }
     })
 }
 
@@ -364,6 +371,49 @@ mod tests {
     fn test_now_unix_is_positive() {
         let now = now_unix();
         assert!(now > 1_700_000_000, "now_unix must be current: {now}");
+    }
+
+    /// Метки ленты живут в локальном поясе, а не в GMT: `display_offset`
+    /// обязан совпадать с системным смещением. Если `now_local()` молча
+    /// провалится (нет TZ и нет /etc/localtime), чат уедет в UTC — именно
+    /// это ловит тест на машине не в UTC. Оракул — libc-`date`,
+    /// независимый от `time`.
+    #[test]
+    fn t_пояс_совпадает_с_системным() {
+        let out = std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .expect("`date` доступен");
+        let raw = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        // Формат "%z": ±HHMM (иногда ±HH:MM — нормализуем).
+        let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        let sign = if raw.starts_with('-') { -1 } else { 1 };
+        let hours: i32 = digits[..2].parse().unwrap();
+        let mins: i32 = digits[2..4].parse().unwrap();
+        let want = time::UtcOffset::from_whole_seconds(sign * (hours * 3600 + mins * 60))
+            .expect("смещение из `date` в допуске");
+        assert_eq!(
+            display_offset(),
+            want,
+            "пояс ленты должен быть системным ({want}), а не UTC-фолбэком"
+        );
+    }
+
+    /// Явный `TZ` обязателен к уважению даже если система в другом поясе:
+    /// `TZ=Asia/Tokyo cargo test` обязан увидеть +09:00. Вне такого прогона
+    /// тест молча пропускается — проверять чужой пояс без разрешения нельзя.
+    #[test]
+    fn t_пояс_берётся_из_tz() {
+        if std::env::var("TZ").as_deref() != Ok("Asia/Tokyo") {
+            return;
+        }
+        assert_eq!(
+            display_offset(),
+            time::UtcOffset::from_hms(9, 0, 0).unwrap(),
+            "TZ=Asia/Tokyo обязан давать +09:00"
+        );
+        // Эпоха в Токио — девять утра; формат HH:MM.
+        assert_eq!(format_ts(0), "09:00");
     }
 
     #[test]
