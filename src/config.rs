@@ -1290,10 +1290,12 @@ tls = "super-duper"
         struct Wrapper {
             openpgp: OxConfig,
         }
-        assert!(
-            toml::from_str::<Wrapper>("openpgp = { encrypt = \"давай\" }").is_err(),
-            "выдуманное значение encrypt не обязан кто-то молча трактовать как off"
-        );
+        // Ok-ветка читает поле не зря: без неё компилятор зовёт мёртвым
+        // единственное поле, а паника с значением честнее голого assert.
+        match toml::from_str::<Wrapper>("openpgp = { encrypt = \"давай\" }") {
+            Err(_) => {}
+            Ok(w) => panic!("выдуманное значение encrypt принято как {:?}", w.openpgp.encrypt),
+        }
     }
 
     // -----------------------------------------------------------------------

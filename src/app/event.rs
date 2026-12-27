@@ -1733,7 +1733,6 @@ impl App {
 
 #[cfg(test)]
 mod tests_такт {
-    use super::*;
     use crate::config::UiConfig;
     use crate::test_harness::make_app;
     use std::time::Duration;
