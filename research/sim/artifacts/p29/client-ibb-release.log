@@ -1,0 +1,18 @@
+[2m2026-12-27T07:26:04.931654Z[0m [32m INFO[0m === xmpp-tui 0.1.0 pid 265851 ===
+[2m2026-12-27T07:26:04.931807Z[0m [32m INFO[0m Loaded 1 account(s)
+[2m2026-12-27T07:26:04.932642Z[0m [32m INFO[0m History store opened
+[2m2026-12-27T07:26:04.932729Z[0m [33m WARN[0m D-Bus unavailable, fallback to builtin: failed to connect to `unix:path=/run/user/0/bus`: No such file or directory (os error 2)
+[2m2026-12-27T07:26:04.932778Z[0m [32m INFO[0m builtin store not initialized: no secrets.enc and no [secrets].builtin_master_command — nothing to encrypt with, skipping builtin
+[2m2026-12-27T07:26:04.932786Z[0m [33m WARN[0m No secret store available — passwords from password_command only
+[2m2026-12-27T07:26:04.932794Z[0m [32m INFO[0m Secret store opened (available=false)
+[2m2026-12-27T07:26:04.934351Z[0m [32m INFO[0m Control socket enabled at /home/sss/git/.xmpp-srv/home/data/xmpp-tui/tester@localhost/socket
+[2m2026-12-27T07:26:04.934382Z[0m [32m INFO[0m [ui] language = 'auto' -> активен 'ru'
+[2m2026-12-27T07:26:04.934425Z[0m [33m WARN[0m TLS disabled by config — credentials and traffic are NOT encrypted
+[2m2026-12-27T07:26:04.934456Z[0m [32m INFO[0m Control socket listening at /home/sss/git/.xmpp-srv/home/data/xmpp-tui/tester@localhost/socket
+[2m2026-12-27T07:26:04.934517Z[0m [32m INFO[0m Connecting as tester@localhost
+[2m2026-12-27T07:26:04.940001Z[0m [32m INFO[0m Online as tester@localhost/sTXX92J20yQV (fresh session)
+[2m2026-12-27T07:26:04.940307Z[0m [32m INFO[0m Carbons enable sent
+[2m2026-12-27T07:26:04.943177Z[0m [32m INFO[0m Auto-joined bookmark room bots@muc.localhost as bob
+[2m2026-12-27T07:26:04.945019Z[0m [32m INFO[0m MUC presence accepted: bots@muc.localhost as bob
+[2m2026-12-27T07:26:44.980342Z[0m [32m INFO[0m IBB opened (sid=ibb-5, peer=peer@localhost, block=4096, chunks=1024, bytes=4194304)
+[2m2026-12-27T07:26:46.102986Z[0m [32m INFO[0m IBB sent (sid=ibb-5, peer=peer@localhost, chunks=1024, bytes=4194304)

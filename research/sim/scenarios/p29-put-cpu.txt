@@ -1,0 +1,43 @@
+# Ш29 — HTTP Upload 9 MiB с учётом того, что тратит клиент.
+#
+# Сестра p29-ibb-cpu.txt на другом транспорте: там стоп-энд-вейт XEP-0047, здесь
+# один PUT телом в 9 MiB. Снимки счётчиков нашего процесса вокруг окна передачи
+# (utime/stime/minflt из /proc/<pid>/stat, ctxt_switches из /proc/<pid>/status;
+# тика = 10 мС) позволяют отделить «мы крутим байты» от «сервер их принимает»:
+# если PUT идёт секунды, а utime за окно — единицы тик, узкое место не мы.
+#
+# Скорость читается как в Ш28: t("HTTP Upload successful") −
+# t("HTTP Upload slot request sent") в "$R/client.log".
+#
+# ЧТО ПОКАЗАЛИ ЧИСЛА (release, Prosody 13.0.8 на :5292, 9 MiB; подробности — Ш29
+# в research/cve-xmpp/fix-plan.md): PUT lasting 2.086 с стены, а utime+stime за
+# всё окно — 6 тиков (60 мС), то есть ~3 % времени. Клиент на этом транспорте
+# стоит ровно ноль: дальше только диск и TCP-приём сервера. Меньше 10 мС на 9
+# MiB прибор (тик = 10 мС) уже не различает — это граница разрешения, а не
+# утверждение «мы ничего не делаем».
+#
+# Запуск (bin стенда — debug; release задаётся XMPP_TUI_BIN):
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/home/sss/git/.xmpp-srv/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   SIM_CLIENT_LOG=/home/sss/git/.xmpp-srv/run-p29-put-debug/client.log \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p29-put-debug \
+#        research/sim/scenarios/p29-put-cpu.txt
+#
+# SIM_CLIENT_LOG обязателен: без него клиентский лог уезжает в корень $ROOT, а
+# не в артефакты прогона. Артефакты $ROOT/run-* живут несколько минут — забирать
+# в research/sim/artifacts/ сразу.
+wait-socket:30
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 9437184 /dev/urandom > /tmp/xmpp-srv/upload-src/up9.bin
+pause:5
+sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-до.txt"
+raw:/upload /tmp/xmpp-srv/upload-src/up9.bin
+pause:2
+ctl:Enter
+wait-line:https://upload.localhost
+sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-после.txt"
+cap:upload-готово
+pause:3
+sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-холостой.txt"
+cap:конец

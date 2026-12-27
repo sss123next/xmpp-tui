@@ -1,0 +1,8 @@
+pid=277290
+cmd=/tmp/xmpp-tui-target/release/xmpp-tui --config /home/sss/git/.xmpp-srv/sim-1.toml 
+utime=2 stime=1 minflt=1138 majflt=0 nthr=3
+voluntary_ctxt_switches:	357
+nonvoluntary_ctxt_switches:	21
+thr 277290 xmpp-tui utime=1 stime=0 minflt=988
+thr 277291 tokio-rt-worker utime=0 stime=0 minflt=37
+thr 277292 tokio-rt-worker utime=0 stime=0 minflt=113

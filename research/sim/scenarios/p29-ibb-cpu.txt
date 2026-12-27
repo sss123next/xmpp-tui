@@ -1,0 +1,70 @@
+# Ш29 — IBB 4 MiB против nodelay-пира, но с учётом ТОГО, что тратит клиент.
+#
+# Стенд до сих пор мерил петлю целиком (сколько мС проходит между блоками) и
+# потому не отличал «мы думаем» от «мы ждём». Здесь вокруг того же окна
+# передачи снимаются счётчики нашего процесса:
+#
+#   $R/cpu-до.txt / $R/cpu-после.txt — utime, stime, minflt из /proc/<pid>/stat
+#       (тика = 10 мС, USER_HZ=100) и voluntary/nonvoluntary_ctxt_switches из
+#       /proc/<pid>/status;
+#   $R/cpu-холостой.txt — тот же снимок через 3 с простоя после финала: на что
+#       годится шум дорисовки панели и очереди событий без всякой передачи.
+#
+# Пид берёт research/sim/proc-snap.sh: по comm (`pgrep -x xmpp-tui`) и по
+# непустому cmdline — под этим именем на стенде висят неубиваемые зомби прошлых
+# прогонов (47 на 2026-12-27), и `pgrep | head -1` даёт трупца со стоячими
+# счётчиками. По `pgrep -f` нельзя вовсе: паттерн лежит в argv собственной
+# оболочки сценария (Ш28, дважды убивал прогон).
+#
+# Разность «после − до» делится на 1024 блока — это наша доля на блок, в микросекундах
+# процессорного времени и в переключениях контекста. Петля при этом читается как
+# всегда: t("IBB sent") − t("IBB opened") в "$R/client.log".
+#
+# ЧТО ПОКАЗАЛИ ЧИСЛА (release, nodelay-пир, 4 MiB; подробности — Ш29 в
+# research/cve-xmpp/fix-plan.md):
+#   петля opened→sent    0.937 с  ≈ 0.80 мС/блок
+#   CPU за передачу      280 мС   ≈ 0.27 мС/блок (utime+17, stime+10 тиков)
+#   разбор по нитям      tokio-rt-worker #1 +120 мС, #2 +90 мС (78 %), main (TUI)
+#                        +60 мС (22 %), служебная нить 0 мС. Панель — 0.6 мС с
+#                        передачи, остальное живёт в воркерах (TLS/XML/Base64),
+#                        и внутрь неё этот прибор не заглядывает: сэмплеров на
+#                        стенде нет (perf_event_open закрыт даже с -a, ptrace
+#                        запрещён, /proc/sys на read-only монтировании).
+#   холостой ход         +1 тик за 3 с — шума дорисовки панели нет.
+#
+# ЗАПРЕДЕЛЬНОЕ: окно XEP-0047 §5 в восемь станций (5.102 с вместо 0.937 с при
+# тех же 290 мС CPU) здесь ловится отлично — каждые ~20 станций в приходе у пира
+# вставало по 76-82 мС, сумма разрывов 4922 мС против 840 мС. Прибор для этого
+# уже есть: `$R/rawpeer.log` печатает момент прихода каждой станции.
+#
+# Запуск (debug-бинарь стенда; чтобы снять debug-налог — XMPP_TUI_BIN=…/release/xmpp-tui):
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/home/sss/git/.xmpp-srv/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   SIM_PEER_PORT=5292 \
+#   SIM_CLIENT_LOG=/home/sss/git/.xmpp-srv/run-p29-cpu-debug/client.log \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p29-cpu-debug \
+#        research/sim/scenarios/p29-ibb-cpu.txt
+#
+# SIM_CLIENT_LOG обязателен: без него клиентский лог уезжает в корень $ROOT, а
+# не в артефакты прогона, и петлю из шапки читать негде (Ш29, съела один прогон).
+# Артефакты $ROOT/run-* живут несколько минут — забирать в research/sim/artifacts/
+# сразу после прогона.
+wait-socket:30
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 4194304 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb4m.bin
+sh:setsid nohup nix-shell -p python3 --command "python '$REPO/research/sim/ibb-rawpeer.py' peer $SIM_PEER_PORT" >"$R/rawpeer.log" 2>&1 </dev/null &
+pause:30
+# Снимок ДО: у клиента уже поднят сокет и сокеты tokio, но передачи нет. Пид
+# выбирает proc-snap.sh — по непустому cmdline (под именем xmpp-tui на стенде
+# висят неубиваемые зомби прошлых прогонов, `pgrep | head -1` даёт трупца).
+sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-до.txt"
+raw:/ibb /tmp/xmpp-srv/upload-src/ibb4m.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:IBB transfer complete
+sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-после.txt"
+cap:ibb-готово
+pause:3
+sh:bash "$REPO/research/sim/proc-snap.sh" "$R/cpu-холостой.txt"
+cap:конец
