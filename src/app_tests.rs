@@ -3103,6 +3103,80 @@ use crate::test_harness::*;
         );
     }
 
+    /// Голый JID в `/ft s5b`/`/ft ibb` уточняется до живого ресурса:
+    /// ejabberd bare-IQ на сессии не роутит (`gen_iq_handler` отвечает
+    /// service-unavailable на незнакомый ns), и оффер допирает до пира
+    /// только адресом с ресурсом. Prosody умеет вещать bare — потому дефект
+    /// и жил незамеченным до второго сервера (П.33/П.34).
+    #[test]
+    fn test_transfer_target_prefers_a_live_resource() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event(
+            "peer@localhost/s5b",
+            xmpp_parsers::presence::Type::None,
+        ));
+        let bare: xmpp_parsers::jid::Jid = "peer@localhost".parse().unwrap();
+        assert_eq!(
+            app.transfer_target(&bare).to_string(),
+            "peer@localhost/s5b",
+            "есть живой ресурс — оффер пойдёт ему"
+        );
+    }
+
+    #[test]
+    fn test_transfer_target_keeps_bare_when_presence_silent() {
+        let mut app = make_app();
+        let bare: xmpp_parsers::jid::Jid = "peer@localhost".parse().unwrap();
+        assert_eq!(
+            app.transfer_target(&bare).to_string(),
+            "peer@localhost",
+            "без известных ресурсов — как раньше: голый JID, лучше гадалки нет"
+        );
+    }
+
+    #[test]
+    fn test_transfer_target_never_rewrites_user_resource() {
+        let mut app = make_app();
+        app.handle_xmpp_event(presence_event(
+            "peer@localhost/s5b",
+            xmpp_parsers::presence::Type::None,
+        ));
+        let pointed: xmpp_parsers::jid::Jid = "peer@localhost/work".parse().unwrap();
+        assert_eq!(
+            app.transfer_target(&pointed).to_string(),
+            "peer@localhost/work",
+            "пользователь назвал ресурс явно — подменять живым нельзя"
+        );
+    }
+
+    #[test]
+    fn test_transfer_target_follows_presence_offline_and_to_the_freshest() {
+        let mut app = make_app();
+        let bare: xmpp_parsers::jid::Jid = "peer@localhost".parse().unwrap();
+        app.handle_xmpp_event(presence_event(
+            "peer@localhost/s5b",
+            xmpp_parsers::presence::Type::None,
+        ));
+        app.handle_xmpp_event(presence_event(
+            "peer@localhost/phone",
+            xmpp_parsers::presence::Type::None,
+        ));
+        assert_eq!(
+            app.transfer_target(&bare).to_string(),
+            "peer@localhost/phone",
+            "два живых ресурса — берём самый свежий"
+        );
+        app.handle_xmpp_event(presence_event(
+            "peer@localhost",
+            xmpp_parsers::presence::Type::Unavailable,
+        ));
+        assert_eq!(
+            app.transfer_target(&bare).to_string(),
+            "peer@localhost",
+            "контакт ушёл — возврат к голому JID, а не в призрачный ресурс"
+        );
+    }
+
     #[test]
     fn test_a_presence_error_does_not_make_the_room_a_contact() {
         let mut app = make_app();

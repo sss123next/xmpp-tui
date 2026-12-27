@@ -1042,14 +1042,17 @@ fn ft_ibb_command(
         .unwrap_or("file")
         .to_string();
 
-    // `jid` уходит в команду, а в журнал строку готовим заранее.
-    let peer_label = jid.to_string();
+    // Голый адресат уточняется до живого ресурса ([`App::transfer_target`]):
+    // ejabberd bare-IQ на сессии не роутит вовсе. Метка — фактический адрес
+    // оффера, не то, что человек набрал руками.
+    let target = app.transfer_target(&jid);
+    let peer_label = target.to_string();
 
     // Ни байта файла здесь: читает соединение (Ш27 — тот же класс,
     // что Ш23 для MAM-страниц). Включённость транспорта и кап по
     // размеру решит его сторона, до `<open/>`.
     let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSendPath {
-        peer: jid,
+        peer: target,
         filename,
         path: path.to_path_buf(),
     });
@@ -1142,10 +1145,14 @@ fn ft_s5b_command(
         .and_then(|n| n.to_str())
         .unwrap_or("file")
         .to_string();
-    let peer_label = jid.to_string();
+    // То же, что в `/ft ibb`: голый JID уточняется до живого ресурса —
+    // XEP-0065 §2.3 мыслит оффер конкретному ресурсу, а ejabberd bare-IQ
+    // на сессии не роутит вовсе.
+    let target = app.transfer_target(&jid);
+    let peer_label = target.to_string();
 
     let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::S5bSendPath {
-        peer: jid,
+        peer: target,
         filename,
         path: path.to_path_buf(),
     });

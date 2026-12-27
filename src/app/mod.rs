@@ -3000,6 +3000,30 @@ impl App {
             .find_map(|r| r.status.as_deref().filter(|s| !s.is_empty()))
     }
 
+    /// Адресат файловой передачи (S5B/IBB): голый JID уточняется до живого
+    /// ресурса, полный возвращается как есть.
+    ///
+    /// XEP-0065 §2.3 и XEP-0047 мыслят оффер конкретному ресурсу — и дело не
+    /// в вежливости: ejabberd bare-IQ на сессии не роутит вовсе,
+    /// `gen_iq_handler` на незнакомый namespace отвечает
+    /// `service-unavailable`, и до пира bytestream-оффер или `<open/>` не
+    /// доходит. Prosody вещает bare на все ресурсы — именно эта разница и
+    /// вскрылась на прогоне П.33 против второго сервера. Есть живой ресурс
+    /// в кэше — берём самый свежий (хвост списка); нет — оставляем голый:
+    /// на серверах, которые умеют, он по-прежнему проходит.
+    pub fn transfer_target(&self, jid: &Jid) -> Jid {
+        if jid.resource().is_some() {
+            return jid.clone();
+        }
+        let key = roster_key(&jid.to_bare().to_string());
+        match self.contact_resources.get(&key).and_then(|v| v.last()) {
+            Some(res) => format!("{jid}/{}", res.name)
+                .parse::<Jid>()
+                .unwrap_or_else(|_| jid.clone()),
+            None => jid.clone(),
+        }
+    }
+
     /// Сводка об открытом разговоре — по буферу `idx`. Одни и те же данные
     /// читают заголовок рамки чата и `/whois`.
     pub fn chat_context(&self, idx: usize) -> ChatContext {
