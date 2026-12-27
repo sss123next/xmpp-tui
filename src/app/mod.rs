@@ -2821,6 +2821,36 @@ impl App {
         }
     }
 
+    /// Скоуп `/search` на открытый разговор (П.35). Запрос из буфера чата или
+    /// комнаты, в строке которого нет явного скоупа (`from:`, адрес-токен,
+    /// `myself` — всё, что видит `jid_hint`), получает в префикс адрес буфера:
+    /// парсер разворачивает токен в `from_jid`, а движок фильтрует по
+    /// `jid_remote` — ключу разговора (для MUC там голый адрес комнаты, ники
+    /// участников живут в отдельных колонках). Из статуса, хотлиста или буфера
+    /// самого поиска строка возвращается как есть — там человек смотрит на всё
+    /// сразу. Скаупированная строка едет и на провод, и в ключ буфера:
+    /// `SearchResult` роутится по точному запросу, префикс обязан быть в обеих.
+    pub(crate) fn scoped_search_query(&self, args: &str) -> String {
+        let buf = self.buffers.active();
+        if !matches!(
+            buf.kind,
+            crate::buffer::BufferKind::Chat | crate::buffer::BufferKind::Muc
+        ) {
+            return args.to_string();
+        }
+        let Some(jid) = buf.jid.as_deref() else {
+            return args.to_string();
+        };
+        let explicit = args
+            .split_whitespace()
+            .any(|tok| tok.starts_with("from:") || crate::history::jid_hint(tok).is_some());
+        if explicit {
+            args.to_string()
+        } else {
+            format!("{jid} {args}")
+        }
+    }
+
     /// Буфер с результатами поиска по `query`; создаётся, если его ещё нет —
     /// запрос мог прийти не из TUI (`/search` через управляющий сокет).
     /// Адрес буфера (`search:<query>`) и есть связь «запрос → ответ», поэтому

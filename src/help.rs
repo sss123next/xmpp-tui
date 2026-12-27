@@ -345,19 +345,26 @@ What it does
    Looks through the local SQLite database (FTS5) — never the server — and
    prints the hits grouped by peer (alphabetically), newest first inside a
    group, each with the three neighbouring lines of the same conversation as
-   context. The search always covers every conversation this machine has: the
-   buffer you happen to be looking at changes nothing. To search inside one
-   contact, name that contact in the query — see search-syntax.
+   context. The buffer you are looking at is the scope: a query typed in a
+   chat or room searches inside that conversation only, while the status
+   buffer, the hotlist and a search buffer (a repeated `/search` is a new
+   query, not a refinement of the old one) search everywhere this machine
+   has. An explicit scope in the query — a peer JID, `from:`, `myself` —
+   always outranks the buffer; to search all conversations while a chat is
+   open, ask from somewhere that isn't one.
 
 Examples
-   /search invoice                       plain words, everywhere
+   /search invoice                       plain words: here, or everywhere
    /search alice@example.org invoice     invoice, inside that conversation
    /search alice@example.org             what that conversation holds at all
    /search myself invoice                only what you yourself wrote
    /search from:bot@srv after:2026-12-01 the same filter, spelled explicitly
 
 Gotchas
-   Search is local, so it can only find what this machine stored: messages from
+   Scoped means scoped: while a chat buffer is open, a word that lives only
+   in another conversation answers `ничего не найдено` — that is the feature,
+   not the bug; ask from the status buffer to search everywhere. Search is
+   local anyway, so it can only find what this machine stored: messages from
    before you started using the client, or from another device, are not here
    until MAM backfills them — run /mam history first, then search again. There
    is no command that searches the server's archive for you: pull it with MAM
@@ -1505,7 +1512,9 @@ What it does
      dir:in|dir:out     incoming or outgoing messages
    A JID with a resource (`alice@host/mobile`) counts as the bare address:
    the conversation is stored by bare JID. Filters combine with words and
-   with each other, and the order of tokens does not matter.
+   with each other, and the order of tokens does not matter. With no filter
+   in the query, the open chat or room buffer contributes its own address —
+   the scope rules are in /search.
 
 Examples
    /search roadmap                    every message mentioning roadmap

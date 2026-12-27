@@ -1672,18 +1672,23 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 // «попробуй /help»: фильтров тут четыре, и угадать их нельзя.
                 active_chat_log_mut(app).push(
                     "ℹ Usage: /search <words> [jid] [myself] [from:<jid>] \
-                     [after:<date>] [before:<date>] — see /help search"
+                     [after:<date>] [before:<date>] — in a chat buffer searches \
+                     that chat; see /help search"
                         .into(),
                 );
                 return;
             }
+            // П.35: из буфера разговора ищем внутри него (см.
+            // `App::scoped_search_query`). Скаупированная строка — и запрос на
+            // провод, и ключ буфера: `SearchResult` роутится по точному запросу.
+            let query = app.scoped_search_query(args);
             // `search_buffer_for` и чистит старый ответ, и заводит буфер: правило
             // живёт в одном месте, потому что результат может прийти и из сокета,
             // где этой ветки нет.
-            let buf_idx = app.search_buffer_for(args);
+            let buf_idx = app.search_buffer_for(&query);
             app.activate_buffer(buf_idx);
             app.buffers
-                .push_message(buf_idx, format!("🔍 Searching for '{args}'..."));
+                .push_message(buf_idx, format!("🔍 Searching for '{query}'..."));
             // Ветка `Search` у движка живёт внутри цикла соединения, а между
             // попытками переподключения канал команд не читается вовсе
             // (`xmpp/mod.rs`: backoff — это голый `sleep`). Без соединения
@@ -1694,14 +1699,12 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // запрос выложил бы второй ответ поверх первого.
             match app.history.clone() {
                 Some(history) if !app.connected => {
-                    let items = crate::xmpp::search_items(&history, args);
+                    let items = crate::xmpp::search_items(&history, &query);
                     // 0 — Status-буфер, он всегда первый (см. `handle_xmpp_event`).
-                    app.render_search_results(0, Some(args.to_string()), items, vec![]);
+                    app.render_search_results(0, Some(query), items, vec![]);
                 }
                 _ => {
-                    let _ = cmd_tx.send(XmppCommand::Search {
-                        query: args.to_string(),
-                    });
+                    let _ = cmd_tx.send(XmppCommand::Search { query });
                 }
             }
         }

@@ -2494,6 +2494,175 @@ use crate::test_harness::*;
         );
     }
 
+    // ── П.35: `/search` скоупится на открытый разговор ──────────────────────
+
+    /// Запрос из буфера чата ищет по этой беседе: чужая реплика с идеальным
+    /// совпадением слова в результат не попадает. Механика — префикс-адрес:
+    /// парсер разворачивает токен в `from_jid`, движок фильтрует по `jid_remote`
+    /// (ключу разговора), а буфер результата ключуется ровно той строкой, что
+    /// ушла в поисковый вызов, — ответ приедет туда же, откуда смотрят.
+    #[test]
+    fn test_search_from_chat_is_scoped_to_that_conversation() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-search-chat-").unwrap();
+        let history = crate::history::History::open_at(dir.path()).expect("test history");
+        history
+            .insert(
+                "me@t",
+                "alice@example.org",
+                "голагол от алисы",
+                crate::history::Direction::Incoming,
+                1_700_000_000,
+            )
+            .expect("вставка");
+        history
+            .insert(
+                "me@t",
+                "bob@example.org",
+                "голагол от бобы",
+                crate::history::Direction::Incoming,
+                1_700_000_001,
+            )
+            .expect("вставка");
+
+        let mut app = make_app();
+        app.history = Some(Arc::new(Mutex::new(history)));
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(chat);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/search голагол", &mut app, &cmd_tx);
+
+        assert!(cmd_rx.try_recv().is_err(), "офлайн — нечего вешать на движок");
+        let text = app.buffers.active().messages.join("\n");
+        assert!(text.contains("голагол от алисы"), "своя реплика пропала: {text}");
+        assert!(!text.contains("голагол от бобы"), "чужая беседа просочилась: {text}");
+    }
+
+    /// Комната — тоже «этот чат»: в базе разговор лежит по голому адресу
+    /// комнаты (`jid_remote`), ники участников — отдельные колонки, так что
+    /// адрес-префикс скоупит комнату столь же честно, как личку.
+    #[test]
+    fn test_search_from_room_is_scoped_to_the_room() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-search-room-").unwrap();
+        let history = crate::history::History::open_at(dir.path()).expect("test history");
+        history
+            .insert(
+                "me@t",
+                "room@conf.t",
+                "шершни в комнате",
+                crate::history::Direction::Incoming,
+                1_700_000_000,
+            )
+            .expect("вставка");
+        history
+            .insert(
+                "me@t",
+                "carol@example.org",
+                "шершни в личке",
+                crate::history::Direction::Incoming,
+                1_700_000_001,
+            )
+            .expect("вставка");
+
+        let mut app = make_app();
+        app.history = Some(Arc::new(Mutex::new(history)));
+        let room = app.buffers.get_or_create_muc("room@conf.t");
+        app.activate_buffer(room);
+
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/search шершни", &mut app, &cmd_tx);
+
+        let text = app.buffers.active().messages.join("\n");
+        assert!(text.contains("шершни в комнате"), "комнатная реплика пропала: {text}");
+        assert!(!text.contains("шершни в личке"), "личка просочилась: {text}");
+    }
+
+    /// Онлайн-путь: на провод уходит та же скаупированная строка, и буфер
+    /// результата несёт её же — иначе `SearchResult` приедет по чужому ключу
+    /// и создаст второй буфер вместо ответа в текущем.
+    #[test]
+    fn test_search_online_sends_scoped_query_and_keys_buffer_with_it() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(chat);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/search омара", &mut app, &cmd_tx);
+
+        match cmd_rx.try_recv().expect("Search must be queued") {
+            XmppCommand::Search { query } => {
+                assert_eq!(query, "alice@example.org омара", "скоуп не уехал на провод")
+            }
+            other => panic!("expected Search, got {other:?}"),
+        }
+        let buf = app.buffers.active();
+        assert_eq!(
+            buf.jid.as_deref(),
+            Some("search:alice@example.org омара"),
+            "буфер ответа ключуется не скаупированным запросом"
+        );
+    }
+
+    /// Явный скоуп в строке важнее активного буфера: `from:`, адрес-токен и
+    /// `myself` — это уже выбор человека, автопрефикс его бы молча испортил.
+    #[test]
+    fn test_search_explicit_scope_in_args_wins_over_active_chat() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        app.activate_buffer(chat);
+        handle_command("/search from:bob@example.org дрейф", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("Search must be queued") {
+            XmppCommand::Search { query } => {
+                assert_eq!(query, "from:bob@example.org дрейф", "`from:` затоплен скоупом")
+            }
+            other => panic!("expected Search, got {other:?}"),
+        }
+
+        app.activate_buffer(chat);
+        handle_command("/search carol@example.org дрейф", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("Search must be queued") {
+            XmppCommand::Search { query } => {
+                assert_eq!(query, "carol@example.org дрейф", "адрес-токен затоплен скоупом")
+            }
+            other => panic!("expected Search, got {other:?}"),
+        }
+
+        app.activate_buffer(chat);
+        handle_command("/search myself дрейф", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("Search must be queued") {
+            XmppCommand::Search { query } => {
+                assert_eq!(query, "myself дрейф", "`myself` затоплен скоупом")
+            }
+            other => panic!("expected Search, got {other:?}"),
+        }
+    }
+
+    /// Поиск из буфера самого поиска — глобальный: повторный `/search` — это
+    /// новый запрос, а не уточнение предыдущего внутри той же беседы.
+    #[test]
+    fn test_search_from_search_buffer_stays_global() {
+        let mut app = make_app();
+        let chat = app.buffers.get_or_create_chat("alice@example.org");
+        app.activate_buffer(chat);
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        handle_command("/search палиндром1", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("first Search") {
+            XmppCommand::Search { query } => assert_eq!(query, "alice@example.org палиндром1"),
+            other => panic!("expected Search, got {other:?}"),
+        }
+        // Активен теперь search-буфер — второй запрос обязан уйти без префикса.
+        handle_command("/search палиндром2", &mut app, &cmd_tx);
+        match cmd_rx.try_recv().expect("second Search") {
+            XmppCommand::Search { query } => assert_eq!(query, "палиндром2", "из поиска — только глобально"),
+            other => panic!("expected Search, got {other:?}"),
+        }
+    }
+
 
     #[test]
     fn test_cmd_search_no_args_shows_usage() {

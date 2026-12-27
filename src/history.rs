@@ -91,7 +91,7 @@ pub fn parse_search_query(input: &str) -> (String, SearchFilter) {
 /// разговоры и фильтром не покрыта). Ника формой `@ник` разбор не понимает:
 /// ника в базе нет — есть подпись комнатной реплики (`sender_nick`), и «Алиса»
 /// из двух комнат — две разные подписи, обещать фильтр по имени нечестно.
-fn jid_hint(token: &str) -> Option<&str> {
+pub(crate) fn jid_hint(token: &str) -> Option<&str> {
     let t = token.strip_prefix('@').unwrap_or(token);
     let bare = t.split('/').next().unwrap_or(t);
     if bare.contains('@') {
