@@ -246,23 +246,27 @@ impl BookmarkEngine {
         Some(bookmark.clone())
     }
 
-    /// IQ get: запросить букмарки с сервера.
-    pub fn build_request_iq(&mut self) -> Option<XmppCommand> {
+    /// IQ get: запросить букмарки с сервера. `to` — собственный булый адрес:
+    /// PEP-узел живёт на адресе владельца (XEP-0163 §5.2), а запрос без `to`
+    /// сервер читает как обращение к собственному pubsub-узлу и честно
+    /// отвечает `item-not-found` — кэш закладок оставался пустым, и ник из
+    /// закладки при `/join` не применялся.
+    pub fn build_request_iq(&mut self, to: &str) -> Option<XmppCommand> {
         let id = format!("bookmarks-get-{}", fastrand());
         self.pending_iq_id = Some(id.clone());
-        build_request_iq_inner(&id)
+        build_request_iq_inner(&id, to)
     }
 
-    /// IQ set: опубликовать букмарк.
-    pub fn build_publish_iq(&self, bm: &Bookmark) -> Option<XmppCommand> {
+    /// IQ set: опубликовать букмарк (`to` — владелец PEP-узла).
+    pub fn build_publish_iq(&self, to: &str, bm: &Bookmark) -> Option<XmppCommand> {
         let id = format!("bookmarks-pub-{}", fastrand());
-        build_publish_iq_inner(&id, bm)
+        build_publish_iq_inner(&id, to, bm)
     }
 
-    /// IQ set: удалить букмарк.
-    pub fn build_retract_iq(&self, room: &BareJid) -> Option<XmppCommand> {
+    /// IQ set: удалить букмарк (`to` — владелец PEP-узла).
+    pub fn build_retract_iq(&self, to: &str, room: &BareJid) -> Option<XmppCommand> {
         let id = format!("bookmarks-ret-{}", fastrand());
-        build_retract_iq_inner(&id, room)
+        build_retract_iq_inner(&id, to, room)
     }
 
     /// Сопоставить IQ ID с ожидаемым запросом.
@@ -275,10 +279,10 @@ impl BookmarkEngine {
 // Построение IQ (вспомогательные функции)
 // ---------------------------------------------------------------------------
 
-/// IQ get: запросить букмарки (без engine).
-fn build_request_iq_inner(id: &str) -> Option<XmppCommand> {
+/// IQ get: запросить букмарки (без engine). `to` — владелец PEP-узла.
+fn build_request_iq_inner(id: &str, to: &str) -> Option<XmppCommand> {
     let xml = format!(
-        r#"<iq xmlns='jabber:client' type='get' id='{id}'>
+        r#"<iq xmlns='jabber:client' type='get' id='{id}' to='{to}'>
   <pubsub xmlns='http://jabber.org/protocol/pubsub'>
     <items node='urn:xmpp:bookmarks:1'/>
   </pubsub>
@@ -290,10 +294,10 @@ fn build_request_iq_inner(id: &str) -> Option<XmppCommand> {
 }
 
 /// IQ set: опубликовать букмарк.
-fn build_publish_iq_inner(id: &str, bookmark: &Bookmark) -> Option<XmppCommand> {
+fn build_publish_iq_inner(id: &str, to: &str, bookmark: &Bookmark) -> Option<XmppCommand> {
     let conf = bookmark.to_conference_element();
     let xml = format!(
-        r#"<iq xmlns='jabber:client' type='set' id='{id}'>
+        r#"<iq xmlns='jabber:client' type='set' id='{id}' to='{to}'>
   <pubsub xmlns='http://jabber.org/protocol/pubsub'>
     <publish node='urn:xmpp:bookmarks:1'>
       <item id='{room}'/>
@@ -316,9 +320,9 @@ fn build_publish_iq_inner(id: &str, bookmark: &Bookmark) -> Option<XmppCommand> 
 }
 
 /// IQ set: удалить букмарк.
-fn build_retract_iq_inner(id: &str, room: &BareJid) -> Option<XmppCommand> {
+fn build_retract_iq_inner(id: &str, to: &str, room: &BareJid) -> Option<XmppCommand> {
     let xml = format!(
-        r#"<iq xmlns='jabber:client' type='set' id='{id}'>
+        r#"<iq xmlns='jabber:client' type='set' id='{id}' to='{to}'>
   <pubsub xmlns='http://jabber.org/protocol/pubsub'>
     <retract node='urn:xmpp:bookmarks:1'>
       <item id='{room}'/>
@@ -558,8 +562,9 @@ mod tests {
     #[test]
     fn test_build_request_iq() {
         let mut engine = BookmarkEngine::new();
-        let cmd = engine.build_request_iq();
-        assert!(cmd.is_some());
+        let cmd = engine.build_request_iq("me@test");
+        let xml = format!("{cmd:?}");
+        assert!(xml.contains("me@test"), "PEP-запрос обязан адресоваться владельцу узла: {xml}");
         assert!(engine.is_pending("bookmarks-get-0"));
     }
 

@@ -548,10 +548,13 @@ fn resolve_muc_nick<'a>(
     jid_local: Option<&'a str>,
 ) -> &'a str {
     let named = |s: Option<&'a str>| s.map(str::trim).filter(|v| !v.is_empty());
+    // Логин стоит выше `[account] nick`: тот часто остаётся экземпляровским
+    // «xmpp-tui» и прятал в комнатах настоящее имя человека. Закладка всё же
+    // важнее — она про конкретную комнату.
     named(cmd)
         .or_else(|| named(bookmark_nick))
-        .or_else(|| named(account_nick))
         .or_else(|| named(jid_local))
+        .or_else(|| named(account_nick))
         .unwrap_or(DEFAULT_MUC_NICK)
 }
 
@@ -1513,7 +1516,7 @@ async fn run(
                                     store_message(
                                         history,
                                         &account.jid,
-                                        &to.to_string(),
+                                        &to.to_bare().to_string(),
                                         &body,
                                         Direction::Outgoing,
                                         None,
@@ -1805,7 +1808,7 @@ async fn run(
                                 password,
                                 autojoin,
                             };
-                            if let Some(cmd) = bookmark_engine.build_publish_iq(&bm) {
+                            if let Some(cmd) = bookmark_engine.build_publish_iq(bare_jid.as_str(), &bm) {
                                 if let XmppCommand::SendStanza(stanza) = cmd {
                                     if let Err(e) = client.send_stanza(stanza).await {
                                         tracing::error!("Bookmark publish failed: {e}");
@@ -1833,7 +1836,7 @@ async fn run(
                                     continue;
                                 }
                             };
-                            if let Some(cmd) = bookmark_engine.build_retract_iq(&room_jid) {
+                            if let Some(cmd) = bookmark_engine.build_retract_iq(bare_jid.as_str(), &room_jid) {
                                 if let XmppCommand::SendStanza(stanza) = cmd {
                                     if let Err(e) = client.send_stanza(stanza).await {
                                         tracing::error!("Bookmark retract failed: {e}");
@@ -1846,7 +1849,7 @@ async fn run(
                             let _ = event_tx.send(XmppEvent::BookmarksUpdated { items });
                         }
                         Some(XmppCommand::RequestBookmarks) => {
-                            if let Some(cmd) = bookmark_engine.build_request_iq() {
+                            if let Some(cmd) = bookmark_engine.build_request_iq(bare_jid.as_str()) {
                                 if let XmppCommand::SendStanza(stanza) = cmd {
                                     if let Err(e) = client.send_stanza(stanza).await {
                                         tracing::warn!("Bookmark request failed: {e}");
@@ -2355,7 +2358,7 @@ async fn handle_event(
 
             // Bookmarks (XEP-0402): запрос PEP-букмарков на connect.
             // Всегда загружаем — даже без autojoin список полезен для `/bookmarks`.
-            if let Some(cmd) = bookmark_engine.build_request_iq() {
+            if let Some(cmd) = bookmark_engine.build_request_iq(local_jid) {
                 if let XmppCommand::SendStanza(stanza) = cmd {
                     if let Err(e) = client.send_stanza(stanza).await {
                         tracing::warn!("Failed to request bookmarks: {e}");
@@ -2594,7 +2597,7 @@ async fn handle_event(
                             store_message(
                                 history,
                                 local_jid,
-                                &peer.to_string(),
+                                &peer.to_bare().to_string(),
                                 &body,
                                 if sent { Direction::Outgoing } else { Direction::Incoming },
                                 stamp,
@@ -2917,7 +2920,10 @@ async fn handle_event(
                                 store_message(
                                     history,
                                     local_jid,
-                                    &peer.to_string(),
+                                    // Ключ разговора — булос: MAM-строки пишутся
+                                    // так, и `/search` по голому адресу обязан
+                                    // находить живые строки.
+                                    &peer.to_bare().to_string(),
                                     &body,
                                     if mine { Direction::Outgoing } else { Direction::Incoming },
                                     stamp,
@@ -3027,7 +3033,7 @@ async fn handle_event(
                                 let room_bare = from.to_bare();
                                 if let Some(bm) = bookmark_engine.set_nick(&room_bare, &accepted) {
                                     if let Some(XmppCommand::SendStanza(stanza)) =
-                                        bookmark_engine.build_publish_iq(&bm)
+                                        bookmark_engine.build_publish_iq(local_jid, &bm)
                                     {
                                         if let Err(e) = client.send_stanza(stanza).await {
                                             tracing::warn!(
@@ -6687,9 +6693,10 @@ mod tests {
         assert_eq!(resolve_muc_nick(Some(""), Some(""), None, None), DEFAULT_MUC_NICK);
     }
 
-    /// Ни команды, ни `[account] nick` — ником становится логин аккаунта:
-    /// «xmpp-tui» в комнате опознаётся как бот, а логин — то имя, под которым
-    /// человека знают его собственные контакты.
+    /// Ни команды, ни закладки — ником становится логин аккаунта: «xmpp-tui»
+    /// в комнате опознаётся как бот, а логин — то имя, под которым человека
+    /// знают его собственные контакты. Логин важнее `[account] nick`: тот
+    /// перебивал даже логин, когда в конфиге оставался экземпляровский ник.
     #[test]
     fn test_ник_комнаты_берётся_из_локал_части_когда_ник_не_задан() {
         assert_eq!(resolve_muc_nick(None, None, None, Some("sss")), "sss");
@@ -6700,8 +6707,8 @@ mod tests {
         );
         assert_eq!(
             resolve_muc_nick(None, None, Some("sss"), Some("bob")),
-            "sss",
-            "явный [account] nick перебивает логин"
+            "bob",
+            "логин перебивает [account] nick: без закладки берём login-часть JID"
         );
     }
 
@@ -6754,8 +6761,8 @@ mod tests {
         );
         assert_eq!(
             resolve_muc_nick(None, None, Some("sss"), Some("bob")),
-            "sss",
-            "закладка без ника не выдумывает его и уступает аккаунту"
+            "bob",
+            "закладка без ника не выдумывает его и уступает логину"
         );
         assert_eq!(
             resolve_muc_nick(None, Some("   "), Some("sss"), None),
