@@ -266,6 +266,9 @@ pub fn scrub_event(event: &mut XmppEvent) {
         // Причина отказа — наш текст плюс сообщение rPGP: библиотечному
         // тексту об ошибке в терминале делать нечего.
         XmppEvent::OxEncryptRefused { reason, .. } => clean(reason),
+        // `detail` PEP-запроса — текст отказа сервера (`stanza_error_reason`)
+        // или наша строка; чужую причину чистим, как любое поле из сети.
+        XmppEvent::OxKeysFetched { detail, .. } => clean(detail),
         XmppEvent::Disconnected(reason) => clean(reason),
         XmppEvent::Error(reason) => clean(reason),
         XmppEvent::StanzaLogged { stanza } => clean(stanza),

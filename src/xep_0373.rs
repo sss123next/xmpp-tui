@@ -582,6 +582,106 @@ pub fn extract_pep_public_key(msg: &xmpp_parsers::message::Message) -> Option<(S
     None
 }
 
+/// Имена узлов `urn:xmpp:openpgp:0:public-keys:<fpr>` из ответа `disco#items`
+/// (XEP-0373 §4): так выглядит приглашение забрать ключи собеседника, когда
+/// он их опубликовал. Чужие узлы (букмарки, mood, прочие) не интересуют.
+pub fn ox_pep_nodes_from_disco_items(query: &minidom::Element) -> Vec<String> {
+    if !query.is("query", crate::xep_0363::NS_DISCO_ITEMS) {
+        return Vec::new();
+    }
+    let prefix = format!("{}:", xmpp_parsers::ns::OX_PUBKEYS);
+    query
+        .children()
+        .filter(|item| item.is("item", crate::xep_0363::NS_DISCO_ITEMS))
+        .filter_map(|item| item.attr("node"))
+        .filter(|node| node.starts_with(&prefix))
+        .map(|node| node.to_string())
+        .collect()
+}
+
+/// Payload для `<iq type='get'>` со списком предметов узла (XEP-0060 §6.5):
+/// на PEP адресатом станция идёт самому контакту, сервиса pubsub нет.
+pub fn build_pubsub_items_request(node: &str) -> minidom::Element {
+    use xmpp_parsers::ns;
+    let mut items = minidom::Element::bare("items", ns::PUBSUB);
+    items.set_attr(
+        minidom::rxml::Namespace::NONE,
+        minidom::rxml::xml_ncname!("node").to_owned(),
+        node,
+    );
+    let mut pubsub = minidom::Element::bare("pubsub", ns::PUBSUB);
+    pubsub.append_child(items);
+    pubsub
+}
+
+/// Ключи из ответа на запрос `pubsub items` (XEP-0373 §4). Станция:
+///
+/// ```xml
+/// <iq type='result' from='alice@example.org'>
+///   <pubsub xmlns='http://jabber.org/protocol/pubsub'>
+///     <items node='urn:xmpp:openpgp:0:public-keys:<fpr>'>
+///       <item id='<fpr>'><openpgp xmlns='urn:xmpp:openpgp:0'>
+///         <public-key>-----BEGIN PGP PUBLIC KEY BLOCK-----…</public-key>
+///       </openpgp></item>
+///     </items>
+///   </pubsub>
+/// </iq>
+/// ```
+///
+/// сверка та же, что в [`extract_pep_public_key`]: названный в узле отпечаток
+/// обязан совпасть с отпечатком ключа, иначе в хранилище легла бы связка
+/// «jid → чужой ключ».
+pub fn extract_pubsub_public_keys(payload: &minidom::Element) -> Vec<(String, String)> {
+    use xmpp_parsers::ns;
+    let mut found = Vec::new();
+    if !payload.is("pubsub", ns::PUBSUB) {
+        return found;
+    }
+    let prefix = format!("{}:", ns::OX_PUBKEYS);
+    for items in payload.children() {
+        if !items.is("items", ns::PUBSUB) {
+            continue;
+        }
+        let Some(node) = items.attr("node") else {
+            continue;
+        };
+        let Some(claimed) = node.strip_prefix(&prefix) else {
+            continue;
+        };
+        for item in items.children() {
+            if !item.is("item", ns::PUBSUB) {
+                continue;
+            }
+            for key in item.children() {
+                if !key.is("openpgp", ns::OX) {
+                    continue;
+                }
+                for pk in key.children() {
+                    if !pk.is("public-key", ns::OX) {
+                        continue;
+                    }
+                    let armored = pk.text().trim().to_string();
+                    if armored.is_empty() {
+                        continue;
+                    }
+                    match fingerprint_of_armored(&armored) {
+                        Ok(actual) if actual.eq_ignore_ascii_case(claimed) => {
+                            found.push((actual, armored));
+                        }
+                        Ok(actual) => tracing::warn!(
+                            "OX: ответ PEP называет узел {claimed}, ключ внутри — {actual}; ключ отброшен"
+                        ),
+                        Err(e) => {
+                            tracing::warn!("OX: ключ из ответа PEP не разобран: {e}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -892,6 +992,102 @@ mod tests {
             extract_pep_public_key(&msg).is_none(),
             "узел обещает один отпечаток, а ключ несёт другой"
         );
+    }
+
+    /// disco#items собеседника (XEP-0373 §4) — указатель, откуда брать ключи.
+    /// Узлы прочего PEP-добра (букмарки, mood) к ключам отношения не имеют.
+    #[test]
+    fn disco_items_отдаёт_узлы_ключей_и_только_их() {
+        let query: minidom::Element = format!(
+            "<query xmlns='{disco}'>\
+             <item jid='alice@example.org' node='{node}:AAAA' name='Public Key'/>\
+             <item jid='alice@example.org' node='org.xmpp.pep.bookmarks' name='Bookmarks'/>\
+             <item jid='alice@example.org' node='{node}:BBBB'/>\
+             <item jid='alice@example.org' name='без узла'/>\
+             </query>",
+            disco = crate::xep_0363::NS_DISCO_ITEMS,
+            node = xmpp_parsers::ns::OX_PUBKEYS,
+        )
+        .parse()
+        .expect("disco#items");
+        assert_eq!(
+            ox_pep_nodes_from_disco_items(&query),
+            vec![
+                format!("{}:AAAA", xmpp_parsers::ns::OX_PUBKEYS),
+                format!("{}:BBBB", xmpp_parsers::ns::OX_PUBKEYS),
+            ],
+            "узел ключа обязан узнаваться по префиксу, порядок — сервера"
+        );
+    }
+
+    #[test]
+    fn disco_info_а_не_items_узлов_не_даёт() {
+        let other: minidom::Element = "<query xmlns='http://jabber.org/protocol/disco#info'/>"
+            .parse()
+            .expect("disco#info");
+        assert!(
+            ox_pep_nodes_from_disco_items(&other).is_empty(),
+            "ответ в чужом пространстве имён — не список узлов"
+        );
+    }
+
+    #[test]
+    fn запрос_items_строится_с_узлом() {
+        let el = build_pubsub_items_request("urn:xmpp:openpgp:0:public-keys:AA");
+        assert!(el.is("pubsub", xmpp_parsers::ns::PUBSUB));
+        let items = el.children().next().expect("<items/>");
+        assert!(items.is("items", xmpp_parsers::ns::PUBSUB));
+        assert_eq!(items.attr("node"), Some("urn:xmpp:openpgp:0:public-keys:AA"));
+    }
+
+    /// Ответ на запрос items — те же `<item><openpgp><public-key>`, что и в
+    /// уведомлении, только в пространстве имён `pubsub`, а не `pubsub#event`.
+    fn items_result(node_fpr: &str, item_id: &str, armored: &str) -> minidom::Element {
+        format!(
+            "<pubsub xmlns='{ps}'><items node='{node}:{node_fpr}'>\
+             <item id='{item_id}'><openpgp xmlns='{ox}'>\
+             <public-key>{armored}</public-key></openpgp></item>\
+             </items></pubsub>",
+            ps = xmpp_parsers::ns::PUBSUB,
+            node = xmpp_parsers::ns::OX_PUBKEYS,
+            ox = xmpp_parsers::ns::OX,
+        )
+        .parse()
+        .expect("ответ pubsub items")
+    }
+
+    /// Второй путь, которым ключ доходит до нас: не пуш-уведомление, а наш
+    /// запрос (`/ox fetch`, шаг 5). Сверка отпечатка здесь обязана быть той же
+    /// — имя узла выбирает отправитель.
+    #[test]
+    fn ответ_items_с_настоящим_ключом_принимается() {
+        let (fpr, armored) = test_public_key();
+        let keys = extract_pubsub_public_keys(&items_result(&fpr, &fpr, &armored));
+        assert_eq!(keys.len(), 1, "ключ из своего узла принимается");
+        assert_eq!(keys[0].0, fpr);
+        assert_eq!(keys[0].1, armored.trim(), "armor обязан дойти без изменений");
+    }
+
+    #[test]
+    fn ответ_items_с_чужим_отпечатком_в_узле_отвергается() {
+        let (_fpr, armored) = test_public_key();
+        let fake = "0".repeat(40);
+        assert!(
+            extract_pubsub_public_keys(&items_result(&fake, &fake, &armored)).is_empty(),
+            "узел обещает один отпечаток, а ключ несёт другой — связке верить нельзя"
+        );
+    }
+
+    #[test]
+    fn ответ_items_без_открытого_ключа_пуст() {
+        let empty: minidom::Element = format!(
+            "<pubsub xmlns='{ps}'><items node='{node}:AAAA'/></pubsub>",
+            ps = xmpp_parsers::ns::PUBSUB,
+            node = xmpp_parsers::ns::OX_PUBKEYS,
+        )
+        .parse()
+        .expect("пустые items");
+        assert!(extract_pubsub_public_keys(&empty).is_empty());
     }
 
     /// Показать человеку надо отпечаток подписанта, а не свой собственный:

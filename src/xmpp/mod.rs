@@ -12,7 +12,7 @@ pub mod ox;
 
 // Ре-экспорт ключевых утилит для обратной совместимости.
 pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, presence_type_name, default_jid, format_ts, format_rfc3339, is_own, archived_peer, extract_iq_error_text, stanza_error_reason};
-pub use ox::{KeyStore, OxKeyCache, OxKeyOutcome, OxState};
+pub use ox::{KeyStore, OxFetchStep, OxKeyCache, OxKeyOutcome, OxState};
 
 use futures::stream::StreamExt;
 use futures::TryFutureExt;
@@ -44,8 +44,8 @@ use crate::history::{
 };
 use crate::xep_0373::{
     build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored,
-    ox_incoming, ox_payload_from_element, ox_payload_kind, ENCRYPTED_STUB_BODY, OxIncoming,
-    OxManager, OxPayloadKind,
+    ox_incoming, ox_pep_nodes_from_disco_items, ox_payload_from_element, ox_payload_kind,
+    ENCRYPTED_STUB_BODY, OxIncoming, OxManager, OxPayloadKind,
 };
 
 /// Поисковый кеш на 20 запросов (FIFO). Ключ — строка запроса + фильтры.
@@ -263,6 +263,12 @@ pub enum XmppEvent {
     OxStatus { active: bool, fingerprint: Option<String> },
     /// Ключ контакта добавлен в кэш проверки подписей.
     OxKeyCached { jid: String, fingerprint: String },
+    /// Итог PEP-запроса ключей собеседника (XEP-0373 §4: `/ox fetch`,
+    /// автозапрос перед шифрованием). `fetched` — сколько ключей легло в
+    /// хранилище; `detail` — почему не легло (пусто при успехе). Причины —
+    /// человеку в статус-буфер, а не в `debug!`: «ключ не нашёлся» и «сервер
+    /// не отвечает на disco» для человека выглядят одинаково молчаливо.
+    OxKeysFetched { jid: Jid, fetched: usize, detail: String },
     /// TOFU: запрос подтверждения отпечатка сертификата сервера.
     /// TUI должен показать диалог и ответить TofuResponse.
     TofuChallenge { host: String, fingerprint: String },
@@ -403,6 +409,10 @@ pub enum XmppCommand {
     /// Запросить список букмарков с сервера.
     RequestBookmarks,
     PublishOxKey,
+    /// Достать публичные ключи OpenPGP контакта через PEP (XEP-0373 §4):
+    /// disco#items на его bare JID → pubsub items по узлам `public-keys:<fpr>`.
+    /// Исходит из `/ox fetch` и из автозапроса перед первым шифрованием.
+    FetchOxKeys(Jid),
     /// Команда файлообмена (HTTP Upload / IBB).
     FileTransfer(FtCommand),
     /// Ответ пользователя на TOFU-вызов (TofuChallenge).
@@ -1414,6 +1424,32 @@ async fn run(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(XmppCommand::SendMessage { to, body, groupchat, id }) => {
+                            // Ключа собеседника нет, а режим шифрования не
+                            // «off» — спросим PEP прямо сейчас (XEP-0373 §4):
+                            // ответ приедет асинхронно и следующее сообщение
+                            // уйдёт уже шифрованным. Для `auto` это шанс, для
+                            // `always` — перспектива отказа «ключа нет». В
+                            // полёте/выключено — хелпер сам решит молчать.
+                            if !groupchat && ox_state.encrypt != OxEncryptMode::Off {
+                                let contact = to.to_bare();
+                                if !ox_state.key_cache.contains_key(&contact)
+                                    && !ox_state.key_pending.contains(&contact)
+                                {
+                                    // Автозапрос скромен в словах: человек
+                                    // уже получит «🔓 ушло открытым» (auto)
+                                    // или «🔒 НЕ отправлено» (always), а
+                                    // вторая строка с той же причиной на
+                                    // каждое сообщение — шум.
+                                    match begin_ox_fetch(&mut client, &mut ox_state, &to).await {
+                                        OxFetchStart::Started => {
+                                            tracing::debug!("OX: автозапрос ключей {contact} отправлен")
+                                        }
+                                        other => tracing::debug!(
+                                            "OX: автозапрос ключей {contact} не состоялся: {other:?}"
+                                        ),
+                                    }
+                                }
+                            }
                             match send_message(&mut client, &to, &body, &current_mood, &ox_state, groupchat, id).await {
                                 Err(reason) => {
                                     // Политика не пустила станцию в сеть. В
@@ -1798,6 +1834,27 @@ async fn run(
                                 ));
                             }
                         }
+                        Some(XmppCommand::FetchOxKeys(to)) => {
+                            let detail = match begin_ox_fetch(&mut client, &mut ox_state, &to).await {
+                                OxFetchStart::Started => None,
+                                OxFetchStart::Already => {
+                                    Some("запрос ключей этому контакту уже в полёте".to_string())
+                                }
+                                OxFetchStart::Disabled => {
+                                    Some("OpenPGP выключён или ключ аккаунта не готов".to_string())
+                                }
+                                OxFetchStart::SendFailed(e) => {
+                                    Some(format!("disco#items не ушёл на провод: {e}"))
+                                }
+                            };
+                            if let Some(detail) = detail {
+                                let _ = event_tx.send(XmppEvent::OxKeysFetched {
+                                    jid: to,
+                                    fetched: 0,
+                                    detail,
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -1833,46 +1890,60 @@ fn cache_pep_key(
         None => return false,
     };
     if ox_state.enabled {
-        let bare = from.to_bare();
-        let jid_s = bare.to_string();
-        let outcome = match &mut ox_state.keystore {
-            Some(store) => match store.record(&bare, &armored, "pep", &mut ox_state.key_cache) {
-                Ok(outcome) => Some(outcome),
-                Err(e) => {
-                    // Ключ без дисковой опоры всё ещё годен для проверки этого
-                    // сообщения, но TOFU здесь не гарантирован — молчать нельзя.
-                    tracing::warn!("OX: ключ {fpr} не записан в хранилище: {e}");
-                    ox_state.key_cache.insert(bare.clone(), armored.clone());
-                    None
-                }
-            },
-            None => {
-                ox_state.key_cache.insert(bare.clone(), armored.clone());
-                None
-            }
-        };
-        match outcome {
-            Some(OxKeyOutcome::Changed { old, new }) => {
-                // Новый ключ НЕ встал на место старого: контакт в лист
-                // ожидания, шифрование остановлено до /ox trust.
-                ox_state.key_pending.insert(bare.clone());
-                tracing::warn!("OX: отпечаток контакта {bare} сменился: {old} → {new}");
-                let _ = event_tx.send(XmppEvent::OxKeyChanged { jid: from.clone(), old, new });
-            }
-            Some(OxKeyOutcome::Added { fingerprint }) => {
-                tracing::debug!("OX: ключ {fingerprint} контакта {bare} в кэше");
-                let _ = event_tx.send(XmppEvent::OxKeyCached { jid: jid_s, fingerprint });
-            }
-            Some(OxKeyOutcome::Same) => {
-                tracing::debug!("OX: ключ {fpr} контакта {bare} — уже известен");
-            }
-            None => {
-                tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше (без хранилища)");
-                let _ = event_tx.send(XmppEvent::OxKeyCached { jid: jid_s, fingerprint: fpr });
-            }
-        }
+        remember_ox_key(from, &fpr, &armored, ox_state, event_tx);
     }
     true
+}
+
+/// Ключ собеседника найден — приезжает ли он пушем (PEP-уведомление) или по
+/// нашему запросу (`/ox fetch`, XEP-0373 §4): записать в хранилище с TOFU и
+/// доложить в TUI. При подмене старый ключ НЕ двигается — см.
+/// `KeyStore::record`; новый ждёт `/ox trust`.
+fn remember_ox_key(
+    from: &Jid,
+    fpr: &str,
+    armored: &str,
+    ox_state: &mut OxState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+) {
+    let bare = from.to_bare();
+    let jid_s = bare.to_string();
+    let outcome = match &mut ox_state.keystore {
+        Some(store) => match store.record(&bare, armored, "pep", &mut ox_state.key_cache) {
+            Ok(outcome) => Some(outcome),
+            Err(e) => {
+                // Ключ без дисковой опоры всё ещё годен для проверки этого
+                // сообщения, но TOFU здесь не гарантирован — молчать нельзя.
+                tracing::warn!("OX: ключ {fpr} не записан в хранилище: {e}");
+                ox_state.key_cache.insert(bare.clone(), armored.to_string());
+                None
+            }
+        },
+        None => {
+            ox_state.key_cache.insert(bare.clone(), armored.to_string());
+            None
+        }
+    };
+    match outcome {
+        Some(OxKeyOutcome::Changed { old, new }) => {
+            // Новый ключ НЕ встал на место старого: контакт в лист
+            // ожидания, шифрование остановлено до /ox trust.
+            ox_state.key_pending.insert(bare.clone());
+            tracing::warn!("OX: отпечаток контакта {bare} сменился: {old} → {new}");
+            let _ = event_tx.send(XmppEvent::OxKeyChanged { jid: from.clone(), old, new });
+        }
+        Some(OxKeyOutcome::Added { fingerprint }) => {
+            tracing::debug!("OX: ключ {fingerprint} контакта {bare} в кэше");
+            let _ = event_tx.send(XmppEvent::OxKeyCached { jid: jid_s, fingerprint });
+        }
+        Some(OxKeyOutcome::Same) => {
+            tracing::debug!("OX: ключ {fpr} контакта {bare} — уже известен");
+        }
+        None => {
+            tracing::debug!("OX: ключ {fpr} контакта {bare} в кэше (без хранилища)");
+            let _ = event_tx.send(XmppEvent::OxKeyCached { jid: jid_s, fingerprint: fpr.to_string() });
+        }
+    }
 }
 
 /// Обработать IQ-ответ на запрос букмарков (XEP-0402). Извлекает элементы
@@ -2983,6 +3054,43 @@ async fn handle_event(
                                         return true;
                                     }
                                 }
+                            }
+
+                            // PEP-запрос чужих ключей OpenPGP (XEP-0373 §4).
+                            // id читается и у результата, и у отказа (RFC
+                            // 6120 §8.3.1): отказ и есть ответ на «где ключи»
+                            // — он идёт человеку, а не оседает в debug!.
+                            let ox_id = match &other {
+                                Iq::Result { id, .. } | Iq::Error { id, .. } => id.as_str(),
+                                _ => "",
+                            };
+                            if ox_state.in_flight_fetch(ox_id) {
+                                let steps = match &other {
+                                    Iq::Result { payload, .. } => match payload.as_ref() {
+                                        Some(el)
+                                            if el.is("query", crate::xep_0363::NS_DISCO_ITEMS) =>
+                                        {
+                                            ox_state.fetch_disco_items(
+                                                ox_id,
+                                                ox_pep_nodes_from_disco_items(el),
+                                            )
+                                        }
+                                        Some(el) if el.is("pubsub", ns::PUBSUB) => {
+                                            ox_state.fetch_items_result(ox_id, Some(el)).map(|s| vec![s])
+                                        }
+                                        _ => ox_state
+                                            .fetch_failed(ox_id, "ответ не похож на запрошенный")
+                                            .map(|s| vec![s]),
+                                    },
+                                    Iq::Error { .. } => ox_state
+                                        .fetch_failed(ox_id, &extract_iq_error_text(&other))
+                                        .map(|s| vec![s]),
+                                    _ => None,
+                                };
+                                for step in steps.unwrap_or_default() {
+                                    ox_fetch_exec(client, ox_state, event_tx, step).await;
+                                }
+                                return true;
                             }
 
                             // HTTP Upload (XEP-0363): слот разбираем здесь, а
@@ -4543,11 +4651,110 @@ mod mam_extract_tests {
     }
 }
 
+/// Итог попытки начать PEP-запрос ключей — чтобы вызывающий (команда/авто)
+/// решил, озвучивать ли причину. `Started` — станция ушла, ответ догонит
+/// `handle_xmpp_event` по id.
+#[derive(Debug)]
+enum OxFetchStart {
+    Started,
+    /// OX выключен или ключ аккаунта не готов — просить не с чем.
+    Disabled,
+    /// Этому контакту уже ушёл disco#items — второй выдал бы один ответ на
+    /// два вопроса.
+    Already,
+    SendFailed(String),
+}
+
+/// Начать XEP-0373 §4 PEP-запрос: disco#items на bare JID контакта. Машину
+/// ведёт `OxState` (id станции → стадия); здесь только станция на провод.
+async fn begin_ox_fetch(
+    client: &mut Client,
+    ox_state: &mut OxState,
+    to: &Jid,
+) -> OxFetchStart {
+    if !ox_state.enabled {
+        return OxFetchStart::Disabled;
+    }
+    let contact = to.to_bare();
+    let Some(id) = ox_state.begin_fetch(&contact) else {
+        return OxFetchStart::Already;
+    };
+    let query =
+        minidom::Element::builder("query", crate::xep_0363::NS_DISCO_ITEMS).build();
+    let header = IqHeader { from: None, to: Some(to.clone()), id: id.clone() };
+    let iq = Iq::assemble(header, IqPayload::Get(query));
+    match client.send_stanza(iq.into()).await {
+        Ok(_) => OxFetchStart::Started,
+        Err(e) => {
+            ox_state.cancel_fetch(&id);
+            OxFetchStart::SendFailed(e.to_string())
+        }
+    }
+}
+
+/// BareJid → Jid адресата станции. Голый JID печатается и парсится обратно
+/// всегда, но станция с пустым `to` ушла бы на собственный сервер — лучше
+/// снять запрос, чем послать неведомо что.
+fn bare_as_jid(bare: &BareJid) -> Option<Jid> {
+    bare.to_string().parse::<Jid>().ok()
+}
+
+/// Исполнить шаг машины PEP-запроса (XEP-0373 §4): станцию — на провод,
+/// ключи — в хранилище с TOFU, причину — человеку в статус-буфер.
+async fn ox_fetch_exec(
+    client: &mut Client,
+    ox_state: &mut OxState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    step: OxFetchStep,
+) {
+    match step {
+        OxFetchStep::Ask { id, to, payload } => {
+            let Some(target) = bare_as_jid(&to) else {
+                ox_state.cancel_fetch(&id);
+                return;
+            };
+            let header = IqHeader { from: None, to: Some(target.clone()), id: id.clone() };
+            let iq = Iq::assemble(header, IqPayload::Get(payload));
+            if let Err(e) = client.send_stanza(iq.into()).await {
+                // Непосланный запрос снимается: иначе контакт навсегда
+                // останется «в полёте» и ключа дождётся уже никогда.
+                ox_state.cancel_fetch(&id);
+                tracing::warn!("OX: запрос ключей {to} не ушёл: {e}");
+                let _ = event_tx.send(XmppEvent::OxKeysFetched {
+                    jid: target,
+                    fetched: 0,
+                    detail: format!("запрос ключей не ушёл на провод: {e}"),
+                });
+            }
+        }
+        OxFetchStep::Keys { bare, keys } => {
+            let Some(jid) = bare_as_jid(&bare) else { return };
+            for (fpr, armored) in &keys {
+                remember_ox_key(&jid, fpr, armored, ox_state, event_tx);
+            }
+            let _ = event_tx.send(XmppEvent::OxKeysFetched {
+                jid,
+                fetched: keys.len(),
+                detail: String::new(),
+            });
+        }
+        OxFetchStep::Failed { bare, reason } => {
+            tracing::warn!("OX: запрос ключей {bare}: {reason}");
+            if let Some(jid) = bare_as_jid(&bare) {
+                let _ = event_tx.send(XmppEvent::OxKeysFetched {
+                    jid,
+                    fetched: 0,
+                    detail: reason,
+                });
+            }
+        }
+    }
+}
+
 /// Опубликовать OX публичный ключ через PEP (XEP-0373 §4).
 ///
 /// Публикует ключ в узел `urn:xmpp:openpgp:0:public-keys:{fingerprint}`.
 async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
-    use xmpp_parsers::iq::{Iq, IqHeader, IqPayload};
     use xmpp_parsers::openpgp::{PubKey, PubKeyData};
     use xmpp_parsers::pubsub::pubsub::{Item as PubItem, Publish};
     use xmpp_parsers::pubsub::NodeName;
@@ -8314,6 +8521,7 @@ mod tests {
             key_cache: OxKeyCache::new(),
             keystore: None,
             key_pending: Default::default(),
+            fetches: Default::default(),
         };
         let from = Jid::from_str("alice@example.org/tel").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8346,6 +8554,7 @@ mod tests {
             key_cache: OxKeyCache::new(),
             keystore: None,
             key_pending: Default::default(),
+            fetches: Default::default(),
         };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8369,6 +8578,7 @@ mod tests {
             key_cache: OxKeyCache::new(),
             keystore: None,
             key_pending: Default::default(),
+            fetches: Default::default(),
         };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8439,6 +8649,7 @@ mod tests {
                 key_cache: OxKeyCache::new(),
                 keystore: None,
                 key_pending: Default::default(),
+                fetches: Default::default(),
             },
             dir,
         )

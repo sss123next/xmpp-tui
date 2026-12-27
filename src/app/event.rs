@@ -1141,6 +1141,26 @@ impl App {
                 self.ox_cached_keys.push((jid, fingerprint));
                 tracing::debug!("OX key cached, total keys: {}", self.ox_cached_keys.len());
             }
+            XmppEvent::OxKeysFetched { jid, fetched, detail } => {
+                // Итог PEP-запроса (`/ox fetch`, автозапрос). Успех коротко:
+                // сами ключи уже объявили себя строками OxKeyCached. Отказ —
+                // развернуто и с подсказкой: «сервер не ответил на disco» и
+                // «ключей не публикуют» без этой строки неразличимы.
+                let jid_str = jid.to_string();
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                if fetched > 0 {
+                    self.buffers
+                        .push_message(status_idx, format!("🔑 {nick}: ключей OpenPGP получено — {fetched}"));
+                } else {
+                    let bare = crate::xmpp::bare_key(&jid_str);
+                    self.buffers
+                        .push_message(status_idx, format!("🔑 {nick}: ключ OpenPGP не получен — {detail}"));
+                    self.buffers.push_message(
+                        status_idx,
+                        format!("   → можно импортировать вручную: /ox import <файл> {bare}"),
+                    );
+                }
+            }
             XmppEvent::Roster { items } => {
                 // Ростер-ответ сервера получен — пусть даже с нулём
                 // контактов: с этого момента пустой список означает
