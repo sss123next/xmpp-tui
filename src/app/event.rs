@@ -1161,15 +1161,22 @@ impl App {
                 // «ключей не публикуют» без этой строки неразличимы.
                 let jid_str = jid.to_string();
                 let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                let bare = crate::xmpp::bare_key(&jid_str);
+                // Вердикт — туда, где его и ждали: `/ox fetch` отозвался
+                // «запрошил…» в буфере контакта, значит и ответ идёт в него же
+                // (прогон П.31: строка легла в скрытую вкладку Status, и ни
+                // драйвер, ни пользователь итога не увидели). Чата контакта
+                // нет (автозапрос при шифровании) — строка остаётся в Status,
+                // как у прочих фоновых OX-событий.
+                let target = self.buffers.find_by_jid(&bare).unwrap_or(status_idx);
                 if fetched > 0 {
                     self.buffers
-                        .push_message(status_idx, format!("🔑 {nick}: ключей OpenPGP получено — {fetched}"));
+                        .push_message(target, format!("🔑 {nick}: ключей OpenPGP получено — {fetched}"));
                 } else {
-                    let bare = crate::xmpp::bare_key(&jid_str);
                     self.buffers
-                        .push_message(status_idx, format!("🔑 {nick}: ключ OpenPGP не получен — {detail}"));
+                        .push_message(target, format!("🔑 {nick}: ключ OpenPGP не получен — {detail}"));
                     self.buffers.push_message(
-                        status_idx,
+                        target,
                         format!("   → можно импортировать вручную: /ox import <файл> {bare}"),
                     );
                 }
@@ -1272,6 +1279,20 @@ impl App {
                 } else {
                     self.buffers
                         .push_message(status_idx, format!("⚠ {nick}: публикация не удалась — {detail}"));
+                }
+            }
+            XmppEvent::OxKeyPublished { fpr, ok, detail } => {
+                // Полный сороказначный отпечаток съедает строку, не добавляя
+                // ни буквы: человеку достаточно префикса, он уникален.
+                let short = fpr.get(..16).unwrap_or(fpr.as_str());
+                if ok {
+                    self.buffers
+                        .push_message(status_idx, format!("✔ PEP: ключ {short} опубликован"));
+                } else {
+                    self.buffers.push_message(
+                        status_idx,
+                        format!("⚠ PEP: публикация ключа {short} не удалась — {detail}"),
+                    );
                 }
             }
             XmppEvent::Roster { items } => {

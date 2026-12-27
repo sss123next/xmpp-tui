@@ -329,7 +329,13 @@ impl OxManager {
             .as_ref()
             .ok_or("OX keys not generated yet")?;
         let message = Message::from_bytes(blob)?;
-        let mut plain = message.decrypt(&Password::empty(), secret)?;
+        // `decompress` — не украшение: rPGP 0.21 оставляет пакет сжатия как есть,
+        // распаковку вызывает читающий. GnuPG жмёт по умолчанию, поэтому без
+        // этого ответа живого собеседника (прогон П.31) читались как мусор:
+        // «stream did not contain valid UTF-8».
+        let mut plain = message
+            .decrypt(&Password::empty(), secret)?
+            .decompress()?;
         let text = plain.as_data_string()?;
 
         let mut signer = None;
@@ -614,20 +620,75 @@ pub fn build_pubsub_items_request(node: &str) -> minidom::Element {
     pubsub
 }
 
-/// Ключи из ответа на запрос `pubsub items` (XEP-0373 §4). Станция:
+/// Payload для `<iq type='set'>` публикации ключа (XEP-0373 §4, XEP-0060 §6.4):
 ///
 /// ```xml
-/// <iq type='result' from='alice@example.org'>
-///   <pubsub xmlns='http://jabber.org/protocol/pubsub'>
-///     <items node='urn:xmpp:openpgp:0:public-keys:<fpr>'>
-///       <item id='<fpr>'><openpgp xmlns='urn:xmpp:openpgp:0'>
-///         <public-key>-----BEGIN PGP PUBLIC KEY BLOCK-----…</public-key>
-///       </openpgp></item>
-///     </items>
-///   </pubsub>
-/// </iq>
+/// <pubsub xmlns='http://jabber.org/protocol/pubsub'>
+///   <publish node='urn:xmpp:openpgp:0:public-keys:<fpr>'>
+///     <item id='<fpr>'><pubkey xmlns='urn:xmpp:openpgp:0'>
+///       <data>BASE64(брони ключа)</data></pubkey></item>
+///   </publish>
+/// </pubsub>
 /// ```
 ///
+/// Верхний элемент `<pubsub>` — не украшение: Prosody роутит PEP по ИМЕНИ
+/// child-элемента (`module:hook("iq/bare/…pubsub:pubsub")`, mod_pep.lua:306),
+/// и голый `<publish>`, который сериализует `Publish` из xmpp_parsers, до
+/// обработчика не доходил вовсе — сервер отвечал `service-unavailable`
+/// («Unhandled c2s stanza» в debug.log). Симуляция П.31 поймала это на
+/// живом Prosody; ручные тесты крейтом `pgp` с обеих сторон — никогда.
+///
+/// Байты брони едут в `<data>` через base64 — их читает и наша форма
+/// `extract_pubsub_public_keys` (ветка `pubkey`), и gpg-пир на той стороне.
+pub fn build_pubsub_publish_request(node: &str, fpr: &str, armored: &str) -> minidom::Element {
+    use xmpp_parsers::ns;
+    use xmpp_parsers::openpgp::{PubKey, PubKeyData};
+
+    let pubkey: minidom::Element = PubKey {
+        date: None,
+        data: PubKeyData {
+            data: armored.as_bytes().to_vec(),
+        },
+    }
+    .into();
+    let mut item = minidom::Element::bare("item", ns::PUBSUB);
+    item.set_attr(
+        minidom::rxml::Namespace::NONE,
+        minidom::rxml::xml_ncname!("id").to_owned(),
+        fpr,
+    );
+    item.append_child(pubkey);
+    let mut publish = minidom::Element::bare("publish", ns::PUBSUB);
+    publish.set_attr(
+        minidom::rxml::Namespace::NONE,
+        minidom::rxml::xml_ncname!("node").to_owned(),
+        node,
+    );
+    publish.append_child(item);
+    let mut pubsub = minidom::Element::bare("pubsub", ns::PUBSUB);
+    pubsub.append_child(publish);
+    pubsub
+}
+
+/// Ключи из ответа на запрос `pubsub items` (XEP-0373 §4). Форматов payload
+/// два, и читаем оба. Спековый (§4.1) — base64 в `<pubkey><data/>`:
+///
+/// ```xml
+/// <item id='<fpr>'><pubkey xmlns='urn:xmpp:openpgp:0'>
+///   <data>BASE64(байтов ключа)</data></pubkey></item>
+/// ```
+///
+/// и легаси, ходивший до финализации спеки и публикуемый до сих пор (наш
+/// же gpg-пир — именно он):
+///
+/// ```xml
+/// <item id='<fpr>'><openpgp xmlns='urn:xmpp:openpgp:0'>
+///   <public-key>-----BEGIN PGP PUBLIC KEY BLOCK-----…</public-key>
+/// </openpgp></item>
+/// ```
+///
+/// Не прочитай мы спековую форму — спековый собеседник (и собственный узел
+/// после публикации, §4.1) оставался бы для нас «контактом без ключей».
 /// сверка та же, что в [`extract_pep_public_key`]: названный в узле отпечаток
 /// обязан совпасть с отпечатком ключа, иначе в хранилище легла бы связка
 /// «jid → чужой ключ».
@@ -653,33 +714,64 @@ pub fn extract_pubsub_public_keys(payload: &minidom::Element) -> Vec<(String, St
                 continue;
             }
             for key in item.children() {
-                if !key.is("openpgp", ns::OX) {
+                let armored = if key.is("pubkey", ns::OX) {
+                    decode_pubkey_data(key)
+                } else if key.is("openpgp", ns::OX) {
+                    armor_public_key(key)
+                } else {
                     continue;
-                }
-                for pk in key.children() {
-                    if !pk.is("public-key", ns::OX) {
-                        continue;
+                };
+                let Some(armored) = armored else {
+                    continue;
+                };
+                match fingerprint_of_armored(&armored) {
+                    Ok(actual) if actual.eq_ignore_ascii_case(claimed) => {
+                        found.push((actual, armored));
                     }
-                    let armored = pk.text().trim().to_string();
-                    if armored.is_empty() {
-                        continue;
-                    }
-                    match fingerprint_of_armored(&armored) {
-                        Ok(actual) if actual.eq_ignore_ascii_case(claimed) => {
-                            found.push((actual, armored));
-                        }
-                        Ok(actual) => tracing::warn!(
-                            "OX: ответ PEP называет узел {claimed}, ключ внутри — {actual}; ключ отброшен"
-                        ),
-                        Err(e) => {
-                            tracing::warn!("OX: ключ из ответа PEP не разобран: {e}")
-                        }
+                    Ok(actual) => tracing::warn!(
+                        "OX: ответ PEP называет узел {claimed}, ключ внутри — {actual}; ключ отброшен"
+                    ),
+                    Err(e) => {
+                        tracing::warn!("OX: ключ из ответа PEP не разобран: {e}")
                     }
                 }
             }
         }
     }
     found
+}
+
+/// Содержимое `<data/>` внутри `<pubkey xmlns='urn:xmpp:openpgp:0'>` (§4.1):
+/// base64 ключа. Спецификация требует байты RFC 4880 без брони, но баз64 тут
+/// кладут и бронированные байты (так публикуем сами) — rPGP и gpg разбирают
+/// и то и то, поэтому после декода ключ отдаём как есть.
+fn decode_pubkey_data(pubkey: &minidom::Element) -> Option<String> {
+    use base64::Engine;
+    let b64: String = pubkey
+        .children()
+        .find(|el| el.is("data", xmpp_parsers::ns::OX))?
+        .text()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&b64)
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let text = text.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Текст `<public-key/>` внутри `<openpgp xmlns='urn:xmpp:openpgp:0'>` —
+/// armor без base64 (легаси-форма, XEP-0027-рисунка).
+fn armor_public_key(openpgp: &minidom::Element) -> Option<String> {
+    let text = openpgp
+        .children()
+        .find(|el| el.is("public-key", xmpp_parsers::ns::OX))?
+        .text()
+        .trim()
+        .to_string();
+    (!text.is_empty()).then_some(text)
 }
 
 // ---------------------------------------------------------------------------
@@ -1090,6 +1182,109 @@ mod tests {
         assert!(extract_pubsub_public_keys(&empty).is_empty());
     }
 
+    /// Публикация (§4.1) обязана приходить в обёртке `<pubsub>`: Prosody
+    /// роутит PEP по ИМЕНИ child-элемента, и голый `<publish>` из
+    /// xmpp_parsers до mod_pep не доходил — сервер отвечал error, а клиент
+    /// три прогона рапортовал «published». Плюс замкнутый круг: опубликованное
+    /// обязаны читать мы сами (себя и любой спековый клиент).
+    #[test]
+    fn запрос_publish_оборачивается_в_pubsub_и_читается_нашим_экстрактором() {
+        let (fpr, armored) = test_public_key();
+        let node = format!("{}:{fpr}", xmpp_parsers::ns::OX_PUBKEYS);
+        let el = build_pubsub_publish_request(&node, &fpr, &armored);
+        assert!(
+            el.is("pubsub", xmpp_parsers::ns::PUBSUB),
+            "верхний элемент обязан быть <pubsub/> — по нему роутит Prosody"
+        );
+        let publish = el
+            .children()
+            .find(|c| c.is("publish", xmpp_parsers::ns::PUBSUB))
+            .expect("<publish/> внутри <pubsub/>");
+        assert_eq!(publish.attr("node"), Some(node.as_str()));
+        let item = publish
+            .children()
+            .find(|c| c.is("item", xmpp_parsers::ns::PUBSUB))
+            .expect("<item/> внутри <publish/>");
+        assert_eq!(item.attr("id"), Some(fpr.as_str()));
+        let pubkey = item
+            .children()
+            .find(|c| c.is("pubkey", xmpp_parsers::ns::OX))
+            .expect("<pubkey/> (§4.1) внутри <item/>");
+        let data = pubkey
+            .children()
+            .find(|c| c.is("data", xmpp_parsers::ns::OX))
+            .expect("<data/> внутри <pubkey/>");
+        // minidom не умеет сериализацию, так что ответ сервера собираем из
+        // payload, который построил билдер: проверка честнее, чем свой же
+        // захардкоженный XML — экстрактор читает то, что положил билдер.
+        let wrapped: minidom::Element = format!(
+            "<pubsub xmlns='{ps}'><items node='{node}'>\
+             <item id='{fpr}'><pubkey xmlns='{ox}'><data>{}</data></pubkey></item>\
+             </items></pubsub>",
+            data.text().trim(),
+            ps = xmpp_parsers::ns::PUBSUB,
+            ox = xmpp_parsers::ns::OX,
+        )
+        .parse()
+        .expect("ответ items с нашим publish-предметом");
+        let keys = extract_pubsub_public_keys(&wrapped);
+        assert_eq!(
+            keys.len(),
+            1,
+            "что публикуем, то обязаны читать обратно — иначе узел мёртв для всех"
+        );
+        assert_eq!(keys[0].0, fpr);
+        assert_eq!(keys[0].1, armored.trim());
+    }
+
+    /// Спековая форма §4.1 обязана читаться: иначе Gajim/Converse — «контакты
+    /// без ключей», и даже собственный узел после публикации.
+    #[test]
+    fn ответ_items_в_форме_pubkey_data_принимается() {
+        let (fpr, armored) = test_public_key();
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(armored.as_bytes());
+        let el: minidom::Element = format!(
+            "<pubsub xmlns='{ps}'><items node='{node}:{fpr}'>\
+             <item id='{fpr}'><pubkey xmlns='{ox}'><data>{b64}</data></pubkey></item>\
+             </items></pubsub>",
+            ps = xmpp_parsers::ns::PUBSUB,
+            node = xmpp_parsers::ns::OX_PUBKEYS,
+            ox = xmpp_parsers::ns::OX,
+        )
+        .parse()
+        .expect("ответ items в форме §4.1");
+        let keys = extract_pubsub_public_keys(&el);
+        assert_eq!(keys.len(), 1, "форма §4.1 обязана читаться");
+        assert_eq!(keys[0].0, fpr);
+        assert_eq!(keys[0].1, armored.trim(), "armor обязан дойти без изменений");
+    }
+
+    /// Имя узла выбирает отправитель — сверка отпечатка обязана стоять и на
+    /// спековой ветке, иначе связка «jid → чужой ключ» легализуется через
+    /// `<pubkey>`.
+    #[test]
+    fn ответ_items_в_форме_pubkey_data_с_чужим_отпечатком_отвергается() {
+        let (_fpr, armored) = test_public_key();
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(armored.as_bytes());
+        let fake = "0".repeat(40);
+        let el: minidom::Element = format!(
+            "<pubsub xmlns='{ps}'><items node='{node}:{fake}'>\
+             <item id='{fake}'><pubkey xmlns='{ox}'><data>{b64}</data></pubkey></item>\
+             </items></pubsub>",
+            ps = xmpp_parsers::ns::PUBSUB,
+            node = xmpp_parsers::ns::OX_PUBKEYS,
+            ox = xmpp_parsers::ns::OX,
+        )
+        .parse()
+        .expect("ответ items с подменённым узлом");
+        assert!(
+            extract_pubsub_public_keys(&el).is_empty(),
+            "узел обещает один отпечаток, ключ несёт другой — доверять нельзя"
+        );
+    }
+
     /// Показать человеку надо отпечаток подписанта, а не свой собственный:
     /// сличать-то он будет чужой ключ. `OxManager::fingerprint` знает только
     /// свой, поэтому для чужого нужен отдельный вход.
@@ -1254,6 +1449,49 @@ mod tests {
             bob.decrypt(&blob, None).is_err(),
             "изменённый шифротекст прошёл как настоящий"
         );
+    }
+
+    /// Тот же signcrypt, что ставит в эфир `encrypt`, но с ZIP-сжатием — ровно
+    /// так пишет GnuPG по умолчанию. Прогон П.31: ответ живого gpg-пира читался
+    /// как мусор («stream did not contain valid UTF-8»), потому что rPGP 0.21
+    /// не распаковывает сам — распаковку обязан вызвать читающий.
+    fn signcrypt_compressed(from: &OxManager, to_armor: &str, text: &str) -> Vec<u8> {
+        use pgp::composed::MessageBuilder;
+        use pgp::crypto::sym::SymmetricKeyAlgorithm;
+        use pgp::types::CompressionAlgorithm;
+
+        let secret = from.secret_key.as_ref().expect("секрет отправителя");
+        let mine = from.public_key.as_ref().expect("публичный отправителя");
+        let (theirs, _) = SignedPublicKey::from_string(to_armor).expect("ключ получателя");
+        let mut builder = MessageBuilder::from_bytes("", text.as_bytes().to_vec())
+            .seipd_v1(OsRng, SymmetricKeyAlgorithm::AES128);
+        builder.compression(CompressionAlgorithm::ZIP);
+        builder
+            .encrypt_to_key(OsRng, theirs.public_subkeys.last().expect("подключ получателя"))
+            .expect("шифрование получателю");
+        builder
+            .encrypt_to_key(OsRng, mine.public_subkeys.last().expect("мой подключ"))
+            .expect("шифрование себе");
+        builder.sign(&secret.primary_key, Password::empty(), HashAlgorithm::Sha256);
+        builder.to_vec(OsRng).expect("сборка")
+    }
+
+    #[test]
+    fn test_compressed_signcrypt_from_another_implementation_is_readable() {
+        let (alice, _da) = keyed("enc-zip-alice");
+        let (bob, _db) = keyed("enc-zip-bob");
+        let alice_armor = alice.public_key_armored().expect("armor");
+
+        let blob = signcrypt_compressed(
+            &alice,
+            &bob.public_key_armored().expect("armor"),
+            "сжато, подписано — и всё равно читается",
+        );
+        let got = bob
+            .decrypt(&blob, Some(&alice_armor))
+            .expect("сжатый signcrypt не читается");
+        assert_eq!(got.text, "сжато, подписано — и всё равно читается");
+        assert!(got.signature_ok, "подпись сжатого сообщения не сошлась");
     }
 
     /// Ключ собеседника в кэше — единственный якорь «это написал он». Если

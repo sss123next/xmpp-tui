@@ -9675,3 +9675,101 @@ fn test_the_popup_filter_puts_the_best_match_first() {
             fresh.buffers.buffers[idx].messages
         );
     }
+
+    /// Итог PEP-запроса и вердикт публикации обязаны оставлять строку в
+    /// статусном буфере. Прогон П.31 (2026-12-27): ключ пришёл, в журнал
+    /// транспорта «уже известен» записан, а в ленте — ни строки: без теста
+    /// молчание рендера неотлично от молчания сервера.
+    #[test]
+    fn ox_итоги_fetch_и_публикации_печатаются_в_статус() {
+        let mut app = make_app();
+        app.handle_xmpp_event(XmppEvent::OxKeysFetched {
+            jid: Jid::from_str("peer@localhost/res").unwrap(),
+            fetched: 2,
+            detail: String::new(),
+        });
+        let line = app.buffers.buffers[0]
+            .messages
+            .iter()
+            .rev()
+            .find(|l| l.contains("OpenPGP"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            line.contains("ключей OpenPGP получено — 2"),
+            "успех fetch не напечатан: {line:?}"
+        );
+
+        // Открытый чат контакта перехватывает вердикт себе: прогон П.31
+        // ждал строку в чате — и не увидел, потому что она пряталась
+        // на вкладке Status.
+        let chat = app.buffers.get_or_create_chat("peer@localhost");
+        app.handle_xmpp_event(XmppEvent::OxKeysFetched {
+            jid: Jid::from_str("peer@localhost/res").unwrap(),
+            fetched: 3,
+            detail: String::new(),
+        });
+        let in_chat = app.buffers.buffers[chat]
+            .messages
+            .iter()
+            .any(|l| l.contains("ключей OpenPGP получено — 3"));
+        let in_status = app.buffers.buffers[0]
+            .messages
+            .iter()
+            .any(|l| l.contains("ключей OpenPGP получено — 3"));
+        assert!(
+            in_chat && !in_status,
+            "вердикт fetch должен лежать в чате контакта и не дублироваться в Status: чат {:?}, Status {:?}",
+            app.buffers.buffers[chat].messages,
+            app.buffers.buffers[0].messages
+        );
+
+        app.handle_xmpp_event(XmppEvent::OxKeysFetched {
+            jid: Jid::from_str("ghost@localhost").unwrap(),
+            fetched: 0,
+            detail: "не публикует ключей OpenPGP".into(),
+        });
+        let line = app.buffers.buffers[0]
+            .messages
+            .iter()
+            .rev()
+            .find(|l| l.contains("не получен"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            line.contains("ключ OpenPGP не получен") && line.contains("не публикует"),
+            "отказ fetch напечатан без причины: {line:?}"
+        );
+
+        app.handle_xmpp_event(XmppEvent::OxKeyPublished {
+            fpr: "a".repeat(40),
+            ok: true,
+            detail: String::new(),
+        });
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            line.contains("PEP: ключ")
+                && line.contains("опубликован")
+                && line.contains(&"a".repeat(16)),
+            "вердикт публикации не напечатан: {line:?}"
+        );
+
+        app.handle_xmpp_event(XmppEvent::OxKeyPublished {
+            fpr: "b".repeat(40),
+            ok: false,
+            detail: "конфликт узла".into(),
+        });
+        let line = app.buffers.buffers[0]
+            .messages
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            line.contains("не удалась") && line.contains("конфликт узла"),
+            "отказ публикации напечатан без причины: {line:?}"
+        );
+    }

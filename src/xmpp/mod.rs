@@ -289,6 +289,10 @@ pub enum XmppEvent {
     /// Результат `/ox republish <jid>`: чужой импортированный ключ опубликован
     /// от нашего имени в его PEP-узел, чтобы контакт достал его через PEP.
     OxKeyRepublished { jid: Jid, ok: bool, detail: String },
+    /// Вердикт публикации ключа в PEP (XEP-0373 §4.1): ответ сервера на
+    /// запрос с id `ox-pub-<fpr>`. Раньше успех объявлялся в момент отправки
+    /// IQ — пока сервер отклонял узел, лог вовсю рапортовал «published».
+    OxKeyPublished { fpr: String, ok: bool, detail: String },
     /// TOFU: запрос подтверждения отпечатка сертификата сервера.
     /// TUI должен показать диалог и ответить TofuResponse.
     TofuChallenge { host: String, fingerprint: String },
@@ -1981,11 +1985,17 @@ async fn run(
                                     None => Some("файл ключа не читается".to_string()),
                                 },
                             };
-                            let _ = event_tx.send(XmppEvent::OxKeyRepublished {
-                                jid,
-                                ok: detail.is_none(),
-                                detail: detail.unwrap_or_default(),
-                            });
+                            // Успех здесь молчит: станция ещё не ответила, а
+                            // optimistic «опубликовано» вранье равно сильнее
+                            // ошибки. Вердикт придёт от сервера событием
+                            // OxKeyPublished; сюда — только локальные отказы.
+                            if let Some(detail) = detail {
+                                let _ = event_tx.send(XmppEvent::OxKeyRepublished {
+                                    jid,
+                                    ok: false,
+                                    detail,
+                                });
+                            }
                         }
                         Some(XmppCommand::PublishOxKey) => {
                             if let Some(ref mgr) = ox_state.manager {
@@ -3258,6 +3268,26 @@ async fn handle_event(
                                 for step in steps.unwrap_or_default() {
                                     ox_fetch_exec(client, ox_state, event_tx, step).await;
                                 }
+                                return true;
+                            }
+
+                            // Вердикт публикации ключа в PEP (XEP-0373 §4.1).
+                            // Отпечаток лежит в самом id, трекер не нужен;
+                            // успех/причина — строго из ответа сервера. До
+                            // этой ветки клиент объявлял «published» в момент
+                            // отправки: узел мог быть отвергнут, а лог — нет.
+                            let ox_pub = match &other {
+                                Iq::Result { id, .. } => id
+                                    .strip_prefix("ox-pub-")
+                                    .map(|fpr| (fpr.to_string(), true, String::new())),
+                                Iq::Error { id, .. } => id.strip_prefix("ox-pub-").map(|fpr| {
+                                    (fpr.to_string(), false, extract_iq_error_text(&other))
+                                }),
+                                _ => None,
+                            };
+                            if let Some((fpr, ok, detail)) = ox_pub {
+                                let _ = event_tx
+                                    .send(XmppEvent::OxKeyPublished { fpr, ok, detail });
                                 return true;
                             }
 
@@ -4900,6 +4930,7 @@ async fn ox_fetch_exec(
             for (fpr, armored) in &keys {
                 remember_ox_key(&jid, fpr, armored, ox_state, event_tx);
             }
+            tracing::debug!("OX: fetch {bare} завершён, ключей — {}", keys.len());
             let _ = event_tx.send(XmppEvent::OxKeysFetched {
                 jid,
                 fetched: keys.len(),
@@ -4945,33 +4976,25 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
 /// PEP-узел от нашего имени — так контакт становится виден всем, кто умеет
 /// спрашивать ключи через PEP, даже если сам ничего не публикует.
 async fn publish_ox_key_into(client: &mut Client, fingerprint: &str, armored: &str) {
-    use xmpp_parsers::openpgp::{PubKey, PubKeyData};
-    use xmpp_parsers::pubsub::pubsub::{Item as PubItem, Publish};
-    use xmpp_parsers::pubsub::NodeName;
-
-    let pubkey = PubKey {
-        date: None,
-        data: PubKeyData {
-            data: armored.as_bytes().to_vec(),
-        },
-    };
-    let item = PubItem::new(None, None, Some(pubkey));
-    let publish = Publish {
-        node: NodeName(format!("{}:{fingerprint}", xmpp_parsers::ns::OX_PUBKEYS)),
-        items: vec![item],
-    };
-
-    let pubsub_elem: minidom::Element = publish.into();
+    let node = format!("{}:{fingerprint}", xmpp_parsers::ns::OX_PUBKEYS);
+    // Обёртка `<pubsub>` + `<pubkey><data>` (§4.1). Голый `<publish>`,
+    // который сериализует `Publish` из xmpp_parsers, до mod_pep не доходил
+    // вовсе — Prosody роутит по имени child-элемента и отвечал
+    // «Unhandled c2s stanza» (симуляция П.31 поймала это на живом сервере).
+    let pubsub_elem = crate::xep_0373::build_pubsub_publish_request(&node, fingerprint, armored);
     let header = IqHeader {
         from: None,
         to: None, // PEP: to=empty means own server
-        id: format!("ox-pub-{}", PING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        // Отпечаток в id: вердикт «принято/отклонено» выносит не это место,
+        // а диспетчер ответов (ветка `ox-pub-`) — «ушло на провод» никогда
+        // не было публикацией, и ранний `info!` об успехе врал три прогона.
+        id: format!("ox-pub-{fingerprint}"),
     };
     let iq = Iq::assemble(header, IqPayload::Set(pubsub_elem));
     if let Err(e) = client.send_stanza(iq.into()).await {
         tracing::error!("OX key publish failed: {e}");
     } else {
-        tracing::info!("OX public key published (fpr: {fingerprint})");
+        tracing::debug!("OX: запрос публикации ключа {fingerprint} в PEP отправлен, ждём result");
     }
 }
 

@@ -272,7 +272,8 @@ pub fn scrub_event(event: &mut XmppEvent) {
         // Причина отказа импорта/republish — текст rPGP или сервера: чужие
         // байты в терминале, чищим как любого гостя из сети.
         XmppEvent::OxKeyImported { detail, .. }
-        | XmppEvent::OxKeyRepublished { detail, .. } => clean(detail),
+        | XmppEvent::OxKeyRepublished { detail, .. }
+        | XmppEvent::OxKeyPublished { detail, .. } => clean(detail),
         XmppEvent::Disconnected(reason) => clean(reason),
         XmppEvent::Error(reason) => clean(reason),
         XmppEvent::StanzaLogged { stanza } => clean(stanza),
