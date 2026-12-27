@@ -105,6 +105,21 @@ pub struct KeyStore {
     contacts: HashMap<BareJid, OxContact>,
 }
 
+/// Путь к сохранённому ключу по отпечатку. Публично: `/ox export` пишет броню
+/// на диск, не поднимая хранилища — у импортированного чужого ключа секретки
+/// у нас нет и быть не может, а менеджер ради чтения файла не нужен вовсе.
+///
+/// Одно определение раскладки на всю программу: сдвинем `keys/` — за ним уедет
+/// и экспорт, а не разъедется с ним.
+pub fn contact_key_file(dir: &Path, fpr: &str) -> Result<PathBuf, String> {
+    // Имя файла строится из отпечатка — пусть хотя бы оно не гуляет по
+    // каталогам: отпечаток это hex, всё остальное не отпечаток.
+    if fpr.is_empty() || !fpr.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("«{fpr}» не похоже на отпечаток"));
+    }
+    Ok(dir.join("keys").join(format!("{fpr}.asc")))
+}
+
 impl KeyStore {
     /// Открыть (создав) хранилище в каталоге ключей аккаунта.
     ///
@@ -176,12 +191,7 @@ impl KeyStore {
     }
 
     fn key_path(&self, fpr: &str) -> Result<PathBuf, String> {
-        // Имя файла строится из отпечатка — пусть хотя бы оно не гуляет
-        // по каталогам: отпечаток это hex, всё остальное не отпечаток.
-        if fpr.is_empty() || !fpr.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("«{fpr}» не похоже на отпечаток"));
-        }
-        Ok(self.dir.join("keys").join(format!("{fpr}.asc")))
+        contact_key_file(&self.dir, fpr)
     }
 
     fn write_key(&self, fpr: &str, armor: &str) -> Result<(), String> {
@@ -190,7 +200,10 @@ impl KeyStore {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn read_key(&self, fpr: &str) -> Result<String, String> {
+    /// Прочитать ключ по отпечатку. Публично: `/ox republish` публикует
+    /// сохранённый ключ, не тревожа менеджера (у нас может и секретки-то его
+    /// не быть — импортируем-то мы чужие публичные).
+    pub fn read_key(&self, fpr: &str) -> Result<String, String> {
         let path = self.key_path(fpr)?;
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -313,6 +326,10 @@ pub struct OxState {
     /// сообщение в `always` плодило бы новую пару IQ к одному и тому же
     /// адресату, а ответ пришёл бы ровно один.
     pub(crate) fetches: HashMap<String, OxFetch>,
+    /// Режимы шифрования поверх аккаунтного, назначенные `/ox encrypt` по
+    /// одному контакту. В памяти, не на диске: это жест человека на сессию,
+    /// а не свойство ключа — пережить рестарт они не обещают.
+    pub contact_modes: HashMap<BareJid, OxEncryptMode>,
 }
 
 impl OxState {
@@ -344,6 +361,7 @@ impl OxState {
             keystore: None,
             key_pending: HashSet::new(),
             fetches: HashMap::new(),
+            contact_modes: HashMap::new(),
         };
         if ox_enabled {
             if let Some(dir) = crate::paths::openpgp_dir(jid) {
@@ -489,6 +507,54 @@ impl OxState {
     /// префиксу, не угадывая назначение по содержимому.
     pub fn in_flight_fetch(&self, id: &str) -> bool {
         self.fetches.contains_key(id)
+    }
+
+    /// Режим шифрования для отправки этому контакту: персональное исключение
+    /// `/ox encrypt` поверх аккаунтного правила.
+    pub fn effective_encrypt(&self, bare: &BareJid) -> OxEncryptMode {
+        self.contact_modes.get(bare).copied().unwrap_or(self.encrypt)
+    }
+
+    /// Назначить контакту режим (`Some`) или снять исключение (`None` —
+    /// снова правит аккаунтное). Было ли что снимать — честно в возврате.
+    pub fn set_contact_encrypt(&mut self, bare: &BareJid, mode: Option<OxEncryptMode>) -> bool {
+        match mode {
+            Some(mode) => {
+                self.contact_modes.insert(bare.clone(), mode);
+                true
+            }
+            None => self.contact_modes.remove(bare).is_some(),
+        }
+    }
+
+    /// Сменить аккаунтный режим (`/ox encrypt <режим>`). Персональные
+    /// исключения гасятся разом: после `off` исключение `always` означало бы
+    /// «шифровать», когда человек только что сказал «не шифровать» — такое
+    /// противоречие разрешает только явное назначение заново.
+    pub fn set_encrypt(&mut self, mode: OxEncryptMode) {
+        self.encrypt = mode;
+        self.contact_modes.clear();
+    }
+
+    /// Забыть контакт (`/ox forget`): ключ с диска, кандидата, строку индекса
+    /// и привязку из рабочего индекса. Плюс память-only запись, когда
+    /// хранилища нет, — «забыть» не должно зависеть от того, открылся ли
+    /// каталог. Возвращает, лежал ли ключ на диске.
+    pub fn forget_key(&mut self, bare: &BareJid) -> Result<bool, String> {
+        let had_store = match &mut self.keystore {
+            Some(store) => {
+                let had = store.contact(bare).is_some();
+                store.forget(bare, &mut self.key_cache)?;
+                had
+            }
+            None => {
+                self.key_cache.remove(bare);
+                false
+            }
+        };
+        self.key_pending.remove(bare);
+        self.contact_modes.remove(bare);
+        Ok(had_store)
     }
 }
 
@@ -693,6 +759,7 @@ mod tests {
             keystore: None,
             key_pending: HashSet::new(),
             fetches: HashMap::new(),
+            contact_modes: HashMap::new(),
         }
     }
 
@@ -859,5 +926,107 @@ mod tests {
         );
         assert!(!st.in_flight_fetch(&err_id));
         assert_eq!(st.fetch_failed(&err_id, "повторный отказ"), None, "чужой id — None");
+    }
+
+    // ---- операции человека над ключами (шаг 6) ----
+
+    /// Состояние с живым хранилищем: ключевые операции без диска — это
+    /// Half-state, а `/ox forget` обязан чистить именно хранилище.
+    fn keyed_state() -> (OxState, TempDir) {
+        let (store, dir) = keystore("ops");
+        (
+            OxState {
+                enabled: true,
+                encrypt: OxEncryptMode::Off,
+                manager: None,
+                key_cache: OxKeyCache::new(),
+                keystore: Some(store),
+                key_pending: HashSet::new(),
+                fetches: HashMap::new(),
+                contact_modes: HashMap::new(),
+            },
+            dir,
+        )
+    }
+
+    /// Контакт в листе ожидания TOFU вместе с кандидатом на диске.
+    fn pend_alice(st: &mut OxState) -> String {
+        let (alice, _da) = keyed("ops-alice");
+        let (mallory, _db) = keyed("ops-mallory");
+        let alice_armor = alice.public_key_armored().unwrap();
+        let store = st.keystore.as_mut().expect("хранилище");
+        store
+            .record(&bare("alice@example.org"), &alice_armor, "pep", &mut st.key_cache)
+            .unwrap();
+        store
+            .record(
+                &bare("alice@example.org"),
+                &mallory.public_key_armored().unwrap(),
+                "pep",
+                &mut st.key_cache,
+            )
+            .unwrap();
+        st.key_pending.insert(bare("alice@example.org"));
+        armor_fpr(&alice_armor)
+    }
+
+    #[test]
+    fn персональный_режим_назначается_и_снимается() {
+        let mut st = fetch_state();
+        let alice = bare("alice@example.org");
+        assert_eq!(st.effective_encrypt(&alice), OxEncryptMode::Off, "без исключения правит аккаунт");
+        assert!(st.set_contact_encrypt(&alice, Some(OxEncryptMode::Always)));
+        assert_eq!(st.effective_encrypt(&alice), OxEncryptMode::Always);
+        assert_eq!(
+            st.effective_encrypt(&bare("bob@example.org")),
+            OxEncryptMode::Off,
+            "исключение одного контакта не касается остальных"
+        );
+        assert!(st.set_contact_encrypt(&alice, None), "снимать было чего");
+        assert!(!st.set_contact_encrypt(&alice, None), "второе снятие — уже нечего");
+        assert_eq!(st.effective_encrypt(&alice), OxEncryptMode::Off);
+    }
+
+    #[test]
+    fn смена_аккаунтного_режима_гасит_исключения() {
+        let mut st = fetch_state();
+        let alice = bare("alice@example.org");
+        st.set_contact_encrypt(&alice, Some(OxEncryptMode::Always));
+        st.set_encrypt(OxEncryptMode::Off);
+        assert_eq!(st.encrypt, OxEncryptMode::Off);
+        assert!(st.contact_modes.is_empty());
+        assert_eq!(
+            st.effective_encrypt(&alice),
+            OxEncryptMode::Off,
+            "после общего off персональное always не должно притворяться шифрованием"
+        );
+    }
+
+    #[test]
+    fn forget_сносит_ключ_кандидата_и_все_следы() {
+        let (mut st, dir) = keyed_state();
+        let alice = bare("alice@example.org");
+        let old_fpr = pend_alice(&mut st);
+        st.contact_modes.insert(alice.clone(), OxEncryptMode::Always);
+        let had = st.forget_key(&alice).expect("забыть");
+        assert!(had, "на диске лежал подтверждённый ключ");
+        let store = st.keystore.as_ref().unwrap();
+        assert!(store.contact(&alice).is_none(), "строка индекса снесена");
+        assert!(!st.key_cache.contains_key(&alice), "привязка снята с рабочего индекса");
+        assert!(!st.key_pending.contains(&alice), "TOFU-ожидание снято");
+        assert!(!st.contact_modes.contains_key(&alice), "исключение режима тоже");
+        let key_file = dir.path().join("openpgp").join("keys").join(format!("{old_fpr}.asc"));
+        assert!(!key_file.exists(), "файл подтверждённого ключа обязан уйти с диска");
+        // Забытого можно встретить заново: повторный forget — не ошибка.
+        st.forget_key(&alice).expect("повтор forget не ошибка");
+    }
+
+    #[test]
+    fn forget_без_хранилища_чистит_память() {
+        let mut st = fetch_state();
+        let alice = bare("alice@example.org");
+        st.key_cache.insert(alice.clone(), "броня".into());
+        assert!(!st.forget_key(&alice).unwrap(), "на диске нечего было искать");
+        assert!(!st.key_cache.contains_key(&alice));
     }
 }

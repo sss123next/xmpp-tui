@@ -137,6 +137,16 @@ impl App {
             .unwrap_or(RosterPresence::Offline)
     }
 
+    /// Попросить у соединения свежий снимок хранилища ключей. Операции,
+    /// меняющие связку «контакт → ключ» (`trust`, `forget`, импорт), зовут её
+    /// сразу: `/ox keys` читает локальное зеркало, и врать оно обязано
+    /// ровно столько, сколько живёт запрос, — не дольше.
+    pub fn refresh_ox_store(&mut self) {
+        if let Some(tx) = self.cmd_tx.as_ref() {
+            let _ = tx.send(crate::xmpp::XmppCommand::ListOxKeys);
+        }
+    }
+
     pub fn handle_xmpp_event(&mut self, mut event: XmppEvent) {
         // Единственная точка, где удалённые данные становятся показуемым
         // текстом: вычистить надо здесь, иначе в буфере, в базе и в
@@ -149,6 +159,10 @@ impl App {
                 self.tofu_challenge = None; // TOFU resolved
                 self.buffers
                     .push_message(status_idx, format!("✓ Connected as {jid}"));
+                // Снимок хранилища ключей просим сразу: `/ox keys` и `/ox`
+                // читают локальное зеркало, а зеркало до этого запроса пустое
+                // — и врало бы «ключей нет» ровно тогда, когда они есть.
+                self.refresh_ox_store();
             }
             XmppEvent::Disconnected(reason) => {
                 self.connected = false;
@@ -1140,8 +1154,7 @@ impl App {
                 self.ox_cached_keys.retain(|(j, _)| j != &jid);
                 self.ox_cached_keys.push((jid, fingerprint));
                 tracing::debug!("OX key cached, total keys: {}", self.ox_cached_keys.len());
-            }
-            XmppEvent::OxKeysFetched { jid, fetched, detail } => {
+            }            XmppEvent::OxKeysFetched { jid, fetched, detail } => {
                 // Итог PEP-запроса (`/ox fetch`, автозапрос). Успех коротко:
                 // сами ключи уже объявили себя строками OxKeyCached. Отказ —
                 // развернуто и с подсказкой: «сервер не ответил на disco» и
@@ -1159,6 +1172,106 @@ impl App {
                         status_idx,
                         format!("   → можно импортировать вручную: /ox import <файл> {bare}"),
                     );
+                }
+            }
+            XmppEvent::OxKeyImported { jid, fingerprint, detail } => {
+                let jid_str = jid.to_string();
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                if detail.is_empty() {
+                    self.buffers.push_message(
+                        status_idx,
+                        format!("🔑 {nick}: ключ импортирован — {fingerprint}"),
+                    );
+                    // Снимок просим всегда: импорт мог добавить контакта,
+                    // которого в зеркале ещё нет.
+                    self.refresh_ox_store();
+                } else {
+                    self.buffers
+                        .push_message(status_idx, format!("🔑 {nick}: импорт не удался — {detail}"));
+                }
+            }
+            XmppEvent::OxKeyTrusted { jid, confirmed } => {
+                let jid_str = jid.to_string();
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                match confirmed {
+                    Some(fpr) => {
+                        self.buffers.push_message(
+                            status_idx,
+                            format!("✔ {nick}: ключ {fpr} подтверждён, шифрование возобновлено"),
+                        );
+                        self.refresh_ox_store();
+                    }
+                    None => self.buffers.push_message(
+                        status_idx,
+                        format!("ℹ {nick}: подтверждать нечего — кандидата нет"),
+                    ),
+                }
+            }
+            XmppEvent::OxKeyForgotten { jid, removed } => {
+                let jid_str = jid.to_string();
+                let bare = crate::xmpp::bare_key(&jid_str);
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                self.buffers.push_message(
+                    status_idx,
+                    format!(
+                        "🗑 {nick}: ключ забыт{}",
+                        if removed == 0 { " (жила только в памяти)" } else { "" }
+                    ),
+                );
+                // Локальную копию срезаем сразу: ждать ответного снимка —
+                // значит показать человеку уже удалённый контакт в `/ox keys`.
+                self.ox_cached_keys.retain(|(j, _)| crate::xmpp::bare_key(j) != bare);
+                self.refresh_ox_store();
+            }
+            XmppEvent::OxEncryptSet { contact, mode } => {
+                match contact {
+                    None => {
+                        self.ox_encrypt_mode = mode.clone();
+                        // Аккаунтный режим сносит персональные и на проводе —
+                        // зеркало обязано врать ровно столько же, сколько есть.
+                        self.ox_contact_modes.clear();
+                        self.buffers
+                            .push_message(status_idx, format!("🔐 режим шифрования: {mode}"));
+                    }
+                    Some(c) => {
+                        let bare = crate::xmpp::bare_key(&c.to_string());
+                        match mode.as_str() {
+                            "reset" => {
+                                self.ox_contact_modes.remove(&bare);
+                                self.buffers.push_message(
+                                    status_idx,
+                                    format!("🔐 {bare}: персональный режим снят, правит аккаунтный"),
+                                );
+                            }
+                            "nothing" => self.buffers.push_message(
+                                status_idx,
+                                format!("ℹ {bare}: персонального режима не было — снимать нечего"),
+                            ),
+                            m => {
+                                self.ox_contact_modes.insert(bare.clone(), m.to_string());
+                                self.buffers.push_message(
+                                    status_idx,
+                                    format!("🔐 {bare}: режим шифрования — {m}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            XmppEvent::OxKeyStoreStatus { available, contacts } => {
+                self.ox_keystore_available = available;
+                self.ox_contacts = contacts.clone();
+                tracing::debug!("OX: снимок хранилища — {} контактов", contacts.len());
+            }
+            XmppEvent::OxKeyRepublished { jid, ok, detail } => {
+                let jid_str = jid.to_string();
+                let nick: &str = jid.node().map(|n| n.as_ref()).unwrap_or(&jid_str);
+                if ok {
+                    self.buffers
+                        .push_message(status_idx, format!("✔ {nick}: ключ опубликован в PEP"));
+                } else {
+                    self.buffers
+                        .push_message(status_idx, format!("⚠ {nick}: публикация не удалась — {detail}"));
                 }
             }
             XmppEvent::Roster { items } => {

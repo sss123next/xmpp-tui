@@ -13,6 +13,7 @@ pub mod ox;
 // Ре-экспорт ключевых утилит для обратной совместимости.
 pub use util::{bare_key, extract_delay, now_unix, parse_xep0082_stamp, split_muc_from, presence_is_muc, presence_type_name, default_jid, format_ts, format_rfc3339, is_own, archived_peer, extract_iq_error_text, stanza_error_reason};
 pub use ox::{KeyStore, OxFetchStep, OxKeyCache, OxKeyOutcome, OxState};
+pub use ox::OxContact;
 
 use futures::stream::StreamExt;
 use futures::TryFutureExt;
@@ -269,6 +270,25 @@ pub enum XmppEvent {
     /// человеку в статус-буфер, а не в `debug!`: «ключ не нашёлся» и «сервер
     /// не отвечает на disco» для человека выглядят одинаково молчаливо.
     OxKeysFetched { jid: Jid, fetched: usize, detail: String },
+    /// Итог ручного импорта ключа (`/ox import`). `fingerprint` пуст при
+    /// отказе; `detail` — причина отказа (пусто при успехе).
+    OxKeyImported { jid: Jid, fingerprint: String, detail: String },
+    /// Результат `/ox trust`: подтверждённый отпечаток либо объяснение, что
+    /// подтверждать было нечего.
+    OxKeyTrusted { jid: Jid, confirmed: Option<String> },
+    /// Результат `/ox forget`: сколько ключей было снесено (0 — память-only
+    /// запись либо контакта вовсе не было).
+    OxKeyForgotten { jid: Jid, removed: usize },
+    /// Режим шифрования изменён командой: `contact` — `None` для аккаунтного
+    /// (`/ox encrypt <режим>`) и `Some` для персонального. `mode` — строка
+    /// `"off"|"auto"|"always"`, `"reset"` для снятия персонального.
+    OxEncryptSet { contact: Option<Jid>, mode: String },
+    /// Снимок хранилища ключей для TUI (`/ox keys`): контакты `contacts.json`
+    /// в алфавитном порядке.
+    OxKeyStoreStatus { available: bool, contacts: Vec<crate::xmpp::ox::OxContact> },
+    /// Результат `/ox republish <jid>`: чужой импортированный ключ опубликован
+    /// от нашего имени в его PEP-узел, чтобы контакт достал его через PEP.
+    OxKeyRepublished { jid: Jid, ok: bool, detail: String },
     /// TOFU: запрос подтверждения отпечатка сертификата сервера.
     /// TUI должен показать диалог и ответить TofuResponse.
     TofuChallenge { host: String, fingerprint: String },
@@ -413,6 +433,22 @@ pub enum XmppCommand {
     /// disco#items на его bare JID → pubsub items по узлам `public-keys:<fpr>`.
     /// Исходит из `/ox fetch` и из автозапроса перед первым шифрованием.
     FetchOxKeys(Jid),
+    /// Импортировать публичный ключ контакта вручную (`/ox import`): `armored`
+    /// TUI прочитал из файла сам — XMPP-задача за файлами не ходит.
+    ImportOxKey { to: Jid, armored: String },
+    /// Подтвердить кандидата TOFU (`/ox trust`).
+    TrustOxKey(BareJid),
+    /// Забыть ключ контакта (`/ox forget`): диск, память, TOFU-ожидание.
+    ForgetOxKey(BareJid),
+    /// Снимок хранилища для `/ox keys` — ответ приедет как OxKeyStoreStatus.
+    ListOxKeys,
+    /// Сменить аккаунтный режим шифрования (`/ox encrypt <режим>`).
+    SetOxEncrypt(OxEncryptMode),
+    /// Персональный режим (`Some`) или снятие исключения (`None`) —
+    /// `/ox encrypt <режим> <jid>` / `/ox encrypt reset <jid>`.
+    SetOxContactEncrypt { bare: BareJid, mode: Option<OxEncryptMode> },
+    /// Опубликовать сохранённый ключ контакта в его PEP-узел (`/ox republish`).
+    RepublishOxKey(BareJid),
     /// Команда файлообмена (HTTP Upload / IBB).
     FileTransfer(FtCommand),
     /// Ответ пользователя на TOFU-вызов (TofuChallenge).
@@ -1430,7 +1466,9 @@ async fn run(
                             // уйдёт уже шифрованным. Для `auto` это шанс, для
                             // `always` — перспектива отказа «ключа нет». В
                             // полёте/выключено — хелпер сам решит молчать.
-                            if !groupchat && ox_state.encrypt != OxEncryptMode::Off {
+                            if !groupchat
+                                && ox_state.effective_encrypt(&to.to_bare()) != OxEncryptMode::Off
+                            {
                                 let contact = to.to_bare();
                                 if !ox_state.key_cache.contains_key(&contact)
                                     && !ox_state.key_pending.contains(&contact)
@@ -1825,6 +1863,130 @@ async fn run(
                             ));
                             return Ok(());
                         }
+                        Some(XmppCommand::ImportOxKey { to, armored }) => {
+                            if !ox_state.enabled {
+                                let _ = event_tx.send(XmppEvent::OxKeyImported {
+                                    jid: to,
+                                    fingerprint: String::new(),
+                                    detail: "OpenPGP выключён для этого аккаунта".to_string(),
+                                });
+                            } else {
+                                remember_ox_key(&to, "", &armored, &mut ox_state, &event_tx);
+                                match crate::xep_0373::fingerprint_of_armored(&armored) {
+                                    Ok(fpr) => {
+                                        let _ = event_tx.send(XmppEvent::OxKeyImported {
+                                            jid: to,
+                                            fingerprint: fpr,
+                                            detail: String::new(),
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = event_tx.send(XmppEvent::OxKeyImported {
+                                            jid: to,
+                                            fingerprint: String::new(),
+                                            detail: format!("ключ не читается: {e}"),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        Some(XmppCommand::TrustOxKey(bare)) => {
+                            let jid = Jid::from(bare.clone());
+                            match ox_state.trust_key(&bare) {
+                                Ok(Some(fpr)) => {
+                                    let _ = event_tx.send(XmppEvent::OxKeyTrusted {
+                                        jid,
+                                        confirmed: Some(fpr),
+                                    });
+                                }
+                                Ok(None) => {
+                                    let _ = event_tx.send(XmppEvent::OxKeyTrusted {
+                                        jid,
+                                        confirmed: None,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(XmppEvent::Error(format!(
+                                        "не удалось подтвердить ключ {bare}: {e}"
+                                    )));
+                                }
+                            }
+                        }
+                        Some(XmppCommand::ForgetOxKey(bare)) => {
+                            let jid = Jid::from(bare.clone());
+                            match ox_state.forget_key(&bare) {
+                                Ok(had) => {
+                                    let _ = event_tx.send(XmppEvent::OxKeyForgotten {
+                                        jid,
+                                        removed: usize::from(had),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(XmppEvent::Error(format!(
+                                        "не удалось забыть ключ {bare}: {e}"
+                                    )));
+                                }
+                            }
+                        }
+                        Some(XmppCommand::ListOxKeys) => {
+                            let mut contacts: Vec<crate::xmpp::ox::OxContact> = ox_state
+                                .keystore
+                                .as_ref()
+                                .map(|s| s.contacts().map(|(_, c)| c.clone()).collect())
+                                .unwrap_or_default();
+                            contacts.sort_by(|a, b| a.jid.cmp(&b.jid));
+                            let _ = event_tx.send(XmppEvent::OxKeyStoreStatus {
+                                available: ox_state.keystore.is_some(),
+                                contacts,
+                            });
+                        }
+                        Some(XmppCommand::SetOxEncrypt(mode)) => {
+                            ox_state.set_encrypt(mode);
+                            let _ = event_tx.send(XmppEvent::OxEncryptSet {
+                                contact: None,
+                                mode: ox_mode_label(mode).to_string(),
+                            });
+                        }
+                        Some(XmppCommand::SetOxContactEncrypt { bare, mode }) => {
+                            let had = ox_state.set_contact_encrypt(&bare, mode);
+                            let _ = event_tx.send(XmppEvent::OxEncryptSet {
+                                contact: Some(Jid::from(bare)),
+                                mode: match mode {
+                                    Some(m) => ox_mode_label(m).to_string(),
+                                    None => {
+                                        if had { "reset".to_string() } else { "nothing".to_string() }
+                                    }
+                                },
+                            });
+                        }
+                        Some(XmppCommand::RepublishOxKey(bare)) => {
+                            let jid = Jid::from(bare.clone());
+                            let detail = match ox_state
+                                .keystore
+                                .as_ref()
+                                .and_then(|s| s.contact(&bare))
+                                .map(|c| c.fingerprint.clone())
+                            {
+                                None => Some("контакт не найден в хранилище".to_string()),
+                                Some(fpr) => match ox_state
+                                    .keystore
+                                    .as_ref()
+                                    .map(|s| (fpr.clone(), s))
+                                    .and_then(|(fpr, s)| s.read_key(&fpr).ok().map(|a| (fpr, a)))
+                                {
+                                    Some((fpr, armor)) => {
+                                        publish_ox_key_into(&mut client, &fpr, &armor).await;
+                                        None
+                                    }
+                                    None => Some("файл ключа не читается".to_string()),
+                                },
+                            };
+                            let _ = event_tx.send(XmppEvent::OxKeyRepublished {
+                                jid,
+                                ok: detail.is_none(),
+                                detail: detail.unwrap_or_default(),
+                            });
+                        }
                         Some(XmppCommand::PublishOxKey) => {
                             if let Some(ref mgr) = ox_state.manager {
                                 publish_ox_key(&mut client, mgr).await;
@@ -2115,6 +2277,12 @@ async fn handle_event(
             let _ = event_tx.send(XmppEvent::OxStatus {
                 active: ox_state.is_active(),
                 fingerprint: fpr,
+            });
+            // Аккаунтный режим шифрования — тем же порядком: TUI рисует его в
+            // `/ox` и `/status`, а до этой строки не знает, что включили.
+            let _ = event_tx.send(XmppEvent::OxEncryptSet {
+                contact: None,
+                mode: ox_mode_label(ox_state.encrypt).to_string(),
             });
 
             // Отправляем присутствие «available для чата»
@@ -3482,8 +3650,8 @@ async fn send_message(client: &mut Client, to: &Jid, body: &str, current_mood: &
         ox_state.key_cache.get(&to.to_bare())
     };
     let pending = ox_state.key_pending.contains(&to.to_bare());
-    let plan =
-        ox_encrypt_plan(ox_state.encrypt, groupchat, armor.is_some() && ox_state.is_active(), pending);
+    let mode = ox_state.effective_encrypt(&to.to_bare());
+    let plan = ox_encrypt_plan(mode, groupchat, armor.is_some() && ox_state.is_active(), pending);
     let (wire_body, ox_payload): (&str, Option<Vec<u8>>) = match plan {
         OxSendPlan::Refused => {
             return Err(if pending && ox_state.encrypt != OxEncryptMode::Off {
@@ -4755,10 +4923,6 @@ async fn ox_fetch_exec(
 ///
 /// Публикует ключ в узел `urn:xmpp:openpgp:0:public-keys:{fingerprint}`.
 async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
-    use xmpp_parsers::openpgp::{PubKey, PubKeyData};
-    use xmpp_parsers::pubsub::pubsub::{Item as PubItem, Publish};
-    use xmpp_parsers::pubsub::NodeName;
-
     let armored = match mgr.public_key_armored() {
         Ok(a) => a,
         Err(e) => {
@@ -4773,11 +4937,22 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
             return;
         }
     };
+    publish_ox_key_into(client, &fingerprint, &armored).await;
+}
+
+/// Та же публикация, но для произвольного armor-ключа: `/ox republish`
+/// ставит сохранённый (например, импортированный) ключ контакта в ЕГО
+/// PEP-узел от нашего имени — так контакт становится виден всем, кто умеет
+/// спрашивать ключи через PEP, даже если сам ничего не публикует.
+async fn publish_ox_key_into(client: &mut Client, fingerprint: &str, armored: &str) {
+    use xmpp_parsers::openpgp::{PubKey, PubKeyData};
+    use xmpp_parsers::pubsub::pubsub::{Item as PubItem, Publish};
+    use xmpp_parsers::pubsub::NodeName;
 
     let pubkey = PubKey {
         date: None,
         data: PubKeyData {
-            data: armored.into_bytes(),
+            data: armored.as_bytes().to_vec(),
         },
     };
     let item = PubItem::new(None, None, Some(pubkey));
@@ -4797,6 +4972,16 @@ async fn publish_ox_key(client: &mut Client, mgr: &OxManager) {
         tracing::error!("OX key publish failed: {e}");
     } else {
         tracing::info!("OX public key published (fpr: {fingerprint})");
+    }
+}
+
+/// Человекочитаемая метка режима шифрования: один и тот же текст в `/ox`,
+/// логах и ответных событиях — `"off" | "auto" | "always"`.
+pub(crate) fn ox_mode_label(mode: OxEncryptMode) -> &'static str {
+    match mode {
+        OxEncryptMode::Off => "off",
+        OxEncryptMode::Auto => "auto",
+        OxEncryptMode::Always => "always",
     }
 }
 
@@ -8522,6 +8707,7 @@ mod tests {
             keystore: None,
             key_pending: Default::default(),
             fetches: Default::default(),
+            contact_modes: Default::default(),
         };
         let from = Jid::from_str("alice@example.org/tel").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8555,6 +8741,7 @@ mod tests {
             keystore: None,
             key_pending: Default::default(),
             fetches: Default::default(),
+            contact_modes: Default::default(),
         };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8579,6 +8766,7 @@ mod tests {
             keystore: None,
             key_pending: Default::default(),
             fetches: Default::default(),
+            contact_modes: Default::default(),
         };
         let from = Jid::from_str("alice@example.org").unwrap();
         let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -8650,6 +8838,7 @@ mod tests {
                 keystore: None,
                 key_pending: Default::default(),
                 fetches: Default::default(),
+                contact_modes: Default::default(),
             },
             dir,
         )

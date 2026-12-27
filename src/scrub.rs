@@ -269,6 +269,10 @@ pub fn scrub_event(event: &mut XmppEvent) {
         // `detail` PEP-запроса — текст отказа сервера (`stanza_error_reason`)
         // или наша строка; чужую причину чистим, как любое поле из сети.
         XmppEvent::OxKeysFetched { detail, .. } => clean(detail),
+        // Причина отказа импорта/republish — текст rPGP или сервера: чужие
+        // байты в терминале, чищим как любого гостя из сети.
+        XmppEvent::OxKeyImported { detail, .. }
+        | XmppEvent::OxKeyRepublished { detail, .. } => clean(detail),
         XmppEvent::Disconnected(reason) => clean(reason),
         XmppEvent::Error(reason) => clean(reason),
         XmppEvent::StanzaLogged { stanza } => clean(stanza),
@@ -292,6 +296,10 @@ pub fn scrub_event(event: &mut XmppEvent) {
         | XmppEvent::OxStatus { .. }
         | XmppEvent::OxKeyCached { .. }
         | XmppEvent::OxKeyChanged { .. }
+        | XmppEvent::OxKeyTrusted { .. }
+        | XmppEvent::OxKeyForgotten { .. }
+        | XmppEvent::OxEncryptSet { .. }
+        | XmppEvent::OxKeyStoreStatus { .. }
         | XmppEvent::OxEncryptUnencrypted { .. }
         | XmppEvent::TofuChallenge { .. }
         | XmppEvent::RosterRemove { .. }

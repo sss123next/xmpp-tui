@@ -13,12 +13,14 @@
 
 use std::path::PathBuf;
 
-/// Команды, у которых первый positional-аргумент — файл на диске. Список
-/// короткий нарочно: `/open <jid>` дополняется адресами, `/config [example]` —
-/// ключами, и файловый список там только мешал бы под кареткой. Сторож
+/// Команды, у которых аргумент — файл на диске: `/upload` и `/ibb` берут его
+/// первым словом, `/ox import` — вторым (после подкоманды), `/ox export` —
+/// третьим (перед ним необязательный адрес). Список короткий нарочно:
+/// `/open <jid>` дополняется адресами, `/config [example]` — ключами, и
+/// файловый список там только мешал бы под кареткой. Сторож
 /// `test_the_picker_covers_every_command_that_takes_a_file` не даст списку
 /// отстать от справочника.
-const PATH_ARG_COMMANDS: [&str; 2] = ["upload", "ibb"];
+const PATH_ARG_COMMANDS: [&str; 3] = ["upload", "ibb", "ox"];
 
 /// Что раскрыть в список: каталог на диске, как он набран и что уже набрано
 /// после него.
@@ -130,19 +132,28 @@ fn name_of(item: &Entry) -> &str {
     &item.name
 }
 
-/// Сколько первых токенов строки — имя команды, у которой просят файл:
-/// `/upload` — один токен, `/ft upload` — два (раздел делегирует голой команде,
-/// и список файлов там нужен ровно такой же). `None` — строка не про файл:
+/// Сколько первых токенов строки — имя команды, у которой просят файл, и
+/// сколько positional-слов файл вправе предварять: `/upload` — один токен и
+/// ноль слов, `/ft upload` — два токена, `/ox export alice@x` — два токена и
+/// одно слово (необязательный адрес). `None` — строка не про файл:
 /// `strip_prefix` требует ведущей косой черты, так что сообщение «upload the
 /// file» пикер не ловит.
-fn path_command_len(line: &str) -> Option<usize> {
+fn path_command(line: &str) -> Option<(usize, usize)> {
     let mut tokens = line.split_whitespace();
     let head = tokens.next()?.strip_prefix('/')?;
-    if head == "ft" {
+    if head == "ox" {
+        // У `/ox` файл не первый positional: его ищет подкоманда, и права
+        // адреса (`export [jid] <file>`) тут тоже есть.
+        match tokens.next()?.trim_start_matches('/') {
+            "import" => Some((2, 0)),
+            "export" => Some((2, 1)),
+            _ => None,
+        }
+    } else if head == "ft" {
         let sub = tokens.next()?.trim_start_matches('/');
-        PATH_ARG_COMMANDS.contains(&sub).then_some(2)
+        PATH_ARG_COMMANDS.contains(&sub).then_some((2, 0))
     } else {
-        PATH_ARG_COMMANDS.contains(&head).then_some(1)
+        PATH_ARG_COMMANDS.contains(&head).then_some((1, 0))
     }
 }
 
@@ -150,11 +161,11 @@ fn path_command_len(line: &str) -> Option<usize> {
 /// место, и Tab решает `completion::find_candidates`.
 ///
 /// `col` — символ в склеенной строке ввода, ровно то, что считает
-/// `App::handle_tab`. Проверяются четыре вещи, и каждая ловит свою беду: команда
-/// берёт файл; каретка в конце слова; слово — не само имя команды; слот файла
-/// ещё свободен и каретка не стоит после флага.
+/// `App::handle_tab`. Проверяется пять вещей, и каждая ловит свою беду: команда
+/// берёт файл; каретка в конце слова; слово — не имя команды и не её подкоманда;
+/// слот файла ещё свободен и каретка не стоит после флага.
 pub fn word_under_cursor(line: &str, col: usize) -> Option<String> {
-    let consumed = path_command_len(line)?;
+    let (consumed, ahead) = path_command(line)?;
     let (start, end) = crate::completion::word_bounds(line, col);
     // Каретка в середине слова — человек правит набранное, а не просит список.
     if end != col {
@@ -167,6 +178,11 @@ pub fn word_under_cursor(line: &str, col: usize) -> Option<String> {
         return None;
     }
     let tokens: Vec<&str> = head.split_whitespace().collect();
+    // Имя команды — два токена (`/ft upload`, `/ox import`), и пока второй не
+    // набран, под кареткой сама подкоманда: ей список команд, а не каталог.
+    if tokens.len() < consumed {
+        return None;
+    }
     // После флага значение набирают не файлом: у `--jid` свой список — адреса,
     // у `--mime` — тип содержимого.
     if tokens.last().is_some_and(|token| token.starts_with('-')) {
@@ -177,7 +193,7 @@ pub fn word_under_cursor(line: &str, col: usize) -> Option<String> {
         .skip(consumed)
         .filter(|token| !token.starts_with('-'))
         .count();
-    if positional != 0 {
+    if positional > ahead {
         return None;
     }
     // Значение со снятыми кавычками: пикеру нужен путь, а не его запись. Пустой
@@ -350,6 +366,38 @@ mod tests {
         assert_eq!(word("/upload plot.png --jid "), None);
         assert_eq!(word("/upload plot.png --jid alice@ex.org "), None);
         assert_eq!(word("/upload plot.png --mime "), None);
+    }
+
+    /// `/ox import <file>` и `/ox export [jid] <file>` просят файл не на первом
+    /// слоте: его предваряет подкоманда, а у `export` — ещё и необязательный
+    /// адрес. Справочник обещает `<file>`, сторож `hygiene_tests` требует, чтобы
+    /// пикер это знал, — знать он обязан по-своему: `/ox fetch ` — это адреса.
+    #[test]
+    fn test_the_key_file_of_ox_is_a_file_slot() {
+        assert_eq!(word("/ox import "), Some(String::new()));
+        assert_eq!(
+            word("/ox import ~/.xmpp"),
+            Some("~/.xmpp".to_string()),
+            "набранный путь остаётся набранным"
+        );
+        assert_eq!(
+            word("/ox export "),
+            Some(String::new()),
+            "`export` без адреса: файл — следующее слово"
+        );
+        assert_eq!(
+            word("/ox export alice@example.org "),
+            Some(String::new()),
+            "адрес перед файлом слот не съедает — он необязательный"
+        );
+        // Файл уже назван — третьего слота нет.
+        assert_eq!(word("/ox import alice.asc extra"), None);
+        // Подкоманда дополняется списком подкоманд, а не каталогом.
+        assert_eq!(word("/ox import"), None);
+        assert_eq!(word("/ox "), None);
+        // Остальное про адреса и статус, не про файлы.
+        assert_eq!(word("/ox fetch "), None);
+        assert_eq!(word("/ox trust "), None);
     }
 
     /// Пикер обязан молчать в сообщении: «upload the file» — текст, а не вызов

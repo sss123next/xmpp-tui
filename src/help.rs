@@ -919,31 +919,39 @@ See also: /ft, /upload, /ibb, file-transfer",
         title: "/ox — OpenPGP keys for instant messaging",
         summary: "ox      OpenPGP key on your account (XEP-0373), fingerprints",
         body: "\
-Usage: /ox [status|publish|fingerprint|key|help]
+Usage: /ox [status|publish|fingerprint|fetch <jid>|keys|key <jid>|import <file> [jid]|export [jid] <file>|trust <jid>|forget <jid>|encrypt <off|auto|always> [jid]|republish <jid>|help]
 
 What it does
-   Works with OpenPGP keys published on your XMPP account (XEP-0373): prints
-   whether OX is active and what your fingerprint is, publishes your public
-   key so contacts can find it, and lists the keys of contacts that the client
-   has already picked up.
+   OpenPGP keys on your XMPP account (XEP-0373) and what to do with them: your
+   own fingerprint and its publication, your contacts' keys, and the mode for
+   outgoing one-to-one messages — `off` signs only, `auto` encrypts when the
+   contact has a key, `always` refuses to send in the clear. A mode can be set
+   for one contact as an exception; `reset` removes the exception.
 
 Where it goes on the wire
-   The public key is published as an OpenPGP PEP node (XEP-0373 §4); you learn
-   your contacts' keys from PEP notifications, without asking each of them.
+   Your public key is published as an OpenPGP PEP node (XEP-0373 §4); a
+   contact's key arrives either as a PEP push or as the answer to `/ox fetch`.
+   An encrypted message carries `<openpgp><payload/></openpgp>` and a marker in
+   place of the clear body, so a client that cannot decrypt says so instead of
+   showing nothing.
 
 Examples
-   /ox                    status: active, fingerprint, cached keys
-   /ox publish            put your public key on the account
-   /ox fingerprint        just the fingerprint
-   /ox key alice@example.org   a contact's key, if it has arrived
+   /ox                      mode, fingerprint, keys in the store
+   /ox publish              put your public key on your account
+   /ox fetch alice@example.org   ask her account for her keys
+   /ox keys                 what is stored, with trust and age
+   /ox key alice@example.org   the armored key, to compare out of band
+   /ox encrypt auto         encrypt whenever the contact has a key
+   /ox trust bob@example.org   accept a new fingerprint after a change
 
 Gotchas
-   Keys arrive on their own schedule: a contact who has never published one
-   simply is not in the cache, and `No OX keys cached` is the normal answer
-   early on. Publishing needs a key known to the client — see the config
-   section on OpenPGP. And the honest limitation: this client publishes and
-   reads keys, it does not currently encrypt the messages it sends, so OX here
-   is key management, not private conversation yet.
+   The first key of a contact is trusted on sight: nothing can check it for
+   you, which is exactly what `/ox key` is for — compare the fingerprint over a
+   channel you already trust. A changed fingerprint stops encryption for that
+   contact until `/ox trust` confirms it, and the old key is kept, so old
+   messages keep reading. History on disk stays in the clear: whatever is
+   decrypted lands in the local database as plain text, and room traffic is
+   not encrypted at all.
 
 See also: encryption, pep, jid",
         see_also: &["encryption", "pep", "jid"],

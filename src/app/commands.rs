@@ -342,8 +342,8 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "ox",
-        usage: "/ox [status|publish|fingerprint|key|help]",
-        about: "OX (XEP-0373) status & key management",
+        usage: "/ox [status|publish|fingerprint|fetch <jid>|keys|key <jid>|import <file> [jid]|export [jid] <file>|trust <jid>|forget <jid>|encrypt <off|auto|always> [jid]|republish <jid>|help]",
+        about: "OX (XEP-0373) keys & encryption mode",
         requires_args: false,
     },
     CommandHelp {
@@ -569,6 +569,256 @@ fn human_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
+}
+
+/// Потолок файла ключа для `/ox import`: публичный ключ OpenPGP весит единицы
+/// кибибайт, а в эту строку человек по ошибке скормит дамп базы — читать
+/// гигабайт в память ленты нельзя.
+const MAX_OX_KEY_FILE: u64 = 1024 * 1024;
+
+/// Что попросили у `/ox`. Разбор — чистая функция ([`parse_ox_sub`]): лента в
+/// юните не нужна, а текст отказа формулируется один раз и тут же проверяется.
+#[derive(Debug, PartialEq, Eq)]
+enum OxSub {
+    /// `/ox`, `/ox status`
+    Status,
+    /// `/ox publish`
+    Publish,
+    /// `/ox fingerprint`
+    Fingerprint,
+    /// `/ox keys`
+    Keys,
+    /// `/ox help`
+    Help,
+    /// `/ox fetch <jid>`
+    Fetch(Jid),
+    /// `/ox key <jid>`
+    Key(Jid),
+    /// `/ox import <файл> [jid]`
+    Import { path: String, to: Option<Jid> },
+    /// `/ox export [jid] <файл>`
+    Export { path: String, to: Option<Jid> },
+    /// `/ox trust <jid>`
+    Trust(Jid),
+    /// `/ox forget <jid>`
+    Forget(Jid),
+    /// `/ox republish <jid>`
+    Republish(Jid),
+    /// `/ox encrypt <off|auto|always> [jid]` и `/ox encrypt reset <jid>`;
+    /// `mode: None, contact: None` — «покажи текущие режимы».
+    Encrypt { mode: Option<crate::config::OxEncryptMode>, contact: Option<Jid>, reset: bool },
+    /// Не разобрали: строка уже готова в ленту.
+    Bad(String),
+}
+
+/// Один обязательный JID и ничего после него. Ошибка — готовая строка в ленту.
+fn ox_only_jid(rest: &mut std::slice::Iter<'_, String>, usage: &str) -> Result<Jid, String> {
+    use std::str::FromStr;
+    let raw = rest
+        .next()
+        .map(String::as_str)
+        .ok_or_else(|| format!("ℹ нужен адрес: {usage}"))?;
+    let jid = Jid::from_str(raw).map_err(|e| format!("ℹ «{raw}» не JID: {e}"))?;
+    if let Some(extra) = rest.next() {
+        return Err(format!("ℹ лишний аргумент «{extra}»: {usage}"));
+    }
+    Ok(jid)
+}
+
+/// Разбирает хвост `/ox` — всё, что человек написал после команды.
+fn parse_ox_sub(args: &str) -> OxSub {
+    use crate::config::OxEncryptMode;
+    use std::str::FromStr;
+    // Токенизатор общий с `/upload`: путь в кавычках с пробелом — один
+    // аргумент, а не два. `split_whitespace` на файле «my key.asc» выдал бы
+    // два несуществующих.
+    let words = crate::cmdline::split_shell_words(args);
+    let mut rest = words.iter();
+    let Some(head) = rest.next() else {
+        return OxSub::Status;
+    };
+    match head.to_ascii_lowercase().as_str() {
+        "status" => OxSub::Status,
+        "publish" => OxSub::Publish,
+        "fingerprint" => OxSub::Fingerprint,
+        "keys" => OxSub::Keys,
+        "help" | "--help" | "-h" => OxSub::Help,
+        "fetch" => match ox_only_jid(&mut rest, "/ox fetch <jid>") {
+            Ok(jid) => OxSub::Fetch(jid),
+            Err(e) => OxSub::Bad(e),
+        },
+        "key" => match ox_only_jid(&mut rest, "/ox key <jid>") {
+            Ok(jid) => OxSub::Key(jid),
+            Err(e) => OxSub::Bad(e),
+        },
+        "trust" => match ox_only_jid(&mut rest, "/ox trust <jid>") {
+            Ok(jid) => OxSub::Trust(jid),
+            Err(e) => OxSub::Bad(e),
+        },
+        "forget" => match ox_only_jid(&mut rest, "/ox forget <jid>") {
+            Ok(jid) => OxSub::Forget(jid),
+            Err(e) => OxSub::Bad(e),
+        },
+        "republish" => match ox_only_jid(&mut rest, "/ox republish <jid>") {
+            Ok(jid) => OxSub::Republish(jid),
+            Err(e) => OxSub::Bad(e),
+        },
+        // Файл всегда последний: `/ox import alice.asc alice@x.org` и
+        // `/ox export alice@x.org alice.asc` читаются одинаково — адрес стоит
+        // ближе к той части, которой его зовут, а путь заканчивает строку.
+        "import" => {
+            let usage = "/ox import <файл> [jid]";
+            let Some(path) = rest.next() else {
+                return OxSub::Bad(format!("ℹ нужен файл: {usage}"));
+            };
+            let to = match rest.next() {
+                None => None,
+                Some(raw) => match Jid::from_str(raw) {
+                    Ok(jid) => Some(jid),
+                    Err(e) => return OxSub::Bad(format!("ℹ «{raw}» не JID: {e}")),
+                },
+            };
+            if let Some(extra) = rest.next() {
+                return OxSub::Bad(format!("ℹ лишний аргумент «{extra}»: {usage}"));
+            }
+            OxSub::Import { path: crate::expand_tilde(path), to }
+        }
+        "export" => {
+            let usage = "/ox export [jid] <файл>";
+            let Some(first) = rest.next() else {
+                return OxSub::Bad(format!("ℹ нужен файл: {usage}"));
+            };
+            let (to, path) = match rest.next() {
+                None => (None, first),
+                Some(path) => match Jid::from_str(first) {
+                    Ok(jid) => (Some(jid), path),
+                    Err(e) => return OxSub::Bad(format!("ℹ «{first}» не JID: {e}")),
+                },
+            };
+            if let Some(extra) = rest.next() {
+                return OxSub::Bad(format!("ℹ лишний аргумент «{extra}»: {usage}"));
+            }
+            OxSub::Export { path: crate::expand_tilde(path), to }
+        }
+        "encrypt" => {
+            let usage = "/ox encrypt <off|auto|always> [jid] | /ox encrypt reset <jid>";
+            let Some(word) = rest.next() else {
+                // Без аргументов — не ошибка, а «что сейчас включено».
+                return OxSub::Encrypt { mode: None, contact: None, reset: false };
+            };
+            let mode = match word.to_ascii_lowercase().as_str() {
+                "off" => Some(OxEncryptMode::Off),
+                "auto" => Some(OxEncryptMode::Auto),
+                "always" => Some(OxEncryptMode::Always),
+                "reset" => {
+                    return match ox_only_jid(&mut rest, "/ox encrypt reset <jid>") {
+                        Ok(jid) => OxSub::Encrypt { mode: None, contact: Some(jid), reset: true },
+                        Err(e) => OxSub::Bad(e),
+                    }
+                }
+                other => {
+                    return OxSub::Bad(format!("ℹ нет такого режима: «{other}». {usage}"))
+                }
+            };
+            let contact = match rest.next() {
+                None => None,
+                Some(raw) => match Jid::from_str(raw) {
+                    Ok(jid) => Some(jid),
+                    Err(e) => return OxSub::Bad(format!("ℹ «{raw}» не JID: {e}")),
+                },
+            };
+            if let Some(extra) = rest.next() {
+                return OxSub::Bad(format!("ℹ лишний аргумент «{extra}»: {usage}"));
+            }
+            OxSub::Encrypt { mode, contact, reset: false }
+        }
+        other => OxSub::Bad(format!("ℹ не знаю подкоманды «{other}». Покажет /ox help")),
+    }
+}
+
+/// Сколько полных суток ключу контакта — для `/ox keys`, где возраст важнее
+/// точного времени: «ключу три недели» человек верит больше, чем `1699999999`.
+fn ox_key_age(first_seen: u64, now: u64) -> String {
+    let days = now.saturating_sub(first_seen) / 86_400;
+    match days {
+        0 => "сегодня".into(),
+        1 => "1 день".into(),
+        2..=4 => format!("{days} дня"),
+        _ => format!("{days} дней"),
+    }
+}
+
+/// Секунды с эпохи — возраст ключа для `/ox keys`, без `chrono` в зависимостях.
+fn ox_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Строка контакта в `/ox keys` и `/ox status`: доверие, адрес, отпечаток,
+/// источник ключа и его возраст. `⚠` означает подмену — новый ключ лежит на
+/// диске, но шифровать на него не будем, пока человек не подтвердит.
+fn ox_contact_row(contact: &crate::xmpp::ox::OxContact, now: u64) -> String {
+    let trust = match (&contact.trust, &contact.pending) {
+        (crate::xmpp::ox::OxTrust::Trusted, None) => "✔",
+        _ => "⚠",
+    };
+    let pending = contact
+        .pending
+        .as_deref()
+        .map(|fpr| format!(" → ждёт подтверждения …{fpr:.8}"))
+        .unwrap_or_default();
+    format!(
+        "  {trust} {:<28} …{:.16}  {} · {}{pending}",
+        contact.jid,
+        contact.fingerprint,
+        contact.mode,
+        ox_key_age(contact.first_seen, now),
+    )
+}
+
+/// Строки режима шифрования: аккаунтный плюс персональные исключения. Их просят
+/// и `/ox status`, и `/ox encrypt` без аргументов. Исключения печатаем всегда
+/// (пусть пустой список будет сказан вслух): «auto» без них читается как
+/// «шифруется всем», а это не всегда правда.
+fn ox_mode_lines(app: &App) -> Vec<String> {
+    let mut lines = vec![format!("🔐 encrypt: {} (аккаунт)", app.ox_encrypt_mode)];
+    let mut overrides: Vec<(&String, &String)> = app.ox_contact_modes.iter().collect();
+    overrides.sort();
+    for (bare, mode) in overrides {
+        lines.push(format!("   {bare}: {mode}"));
+    }
+    if app.ox_contact_modes.is_empty() {
+        lines.push("   персональных исключений нет".into());
+    }
+    lines
+}
+
+/// Armor сохранённого ключа по отпечатку. Читает файл хранилища напрямую:
+/// `/ox key` и `/ox export` не требуют соединения и не поднимают менеджер —
+/// да и не menеджером единым, у импортированного чужого ключа секретки у нас
+/// нет и быть не может.
+fn ox_read_key(account: &str, fingerprint: &str) -> Result<String, String> {
+    let dir = crate::paths::openpgp_dir(account)
+        .ok_or_else(|| "нет каталога конфигурации (XDG_CONFIG_HOME?)".to_string())?;
+    let path = crate::xmpp::ox::contact_key_file(&dir, fingerprint)?;
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Чей это ключ: явно названный адрес, а если человек его опустил — текущий
+/// чат. Молча брать первый попавшийся буфер нельзя: привязка «адрес → ключ»
+/// неразрывна, и уехав не тому контакту, ключ пережил бы ошибку годами.
+/// Комната — не адресат: шифрования MUC нет, и ключ комнаты ничего не значит.
+fn ox_key_owner(app: &App, explicit: Option<Jid>) -> Option<Jid> {
+    if explicit.is_some() {
+        return explicit;
+    }
+    let target = app.current_target.as_deref()?;
+    if app.jid_kind(target) != BufferKind::Chat {
+        return None;
+    }
+    target.parse::<Jid>().ok()
 }
 
 pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender<XmppCommand>) {
@@ -1891,6 +2141,11 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 // сервер его обратно не отдаёт (см. /help status).
                 active_chat_log_mut(app)
                     .push("ℹ Usage: /status [chat|away|dnd|xa] [message]".into());
+                // Режим шифрования рядом: `/status` спрашивают, чтобы увидеть
+                // «как я сейчас выгляжу», а «шифрую ли я» — часть ответа.
+                let encrypt_line =
+                    format!("🔐 encrypt: {} (подробности в /ox)", app.ox_encrypt_mode);
+                active_chat_log_mut(app).push(encrypt_line);
             } else {
                 let parts: Vec<&str> = args.splitn(2, ' ').collect();
                 let show_arg = parts[0];
@@ -1922,88 +2177,235 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             }
         }
         "/ox" => {
-            let sub = args.trim();
-            if sub.is_empty() || sub == "status" {
-                // Собираем данные заранее, чтобы избежать borrow conflicts
-                let lines: Vec<String> = if !app.ox_active {
-                    vec!["🔑 OX (XEP-0373): disabled".into()]
-                } else {
-                    let mut lines = vec!["🔑 OX (XEP-0373): enabled".into()];
-                    match &app.ox_fingerprint {
-                        Some(fpr) => lines.push(format!("   Fingerprint: {fpr}")),
-                        None => lines.push("   Fingerprint: unknown (not connected)".into()),
-                    }
-                    let n = app.ox_cached_keys.len();
-                    lines.push(format!("   Cached keys: {n} contact(s)"));
-                    if n > 0 {
-                        // Клонируем ключи, чтобы не бороться с borrow checker'ом
-                        let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
-                        for (jid, fpr) in &keys {
-                            lines.push(format!("     {jid}  …{fpr:.16}"));
+            match parse_ox_sub(args) {
+                OxSub::Status => {
+                    // Собираем данные заранее, чтобы избежать borrow conflicts
+                    let lines: Vec<String> = if !app.ox_active {
+                        vec!["🔑 OX (XEP-0373): disabled".into()]
+                    } else {
+                        let mut lines = vec!["🔑 OX (XEP-0373): enabled".into()];
+                        match &app.ox_fingerprint {
+                            Some(fpr) => lines.push(format!("   Fingerprint: {fpr}")),
+                            None => lines.push("   Fingerprint: unknown (not connected)".into()),
                         }
+                        lines.extend(ox_mode_lines(app));
+                        let contacts = app.ox_contacts.clone();
+                        lines.push(format!("   Keys in store: {} contact(s)", contacts.len()));
+                        let now = ox_now_secs();
+                        for c in &contacts {
+                            lines.push(ox_contact_row(c, now));
+                        }
+                        let n = app.ox_cached_keys.len();
+                        if n > 0 {
+                            let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
+                            lines.push(format!("   Seen on the wire this session: {n}"));
+                            for (jid, fpr) in &keys {
+                                lines.push(format!("     {jid}  …{fpr:.16}"));
+                            }
+                        }
+                        lines
+                    };
+                    let log = active_chat_log_mut(app);
+                    for line in &lines {
+                        log.push(line.clone());
                     }
-                    lines
-                };
-                let log = active_chat_log_mut(app);
-                for line in &lines {
-                    log.push(line.clone());
                 }
-            } else if sub == "publish" {
-                if let Some(ref cmd_tx) = app.cmd_tx {
+                OxSub::Publish => {
                     let _ = cmd_tx.send(XmppCommand::PublishOxKey);
                     active_chat_log_mut(app).push("→ Publishing OX public key via PEP…".into());
-                } else {
-                    active_chat_log_mut(app).push("⚠ Not connected — cannot publish key.".into());
                 }
-            } else if sub == "fingerprint" {
-                let msg = match &app.ox_fingerprint {
-                    Some(fpr) => format!("🔑 OX fingerprint: {fpr}"),
-                    None => "🔑 OX fingerprint: unknown (OX disabled or not connected)".into(),
-                };
-                active_chat_log_mut(app).push(msg);
-            } else if sub == "key" || sub.starts_with("key ") {
-                let jid_query = sub.strip_prefix("key ").unwrap_or("").trim();
-                if jid_query.is_empty() {
-                    // Показать все
-                    let keys: Vec<(String, String)> = app.ox_cached_keys.clone();
-                    if keys.is_empty() {
-                        active_chat_log_mut(app)
-                            .push("ℹ No OX keys cached. Keys arrive via PEP notifications when contacts publish them.".into());
+                OxSub::Fingerprint => {
+                    let msg = match &app.ox_fingerprint {
+                        Some(fpr) => format!("🔑 OX fingerprint: {fpr}"),
+                        None => "🔑 OX fingerprint: unknown (OX disabled or not connected)".into(),
+                    };
+                    active_chat_log_mut(app).push(msg);
+                }
+                OxSub::Fetch(jid) => {
+                    let _ = cmd_tx.send(XmppCommand::FetchOxKeys(jid.clone()));
+                    active_chat_log_mut(app).push(format!("→ запрошил ключи {jid} через PEP…"));
+                }
+                OxSub::Keys => {
+                    // Зеркало хранилища локальное и свежее после каждой
+                    // операции с ключами; всё равно просим актуальный снимок —
+                    // `/ox keys` может быть первым вопросом после чужого
+                    // publish, а соврать оно обязано не дольше, чем живёт запрос.
+                    let _ = cmd_tx.send(XmppCommand::ListOxKeys);
+                    let lines: Vec<String> = if !app.ox_keystore_available {
+                        vec!["🔑 OX: хранилища ключей нет (OpenPGP выключён для аккаунта?)".into()]
+                    } else if app.ox_contacts.is_empty() {
+                        vec![
+                            "🔑 OX: в хранилище нет ни одного ключа — /ox fetch <jid> или /ox import <файл> <jid>".into(),
+                        ]
                     } else {
-                        let log = active_chat_log_mut(app);
-                        log.push(format!("🔑 Cached OX keys ({}):", keys.len()));
-                        for (jid, fpr) in &keys {
-                            log.push(format!("  {jid}  …{fpr:.16}"));
-                        }
-                    }
-                } else {
-                    // Ищем конкретный JID
-                    let jid_normalized = roster_key(jid_query);
-                    let found: Option<(String, String)> = app
-                        .ox_cached_keys
-                        .iter()
-                        .find(|(j, _)| roster_key(j) == jid_normalized)
-                        .map(|(j, f)| (j.clone(), f.clone()));
-                    match found {
-                        Some((jid, fpr)) => {
-                            active_chat_log_mut(app).push(format!("🔑 {jid}: …{fpr:.16}"))
-                        }
-                        None => active_chat_log_mut(app)
-                            .push(format!("ℹ No OX key cached for '{jid_query}'")),
+                        let contacts = app.ox_contacts.clone();
+                        let mut lines = vec![format!("🔑 ключи контактов ({}):", contacts.len())];
+                        let now = ox_now_secs();
+                        lines.extend(contacts.iter().map(|c| ox_contact_row(c, now)));
+                        lines
+                    };
+                    let log = active_chat_log_mut(app);
+                    for line in &lines {
+                        log.push(line.clone());
                     }
                 }
-            } else if sub == "help" || sub == "--help" || sub == "-h" {
-                let log = active_chat_log_mut(app);
-                log.push("── OX commands ─────────────────────────".into());
-                log.push("  /ox                   — краткий статус".into());
-                log.push("  /ox status            — полный статус".into());
-                log.push("  /ox publish           — опубликовать ключ через PEP".into());
-                log.push("  /ox fingerprint       — показать свой отпечаток".into());
-                log.push("  /ox key [jid]         — показать кэшированные ключи".into());
-                log.push("  /ox help              — эта справка".into());
-            } else {
-                active_chat_log_mut(app)
-                    .push(format!("ℹ Unknown OX subcommand '{sub}'. Try /ox help"));
+                OxSub::Key(jid) => {
+                    let bare = roster_key(&jid.to_string());
+                    let found = app
+                        .ox_contacts
+                        .iter()
+                        .find(|c| roster_key(&c.jid) == bare)
+                        .cloned();
+                    match found {
+                        None => active_chat_log_mut(app).push(format!(
+                            "ℹ ключа {jid} в хранилище нет — /ox fetch {jid}"
+                        )),
+                        Some(contact) => {
+                            let now = ox_now_secs();
+                            let header = ox_contact_row(&contact, now);
+                            match ox_read_key(&app.jid, &contact.fingerprint) {
+                                Err(e) => {
+                                    active_chat_log_mut(app).push(format!("ℹ {header}\n   {e}"))
+                                }
+                                Ok(armor) => {
+                                    let log = active_chat_log_mut(app);
+                                    log.push(header);
+                                    log.push(format!(
+                                        "   armor: {} байт (сверить вне полосы):",
+                                        armor.len()
+                                    ));
+                                    for line in armor.lines() {
+                                        log.push(format!("   {line}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                OxSub::Import { path, to } => match ox_key_owner(app, to) {
+                    None => active_chat_log_mut(app).push(
+                        "ℹ не знаю, кому принадлежит ключ: /ox import <файл> <jid> \
+                         (или открой чат с этим контактом)"
+                            .into(),
+                    ),
+                    Some(to) => match std::fs::metadata(&path) {
+                        Err(e) => active_chat_log_mut(app).push(format!("ℹ {path}: {e}")),
+                        Ok(meta) if meta.len() > MAX_OX_KEY_FILE => {
+                            active_chat_log_mut(app).push(format!(
+                                "⚠ {path}: {} байт — публичный ключ весит единицы KiB, \
+                                 читать это в ленту не буду",
+                                meta.len()
+                            ))
+                        }
+                        Ok(_) => match std::fs::read_to_string(&path) {
+                            Err(e) => active_chat_log_mut(app).push(format!("ℹ {path}: {e}")),
+                            Ok(armored) => {
+                                let _ = cmd_tx.send(XmppCommand::ImportOxKey {
+                                    to: to.clone(),
+                                    armored,
+                                });
+                                active_chat_log_mut(app)
+                                    .push(format!("→ импортирую ключ {path} для {to}…"));
+                            }
+                        },
+                    },
+                },
+                OxSub::Export { path, to } => match ox_key_owner(app, to) {
+                    None => active_chat_log_mut(app).push(
+                        "ℹ не знаю, чей ключ сохранять: /ox export <jid> <файл> \
+                         (или открой чат с этим контактом)"
+                            .into(),
+                    ),
+                    Some(to) => {
+                        let bare = roster_key(&to.to_string());
+                        let fingerprint = app
+                            .ox_contacts
+                            .iter()
+                            .find(|c| roster_key(&c.jid) == bare)
+                            .map(|c| c.fingerprint.clone());
+                        match fingerprint {
+                            None => active_chat_log_mut(app)
+                                .push(format!("ℹ ключа {to} в хранилище нет — /ox fetch {to}")),
+                            Some(fpr) => {
+                                let written = ox_read_key(&app.jid, &fpr).and_then(|armor| {
+                                    if let Some(parent) = std::path::Path::new(&path).parent() {
+                                        if !parent.as_os_str().is_empty() {
+                                            std::fs::create_dir_all(parent)
+                                                .map_err(|e| format!("{path}: {e}"))?;
+                                        }
+                                    }
+                                    crate::secret::write_private(
+                                        std::path::Path::new(&path),
+                                        armor.as_bytes(),
+                                    )
+                                    .map_err(|e| format!("{path}: {e}"))
+                                });
+                                match written {
+                                    Err(e) => active_chat_log_mut(app).push(format!("⚠ {e}")),
+                                    Ok(()) => active_chat_log_mut(app).push(format!(
+                                        "🔑 ключ {to} (…{fpr:.16}) записан в {path}"
+                                    )),
+                                }
+                            }
+                        }
+                    }
+                },
+                OxSub::Trust(jid) => {
+                    let _ = cmd_tx.send(XmppCommand::TrustOxKey(jid.to_bare()));
+                }
+                OxSub::Forget(jid) => {
+                    let _ = cmd_tx.send(XmppCommand::ForgetOxKey(jid.to_bare()));
+                }
+                OxSub::Republish(jid) => {
+                    let _ = cmd_tx.send(XmppCommand::RepublishOxKey(jid.to_bare()));
+                }
+                OxSub::Encrypt { mode: Some(mode), contact: None, .. } => {
+                    let _ = cmd_tx.send(XmppCommand::SetOxEncrypt(mode));
+                    active_chat_log_mut(app)
+                        .push(format!("→ режим шифрования аккаунта: {}…", crate::xmpp::ox_mode_label(mode)));
+                }
+                OxSub::Encrypt { mode: Some(mode), contact: Some(jid), .. } => {
+                    let _ = cmd_tx.send(XmppCommand::SetOxContactEncrypt {
+                        bare: jid.to_bare(),
+                        mode: Some(mode),
+                    });
+                    active_chat_log_mut(app).push(format!(
+                        "→ режим шифрования {jid}: {}…",
+                        crate::xmpp::ox_mode_label(mode)
+                    ));
+                }
+                OxSub::Encrypt { mode: None, contact: Some(jid), .. } => {
+                    let _ = cmd_tx.send(XmppCommand::SetOxContactEncrypt {
+                        bare: jid.to_bare(),
+                        mode: None,
+                    });
+                    active_chat_log_mut(app).push(format!("→ снимаю исключение {jid}…"));
+                }
+                OxSub::Encrypt { mode: None, contact: None, .. } => {
+                    let lines = ox_mode_lines(app);
+                    let log = active_chat_log_mut(app);
+                    for line in &lines {
+                        log.push(line.clone());
+                    }
+                }
+                OxSub::Help => {
+                    let log = active_chat_log_mut(app);
+                    log.push("── OX commands ─────────────────────────".into());
+                    log.push("  /ox                        — режим, отпечаток, ключи".into());
+                    log.push("  /ox publish                — опубликовать свой ключ в PEP".into());
+                    log.push("  /ox fingerprint            — отпечаток целиком".into());
+                    log.push("  /ox fetch <jid>            — достать ключ собеседника из PEP".into());
+                    log.push("  /ox keys                   — что лежит в хранилище".into());
+                    log.push("  /ox key <jid>              — armor-ключ (сверить вне полосы)".into());
+                    log.push("  /ox import <файл> [jid]    — импортировать публичный ключ".into());
+                    log.push("  /ox export [jid] <файл>    — сохранить armor на диск".into());
+                    log.push("  /ox trust <jid>            — принять новый отпечаток".into());
+                    log.push("  /ox forget <jid>           — удалить ключ из хранилища".into());
+                    log.push("  /ox encrypt <off|auto|always> [jid] — режим шифрования".into());
+                    log.push("  /ox encrypt reset <jid>    — снять персональное исключение".into());
+                    log.push("  /ox republish <jid>        — опубликовать чужой ключ в его PEP".into());
+                }
+                OxSub::Bad(message) => active_chat_log_mut(app).push(message),
             }
         }
         "/bookmarks" => {
@@ -2708,6 +3110,270 @@ mod tests {
         assert_log_contains(
             &app,
             "1 MiB",
+        );
+    }
+
+    // ---- Ш6: `/ox` — подкоманды управления ключами ----
+
+    /// `/ox fetch <jid>` обязан доехать до соединения: без запроса человек
+    /// остаётся на «ключа нет», хотя на аккаунте собеседника он лежит.
+    #[test]
+    fn test_ox_fetch_отправляет_запрос_ключей() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox fetch alice@localhost", &mut app, &tx);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            matches!(&cmds[..], [XmppCommand::FetchOxKeys(j)] if j.to_string() == "alice@localhost"),
+            "ушёл не запрос ключей: {cmds:?}"
+        );
+    }
+
+    /// Аккаунтный режим и персональное исключение — разные команды: иначе
+    /// «always для одного» стёр бы режим аккаунта (или наоборот), а пользователь
+    /// об этом узнал бы только по зашифрованному не вовремя сообщению.
+    #[test]
+    fn test_ox_encrypt_разводит_аккаунт_и_контакт() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox encrypt auto", &mut app, &tx);
+        handle_command("/ox encrypt always bob@localhost", &mut app, &tx);
+        handle_command("/ox encrypt reset bob@localhost", &mut app, &tx);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            matches!(
+                &cmds[..],
+                [
+                    XmppCommand::SetOxEncrypt(crate::config::OxEncryptMode::Auto),
+                    XmppCommand::SetOxContactEncrypt { bare, mode: Some(crate::config::OxEncryptMode::Always) },
+                    XmppCommand::SetOxContactEncrypt { bare: bare2, mode: None },
+                ]
+                if bare.to_string() == "bob@localhost" && bare2.to_string() == "bob@localhost"
+            ),
+            "режимы уехали не теми командами: {cmds:?}"
+        );
+    }
+
+    /// `/ox encrypt` без аргумента — не ошибка, а «что сейчас включено»:
+    /// команда ничего не шлёт и печатает текущий режим.
+    #[test]
+    fn test_ox_encrypt_без_аргумента_только_показывает_режим() {
+        let mut app = make_app();
+        app.ox_encrypt_mode = "auto".into();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox encrypt", &mut app, &tx);
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "показ режима не обязан ничего менять"
+        );
+        assert_log_contains(&app, "encrypt: auto");
+    }
+
+    /// Не-режим — отказ и НИКАКОЙ команды: молча понять «never» как `off`
+    /// означало бы выключить шифрование из опечатки.
+    #[test]
+    fn test_ox_encrypt_не_режим_не_гадает() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox encrypt иногда", &mut app, &tx);
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "на неизвестный режим команда ушла в соединение"
+        );
+        assert_log_contains(&app, "нет такого режима");
+    }
+
+    /// Подкоманды, которым нужен адрес, не угадывают его: пустой аргумент —
+    /// отказ, а не `TrustOxKey` над неизвестно чем.
+    #[test]
+    fn test_ox_подкоманды_требуют_адрес() {
+        for line in ["/ox trust", "/ox forget", "/ox fetch", "/ox key", "/ox republish"] {
+            let mut app = make_app();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            handle_command(line, &mut app, &tx);
+            assert!(
+                drain_commands(&mut rx).is_empty(),
+                "{line} без адреса отправил команду"
+            );
+            assert_log_contains(&app, "нужен адрес");
+        }
+    }
+
+    /// Мусорный адрес — отказ с именем аргумента: «не JID: ...» человек
+    /// соотносит с тем, что набрал, а «внутренняя ошибка» — ни с чем.
+    #[test]
+    fn test_ox_мусорный_адрес_называется() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox trust 'не jid'", &mut app, &tx);
+        assert!(drain_commands(&mut rx).is_empty());
+        assert_log_contains(&app, "не JID");
+    }
+
+    /// Импорт читает файл на стороне TUI и отдаёт соединение содержимое:
+    /// ключ приходит с диска, а не из ленты.
+    #[test]
+    fn test_ox_import_отдаёт_содержимое_файла() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-").unwrap();
+        let path = dir.path().join("alice.asc");
+        std::fs::write(&path, b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nxyz\n").unwrap();
+
+        let mut app = make_app();
+        app.current_target = Some("alice@localhost".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(&format!("/ox import {}", path.display()), &mut app, &tx);
+        let cmds = drain_commands(&mut rx);
+        let armored = match &cmds[..] {
+            [XmppCommand::ImportOxKey { to, armored }] => {
+                assert_eq!(to.to_string(), "alice@localhost", "адрес взят не из чата");
+                armored.clone()
+            }
+            other => panic!("импорт уехал не той командой: {other:?}"),
+        };
+        assert!(armored.contains("xyz"), "файл прочитан не целиком: {armored:?}");
+    }
+
+    /// Файл сверх капа не читается вовсе: публичный ключ весит единицы KiB, а
+    /// в этот аргумент человек по ошибке поставил дамп базы.
+    #[test]
+    fn test_ox_import_не_ест_гигантский_файл() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-").unwrap();
+        let path = dir.path().join("ключ.asc");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_OX_KEY_FILE + 1)
+            .unwrap();
+
+        let mut app = make_app();
+        app.current_target = Some("alice@localhost".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(&format!("/ox import {}", path.display()), &mut app, &tx);
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "файл сверх капа ушёл в импорт"
+        );
+        assert_log_contains(&app, "единицы KiB");
+    }
+
+    /// Без адреса и вне чата импорт спрашивает, а не выбирает буфер сам:
+    /// связка «адрес → ключ» неразрывна, и ошибка уехала бы в хранилище
+    /// на годы.
+    #[test]
+    fn test_ox_import_без_адреса_спрашивает() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox import /nonexistent/ключ.asc", &mut app, &tx);
+        assert!(
+            drain_commands(&mut rx).is_empty(),
+            "импорт без адреса ушёл в соединение"
+        );
+        assert_log_contains(&app, "не знаю, кому принадлежит ключ");
+    }
+
+    /// `/ox keys` ищет ключи в хранилище, а не в кэше подписей, и просит
+    /// свежий снимок: чужой publish между запросами проходит молча.
+    #[test]
+    fn test_ox_keys_смотрит_в_хранилище_и_обновляет_зеркало() {
+        let mut app = make_app();
+        app.ox_active = true;
+        app.ox_keystore_available = true;
+        app.ox_contacts = vec![crate::xmpp::OxContact {
+            jid: "alice@localhost".into(),
+            fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567".into(),
+            pending: None,
+            first_seen: 0,
+            last_seen: 0,
+            trust: crate::xmpp::ox::OxTrust::Trusted,
+            mode: "pep".into(),
+        }];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox keys", &mut app, &tx);
+        assert!(
+            matches!(drain_commands(&mut rx).first(), Some(XmppCommand::ListOxKeys)),
+            "свежий снимок не запрошен"
+        );
+        assert_log_contains(&app, "alice@localhost");
+    }
+
+    /// Экспорт пишет armor на диск, а не в ленту: ключ нужен собеседнику вне
+    /// полосы, а лента его не сохранит.
+    #[test]
+    fn test_ox_export_пишет_armor_на_диск() {
+        let _env = crate::EnvGuard::lock();
+        let config = tempfile::TempDir::with_prefix("xmpp-tui-cfg-").unwrap();
+        let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", config.path());
+
+        let dir = crate::paths::openpgp_dir_in(config.path(), "test@example.org").unwrap();
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        let fpr = "0123456789ABCDEF0123456789ABCDEF01234567";
+        std::fs::write(dir.join("keys").join(format!("{fpr}.asc")), b"ARMOR").unwrap();
+
+        let out = tempfile::TempDir::with_prefix("xmpp-tui-out-").unwrap();
+        let out_path = out.path().join("alice.asc");
+
+        let mut app = make_app();
+        app.ox_contacts = vec![crate::xmpp::OxContact {
+            jid: "alice@localhost".into(),
+            fingerprint: fpr.into(),
+            pending: None,
+            first_seen: 0,
+            last_seen: 0,
+            trust: crate::xmpp::ox::OxTrust::Trusted,
+            mode: "pep".into(),
+        }];
+        let (tx, _rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/ox export alice@localhost {}", out_path.display()),
+            &mut app,
+            &tx,
+        );
+
+        match saved_xdg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(&out_path).ok().as_deref(),
+            Some("ARMOR"),
+            "экспорт не записал броню, лог: {:?}",
+            active_chat_log(&app)
+        );
+    }
+
+    /// Неизвестная подкоманда отправляет к `/ox help`, а не молчит и не
+    /// считает себя `/ox status`.
+    #[test]
+    fn test_ox_неизвестная_подкоманда_ведёт_к_справке() {
+        let mut app = make_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command("/ox перетри", &mut app, &tx);
+        assert!(drain_commands(&mut rx).is_empty());
+        assert_log_contains(&app, "/ox help");
+    }
+
+    /// Путь в кавычках — один аргумент (тот же токенизатор, что у `/upload`):
+    /// без него `/ox import "my key.asc"` читал бы два несуществующих файла.
+    #[test]
+    fn test_ox_import_читает_путь_с_пробелом() {
+        let dir = tempfile::TempDir::with_prefix("xmpp-tui-ox-").unwrap();
+        let path = dir.path().join("my key.asc");
+        std::fs::write(&path, b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n").unwrap();
+
+        let mut app = make_app();
+        app.current_target = Some("alice@localhost".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_command(
+            &format!("/ox import '{}'", path.display()),
+            &mut app,
+            &tx,
+        );
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            matches!(&cmds[..], [XmppCommand::ImportOxKey { armored, .. }] if armored.contains("abc")),
+            "путь с пробелом развалился, лог: {:?}",
+            active_chat_log(&app)
         );
     }
 }

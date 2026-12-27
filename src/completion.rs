@@ -69,8 +69,39 @@ fn mam_arg_context(prefix: &str) -> bool {
     MAM_SUBCOMMANDS.contains(&rest.trim_end())
 }
 
-/// Субкоманды `/ox`.
-const OX_SUBCOMMANDS: &[&str] = &["status", "publish", "fingerprint", "key", "help"];
+/// Субкоманды `/ox` — тот же набор, что разбирает `parse_ox_sub` в диспатчере:
+/// Tab, обещающий подкоманду, которой диспатчер не знает (или наоборот),
+/// обходится дороже молчания — человек верит Tab.
+const OX_SUBCOMMANDS: &[&str] = &[
+    "status",
+    "publish",
+    "fingerprint",
+    "fetch",
+    "keys",
+    "key",
+    "import",
+    "export",
+    "trust",
+    "forget",
+    "encrypt",
+    "republish",
+    "help",
+];
+
+/// Режимы `/ox encrypt` — те же слова, что принимает парсер команды; `reset`
+/// снимает исключение контакта, поэтому он тут наравне с режимами.
+const OX_ENCRYPT_MODES: &[&str] = &["off", "auto", "always", "reset"];
+
+/// Ждёт ли `/ox <подкоманда>` адрес, а не путь. `prefix` — командная строка до
+/// курсора (`"/ox fetch"` или `"/ox fetch al"`), поэтому смотрим на последнее
+/// набранное слово: после `import`/`export` нужен файл, и туда зовём Tab-файлы.
+fn ox_expects_jid(prefix: &str) -> bool {
+    prefix.starts_with("/ox ")
+        && matches!(
+            prefix.split_whitespace().last().unwrap_or_default(),
+            "fetch" | "key" | "trust" | "forget" | "republish"
+        )
+}
 
 /// Подкоманды `/muc` — не свой список, а тот же, что у ветки диспатчера и у
 /// отказа «Unknown MUC subcommand»: два списка расходятся, и расхождение видно
@@ -184,11 +215,32 @@ pub fn find_candidates(
                 || prefix.ends_with("/target\t")
                 || prefix.ends_with("/remove ")
                 || prefix.ends_with("/remove\t")
+                || ox_expects_jid(prefix)
             {
                 return Some(jid_candidates.to_vec());
             }
+            // После `/ox encrypt ` ждут режимы, а не адреса: `always` в списке
+            // контактов выглядел бы приглашением набрать его как JID.
+            if prefix.ends_with("/ox encrypt ") || prefix.ends_with("/ox encrypt\t") {
+                return Some(OX_ENCRYPT_MODES.iter().map(|c| c.to_string()).collect());
+            }
         }
         return None;
+    }
+
+    // Контекстная подсказка: после `/ox encrypt ` дополняем режимы и тем же
+    // списком, что принимает разбор (`/ox encrypt au` → Tab → `auto`).
+    if let Some(prefix) = prefix {
+        if prefix.ends_with("/ox encrypt ") || prefix.ends_with("/ox encrypt\t") {
+            let modes: Vec<String> = OX_ENCRYPT_MODES
+                .iter()
+                .filter(|m| m.starts_with(word))
+                .map(|m| m.to_string())
+                .collect();
+            if !modes.is_empty() {
+                return Some(modes);
+            }
+        }
     }
 
     // Контекстная подсказка: после `/mam ` дополняем субкоманды
@@ -607,6 +659,48 @@ mod tests {
             find_candidates("hist", &jids, &[], Some("/mam ")).unwrap(),
             vec!["history".to_string()],
             "адреса после голого `/mam ` не лезут вместо субкоманд"
+        );
+    }
+
+    /// Tab обещает то же, что принимает разбор: подкоманды `/ox` — все, режимы
+    /// `encrypt` — только режимы, а после `fetch` — адреса, а не список файлов и
+    /// не подкоманды заново.
+    #[test]
+    fn test_окс_дополняет_подкоманды_режимы_и_адреса() {
+        let jids = vec!["alice@example.org".to_string()];
+        let all = find_candidates("", &jids, &[], Some("/ox ")).unwrap();
+        assert_eq!(all.len(), OX_SUBCOMMANDS.len(), "полный список подкоманд");
+        assert!(all.contains(&"republish".to_string()));
+        assert_eq!(
+            find_candidates("imp", &jids, &[], Some("/ox ")).unwrap(),
+            vec!["import".to_string()],
+            "недописанная подкоманда остаётся подсказкой подкоманд"
+        );
+
+        assert_eq!(
+            find_candidates("", &jids, &[], Some("/ox encrypt ")).unwrap(),
+            OX_ENCRYPT_MODES.iter().map(|m| m.to_string()).collect::<Vec<_>>(),
+            "после `encrypt` ждём режим, а не контакт"
+        );
+        assert_eq!(
+            find_candidates("al", &jids, &[], Some("/ox encrypt ")).unwrap(),
+            vec!["always".to_string()],
+            "адреса в список режимов лезть не должны"
+        );
+
+        assert_eq!(
+            find_candidates("", &jids, &[], Some("/ox fetch ")).unwrap(),
+            jids,
+            "после `fetch` — адреса"
+        );
+        assert_eq!(
+            find_candidates("ali", &jids, &[], Some("/ox trust ")).unwrap(),
+            jids,
+            "по набору адреса фильтруем ростер, а не молчим"
+        );
+        assert!(
+            find_candidates("bob", &jids, &[], Some("/ox trust ")).is_none(),
+            "нет такого контакта — нет и окна"
         );
     }
 

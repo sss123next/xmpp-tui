@@ -752,6 +752,20 @@ pub struct App {
     /// `encrypt = "auto"`: контакт без ключа в авто-режиме не исключение, а
     /// норма; повторять одно и то же на каждое сообщение — топить ленту.
     pub ox_encrypt_warned: std::collections::HashSet<String>,
+    /// OX (XEP-0373) — режим шифрования аккаунта глазами TUI: `"off" |
+    /// "auto" | "always"`, приехал на коннекте или с `/ox encrypt`. Свой
+    /// человек: `/ox` без этой строки врал бы, что режим всегда `off`.
+    pub ox_encrypt_mode: String,
+    /// OX (XEP-0373) — снимок хранилища ключей (`contacts.json`) для
+    /// `/ox keys`: приезжает на `/ox keys` и обновляется каждым событием,
+    /// которое меняет связку «контакт → ключ».
+    pub ox_contacts: Vec<crate::xmpp::OxContact>,
+    /// OX (XEP-0373) — открыто ли дисковое хранилище ключей; `false` —
+    /// связи живут только до рестарта, и `/ox keys` обязан это сказать.
+    pub ox_keystore_available: bool,
+    /// OX (XEP-0373) — персональные режимы шифрования (`/ox encrypt <режим>
+    /// <jid>`), зеркало `OxState::contact_modes` для отчётных строк TUI.
+    pub ox_contact_modes: std::collections::HashMap<String, String>,
     /// Команда `/quit` попросила завершиться. Цикл `run_loop` смотрит на этот
     /// флаг и выходит штатно, через `TerminalGuard::restore`: `process::exit`
     /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
@@ -961,6 +975,10 @@ impl App {
             ox_sig_status: std::collections::HashMap::new(),
             ox_undecryptable_warned: std::collections::HashSet::new(),
             ox_encrypt_warned: std::collections::HashSet::new(),
+            ox_encrypt_mode: "off".to_string(),
+            ox_contacts: Vec::new(),
+            ox_keystore_available: false,
+            ox_contact_modes: std::collections::HashMap::new(),
             quit_requested: false,
             cmd_tx: None,
             mam_engine: MamEngine::new(MamConfig {
