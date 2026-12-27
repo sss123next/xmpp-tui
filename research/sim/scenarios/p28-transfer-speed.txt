@@ -1,0 +1,49 @@
+# Ш28: скорость передачи файлов (Ш27 отвязал читателя от GUI — здесь
+# материал на вопрос «и с какой теперь скоростью?»). Сам сценарий чисел не
+# утверждает — они вычитываются из журнала прогона:
+#   upload: t("HTTP Upload successful") − t("HTTP Upload slot request sent")
+#   ibb:    t("IBB sent")               − t("IBB opened")
+# Обе пары маркеров — INFO. Прогон идёт с RUST_LOG=info: на debug движок
+# печатает per-stanza дамп, и 1024 блока IBB в обе стороны раздули бы именно
+# измеряемый интервал (законы П.20: краснота без чистоты замера ничего не
+# утверждает). Собеседник на той стороне — peer.py с молчаливым IBB-ответчиком
+# (XEP-0047 §5: на каждый <data/> обязателен result; без него стоп-энд-вейт
+# машина встанет на первом блоке).
+#
+# Запуск:
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/home/sss/git/.xmpp-srv/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p28-speed \
+#        research/sim/scenarios/p28-transfer-speed.txt
+wait-socket:30
+# 9 MiB — крупнейший файл, которого пропускает upload-компонент стенда (предел
+# 10 MiB, cap клиента 50 MiB в игру не вступает). 4 MiB для IBB — 1024 блока
+# по 4096: ритм стоп-энд-вейта различим даже при грубом подсчёте.
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 9437184 /dev/urandom > /tmp/xmpp-srv/upload-src/up9.bin && head -c 4194304 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb4.bin
+# Пир отвечаёт наружу к тому же Prosody (порт выведен drive.sh из конфига в
+# SIM_PEER_PORT; здесь стенд-сессия сидит на оверлейном 5292, потому что
+# дефолтные 5222/5269/5280 держит зомби-сервер из чужой PID-namespace — его
+# ни убить, ни перезапустить с mod_ibb нельзя); timeout 120 переживает прогон,
+# setsid переживает шаг сценария.
+sh:setsid nohup nix-shell -p python313Packages.slixmpp --command "python /home/sss/git/xmpp-tui/research/sim/peer.py --jid peer@localhost --port $SIM_PEER_PORT --timeout 120" >"$R/peer.log" 2>&1 </dev/null &
+pause:30
+raw:/upload /tmp/xmpp-srv/upload-src/up9.bin
+pause:2
+ctl:Enter
+wait-line:https://upload.localhost
+cap:upload-готово
+raw:/ibb /tmp/xmpp-srv/upload-src/ibb4.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:IBB transfer complete
+cap:ibb-готово
+# Живость GUI по закону Ш27: эхо неизвестной команды печатает активный
+# буфер — тот же диспатчер, что мог бы блокировать передача.
+raw:/probe-gui
+pause:1
+ctl:Enter
+wait-line:Unknown: /probe-gui
+pause:2
+cap:конец

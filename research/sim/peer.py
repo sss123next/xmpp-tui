@@ -96,6 +96,10 @@ class Peer(slixmpp.ClientXMPP):
                 "unencrypted_plain": True,
                 "unencrypted_scram": True,
             }
+        # Ш28: пир — собеседник IBB-замеров. Родной xep_0047 принимает
+        # <open/> (authorized по умолчанию), отвечает result на каждый <data/>
+        # и сам шлёт ack — ровно то, что требует стоп-энд-вейт машина клиента.
+        cfg["xep_0047"] = {"auto_accept": True}
         super().__init__(args.jid, args.password, plugin_config=cfg)
         self.args = args
         if not args.tls:
@@ -105,6 +109,7 @@ class Peer(slixmpp.ClientXMPP):
             self.enable_starttls = False
             self.enable_plaintext = True
         self.register_plugin("xep_0045")
+        self.register_plugin("xep_0047")
         self.register_plugin("xep_0085")
         self.register_plugin("xep_0184")
         # Рапорт присутствия в режиме presence — ровно один раз, на первое
@@ -242,6 +247,9 @@ class Peer(slixmpp.ClientXMPP):
         print(f"ВХОД: {msg['from']} {state} {body!r}", flush=True)
 
     def on_iq(self, iq):
+        # IBB сюда не доходит: xep_0047 зарегистрирован с auto_accept и
+        # съедает <open/>/<data/>/<close/> раньше, чем диспатч коснётся
+        # событий ('iq' с неизвестным ns slixmpp вообще не зовёт — Ш28).
         # Ответ на посев ростера — единственное доказательство кроме панели
         # клиента, что сервер запись принял (без `<query xmlns=roster>` станции
         # не печатаем: в watch/muc-режимах лог остаётся про сообщения).

@@ -1,0 +1,39 @@
+# Ш28 — короткий IBB (256 КиБ = 64 блока по 4 КиБ) против raw-пира на голом
+# asyncio (`ibb-rawpeer.py`). Смысл клетки — разделить «съедено нами» и
+# «съедено проводом/сервером»: у raw-пира ответ на станцию уходит в том же
+# витке event loop, без slixmpp, роутера и плагина, поэтому его собственный
+# замер шага приходов и есть верхняя граница транспорта.
+#
+# Что читается из прогона (оба журнала при RUST_LOG=info):
+#   шаг приходов на пире:  "$R/rawpeer.log" → шаг=N.мс (медиана по 64 блокам)
+#   петля клиента:         t("IBB sent") − t("IBB opened") в "$R/client.log"
+#
+# Вариант с ретранслятором — для распила по четырём свидетелям (`ibb-cut.py`):
+# вместо конфига клиента с портом 5292 берётся конфиг с портом 5299, а между
+# ним и сервером ставится реле:
+#   python3 research/sim/ibb-relay.py 5299 5292 > "$R/relay.log" 2>&1 &
+#   RELAY_QUICKACK=1 — то же самое, но нога «сервер→клиент» подтверждает
+#   мгновенно; этим рубильником проверяется природа 40 мС (40.63 мс → 0.39 мс
+#   на том же хопе). Реле видит станции только в plaintext — стенд с
+#   `tls = "disabled"` им и является.
+#
+# Запуск:
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/home/sss/git/.xmpp-srv/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p28-rawpeer \
+#        research/sim/scenarios/p28-ibb-rawpeer.txt
+wait-socket:30
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 262144 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb256k.bin
+# Голый python3 в окружении стенда не водится (README), а зависимостей у
+# raw-пира нет ни одной — берётся `nix-shell -p python3`, а не хэш из /nix/store.
+sh:setsid nohup nix-shell -p python3 --command "python '$REPO/research/sim/ibb-rawpeer.py' peer $SIM_PEER_PORT" >"$R/rawpeer.log" 2>&1 </dev/null &
+pause:30
+raw:/ibb /tmp/xmpp-srv/upload-src/ibb256k.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:IBB transfer complete
+cap:ibb-готово
+pause:3
+cap:конец

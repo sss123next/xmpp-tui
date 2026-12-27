@@ -70,6 +70,14 @@ http_interfaces = {}
 https_interfaces = { "127.0.0.1", "::1" }
 https_ports = { 5280 }
 
+-- mod_ibb в поставке нет ни в ядре Prosody, ни в prosody-modules (без
+-- обработчика ns ibb сервер отказывает станции сам, через
+-- handle_unhandled_stanza — Ш28), поэтому он лежит здесь как компонент
+-- стенда по соседству с mk-long-history.py; каталог под plugin_paths
+-- разворачивается сюда тем же sed'ом корня, что и весь конфиг. Глобально:
+-- внутри VirtualHost Prosody 13 плагин-пути не смотрит.
+plugin_paths = { "/tmp/xmpp-srv/prosody/modules" }
+
 VirtualHost "localhost"
    authentication = "internal_hashed"
    c2s_port = 5222
@@ -83,7 +91,7 @@ VirtualHost "localhost"
       "roster"; "saslauth"; "tls"; "dialback"; "carbons"; "smacks";
       "private"; "blocklist"; "vcard4"; "vcard_legacy"; "version"; "uptime";
       "time"; "ping"; "register"; "admin_adhoc";
-      "mam"; "bookmarks"; "pep";
+      "mam"; "bookmarks"; "pep"; "ibb";
    }
    Component "muc.localhost" "muc"
       name = "Тестовый MUC"
