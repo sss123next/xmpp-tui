@@ -1,0 +1,71 @@
+# П.33 — SOCKS5 Bytestreams (XEP-0065) целиком: обе стороны, соседство и
+# отказы. Дым (s5b-smoke.txt) оставил одну канаву TUI→peer; здесь —
+#   (Б) TUI→сырой пир 300 КиБ: кадр CONNECT с DST.ADDR=sha1(sid+from+to)
+#       сверяется по двойному hex'у лога, файл — sha256 байт-в-байт;
+#   (В) сырой пир→TUI 256 КиБ: наш responder принимает оффер, коннектится к
+#       прокси сам, пишет inbox/`s5b-<sid>.bin` (имя по sid — заявитель имя
+#       не сообщает), cap не срабатывает;
+#   (Г) соседство с IBB: тем же прогоном гоняем /ft ibb — транспорт live,
+#       общий disco-путь не мешает (ibb-пир поднят заранее, cold nix-shell
+#       прогревается пока идут s5b-клетки);
+#   (Д) сломанный прокси: пин на несуществующий компонент даёт честный
+#       «No SOCKS5 proxy found» за секунды (локальный компонент — не s2s),
+#       `/ft s5b-proxy auto` возвращает рабочий прокси.
+#
+# Пир всегда ОДИН живой: mod_s5b_relay доставляет bare-оффер всем сессиям,
+# и два сырых пира под одним peer@localhost выбрали бы, кому отвечать, не
+# мы. Сырой пир на чужой ns молчит (не отвечает) — свой result единственен.
+#
+# Запуск (стенд + proxy65 :5100 + mod_s5b_relay):
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   XMPP_TUI_BIN=/tmp/xmpp-tui-target/release/xmpp-tui \
+#   SIM_CLIENT_ENV="FT_S5B_ACCEPT=to FT_S5B_INBOX=$R/inbox RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p33 <абсолютный путь к этому файлу>
+
+#Prosody 13.0.8 (:5292 plaintext, proxy65 :5100, mod_ibb + mod_s5b_relay), sim-1.toml
+wait-socket:30
+wait-line:SOCKS5 proxy ready
+sh:mkdir -p "$R/inbox" && rm -f "$R"/inbox/* && mkdir -p /tmp/xmpp-srv/upload-src && head -c 307200 /dev/urandom > /tmp/xmpp-srv/upload-src/s5b-a.bin && head -c 262144 /dev/urandom > /tmp/xmpp-srv/upload-src/s5b-b.bin && head -c 65536 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb64k.bin
+# IBB-пир стартует сразу и ПРОГРЕВАЕТСЯ фоном, пока живут s5b-клетки:
+# cold nix-shell — десятки секунд, втискивать их в паузу перед (Г) значит
+# гадать, успел ли пир (урок барьера из дыма: ждать надо фактом в логе).
+sh:setsid nohup nix-shell -p python3 --command "python '$REPO/research/sim/ibb-rawpeer.py' peer $SIM_PEER_PORT" >"$R/ibbpeer.log" 2>&1 </dev/null &
+
+# (Б) TUI → сырой пир.
+sh:setsid nohup nix-shell -p python3 --command "S5B_OUT='$R/inbox/from-tui.bin' S5B_TIMEOUT=240 python '$REPO/research/sim/s5b-rawpeer.py' recv $SIM_PEER_PORT peer" >"$R/rawpeer-recv.log" 2>&1 </dev/null &
+check:for i in $(seq 90); do grep -q 'PEER онлайн' "$R/rawpeer-recv.log" && exit 0; sleep 2; done; exit 1
+raw:/ft s5b /tmp/xmpp-srv/upload-src/s5b-a.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:S5B transfer complete
+sh:grep -q 'connect→ 05010003' "$R/rawpeer-recv.log" || exit 1; sid=$(grep -oE 'OFFER sid=[^ ]+' "$R/rawpeer-recv.log" | head -1 | cut -d= -f2); frm=$(grep -oE 'from=[^ ]+' "$R/rawpeer-recv.log" | head -1 | cut -d= -f2); ato=$(grep -oE ' to=[^ ]+' "$R/rawpeer-recv.log" | head -1 | tr -d ' ' | cut -d= -f2); for to in "$ato" "peer@localhost"; do h=$(printf '%s' "${sid}${frm}${to}" | sha1sum | cut -d' ' -f1); a=$(printf '%s' "$h" | od -An -tx1 | tr -dc '0-9a-f'); grep -qi "$a" "$R/rawpeer-recv.log" && { echo "HASH-OK sid=$sid to=$to"; exit 0; }; done; exit 1
+check:grep -q HASH-OK "$R/sh-4.log"
+check:sha256sum /tmp/xmpp-srv/upload-src/s5b-a.bin "$R/inbox/from-tui.bin" | awk '{print $1}' | uniq -c | awk '$1==2{ok=1} END{exit !ok}'
+
+# (В) сырой пир → TUI. Наш responder сам выбирает streamhost и сам пишет
+# файл; имя — по sid (s5b-<sid>.bin), заявитель его не диктует.
+sh:head -c 262144 /dev/urandom > /tmp/xmpp-srv/upload-src/s5b-c.bin
+sh:setsid nohup nix-shell -p python3 --command "S5B_SENDFILE=/tmp/xmpp-srv/upload-src/s5b-c.bin S5B_SID=s5bpeer-full S5B_TARGET=tester@localhost S5B_TIMEOUT=240 python '$REPO/research/sim/s5b-rawpeer.py' send $SIM_PEER_PORT peer" >"$R/rawpeer-send.log" 2>&1 </dev/null &
+wait-line:S5B file from
+check:sha256sum /tmp/xmpp-srv/upload-src/s5b-c.bin "$R/inbox/s5b-s5bpeer-full.bin" | awk '{print $1}' | uniq -c | awk '$1==2{ok=1} END{exit !ok}'
+check:grep -q 'ACTIVATE.*type=.result' "$R/rawpeer-send.log"
+
+# (Г) соседство: IBB живёт рядом, disco и слоты общие.
+check:for i in $(seq 90); do grep -q 'пир: онлайн' "$R/ibbpeer.log" && exit 0; sleep 2; done; exit 1
+raw:/ft ibb /tmp/xmpp-srv/upload-src/ibb64k.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:IBB transfer complete
+cap:ibb-сосед
+
+# (Д) сломанный прокси: пин на мнимый компонент. Ответ локальный (404 по
+# несуществующему джаббер-компоненту), не s2s-висяк — ждём секунд, не минут.
+cmd:/ft s5b-proxy proxy.broken.localhost
+wait-line:No SOCKS5 proxy found
+cmd:/ft s5b-proxy auto
+wait-line:SOCKS5 proxy ready
+cap:итог
+pause:2
+cap:конец

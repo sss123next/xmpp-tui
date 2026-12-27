@@ -3551,7 +3551,7 @@ async fn handle_event(
                                         let _ = event_tx.send(XmppEvent::FileTransfer(ev));
                                     }
                                     for r in step.reject {
-                                        let stanza = s5b_reject_stanza(r.id, r.cond);
+                                        let stanza = s5b_reject_stanza(r.id, r.cond, r.to);
                                         if cmd_tx.send(XmppCommand::SendStanza(stanza)).is_err() {
                                             tracing::warn!("S5B refusal dropped: connection gone");
                                         }
@@ -3576,7 +3576,11 @@ async fn handle_event(
                                             Err(e) => {
                                                 let id = recv.iq_id.clone();
                                                 let _ = cmd_tx.send(XmppCommand::SendStanza(
-                                                    s5b_reject_stanza(id, "internal-server-error"),
+                                                    s5b_reject_stanza(
+                                                        id,
+                                                        "internal-server-error",
+                                                        Some(recv.from.clone()),
+                                                    ),
                                                 ));
                                                 let _ = event_tx.send(XmppEvent::FileTransfer(
                                                     FtEvent::S5bFailed {
@@ -6657,6 +6661,11 @@ pub(crate) struct S5bRecv {
 pub(crate) struct S5bReject {
     pub id: String,
     pub cond: &'static str,
+    /// Заявитель отказа. Станца без `to` серверу к доставке не обязана:
+    /// Prosody на ответ без адреса ищет исходящий запрос с таким id, не
+    /// находит — и станция молча исчезает (П.33: `result` на чужой offer
+    /// утонул именно так).
+    pub to: Option<Jid>,
 }
 
 /// Реакция чистой машины `s5b_route` — станции и сигналы наружу; сокеты и
@@ -6680,7 +6689,7 @@ pub(crate) struct S5bStep {
 
 /// Отказ на offer — тем же StanzaError-путём, что и остальные ответы (строковые
 /// error-IQ не переживают `Iq::try_from`).
-pub(crate) fn s5b_reject_stanza(id: String, cond: &str) -> Stanza {
+pub(crate) fn s5b_reject_stanza(id: String, cond: &str, to: Option<Jid>) -> Stanza {
     use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
     let (etype, condition, text) = match cond {
         "bad-request" => (
@@ -6705,7 +6714,13 @@ pub(crate) fn s5b_reject_stanza(id: String, cond: &str) -> Stanza {
         ),
     };
     let err = StanzaError::new(etype, condition, "en", text);
-    Iq::from_error(id, err).into()
+    let mut iq = Iq::from_error(id, err);
+    if let Some(to) = to {
+        if let Iq::Error { to: slot, .. } = &mut iq {
+            *slot = Some(to);
+        }
+    }
+    iq.into()
 }
 
 /// Политика приёма входящих S5B (`FT_S5B_ACCEPT`) + «свой» признак для
@@ -6748,8 +6763,9 @@ pub(crate) fn s5b_route(
     use crate::xep_0065;
 
     // Входящий offer (мы Target): IQ-set с query/bytestreams и streamhost'ами.
-    // `activate` нам не приходит никогда — он едет по SOCKS-сокету прокси
-    // (§6.7.5), а не по XMPP.
+    // Отвечать обязаны строго по `to` заявителя:Prosody станции без адреса не
+    // доставляет (см. S5bReject.to). Отдельного `activate` нам не приходит —
+    // он идёт по XMPP-потоку заявителя на прокси (см. s5b_run_initiator).
     if let Iq::Set { id, payload, from, to } = iq {
         if !payload.is("query", xep_0065::NS_BYTESTREAMS) {
             return None;
@@ -6763,20 +6779,20 @@ pub(crate) fn s5b_route(
         let sid = xep_0065::query_sid(payload).filter(|s| !s.is_empty());
         let hosts = xep_0065::streamhosts_from_offer(payload);
         let Some(sid) = sid else {
-            step.reject.push(S5bReject { id: id.clone(), cond: "bad-request" });
+            step.reject.push(S5bReject { id: id.clone(), cond: "bad-request", to: Some(from.clone()) });
             return Some(step);
         };
         if hosts.is_empty() {
-            step.reject.push(S5bReject { id: id.clone(), cond: "bad-request" });
+            step.reject.push(S5bReject { id: id.clone(), cond: "bad-request", to: Some(from.clone()) });
             return Some(step);
         }
         if s5b_session_known(&sid) {
-            step.reject.push(S5bReject { id: id.clone(), cond: "not-acceptable" });
+            step.reject.push(S5bReject { id: id.clone(), cond: "not-acceptable", to: Some(from.clone()) });
             return Some(step);
         }
         if !xep_0065::accept_policy(accept, from.to_bare().as_str(), trusted) {
             tracing::info!("S5B offer from {from} declined (FT_S5B_ACCEPT={accept:?})");
-            step.reject.push(S5bReject { id: id.clone(), cond: "not-acceptable" });
+            step.reject.push(S5bReject { id: id.clone(), cond: "not-acceptable", to: Some(from.clone()) });
             return Some(step);
         }
         let to_written = to
@@ -7140,27 +7156,55 @@ async fn s5b_run_initiator(
             &sid,
             &target_written,
         );
-        let answer = activate
-            .parse::<minidom::Element>()
-            .map_err(|e| format!("cannot build activate IQ: {e}"))
-            .and_then(|el| {
-                Iq::try_from(el).map_err(|e| format!("cannot build activate IQ: {e}"))
-            });
-        cmd_tx
-            .send(XmppCommand::SendStanza(answer?.into()))
-            .map_err(|_| "xmpp task gone: activate has nowhere to go".to_string())?;
-        // §2.5: на activate — 15 секунд. Start/Abort в этом окне — аномалия
-        // потока, считаем её провалом тоже.
-        match tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
-            Err(_) => return Err("proxy did not answer activate in 15s".to_string()),
-            Ok(Some(S5bCtl::Activated)) => {}
-            Ok(Some(S5bCtl::Abort(reason))) => {
-                return Err(format!("proxy refused activate: {reason}"))
+        let answer_el =
+            activate
+                .parse::<minidom::Element>()
+                .map_err(|e| format!("cannot build activate IQ: {e}"))?;
+        // §2.5: на activate — 15 секунд суммарно, но сам запрос пересылаем
+        // каждые 3 с: Prosody связывает сессию только когда ОБА сокета
+        // прислали CONNECT (первый он зовёт .target, второй .initiator —
+        // activate проходит лишь по наличию второго), и догнанный нами
+        // медленный target даёт честное «sender was not connected to the
+        // proxy» — это гонка рукопожатий, а не отказ. Id не меняем: route
+        // узнаёт станцию по префиксу, а прокси ответы не дедупит.
+        let mut activated = false;
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut last_error = "proxy did not answer activate in 15s".to_string();
+        while tokio::time::Instant::now() < deadline && !activated {
+            let stanza: Stanza = Iq::try_from(answer_el.clone())
+                .map_err(|e| format!("cannot build activate IQ: {e}"))?
+                .into();
+            cmd_tx
+                .send(XmppCommand::SendStanza(stanza))
+                .map_err(|_| "xmpp task gone: activate has nowhere to go".to_string())?;
+            let left = deadline - tokio::time::Instant::now();
+            match tokio::time::timeout(
+                std::cmp::min(left, std::time::Duration::from_secs(3)),
+                rx.recv(),
+            )
+            .await
+            {
+                Err(_) => continue, // переспросим
+                Ok(Some(S5bCtl::Activated)) => activated = true,
+                Ok(Some(S5bCtl::Abort(reason))) => {
+                    let r = reason.to_lowercase();
+                    let racing = r.contains("not connected")
+                        || r.contains("not-allowed")
+                        || r.contains("item-not-found");
+                    last_error = format!("proxy refused activate: {reason}");
+                    if !racing {
+                        return Err(last_error);
+                    }
+                }
+                Ok(Some(S5bCtl::Start { .. })) => {
+                    return Err("offer result arrived while waiting for activate".to_string())
+                }
+                Ok(None) => return Err("activate channel closed".to_string()),
             }
-            Ok(Some(S5bCtl::Start { .. })) => {
-                return Err("offer result arrived while waiting for activate".to_string())
-            }
-            Ok(None) => return Err("activate channel closed".to_string()),
+        }
+        if !activated {
+            return Err(last_error);
         }
         use tokio::io::AsyncWriteExt;
         stream
@@ -7239,6 +7283,7 @@ async fn s5b_run_responder(
         let _ = cmd_tx.send(XmppCommand::SendStanza(s5b_reject_stanza(
             iq_id,
             "item-not-found",
+            Some(from),
         )));
         s5b_session_drop(&sid);
         let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::S5bFailed {
@@ -7250,7 +7295,7 @@ async fn s5b_run_responder(
     };
     // Пир ждёт именно result со streamhost-used (§6.7.3) — он запускает
     // свой CONNECT и activate.
-    let xml = crate::xep_0065::build_offer_result_xml(&iq_id, &sid, &used);
+    let xml = crate::xep_0065::build_offer_result_xml(&iq_id, &sid, &used, &from.to_string());
     let answer = xml
         .parse::<minidom::Element>()
         .map_err(|e| e.to_string())

@@ -984,6 +984,13 @@ fn t_s5b_offers_obey_the_accept_policy() {
     );
     assert!(off.recv.is_empty(), "по умолчанию входящие не принимаются");
     assert_eq!(off.reject[0].cond, "not-acceptable");
+    //Prosody станции без `to` не доставляет:отказ без адреса — вежливое
+    //молчание, которого заявитель не увидит никогда (П.33).
+    assert_eq!(
+        off.reject[0].to.as_ref().map(|j| j.to_string()).as_deref(),
+        Some(FRIEND),
+        "отказ обязан адресоваться заявителю"
+    );
 
     let mut ft = FtState::new();
     let on = route_offer(
