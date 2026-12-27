@@ -8,9 +8,15 @@
 
 Отвечает и на <open/>, и на <data/>, и на <close/> — всем <iq type="set"/>
 возвращается result с тем же id. Плюс печатает расстановку приходов, чтобы по
-логу пира было видно, с каким шагом станции приходят СЕРВЕРУ: в Ш28 шаг
-стоп-энд-вейта одинаков и у клиента (45.7 мс на блок по INFO-маркерам), и у
-пира (42.9 мс медианой) — то есть ритм задаёт не ответчик и не мы.
+логу пира было видно, с каким шагом станции приходят СЕРВЕРУ.
+
+ШАГ ПИРА — ЭТО И ВКЛАД САМОГО ПИРА. На этом споткнулась первая трактовка Ш28:
+«шаг одинаков у клиента (45.7 мс/блок) и у пира (42.9 мс медианой), значит
+ритм задаёт не ответчик». Нет: equal ≠ innocent. Пир на голом asyncio сидит на
+сокете python, а он по умолчанию с Nagle — и сам вносил в петлю те самые
+~40 мС. С TCP_NODELAY (см. login()) шаг приходов 42.35 → 1.54 мс, а петля
+клиента 45.7 → 1.6 мс на блок. То есть ответчик задаёт ритм напрямую, и
+мерить этим прибором сервер допустимо только после nodelay.
 
 SASL: PLAIN, и SCRAM-SHA-1 как второй заход (Prosody не отдаёт PLAIN без TLS,
 а SCRAM работает по открытому каналу — на нём стоят и стендовые slixmpp-пиры).
@@ -26,6 +32,7 @@ import hmac
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 
@@ -201,7 +208,18 @@ class RawPeer:
 
 
 async def login(mech):
-    reader, writer = await asyncio.open_connection("127.0.0.1", PORT)
+    # Nagle на пире — не безобидность, а предмет Ш28: сокет python по умолчанию
+    # с Nagle, а сервер платит за наш result чистым ACK'ом не сразу (piggybackить
+    # ему нечего до прихода следующего блока) → запись result залождается на
+    # ~40 мС. Ответчик замера не имеет права вносить свою задержку.
+    #
+    # get_extra_info("socket") в python 3.14 отдаёт None (первая версия правки
+    # убила пир на AttributeError), поэтому сокет создаём руками и передаём в
+    # open_connection(sock=).
+    sock = socket.create_connection(("127.0.0.1", PORT))
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.setblocking(False)
+    reader, writer = await asyncio.open_connection(sock=sock)
     peer = RawPeer(reader, writer)
     try:
         await peer.auth(mech)

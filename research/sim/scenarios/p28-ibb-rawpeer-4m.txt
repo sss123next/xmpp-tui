@@ -1,0 +1,42 @@
+# Ш28 — IBB 4 MiB (1024 блока по 4 КиБ) против raw-пира с TCP_NODELAY.
+#
+# Сестра p28-ibb-rawpeer.txt, отличающаяся одним: объём. Клетка даёт
+# заголовок — какую скорость даёт XEP-0047 на стенде, когда ответчик НЕ
+# наглеет (до правки ibb-rawpeer.py 4 MiB шли 46.20 с = 45.1 мс/блок, и это
+# была скорость ответчика, а не клиента).
+#
+# Читается так же: шаг приходов в "$R/rawpeer.log" и петля клиента
+# t("IBB sent") − t("IBB opened") в "$R/client.log"; пропускная способность =
+# 4 MiB / (петля + рукопожатие).
+#
+# Запуск:
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/home/sss/git/.xmpp-srv/tls/ca.pem RUST_LOG=info" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   SIM_PEER_PORT=5292 \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p28-o \
+#        research/sim/scenarios/p28-ibb-rawpeer-4m.txt
+#
+# Распил (ibb-cut.py) здесь не при чём: он требует RUST_LOG=debug (на info
+# маркера «not handling IQ response» нет, и распил даёт «клиент=0»). Для
+# заголовка достаточно info, как выше.
+#
+# Перед прогоном снять СТАЛЫХ пиров от прошлых запусков, иначе клетка сядет на
+# «нет ответа на пинг» при живом <open/>: mod_ibb маршрутизирует result по jid
+# с ресурсом (peer@localhost/raw), а full_sessions держит мёртвую сессию —
+# result уходит в никуда. Искать по pid из ss -ltnp или разбором cmdline:
+#   for p in $(pgrep -x python); do tr '\0' ' ' </proc/$p/cmdline \
+#       | grep -q rawpeer && echo $p; done
+# НИКАКОГО pgrep -f 'rawpeer' — паттерн лежит в argv собственной оболочки.
+wait-socket:30
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 4194304 /dev/urandom > /tmp/xmpp-srv/upload-src/ibb4m.bin
+sh:setsid nohup nix-shell -p python3 --command "python '$REPO/research/sim/ibb-rawpeer.py' peer $SIM_PEER_PORT" >"$R/rawpeer.log" 2>&1 </dev/null &
+pause:30
+raw:/ibb /tmp/xmpp-srv/upload-src/ibb4m.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:IBB transfer complete
+cap:ibb-готово
+pause:3
+cap:конец
