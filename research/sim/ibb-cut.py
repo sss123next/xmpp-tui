@@ -19,8 +19,8 @@
 
 Медианы прогонов Ш28 (Prosody, loopback, 64 блока по 4 КиБ):
   реле с RELAY_QUICKACK=1 .... fwd 0.97 / back 0.39 / read 0.34 / react 0.68
-  реле без QUICKACK .......... fwd ~0.9 / back 40.63 / read ~0.3 / react ~0.7
-  пир с TCP_NODELAY, реле без QUICKACK ... fwd 0.85 / back ~1.5 / read 0.62 / react 0.77
+  реле без QUICKACK .......... fwd 1.24 / back 40.63 / read 0.63 / react 0.81
+  то же реле, но пир с TCP_NODELAY ... fwd 0.67 / back 0.28 / read 0.33 / react 0.66
 
 ЧЕТЫРЕ ЧИСЛА СХОДЯТСЯ В ОДНУ ПРИЧИНУ, и она не в сервере. back — время между
 «пир увидел data» и «result пира на проводе», то есть запись ответа на сокете
