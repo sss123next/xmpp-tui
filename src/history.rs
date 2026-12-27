@@ -43,7 +43,9 @@ pub fn parse_search_query(input: &str) -> (String, SearchFilter) {
 
     for token in input.split_whitespace() {
         if let Some(jid) = token.strip_prefix("from:") {
-            filter.from_jid = Some(jid.to_string());
+            // Булос: фильтр сопоставляется с ключом разговора, а он голый
+            // (см. `search_peer`).
+            filter.from_jid = Some(crate::xmpp::util::bare_key(jid));
         } else if let Some(date) = token.strip_prefix("after:") {
             filter.after = parse_date_to_ts(date);
         } else if let Some(date) = token.strip_prefix("before:") {
@@ -964,7 +966,15 @@ impl History {
              FROM messages_fts f
              JOIN messages m ON f.rowid = m.id
              WHERE messages_fts MATCH ?1
-               AND (?2 IS NULL OR m.jid_remote = ?2)
+               AND (
+                   ?2 IS NULL
+                   OR m.jid_remote = ?2
+                   -- Живые станции писались в jid_remote с ресурсом до того,
+                   -- как ключ разговора нормализовался в булос; старые базы
+                   -- смешаны, и `/search` обязан видеть обе формы. Равенство
+                   -- префикса вместо LIKE: в JID встречаются `_` и `%`.
+                   OR substr(m.jid_remote, 1, length(?2) + 1) = ?2 || '/'
+               )
                AND (?3 IS NULL OR m.timestamp >= ?3)
                AND (?4 IS NULL OR m.timestamp <= ?4)
                AND (?5 IS NULL OR m.direction = ?5)
@@ -1023,6 +1033,9 @@ impl History {
         limit: usize,
     ) -> Result<Vec<SearchResultItem>, Box<dyn std::error::Error>> {
         let q = query.trim();
+        // Ключ разговора — булос: живые строки исторически писались с ресурсом
+        // (см. `t_поиск_по_контакту_не_теряет_строки_с_ресурсом`).
+        let jid = crate::xmpp::util::bare_key(jid);
         if !q.is_empty() {
             let filter = SearchFilter {
                 from_jid: Some(jid.to_string()),
@@ -1035,6 +1048,7 @@ impl History {
                     m.timestamp, m.stanza_id, m.mam_id
              FROM messages m
              WHERE m.jid_remote = ?1
+                OR substr(m.jid_remote, 1, length(?1) + 1) = ?1 || '/'
              ORDER BY m.timestamp DESC
              LIMIT ?2",
         )?;
@@ -3309,6 +3323,44 @@ mod tests {
         assert!(
             history.search_peer("carol@t", "", 10).unwrap().is_empty(),
             "у неизвестного контакта брать нечего"
+        );
+    }
+
+    /// Живые станции пишутся в `jid_remote` **с ресурсом**, а архивные (MAM) —
+    /// булосом. `/search alice@t слово` фильтрует по голому адресу — и живые
+    /// строки разговора молча выпадали из выдачи (жалоба «не ищет keyword в
+    /// истории с jid»). Обе формы записи обязаны находиться по обеим формам
+    /// адреса.
+    #[test]
+    fn t_поиск_по_контакту_не_теряет_строки_с_ресурсом() {
+        let (history, _dir) = open_test_db("search_res");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        history
+            .insert("me@t", "alice@t/Phone", "p30word live", Direction::Incoming, now)
+            .unwrap();
+        history
+            .insert("me@t", "alice@t", "p30word mam", Direction::Incoming, now + 1)
+            .unwrap();
+        for query_jid in ["alice@t", "alice@t/Phone"] {
+            let hit = history.search_peer(query_jid, "p30word", 10).unwrap();
+            let bodies: Vec<&str> = hit.iter().map(|i| i.body.as_str()).collect();
+            assert!(
+                bodies.contains(&"p30word live"),
+                "{query_jid}: живая строка с ресурсом потеряна из /search"
+            );
+            assert!(
+                bodies.contains(&"p30word mam"),
+                "{query_jid}: архивная строка потеряна из /search"
+            );
+            let all = history.search_peer(query_jid, "", 10).unwrap();
+            assert_eq!(all.len(), 2, "{query_jid}: пустой запрос обязан видеть обе формы");
+        }
+        assert!(
+            history.search_peer("bob@t", "", 10).unwrap().is_empty(),
+            "чужой контакт не подмешивается"
         );
     }
 
