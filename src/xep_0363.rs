@@ -1712,4 +1712,88 @@ mod tests {
         assert!(data_xml.parse::<minidom::Element>().is_ok());
         assert!(close.parse::<minidom::Element>().is_ok());
     }
+
+    /// Ш29 — из чего складываются 270-330 мкс нашего процессорного времени на
+    /// блок (столько дала клетка `p29-ibb-cpu.txt` на release-бинаре: utime+stime
+    /// за окно 1024 блоков, 280-340 мС по прогонам). Клетка мерит окно целиком и
+    /// не отличает base64 от разбора XML; здесь каждый шаг пути посчитан
+    /// отдельно, на тех же 4 KiB чанках, что гоняет стенд.
+    ///
+    /// Запуск (замер, а не проверка — в обычный прогон не лезет):
+    ///   CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command \
+    ///     cargo test --release bench_ibb_block_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "замер времени, не утверждение"]
+    fn bench_ibb_block_cost() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const BLOCK: usize = 4096;
+        const BLOCKS: u16 = 1024;
+        let data: Vec<u8> = (0..BLOCK).map(|i| (i % 251) as u8).collect();
+        let per = |d: std::time::Duration| d.as_micros() as f64 / BLOCKS as f64;
+
+        let t = Instant::now();
+        for seq in 0..BLOCKS {
+            black_box(build_ibb_data_xml("ibb-5", seq, black_box(&data)));
+        }
+        let форматирование = t.elapsed();
+
+        // Строка, полученная выше, — ровно то, что на каждом блоке отдаётся
+        // `str::parse`: полный цикл токенизации только что собранного XML.
+        let wire = build_ibb_data_xml("ibb-5", 0, &data);
+        let t = Instant::now();
+        for _ in 0..BLOCKS {
+            let el: minidom::Element = black_box(&wire).parse().unwrap();
+            black_box(el);
+        }
+        let разбор = t.elapsed();
+
+        // Тот же блок без `String` и без обратного разбора: билдер minidom
+        // (именно так собран `<received/>` в xep_0184.rs).
+        use base64::Engine;
+        let t = Instant::now();
+        for seq in 0..BLOCKS {
+            let encoded =
+                base64::engine::general_purpose::STANDARD.encode(black_box(&data));
+            let el = minidom::Element::builder("data", NS_IBB)
+                .attr(minidom::rxml::xml_ncname!("seq").to_owned(), seq)
+                .attr(
+                    minidom::rxml::xml_ncname!("sid").to_owned(),
+                    "ibb-5".to_string(),
+                )
+                .append(minidom::Node::Text(encoded))
+                .build();
+            black_box(el);
+        }
+        let билдер = t.elapsed();
+
+        // Сериализация готового элемента в байты сокета — её делает не наш код,
+        // а tokio-xmpp, но платим мы на каждом блоке.
+        let el: minidom::Element = wire.parse().unwrap();
+        let t = Instant::now();
+        for _ in 0..BLOCKS {
+            let mut buf: Vec<u8> = Vec::new();
+            black_box(&el).write_to(&mut buf).unwrap();
+            black_box(buf);
+        }
+        let сериализация = t.elapsed();
+
+        eprintln!(
+            "блок {BLOCK} Б × {BLOCKS}: base64+format!={:?}  parse={:?}  \
+             билдер+base64={:?}  write_to={:?}  (на блок: {:.1} / {:.1} / {:.1} / {:.1} мкс)",
+            форматирование,
+            разбор,
+            билдер,
+            сериализация,
+            per(форматирование),
+            per(разбор),
+            per(билдер),
+            per(сериализация),
+        );
+        assert!(
+            per(билдер) < per(форматирование) + per(разбор),
+            "билдер обязан быть дешевле цикла String→parse"
+        );
+    }
 }
