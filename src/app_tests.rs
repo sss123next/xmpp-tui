@@ -8585,7 +8585,7 @@ fn ibb_fixture(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 /// Кому уехал IBB из слитых команд.
 fn ibb_peer(cmds: Vec<crate::xmpp::XmppCommand>) -> Option<String> {
     cmds.into_iter().find_map(|c| match c {
-        crate::xmpp::XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSend {
+        crate::xmpp::XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSendPath {
             peer,
             ..
         }) => Some(peer.to_string()),
@@ -8719,7 +8719,7 @@ fn ft_slot_filename(cmds: Vec<crate::xmpp::XmppCommand>) -> Option<String> {
     cmds.into_iter().find_map(|cmd| {
         match cmd {
             crate::xmpp::XmppCommand::FileTransfer(
-                crate::xep_0363::FtCommand::RequestSlot { filename, .. },
+                crate::xep_0363::FtCommand::RequestSlotPath { filename, .. },
             ) => Some(filename),
             _ => None,
         }

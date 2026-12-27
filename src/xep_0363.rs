@@ -155,6 +155,28 @@ pub enum FtEvent {
 /// Команда файлообмена для XmppCommand.
 #[derive(Debug)]
 pub enum FtCommand {
+    /// Запросить слот HTTP Upload по пути: файл читает соединение, не GUI.
+    /// GUI объявляет размер по metadata — отказ сверх локального капа наступает
+    /// до чтения; читатель перечитывает metadata сам, ибо файл между этими
+    /// двумя моментами мог измениться, а слот обязан запрашиваться для
+    /// фактических байтов (Ш27 — GUI не держит файл, GUI называет путь).
+    RequestSlotPath {
+        id: String,
+        filename: String,
+        file_size: u64,
+        mime_type: String,
+        path: std::path::PathBuf,
+        /// Кому отправить GET-ссылку после успешной загрузки — GUI знает цель,
+        /// соединение узнаёт файл.
+        peer: Option<Jid>,
+    },
+    /// IBB: отправить файл по пути — читает соединение, не GUI
+    /// (см. `RequestSlotPath`).
+    IbbSendPath {
+        peer: Jid,
+        filename: String,
+        path: std::path::PathBuf,
+    },
     /// Запросить слот HTTP Upload. После получения слота — PUT → отправка ссылки.
     RequestSlot {
         id: String,

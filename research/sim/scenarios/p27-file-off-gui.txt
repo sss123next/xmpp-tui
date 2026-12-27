@@ -1,0 +1,78 @@
+# П.27: файл читает соединение, не GUI (тот же класс, что Ш23 для MAM-страниц).
+#
+# Что здесь мерится — и что НЕ мерится. Стенд подтверждает функциональную
+# сторону: новый журнал «Queued upload» (команда принята до чтения — в старом
+# билде строки нет вовсе), полная pipeline upload до ссылки и файла на диске
+# компонента, отказ GUI по лимиту компонента без чтения («В память не читаю»),
+# отказ читателя IBB с ИМЕНЕМ КЛЮЧА конфига. Саму GUI-задержку здесь не
+# измерить: источник на tmpfs/NVMe перечитывается за десятки миллисекунд, и
+# capture-pane этого окна не увидит ни в старом, ни в новом билде. Структура
+# правки (GUI шлёт путь, байты читает tokio-задача) закрыта source-тестами
+# `t_the_gui_names_the_path_rather_than_holding_the_file` и
+# `t_the_reader_refuses_to_bite_off_more_than_the_cap` в src/ft_tests.rs.
+#
+# Про `/echo` в старых сценариях не обольщаться: команды такой нет, панели
+# зелёных прогонов хранят «Unknown: /echo». Живость GUI проверяется заведомо
+# неизвестной командой `/probe-gui`: её эхо «Unknown: /probe-gui» печатает
+# именно активный чат (строку статуса `/ft status` пишет во вкладку Status, и
+# capture-pane рабочего буфера её не увидит), — а значит проходит тот же
+# GUI-диспатчер, который блокировало чтение.
+#
+# Запуск (CA стенда — абсолютный путь: env -i не наследует cwd tmux):
+#   SIM_ROOT=/home/sss/git/.xmpp-srv \
+#   SIM_CLIENT_ENV="SSL_CERT_FILE=/home/sss/git/.xmpp-srv/tls/ca.pem RUST_LOG=debug" \
+#   SIM_SERVER_LOG=/home/sss/git/.xmpp-srv/prosody.out \
+#   bash research/sim/drive.sh /home/sss/git/.xmpp-srv/sim-1.toml \
+#        /home/sss/git/.xmpp-srv/run-p27-offgui \
+#        research/sim/scenarios/p27-file-off-gui.txt
+wait-socket:30
+# Источники создаёт сам прогон (тот же приём, что в p3): /tmp — tmpfs. 40 MiB
+# выбран зазором между локальным капом клиента (50 MiB) и лимитом компонента
+# (10 MiB): для /upload это отказ GUI по metadata до чтения, для /ibb — кап
+# самого читателя, который наступает уже в tokio-задаче.
+sh:mkdir -p /tmp/xmpp-srv/upload-src && head -c 1048576 /dev/urandom > /tmp/xmpp-srv/upload-src/mb1.bin && head -c 41943040 /dev/zero > /tmp/xmpp-srv/upload-src/big40.bin
+pause:6
+cap:старт
+raw:/upload /tmp/xmpp-srv/upload-src/mb1.bin
+pause:2
+cap:ввод-поднят
+ctl:Enter
+# Принятие до чтения — маркер правки.
+wait-line:Queued upload
+cap:queued
+raw:/probe-gui
+pause:1
+ctl:Enter
+# Диспатчер жив, пока файл читается и PUT идёт: эхо команды появляется только
+# если GUI-поток не стоит в fs::read.
+wait-line:Unknown: /probe-gui
+wait-line:https://upload.localhost
+cap:загрузка-готова
+# Файл осел на диске компонента (mod_http_file_share хранит как <uuid>.bin).
+check:find "$SIM_ROOT/prosody/data" -path '*http_file_share*' -name '*.bin' -size +1040000c -size -1100000c | grep -q .
+# Сверх лимита компонента: GUI отказывает по metadata, не читая (строка с
+# русским «В память не читаю» — invariant Ш24), и диспатчер тут же отвечает.
+raw:/upload /tmp/xmpp-srv/upload-src/big40.bin
+pause:2
+ctl:Enter
+wait-line:В память не читаю
+cap:отказ-gui
+# IBB: тот же 40 MiB, но кап читателя — [account.upload].ibb_max_size (10 MiB
+# по умолчанию). Отказ обязан назвать причину: молчание или «cannot read»
+# неотладчивы. Игла — фраза читателя «while being read»: TUI проглатывает
+# подчёркивания на панели (pair-подчёркивания съедаются как курсив,
+# ibb_max_size печатается как ibbmaxsize), так что ключ конфига здесь впрямую
+# не найти — он под контролем юнит-теста
+# t_the_reader_refuses_to_bite_off_more_than_the_cap. JID задаём явно —
+# открытого буфера в этом прогоне нет.
+raw:/ibb /tmp/xmpp-srv/upload-src/big40.bin --jid peer@localhost
+pause:2
+ctl:Enter
+wait-line:while being read
+cap:ibb-кап
+raw:/probe-gui-tail
+pause:1
+ctl:Enter
+wait-line:Unknown: /probe-gui-tail
+pause:2
+cap:конец

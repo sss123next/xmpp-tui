@@ -756,6 +756,65 @@ fn t_a_disabled_ibb_says_which_key_to_open() {
     );
 }
 
+// --- Ш27: файл читает соединение, не GUI -----------------------------------
+
+#[test]
+fn t_the_gui_names_the_path_rather_than_holding_the_file() {
+    // У MAM-страниц эта болезнь уже была (Ш23): шли со скоростью GUI-петли.
+    // Файлы — тот же класс: GUI обязан назвать путь, а байты пусть считывает
+    // соединение, отдельной задачей и асинхронно.
+    let gui_src =
+        std::fs::read_to_string("src/app/commands.rs").expect("источник читается");
+    assert!(
+        !gui_src.contains("std::fs::read(path"),
+        "GUI снова читает файл руками — цикл отрисовки встанет на целом файле"
+    );
+    assert!(
+        gui_src.contains("FtCommand::RequestSlotPath"),
+        "/upload обязан слать путь, а не содержимое"
+    );
+    assert!(
+        gui_src.contains("FtCommand::IbbSendPath"),
+        "/ibb обязан слать путь, а не содержимое"
+    );
+    let mod_src = std::fs::read_to_string("src/xmpp/mod.rs").expect("источник читается");
+    assert!(
+        mod_src.contains("tokio::fs::File::open"),
+        "движок обязан читать асинхронно, не удерживая воркер рантайма"
+    );
+    assert!(
+        !mod_src.contains("std::fs::read("),
+        "синхронного чтения файла в tokio-территории быть не должно"
+    );
+    assert!(
+        mod_src.contains("cmd_tx.send(XmppCommand::FileTransfer(loaded))"),
+        "загруженная команда обязана вернуться в ту же очередь, а не исполняться втихую"
+    );
+}
+
+#[tokio::test]
+async fn t_the_reader_refuses_to_bite_off_more_than_the_cap() {
+    let dir = tempfile::TempDir::with_prefix("xmpp-tui-cap-").unwrap();
+    let path = dir.path().join("grow.bin");
+    std::fs::write(&path, vec![7u8; 4096]).expect("фикстуру пишем");
+    // Потолок включительно — ещё не превышение.
+    let ok = crate::xmpp::read_capped(&path, 4096, "[account.upload].max_size")
+        .await
+        .expect("ровно кап — не превышение");
+    assert_eq!(ok.len(), 4096);
+    // Перебор — отказ с именем ключа: без него отказ неотладчив.
+    let err = crate::xmpp::read_capped(&path, 1024, "[account.upload].ibb_max_size")
+        .await
+        .expect_err("за кап пускать нельзя");
+    assert!(err.contains("[account.upload].ibb_max_size"), "{err}");
+    assert!(err.contains("1024"), "отказ обязан назвать кап: {err}");
+    // Ноль в конфиге значит «без потолка».
+    let free = crate::xmpp::read_capped(&path, 0, "max_size")
+        .await
+        .expect("нулевой кап — без лимита");
+    assert_eq!(free.len(), 4096);
+}
+
 #[test]
 fn t_the_ibb_branch_asks_the_config_rather_than_its_caller() {
     let mod_src = std::fs::read_to_string("src/xmpp/mod.rs").expect("источник читается");

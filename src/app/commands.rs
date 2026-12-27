@@ -1667,31 +1667,27 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                     .and_then(|t| t.parse::<xmpp_parsers::jid::Jid>().ok()),
             };
 
-            // Читаем файл в память
-            let data = match std::fs::read(path) {
-                Ok(d) => d,
-                Err(e) => {
-                    active_chat_log_mut(app).push(format!("⚠ Cannot read file: {e}"));
-                    return;
-                }
-            };
-
+            // Файл читает соединение, не GUI: цикл с отрисовкой не должен
+            // вставать на считывании десятков MiB — у MAM-страниц эта болезнь
+            // уже была (Ш23), теперь очередь файлов (Ш27). Сюда доехал только
+            // путь; metadata GUI проверил выше, остальное решит читатель.
             let id = format!(
                 "upload-{}",
                 UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             );
 
-            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot {
+            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlotPath {
                 id: id.clone(),
                 filename,
                 file_size,
                 mime_type,
-                data: std::sync::Arc::new(data),
+                path: path.to_path_buf(),
                 peer,
             });
 
             let _ = cmd_tx.send(cmd);
-            active_chat_log_mut(app).push(format!("→ Requesting upload slot (id={id})…"));
+            active_chat_log_mut(app)
+                .push(format!("→ Queued upload (id={id}) — file is read in the background"));
         }
         "/ft-status" => {
             let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::QueryStatus);
@@ -1793,14 +1789,6 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 return;
             }
 
-            let data = match std::fs::read(path) {
-                Ok(d) => d,
-                Err(e) => {
-                    active_chat_log_mut(app).push(format!("⚠ Cannot read file: {e}"));
-                    return;
-                }
-            };
-
             let filename = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1810,13 +1798,13 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
             // `jid` уходит в команду, а в журнал строку готовим заранее.
             let peer_label = jid.to_string();
 
-            // Размер чанка и лимит файла знает `[account.upload]` — их решает
-            // `ibb_start` на стороне транспорта. Здесь же жили хардкод «4096»
-            // и предупреждение про «10 MiB», расходившиеся с реальным лимитом.
-            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSend {
+            // Ни байта файла здесь: читает соединение (Ш27 — тот же класс,
+            // что Ш23 для MAM-страниц). Включённость транспорта и кап по
+            // размеру решит его сторона, до `<open/>`.
+            let cmd = XmppCommand::FileTransfer(crate::xep_0363::FtCommand::IbbSendPath {
                 peer: jid,
-                data,
                 filename,
+                path: path.to_path_buf(),
             });
             let _ = cmd_tx.send(cmd);
             active_chat_log_mut(app).push(format!("→ Starting IBB transfer to {peer_label}…"));
@@ -2439,7 +2427,7 @@ mod tests {
 
         let cmds = drain_commands(&mut rx);
         let filename = cmds.iter().find_map(|c| match c {
-            XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlot { filename, .. }) => {
+            XmppCommand::FileTransfer(crate::xep_0363::FtCommand::RequestSlotPath { filename, .. }) => {
                 Some(filename.clone())
             }
             _ => None,

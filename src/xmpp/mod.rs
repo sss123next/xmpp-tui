@@ -588,6 +588,9 @@ impl XmppClient {
     ) -> (Self, mpsc::UnboundedReceiver<XmppEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        // Читателю файла (Ш27) нужен свой конец того же канала: он доносит
+        // уже загруженный байты-вариант команды в общую очередь.
+        let ft_cmd_tx = cmd_tx.clone();
 
         let history_clone = history.clone();
         tokio::spawn(async move {
@@ -601,6 +604,7 @@ impl XmppClient {
                 password: &password,
                 event_tx: &event_tx,
                 cmd_rx,
+                cmd_tx: ft_cmd_tx,
                 history,
                 initial_show,
                 initial_status,
@@ -695,6 +699,9 @@ struct Attempt<'a> {
     password: &'a str,
     event_tx: &'a mpsc::UnboundedSender<XmppEvent>,
     cmd_rx: mpsc::UnboundedReceiver<XmppCommand>,
+    /// Клон передатчика в ту же очередь: читатель пути (Ш27) возвращает
+    /// загруженную команду тем же путём, каким её прислал GUI.
+    cmd_tx: mpsc::UnboundedSender<XmppCommand>,
     history: Arc<Mutex<History>>,
     initial_show: Option<String>,
     initial_status: Option<String>,
@@ -713,6 +720,7 @@ fn run_attempt<'c, 'a>(
         password,
         event_tx,
         cmd_rx,
+        cmd_tx,
         history,
         initial_show,
         initial_status,
@@ -725,6 +733,7 @@ fn run_attempt<'c, 'a>(
             password,
             event_tx,
             cmd_rx,
+            cmd_tx,
             history,
             initial_show.as_deref(),
             initial_status.as_deref(),
@@ -1033,11 +1042,13 @@ pub(crate) fn next_message_id() -> String {
 /// Всё, что переживает перезапуск после паники (F9), здесь занято, а не
 /// передано по значению: канал команд живёт у надзора (`supervise`) и
 /// передаётся на каждую попытку занятым.
+#[allow(clippy::too_many_arguments)] // каналы надзора дороже порога; разбор — `Attempt`
 async fn run(
     account: &AccountConfig,
     password: &str,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<XmppCommand>,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
     history: &Arc<Mutex<History>>,
     initial_show: Option<&str>,
     initial_status: Option<&str>,
@@ -1719,7 +1730,7 @@ async fn run(
                         }
                         Some(XmppCommand::FileTransfer(cmd)) => {
                             handle_ft_command(
-                                cmd, &mut client, event_tx, &mut ft_state,
+                                cmd, &mut client, event_tx, cmd_tx, &mut ft_state,
                                 &account.upload, history, &account.jid,
                             ).await;
                         }
@@ -4880,8 +4891,155 @@ async fn handle_ft_iq(
     }
 }
 
+/// Прочитать файл с потолком: `cap` байт, 0 — без потолка. Перебор
+/// означает, что файл вырос между metadata и чтением, — локальный кап
+/// существует именно ради памяти, поэтому лишнего не дочитываем.
+pub(crate) async fn read_capped(
+    path: &std::path::Path,
+    cap: u64,
+    cap_label: &str,
+) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let shown = path.display();
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| format!("Cannot open '{shown}': {e}"))?;
+    let mut buf: Vec<u8> = Vec::new();
+    let read = if cap > 0 {
+        tokio::io::AsyncReadExt::take(&mut file, cap + 1)
+            .read_to_end(&mut buf)
+            .await
+    } else {
+        file.read_to_end(&mut buf).await
+    }
+    .map_err(|e| format!("Cannot read '{shown}': {e}"))?;
+    if cap > 0 && read as u64 > cap {
+        return Err(format!(
+            "File outgrew {cap_label} = {cap} bytes while being read ({read} bytes so far)"
+        ));
+    }
+    Ok(buf)
+}
+
+/// Читатель path-команд: файл грузится отдельной задачей — воркер во время
+/// чтения свободен рантайму, событийный цикл не ждёт, GUI не участвует
+/// вовсе (Ш27; у MAM-страниц тот же диагноз был в Ш23). Исход исхода
+/// решает вызвавшая ветка: `report` приходит из task'а.
+fn spawn_file_reader(
+    path: std::path::PathBuf,
+    cap: u64,
+    cap_label: &'static str,
+    report: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        report(read_capped(&path, cap, cap_label).await);
+    });
+}
+
 /// Обработать команду файлообмена (HTTP Upload / IBB).
+///
+/// Файл — гость с диска, не из GUI-кучи: GUI присылает путь (Ш27), а
+/// path-варианты команд здесь же превращаются в байтовые — читатель доносит
+/// загруженное в ту же очередь, каким путём пришла команда из GUI.
+#[allow(clippy::too_many_arguments)] // канал команд пришёл в довесок к каналу событий
 async fn handle_ft_command(
+    cmd: FtCommand,
+    client: &mut Client,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
+    ft_state: &mut xep_0363::FtState,
+    upload_config: &crate::config::UploadConfig,
+    history: &Arc<Mutex<History>>,
+    local_jid: &str,
+) {
+    match cmd {
+        FtCommand::RequestSlotPath { id, filename, file_size: _, mime_type, path, peer } => {
+            // Кап держит читатель: metadata отдельно не спрашиваем, иначе
+            // между проверкой и чтением файл мог вырасти за кап, а деньги
+            // (память) платятся именно на чтении.
+            let event_tx = event_tx.clone();
+            let cmd_tx = cmd_tx.clone();
+            spawn_file_reader(path, upload_config.max_size, "[account.upload].max_size", move |outcome| match outcome {
+                Ok(data) => {
+                    let loaded = FtCommand::RequestSlot {
+                        id: id.clone(),
+                        filename,
+                        file_size: data.len() as u64,
+                        mime_type,
+                        data: std::sync::Arc::new(data),
+                        peer,
+                    };
+                    if cmd_tx.send(XmppCommand::FileTransfer(loaded)).is_err() {
+                        let _ = event_tx.send(XmppEvent::FileTransfer(
+                            FtEvent::UploadSlotFailed {
+                                id,
+                                error: xep_0363::UploadSlotError::Other {
+                                    condition: "service-unavailable".into(),
+                                    text: "connection task is gone — upload dropped".into(),
+                                },
+                            },
+                        ));
+                    }
+                }
+                Err(reason) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(
+                        FtEvent::UploadSlotFailed {
+                            id,
+                            error: xep_0363::UploadSlotError::Other {
+                                condition: "internal-server-error".into(),
+                                text: reason,
+                            },
+                        },
+                    ));
+                }
+            });
+        }
+        FtCommand::IbbSendPath { peer, filename, path } => {
+            // Отказ по конфигу — до всякого чтения: `ibb_start(…, 0)`
+            // проверяет включённость (нулевой размер кап не пересекает),
+            // а размер досмотрит читатель со ссылкой на кап.
+            if let Err(reason) = xep_0363::ibb_start(upload_config, 0) {
+                let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::IbbSessionFailed {
+                    sid: String::new(),
+                    error: reason,
+                }));
+                return;
+            }
+            let event_tx = event_tx.clone();
+            let cmd_tx = cmd_tx.clone();
+            spawn_file_reader(path, upload_config.ibb_max_size, "[account.upload].ibb_max_size", move |outcome| match outcome {
+                Ok(data) => {
+                    let loaded = FtCommand::IbbSend {
+                        peer: peer.clone(),
+                        data,
+                        filename,
+                    };
+                    if cmd_tx.send(XmppCommand::FileTransfer(loaded)).is_err() {
+                        let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::IbbSessionFailed {
+                            sid: String::new(),
+                            error: "connection task is gone — transfer dropped".into(),
+                        }));
+                    }
+                }
+                Err(reason) => {
+                    let _ = event_tx.send(XmppEvent::FileTransfer(FtEvent::IbbSessionFailed {
+                        sid: String::new(),
+                        error: reason,
+                    }));
+                }
+            });
+        }
+        other => {
+            ft_transfer_loaded(
+                other, client, event_tx, ft_state, upload_config, history, local_jid,
+            ).await;
+        }
+    }
+}
+
+/// Пересылка уже загруженного файла (Ш27): путь отработал читателя, в
+/// команде байты — сюда GUI не заглядывает, и диска отсюда не видим.
+async fn ft_transfer_loaded(
     cmd: FtCommand,
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
@@ -5119,6 +5277,9 @@ async fn handle_ft_command(
                 },
             ));
         }
+        // Path-варианты (Ш27) отработал читатель выше: сюда доезжают только
+        // байты. Пути отсюда не видно — и видеть не должно.
+        FtCommand::RequestSlotPath { .. } | FtCommand::IbbSendPath { .. } => {}
     }
 }
 
