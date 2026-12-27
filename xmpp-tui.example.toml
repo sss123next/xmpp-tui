@@ -51,6 +51,16 @@ password_command = ["secret-tool", "lookup", "xmpp-tui password"]
   # Pins need "required"/"opportunistic": with tls = "disabled" the certificate
   # is not checked at all, so pins would be silently dead — xmpp-tui warns about
   # that combination instead of pretending to enforce it.
+  # The same list also covers the HTTPS PUT of HTTP Upload (XEP-0363), with one
+  # deliberate twist: there a pin is the *root* of trust, not a check layered on
+  # the system roots. The PUT accepts the server only when its leaf or any
+  # certificate it presents matches a pin, and validates name, expiry and
+  # signatures against those presented certificates alone — the OS trust store
+  # never enters. A private-CA upload service therefore works from a pin alone,
+  # with nothing installed into the system store; with no pins configured the
+  # PUT trusts the system store like any HTTPS client. Mind the asymmetry with
+  # c2s: there the chain must still build from the system roots and only the
+  # leaf can be pinned, so pinning a CA fingerprint is a PUT-only trick.
   # tls_pins = ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
   # Trust On First Use: automatically learn and verify certificate fingerprints.
   # With tls_tofu = true and no tls_pins, xmpp-tui probes the certificate, shows

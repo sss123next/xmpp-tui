@@ -5,6 +5,10 @@
 //! Коннектор повторяет логику STARTTLS, но после штатной проверки цепочки
 //! доверия дополнительно сверяет SHA-256 сертификата сервера с переданным
 //! списком отпечатков (формат `sha256:<base64>`).
+//!
+//! HTTPS PUT файлообмена (XEP-0363) читает тот же список иначе: там пин —
+//! основание доверия, а не надстройка над системными корнями, см.
+//! [`PinTrustCertVerifier`].
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -36,10 +40,19 @@ use crate::history::History;
 // ---------------------------------------------------------------------------
 
 /// Ошибка несовпадения отпечатка сертификата.
-#[derive(Debug)]
 pub struct PinMismatchError {
     expected: Vec<String>,
     got: String,
+}
+
+impl fmt::Debug for PinMismatchError {
+    /// Rustls печатает `CertificateError::Other` отладочным дампом, не
+    /// спрашивая `Display`: без пересылки человек увидел бы
+    /// `Other(OtherError(PinMismatchError { expected: [...], got: ... }))`
+    /// там, где обещана внятная причина подмены.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 impl fmt::Display for PinMismatchError {
@@ -243,14 +256,19 @@ impl ServerCertVerifier for PinnedCertVerifier {
     }
 }
 
-/// Вычислить SHA-256 отпечаток DER-сертификата и сверить со списком.
-fn check_pin(cert: &CertificateDer<'_>, pins: &[String]) -> Result<(), rustls::Error> {
+/// SHA-256 отпечаток DER-сертификата в формате пина: `sha256:<base64>`.
+fn fingerprint(cert: &CertificateDer<'_>) -> String {
     use base64::Engine;
     let hash = Sha256::digest(cert.as_ref());
-    let got = format!(
+    format!(
         "sha256:{}",
         base64::engine::general_purpose::STANDARD.encode(hash)
-    );
+    )
+}
+
+/// Вычислить SHA-256 отпечаток DER-сертификата и сверить со списком.
+fn check_pin(cert: &CertificateDer<'_>, pins: &[String]) -> Result<(), rustls::Error> {
+    let got = fingerprint(cert);
 
     if pins.iter().any(|p| p == &got) {
         Ok(())
@@ -259,6 +277,33 @@ fn check_pin(cert: &CertificateDer<'_>, pins: &[String]) -> Result<(), rustls::E
             rustls::CertificateError::Other(rustls::OtherError(Arc::new(PinMismatchError {
                 expected: pins.to_vec(),
                 got,
+            }))),
+        ))
+    }
+}
+
+/// Сверка для доверия по пину: отпечаток обязан совпасть с листом **или** с
+/// любым сертификатом присланной цепочки — якорем приватного CA обычно пинуют
+/// именно корень, а не лист. Промах описывает лист: человек смотрит на то, что
+/// сервер предъявил этому хосту, и `got` должен быть тем, что он увидит в
+/// журнале при первом честном отказе.
+fn check_chain_pin(
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+    pins: &[String],
+) -> Result<(), rustls::Error> {
+    let leaf = fingerprint(end_entity);
+    let hit = pins.iter().any(|p| {
+        *p == leaf || intermediates.iter().any(|cert| *p == fingerprint(cert))
+    });
+
+    if hit {
+        Ok(())
+    } else {
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Other(rustls::OtherError(Arc::new(PinMismatchError {
+                expected: pins.to_vec(),
+                got: leaf,
             }))),
         ))
     }
@@ -277,6 +322,101 @@ fn build_pinned_client_config(pins: Vec<String>) -> Result<ClientConfig, rustls:
         .build()
         .map_err(|e| rustls::Error::General(format!("TLS verifier build error: {e:?}")))?;
     let verifier = Arc::new(PinnedCertVerifier::new(inner, pins));
+
+    Ok(ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
+}
+
+/// Верификатор, в котором совпавший отпечаток — не надстройка над chain-
+/// проверкой, а само основание доверия. Для HTTP PUT (XEP-0363).
+///
+/// [`PinnedCertVerifier`] на c2s сначала требует цепочку, построенную к
+/// системным корням, и лишь сверху сверяет пин: при собственном CA, корня
+/// которого нет в системном хранилище, соединение умирает ещё до проверки
+/// пина, и пин не спасает ничего. Здесь доверие устроено наоборот: если
+/// отпечаток предъявленного сертификата (листа или любого сертификана
+/// присланной цепочки) лежит в `pins`, якорем доверия становится тот сам
+/// сертификат, который сервер предъявил, — обычная `WebPkiServerVerifier`
+/// сверяет цепочку, имя хоста, срок действия и подписи уже по нему.
+/// Несовпадение пина отклоняет соединение даже при прошедшей цепочке:
+/// пин сужает доверие и никогда не расширяет его обратно.
+#[derive(Debug)]
+pub struct PinTrustCertVerifier {
+    pins: Vec<String>,
+    /// Нужен только для проверки подписей рукопожатия — хранилище корней
+    /// в ней не участвует.
+    inner: Arc<dyn ServerCertVerifier>,
+}
+
+impl PinTrustCertVerifier {
+    pub fn new(inner: Arc<dyn ServerCertVerifier>, pins: Vec<String>) -> Self {
+        Self { pins, inner }
+    }
+}
+
+impl ServerCertVerifier for PinTrustCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // 1. Доверие выдаётся ровно этим предъявленным сертификатом.
+        check_chain_pin(end_entity, intermediates, &self.pins)?;
+
+        // 2. Якорь доверия — предъявленные сертификаты. Самоподписанный лист
+        //    проходит как непосредственно доверенный якорь; лист, выпущенный
+        //    промежуточным CA, требует присланной сервером цепочки до него.
+        //    Имя хоста, сроки и подписи по-прежнему проверяет webpki — пин
+        //    меняет основание доверия, но не объём проверки.
+        let mut roots = RootCertStore::empty();
+        let _ = roots.add(end_entity.clone());
+        for cert in intermediates {
+            let _ = roots.add(cert.clone());
+        }
+        let verifier = WebPkiServerVerifier::builder(Arc::new(roots))
+            .build()
+            .map_err(|e| rustls::Error::General(format!("TLS verifier build error: {e:?}")))?;
+
+        verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// rustls `ClientConfig` для HTTP PUT: доверие эндпоинту выдаётся только
+/// списком `pins` — системные корни в проверке не участвуют.
+pub fn build_upload_client_config(pins: Vec<String>) -> Result<ClientConfig, rustls::Error> {
+    // `inner` собирается на системных корнях ради одних лишь сигнатурных
+    // хелперов: их проверка корневое хранилище не касается.
+    let inner = WebPkiServerVerifier::builder(Arc::new(root_store_from_system()))
+        .build()
+        .map_err(|e| rustls::Error::General(format!("TLS verifier build error: {e:?}")))?;
+    let verifier = Arc::new(PinTrustCertVerifier::new(inner, pins));
 
     Ok(ClientConfig::builder()
         .dangerous()
@@ -1020,6 +1160,132 @@ mod tests {
         assert!(
             !matches!(err, rustls::Error::InvalidCertificate(_)),
             "сломанный диск — не подмена; сваливать их в один тип нельзя: {err}"
+        );
+    }
+
+    // ── HTTP PUT: доверие по пину (XEP-0363) ────────────────────────────────
+
+    /// Заглушка для поля `inner`: в этих тестах сигнатурные хелперы не
+    /// вызываются — отказ рождается либо в `check_pin`, либо на разборе
+    /// мусорной цепочки внутри собственного верификатора. Держать ради
+    /// конструкции настоящего `WebPkiServerVerifier` нельзя: он отказывается
+    /// строиться на пустом хранилище (`NoRootAnchors`), а тянуть системные
+    /// корни в тест — значит делать его зависимым от машины.
+    #[derive(Debug)]
+    struct StubVerifier;
+    impl ServerCertVerifier for StubVerifier {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            unreachable!("пин-проверка не делегирует inner цепочку")
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("stub".into()))
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("stub".into()))
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            Vec::new()
+        }
+    }
+
+    /// Бинарь ставит ring в `main`, но либовые тесты его не исполняют: без
+    /// провайдера `WebPkiServerVerifier::builder().build()` (вызывается внутри
+    /// `verify_server_cert` при совпавшем пине) паникует. Установка
+    /// идемпотентна и потокобезопасна — проигравший гонку глотает Err.
+    fn install_ring_once() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    /// Отпечаток не совпал: отказ наступает до разбора сертификата, а текст
+    /// называет фактический отпечаток — им и заполняют `tls_pins`.
+    #[test]
+    fn test_аплоад_отвергает_сертификат_не_из_пинов() {
+        install_ring_once();
+        let der = CertificateDer::from(vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        let verifier = PinTrustCertVerifier::new(Arc::new(StubVerifier), vec!["sha256:не-этот".into()]);
+        let name = ServerName::try_from(HOST.to_owned()).expect("DNS-имя");
+        let err = verifier
+            .verify_server_cert(&der, &[], &name, &[], UnixTime::now())
+            .expect_err("чужой отпечаток обязан отклонять, пока цепочку вообще не разбирали");
+        let text = err.to_string();
+        assert!(
+            text.contains("fingerprint mismatch"),
+            "причину отказа надо называть словом, а не кодом: {text}"
+        );
+        assert!(
+            text.contains(&fingerprint(&der)),
+            "без фактического отпечатка человеку нечем заполнить tls_pins: {text}"
+        );
+    }
+
+    /// Совпавший пин выпускает проверку к цепочке: мусорный сертификат его
+    /// не проходит, но падает уже webpki, а не сверка отпечатков — значит
+    /// пин своё решение вынес и не держит проверку на себе.
+    #[test]
+    fn test_аплоад_совпавший_пин_пропускает_к_цепочке() {
+        install_ring_once();
+        let der = CertificateDer::from(vec![0x00, 0x01, 0x02]);
+        let pins = vec![fingerprint(&der)];
+        let verifier = PinTrustCertVerifier::new(Arc::new(StubVerifier), pins);
+        let name = ServerName::try_from(HOST.to_owned()).expect("DNS-имя");
+        let err = verifier
+            .verify_server_cert(&der, &[], &name, &[], UnixTime::now())
+            .expect_err("мусор вместо DER цепочку не проходит");
+        assert!(
+            !err.to_string().contains("fingerprint mismatch"),
+            "пин уже совпал, дальнейший отказ — про цепочку, а не про отпечаток: {err}"
+        );
+    }
+
+    /// Пинуют обычно корень приватного CA, а не лист. Отпечаток любого
+    /// сертификана присланной цепочки должен выпускать проверку к разбору:
+    /// пин совпал с промежуточным, лист мусорный — падает webpki, но не
+    /// сверка отпечатков.
+    #[test]
+    fn test_аплоад_пин_цепочки_пропускает_к_цепочке() {
+        install_ring_once();
+        let leaf = CertificateDer::from(vec![0xAA, 0xBB]);
+        let root = CertificateDer::from(vec![0x10, 0x20, 0x30]);
+        let pins = vec![fingerprint(&root)];
+        let verifier = PinTrustCertVerifier::new(Arc::new(StubVerifier), pins);
+        let name = ServerName::try_from(HOST.to_owned()).expect("DNS-имя");
+        let err = verifier
+            .verify_server_cert(&leaf, std::slice::from_ref(&root), &name, &[], UnixTime::now())
+            .expect_err("лист — мусор, цепочка не соберётся");
+        assert!(
+            !err.to_string().contains("fingerprint mismatch"),
+            "пин совпал с корнем цепочки, доверие выдано; отказ про лист, а не про пин: {err}"
+        );
+    }
+
+    /// `check_pin` (путь c2s) сверяет ровно лист — это историческое и другое
+    /// поведение, чем у аплоада, и его нельзя случайно расширить на цепочку.
+    #[test]
+    fn test_пин_c2s_сверяет_только_лист() {
+        let leaf = CertificateDer::from(vec![0xDE, 0xAD]);
+        let root = CertificateDer::from(vec![0x01, 0x02]);
+        let err = check_pin(&leaf, &[fingerprint(&root)])
+            .expect_err("c2s не должен принимать пин корня вместо пина листа");
+        assert!(
+            err.to_string().contains("fingerprint mismatch"),
+            "отпечаток листа не в списке — это mismatch: {err}"
         );
     }
 }

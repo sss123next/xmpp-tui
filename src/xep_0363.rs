@@ -239,6 +239,10 @@ pub struct FtState {
     /// Счётчик id зондов. Машина discovery обязана быть чистой — общего
     /// атомарного `PING_COUNTER` и времени в ней быть не должно.
     pub probe_seq: u64,
+    /// `account.network.tls_pins` — HTTPS PUT доверяет только этим
+    /// отпечаткам; пустой список оставляет политике reqwest решать по
+    /// системным корням (см. `tofu::PinTrustCertVerifier`).
+    pub upload_tls_pins: Vec<String>,
 }
 
 impl FtState {
@@ -255,6 +259,7 @@ impl FtState {
             upload_probes: HashMap::new(),
             upload_last_error: None,
             probe_seq: 0,
+            upload_tls_pins: Vec::new(),
         }
     }
 

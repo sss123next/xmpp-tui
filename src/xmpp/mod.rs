@@ -1246,6 +1246,10 @@ async fn run(
         // Состояние файлообмена (HTTP Upload / IBB).
         let mut ft_state = xep_0363::FtState::new();
         ft_state.upload_service = account.upload.service.clone();
+        // HTTPS PUT проверяет сертификат по тем же пинам, что и соединение,
+        // но доверяет им как основанию, а не как надстройке — иначе аплоад
+        // на собственный CA падал бы, требуя ещё и системного хранилища.
+        ft_state.upload_tls_pins = account.network.tls_pins.clone();
 
         'connection: loop {
             tokio::select! {
@@ -4800,13 +4804,16 @@ async fn handle_ft_iq(
                         let get_url = slot.get_url.clone();
                         let peer = pending.peer.clone();
                         let id = id.clone();
+                        let tls_pins = ft_state.upload_tls_pins.clone();
                         // Уведомляем TUI о начале PUT
                         let _ = event_tx.send(XmppEvent::FileTransfer(
                             FtEvent::UploadPutStarted { id: id.clone() },
                         ));
 
                         tokio::spawn(async move {
-                            match perform_http_put(&slot, &pending.data, &pending.mime_type).await {
+                            match perform_http_put(&slot, &pending.data, &pending.mime_type, &tls_pins)
+                                .await
+                            {
                                 Ok(()) => {
                                     tracing::info!("HTTP Upload successful: {get_url}");
                                     let _ = tx.send(XmppEvent::FileTransfer(
@@ -5116,10 +5123,15 @@ async fn handle_ft_command(
 }
 
 /// Выполнить HTTP PUT для загрузки файла по полученному слоту (XEP-0363 §4-5).
+///
+/// `tls_pins` — `account.network.tls_pins`: непустой список делает единственным
+/// основанием доверия HTTPS-эндпоинту совпадение отпечатка листа (см.
+/// `tofu::PinTrustCertVerifier`); пустой оставляет штатную проверку цепочки.
 async fn perform_http_put(
     slot: &xep_0363::UploadSlot,
     data: &[u8],
     mime_type: &str,
+    tls_pins: &[String],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Адрес слота приходит от компонента, а PUT несёт тело файла: «слот» на
     // 169.254.169.254 или file:// — готовая экзфильтрация, поэтому адрес
@@ -5131,9 +5143,18 @@ async fn perform_http_put(
     // есть сервер своими руками просит отвезти файл ещё куда-то. По умолчанию
     // reqwest делает до 10 переходов (Red-прогон: 11 соединений, ни ошибки, ни
     // следа в журнале).
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none());
+    if !tls_pins.is_empty() {
+        // Конфиг rustls попадает в reqwest через `impl Any`-даункаст: если
+        //reqwest когда-нибудь соберётся с другой версией rustls, чем наша
+        // (tokio-xmpp её же отдаёт), даункаст промахнётся и build() честно
+        // ошибётся — тихого откатывания к системным корням тут быть не может.
+        let config = crate::tofu::build_upload_client_config(tls_pins.to_vec())
+            .map_err(|e| std::io::Error::other(format!("upload TLS config: {e}")))?;
+        builder = builder.use_preconfigured_tls(config);
+    }
+    let client = builder.build()?;
 
     let mut req = client
         .put(target)
@@ -9017,7 +9038,7 @@ line 3</body>
     async fn put_не_делает_второго_запроса_на_редирект() {
         let server = RedirectServer::start();
         let slot = server.slot();
-        let _ = perform_http_put(&slot, "тело файла".as_bytes(), "text/plain").await;
+        let _ = perform_http_put(&slot, "тело файла".as_bytes(), "text/plain", &[]).await;
         assert_eq!(
             server.served(),
             1,
@@ -9029,7 +9050,7 @@ line 3</body>
     async fn put_на_редирект_объясняет_отказ_а_не_молчит() {
         let server = RedirectServer::start();
         let slot = server.slot();
-        let err = perform_http_put(&slot, "тело файла".as_bytes(), "text/plain")
+        let err = perform_http_put(&slot, "тело файла".as_bytes(), "text/plain", &[])
             .await
             .expect_err("307 — не успех загрузки");
         let text = err.to_string();
