@@ -744,6 +744,10 @@ pub struct App {
     /// OX (XEP-0373) — результат последней проверки подписи по JID отправителя.
     /// Используется для показа 🔑/⚠ на сообщениях в чате.
     pub ox_sig_status: std::collections::HashMap<String, bool>,
+    /// OX (XEP-0373) — кому уже сказали «сообщение не расшифровано». Выкладка
+    /// архива приносит нечитаемый шифротекст пачкой: вешать предупреждение на
+    /// каждую строку означало бы утопить ленту в одном и том же.
+    pub ox_undecryptable_warned: std::collections::HashSet<String>,
     /// Команда `/quit` попросила завершиться. Цикл `run_loop` смотрит на этот
     /// флаг и выходит штатно, через `TerminalGuard::restore`: `process::exit`
     /// минует и restore, и `Drop`, оставляя терминал в raw mode и alternate
@@ -951,6 +955,7 @@ impl App {
             ox_fingerprint: None,
             ox_cached_keys: Vec::new(),
             ox_sig_status: std::collections::HashMap::new(),
+            ox_undecryptable_warned: std::collections::HashSet::new(),
             quit_requested: false,
             cmd_tx: None,
             mam_engine: MamEngine::new(MamConfig {

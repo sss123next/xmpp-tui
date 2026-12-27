@@ -398,23 +398,108 @@ pub fn build_ox_element(payload_bytes: &[u8]) -> minidom::Element {
 ///
 /// Возвращает `Some(decoded_bytes)` если найден валидный `<openpgp>` с payload.
 pub fn extract_ox_payload(msg: &xmpp_parsers::message::Message) -> Option<Vec<u8>> {
-    use base64::Engine;
-
     for el in &msg.payloads {
-        if !el.is("openpgp", xmpp_parsers::ns::OX) {
-            continue;
-        }
-        for child in el.children() {
-            if child.is("payload", xmpp_parsers::ns::OX) {
-                let b64 = child.text();
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b64.trim())
-                    .ok()?;
-                return Some(bytes);
-            }
+        if let Some(blob) = ox_payload_from_element(el) {
+            return Some(blob);
         }
     }
     None
+}
+
+/// То же для произвольного узла `<openpgp/>`.
+///
+/// Отдельная функция потому, что архивная реплика (XEP-0313) лежит не в
+/// `msg.payloads`, а в дереве `<result/><forwarded/>` — до неё надо дотянуться
+/// из извлекателя архива, иначе расшифровка опоздала бы и к показу, и к хранению.
+pub fn ox_payload_from_element(el: &minidom::Element) -> Option<Vec<u8>> {
+    use base64::Engine;
+
+    if !el.is("openpgp", xmpp_parsers::ns::OX) {
+        return None;
+    }
+    for child in el.children() {
+        if child.is("payload", xmpp_parsers::ns::OX) {
+            let b64 = child.text();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .ok()?;
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Разбор `<openpgp>` входящего сообщения
+// ---------------------------------------------------------------------------
+
+/// Что лежит в `<openpgp>`: detached-подпись или шифротекст.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OxPayloadKind {
+    /// Тег 2 — Signature Packet: подпись под открытым `<body/>`.
+    Signature,
+    /// Тег 1/3/17/18 — PKESK/SKESK/SEIPD/AEAD: внутри тело сообщения.
+    Encrypted,
+    /// Не OpenPGP-пакет вовсе (или блок обрезан): разбирать нечего.
+    Unknown,
+}
+
+/// Классифицировать OpenPGP-блоб по тегу первого пакета (RFC 4880 §4.2).
+///
+/// «Попробовать декрипт и посмотреть, что выйдет» здесь нельзя: входящая
+/// detached-подпись под этим `from` провалилась бы в дешифровку и вылезла
+/// `⚠ signature INVALID`, а шифротекст ушёл бы в ленту base64-мусором.
+/// Заголовок пакета: бит 7 = 1, бит 6 различает старый формат (тег в битах
+/// 5-2) и новый (тег в битах 5-0).
+pub fn ox_payload_kind(blob: &[u8]) -> OxPayloadKind {
+    let Some(&first) = blob.first() else {
+        return OxPayloadKind::Unknown;
+    };
+    if first & 0x80 == 0 {
+        return OxPayloadKind::Unknown;
+    }
+    let tag = if first & 0x40 != 0 {
+        first & 0x3f
+    } else {
+        (first >> 2) & 0x0f
+    };
+    match tag {
+        2 => OxPayloadKind::Signature,
+        1 | 3 | 17 | 18 => OxPayloadKind::Encrypted,
+        _ => OxPayloadKind::Unknown,
+    }
+}
+
+/// Что удалось сделать с `<openpgp>` входящего сообщения.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OxIncoming {
+    /// Контейнера нет, или в нём подпись: тело показывают как есть.
+    Untouched,
+    /// Шифротекст прочитан: в ленту и в историю нести надо `text`, а не `<body/>`.
+    Decrypted(OxDecrypted),
+    /// Шифротекст не читается; `reason` — человеку в статус, а не в `debug!`.
+    Undecryptable(String),
+}
+
+/// Расшифровать `<openpgp>` входящего сообщения, если там шифротекст.
+///
+/// `sender_armor` — ключ автора сообщения (для своей станции — наш собственный:
+/// шифруем и подписываем себя сами). Подпись сверяется именно с ним: спека
+/// привязывает адрес атрибутами content element, мы привязываем ключом.
+///
+/// Принимает уже вынутый блоб, а не станс: станции приходят тремя путями
+/// (живой, carbon, архив), и у архивной реплики станса как такового нет.
+pub fn ox_incoming(blob: &[u8], mgr: &OxManager, sender_armor: Option<&str>) -> OxIncoming {
+    if ox_payload_kind(blob) != OxPayloadKind::Encrypted {
+        return OxIncoming::Untouched;
+    }
+    match mgr.decrypt(blob, sender_armor) {
+        Ok(plain) => OxIncoming::Decrypted(plain),
+        Err(e) => {
+            tracing::debug!("OX decrypt failed: {e}");
+            OxIncoming::Undecryptable(e.to_string())
+        }
+    }
 }
 
 /// Из уведомления PEP о публичном ключе вынуть (отпечаток, ASCII-armor).
@@ -1033,5 +1118,103 @@ mod tests {
             alice.encrypt("не бронированный ключ", "текст").is_err(),
             "нераспарсившийся armor собеседника не должен проходить"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // «Подпись или шифротекст?» и входящий путь
+    // -----------------------------------------------------------------------
+
+    /// Станс, как он приходит по сети: заглушка в `<body/>` + `<openpgp>`.
+    fn ox_message(blob: &[u8]) -> xmpp_parsers::message::Message {
+        use std::str::FromStr;
+        use xmpp_parsers::jid::Jid;
+        use xmpp_parsers::message::Message;
+        let mut msg = Message::new(Some(Jid::from_str("peer@example.org").unwrap()));
+        msg.bodies
+            .insert(Default::default(), "This message is OpenPGP-encrypted.".into());
+        msg.payloads.push(build_ox_element(blob));
+        msg
+    }
+
+    /// Боевой путь целиком: вынуть блоб из станса и разобрать его — иначе
+    /// тест проверял бы дешифровку в отрыве от извлекателя.
+    fn open_in(
+        msg: &xmpp_parsers::message::Message,
+        mgr: &OxManager,
+        armor: Option<&str>,
+    ) -> OxIncoming {
+        let blob = extract_ox_payload(msg).expect("в стансе есть <openpgp>");
+        ox_incoming(&blob, mgr, armor)
+    }
+
+    #[test]
+    fn test_a_signature_and_a_ciphertext_are_told_apart_by_their_packet_tag() {
+        let (alice, _da) = keyed("kind-alice");
+        let (bob, _db) = keyed("kind-bob");
+        let sig = alice.sign("тело".as_bytes()).expect("подпись");
+        let enc = alice.encrypt(&bob.public_key_armored().unwrap(), "тело").unwrap();
+
+        assert_eq!(ox_payload_kind(&sig), OxPayloadKind::Signature);
+        assert_eq!(ox_payload_kind(&enc), OxPayloadKind::Encrypted);
+        let junk: Vec<&[u8]> = vec![&[], &[0x00], b"junk", "мусор".as_bytes()];
+        for case in junk {
+            assert_eq!(
+                ox_payload_kind(case),
+                OxPayloadKind::Unknown,
+                "мусор не обязан притвораться OpenPGP"
+            );
+        }
+    }
+
+    #[test]
+    fn test_incoming_ciphertext_arrives_as_plaintext() {
+        let (alice, _da) = keyed("in-alice");
+        let (bob, _db) = keyed("in-bob");
+        let alice_armor = alice.public_key_armored().unwrap();
+        let blob = alice
+            .encrypt(&bob.public_key_armored().unwrap(), "тайное тело")
+            .unwrap();
+
+        match open_in(&ox_message(&blob), &bob, Some(&alice_armor)) {
+            OxIncoming::Decrypted(d) => {
+                assert_eq!(d.text, "тайное тело");
+                assert!(d.signature_ok);
+            }
+            other => panic!("шифротекст не расшифровался: {other:?}"),
+        }
+    }
+
+    /// Подписанные сообщения шлют все, кто поддерживает OX. Если бы классификатор
+    /// принял подпись за шифротекст, каждое такое сообщение получило бы
+    /// `⚠ signature INVALID` вместо 🔑 — ровно тот ложный флаг, из-за которого
+    /// верификации перестают доверять.
+    #[test]
+    fn test_incoming_signature_is_left_to_the_signature_path() {
+        let (alice, _da) = keyed("in-sig-alice");
+        let (bob, _db) = keyed("in-sig-bob");
+        let sig = alice.sign("подписанное тело".as_bytes()).unwrap();
+        assert_eq!(
+            open_in(&ox_message(&sig), &bob, None),
+            OxIncoming::Untouched,
+            "detached-подпись ушла в путь дешифровки"
+        );
+    }
+
+    /// «Сообщение не читается» обязано быть сказано человеку: молча показать
+    /// заглушку — значит дать собеседнику думать, что всё дошло.
+    #[test]
+    fn test_incoming_ciphertext_without_the_right_key_says_so() {
+        let (alice, _da) = keyed("in-nokey-alice");
+        let (carol, _dc) = keyed("in-nokey-carol");
+        let bob_key = {
+            let (bob, _db) = keyed("in-nokey-bob");
+            bob.public_key_armored().unwrap()
+        };
+        let blob = alice.encrypt(&bob_key, "не для Кэрол").unwrap();
+
+        match open_in(&ox_message(&blob), &carol, None) {
+            OxIncoming::Undecryptable(reason) => assert!(!reason.is_empty()),
+            other => panic!("нечитаемый шифротекст не назван: {other:?}"),
+        }
     }
 }

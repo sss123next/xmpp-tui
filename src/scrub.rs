@@ -260,6 +260,9 @@ pub fn scrub_event(event: &mut XmppEvent) {
             maybe_field(text);
         }
         XmppEvent::MamError { reason, .. } => clean(reason),
+        // Причина прилетает из разбора чужого блоба: какие именно байты
+        // попадут в текст ошибки OpenPGP — дело библиотеки, не наше.
+        XmppEvent::OxUndecryptable { reason, .. } => clean(reason),
         XmppEvent::Disconnected(reason) => clean(reason),
         XmppEvent::Error(reason) => clean(reason),
         XmppEvent::StanzaLogged { stanza } => clean(stanza),

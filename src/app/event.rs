@@ -1047,6 +1047,26 @@ impl App {
                         .push_message(status_idx, format!("⚠ {nick} OX signature INVALID"));
                 }
             }
+            XmppEvent::OxUndecryptable { from, reason } => {
+                // Заглушка из `<body/>` остаётся в ленте, но человек обязан
+                // понять её смысл: «доставлено и не читается» — это не
+                // потерянное сообщение и не молчание собеседника.
+                let from_str = from.to_string();
+                let bare = crate::xmpp::bare_key(&from_str);
+                if !self.ox_undecryptable_warned.insert(bare.clone()) {
+                    tracing::debug!("OX: {bare} не читается снова — не повторяемся");
+                    return;
+                }
+                let nick: &str = from.node().map(|n| n.as_ref()).unwrap_or(&from_str);
+                self.buffers.push_message(
+                    status_idx,
+                    format!("🔒 {nick} OpenPGP: сообщение не расшифровано — {reason}"),
+                );
+                self.buffers.push_message(
+                    status_idx,
+                    format!("   → /ox key {bare} — проверить, есть ли ключ собеседника"),
+                );
+            }
             XmppEvent::SmStatus { active, resumed } => {
                 self.sm_active = active;
                 if resumed {

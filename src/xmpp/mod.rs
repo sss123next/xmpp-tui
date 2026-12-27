@@ -43,7 +43,8 @@ use crate::history::{
     Author, Direction, History, IdKind, MessageId, SearchFilter, SearchResultItem,
 };
 use crate::xep_0373::{
-    build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored, OxManager,
+    build_ox_element, extract_ox_payload, extract_pep_public_key, fingerprint_of_armored,
+    ox_incoming, ox_payload_from_element, ox_payload_kind, OxIncoming, OxManager, OxPayloadKind,
 };
 
 /// Поисковый кеш на 20 запросов (FIFO). Ключ — строка запроса + фильтры.
@@ -238,6 +239,10 @@ pub enum XmppEvent {
     MoodReceived { from: Jid, mood: String, text: Option<String> },
     /// Результат OX-верификации входящего сообщения (XEP-0373).
     OxSignature { from: Jid, valid: bool, fingerprint: Option<String> },
+    /// В `<openpgp>` лежит шифротекст, который нечем прочесть (XEP-0373): нет
+    /// нужного ключа, блоб битый, ключ собеседника не совпадает с шифрованным.
+    /// Тело остаётся заглушкой, `reason` — человеку в статус-буфер.
+    OxUndecryptable { from: Jid, reason: String },
     /// Статус Stream Management (XEP-0198).
     SmStatus { active: bool, resumed: bool },
     /// Статус OpenPGP для XMPP (XEP-0373).
@@ -2085,7 +2090,9 @@ async fn handle_event(
                 });
             }
             match stanza {
-                Stanza::Message(msg) => {
+                // `mut`: расшифрованный plaintext подкладывается обратно в
+                // `bodies` — UI читает тело из станса, а не из события.
+                Stanza::Message(mut msg) => {
                     // MAM (XEP-0313) archived message?
                     if let Some(archived) = extract_mam_forwarded(&msg) {
                         let Archived {
@@ -2093,6 +2100,7 @@ async fn handle_event(
                             type_,
                             to,
                             body,
+                            ox,
                             ids,
                             stamp,
                             no_store,
@@ -2104,6 +2112,15 @@ async fn handle_event(
                         // при моём `from`), которую П.3 приносит второй запрос.
                         let (peer, mine, groupchat) =
                             archived_peer(&from, to.as_ref(), &type_, local_jid);
+                        // OX (XEP-0373): расшифровываем до дедупликации и
+                        // записи — в базу обязан лечь plaintext, иначе `/search`
+                        // и повторная выкладка показывали бы заглушку там, где
+                        // текст давным-давно читается.
+                        let body =
+                            match ox_open_incoming(ox, &from, mine, ox_state, event_tx) {
+                                Some(plain) => plain,
+                                None => body,
+                            };
                         // Разговор, который просили: `queryid` обёртки — id того
                         // `<iq/>`, на который сервер отвечает (XEP-0313 §6.3), а
                         // `mam_targets` помнит цель запроса под этим id. Реплика
@@ -2228,7 +2245,20 @@ async fn handle_event(
                             tracing::warn!("Carbon from {from} != our bare JID — forged, dropping");
                             return true;
                         }
-                        let Carbon { sent, inner, from, body, ids, stamp } = carbon;
+                        let Carbon { sent, inner, from, mut body, ids, stamp } = carbon;
+                        // OX (XEP-0373): шифротекст читаем до истории и ленты.
+                        // Для `<sent/>` автор станции — мы сами, поэтому и
+                        // проверяем её своим ключом (`sent`), а не ключом
+                        // собеседника: `from` здесь именно он.
+                        if let Some(plain) = ox_open_incoming(
+                            extract_ox_payload(&inner),
+                            &from,
+                            sent,
+                            ox_state,
+                            event_tx,
+                        ) {
+                            body = plain;
+                        }
                         // Для `<sent/>` собеседник — получатель моей же станции,
                         // для `<received/>` — автор. Направление раньше всегда было
                         // Incoming, и моя реплика с другого устройства уезжала в
@@ -2541,6 +2571,28 @@ async fn handle_event(
                                 msg.to.clone().unwrap_or_else(|| from.clone())
                             } else {
                                 from.clone()
+                            };
+                            // OX (XEP-0373): шифротекст читаем до истории и до
+                            // ленты — иначе и туда, и туда уехал бы base64 из
+                            // `<body/>`-заглушки. Plaintext возвращается в то же
+                            // тело и подкладывается в станс: UI берёт текст из
+                            // `msg.bodies`, а не из отдельного события.
+                            let body = match ox_open_incoming(
+                                extract_ox_payload(&msg),
+                                &from,
+                                mine,
+                                ox_state,
+                                event_tx,
+                            ) {
+                                Some(plain) => {
+                                    msg.bodies.clear();
+                                    msg.bodies.insert(
+                                        xmpp_parsers::message::Lang::default(),
+                                        plain.clone(),
+                                    );
+                                    plain
+                                }
+                                None => body,
                             };
                             // XEP-0334: `<no-store/>` — в историю не идёт, но в
                             // ленту идёт: просьба была о хранении, а не о
@@ -4094,6 +4146,10 @@ struct Archived {
     /// (`from`-то в архиве мой же JID).
     to: Option<Jid>,
     body: String,
+    /// `<openpgp>` архивной станции (XEP-0373), уже вынутый из `<forwarded/>`:
+    /// станса как такового у строки архива нет, а опоздать с контейнером —
+    /// значит показать и сохранить base64 вместо текста.
+    ox: Option<Vec<u8>>,
     /// Чем станза называет себя: её `@id`/`<origin-id>` плюс `<stanza-id>`
     /// обёртки `<forwarded>` — добавка к UID записи (XEP-0313 §4.2; сам UID —
     /// в `id` у `<result/>`).
@@ -4208,6 +4264,7 @@ fn extract_mam_forwarded(msg: &Message) -> Option<Archived> {
                             type_: msg_type,
                             to,
                             body,
+                            ox: msg_el.children().find_map(ox_payload_from_element),
                             ids,
                             stamp,
                             no_store: stanza_no_store(msg_el),
@@ -4523,6 +4580,62 @@ async fn enable_carbons(client: &mut Client) -> Result<(), Box<dyn std::error::E
 ///
 /// Используется в обоих путях: carbons (forwarded сообщение) и обычные
 /// сообщения. `body` — текст тела, `msg` — вся станция (для payload).
+/// Прочитать `<openpgp>` станции, если в нём шифротекст (XEP-0373).
+///
+/// Возвращает `Some(plaintext)`, когда контейнер был шифротекстом и прочитался:
+/// звать его надо **до** записи в историю и до публикации UI-события, иначе и
+/// туда, и туда уедет base64 из `<body/>`-заглушки, а расшифрованный текст не
+/// останется нигде. `None` — показать прежнее тело (контейнера нет, там
+/// подпись, либо прочесть нечем).
+///
+/// `mine` — станция наша (carbon `<sent/>`, эхо, наша же строка архива): такие
+/// проверяем собственным ключом, signcrypt шифрует и подписывает отправителя.
+/// Подпись проверенного чужого сообщения уходит тем же `OxSignature`, что и
+/// подпись открытая, — лента красит 🔑/⚠ их одинаково. Молча проглотать
+/// нечитаемый шифротекст нельзя: собеседник решил бы, что всё дошло.
+fn ox_open_incoming(
+    blob: Option<Vec<u8>>,
+    from: &Jid,
+    mine: bool,
+    ox_state: &OxState,
+    event_tx: &mpsc::UnboundedSender<XmppEvent>,
+) -> Option<String> {
+    let blob = blob?;
+    if !ox_state.is_active() {
+        return None;
+    }
+    let mgr = ox_state.manager.as_ref()?;
+    let sender_armor = if mine {
+        mgr.public_key_armored().ok()
+    } else {
+        ox_state.key_cache.get(&from.to_bare()).cloned()
+    };
+    match ox_incoming(&blob, mgr, sender_armor.as_deref()) {
+        OxIncoming::Untouched => None,
+        OxIncoming::Undecryptable(reason) => {
+            let _ = event_tx.send(XmppEvent::OxUndecryptable {
+                from: from.clone(),
+                reason,
+            });
+            None
+        }
+        OxIncoming::Decrypted(opened) => {
+            // Своему сообщению бейдж не нужен, а `ox_sig_status` ключуется по
+            // собеседнику: наша собственная подпись отравила бы разметку его
+            // реплик. И «подписи нет» не помечаем ⚠ — crypt-only от третьей
+            // реализации не означает «подпись не сошлась».
+            if !mine && opened.signer.is_some() {
+                let _ = event_tx.send(XmppEvent::OxSignature {
+                    from: from.clone(),
+                    valid: opened.signature_ok,
+                    fingerprint: opened.signer.clone(),
+                });
+            }
+            Some(opened.text)
+        }
+    }
+}
+
 fn check_ox_signature(
     msg: &Message,
     ox_state: &mut OxState,
@@ -4531,6 +4644,12 @@ fn check_ox_signature(
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
 ) {
     if let Some(ox_payload) = extract_ox_payload(msg) {
+        if ox_payload_kind(&ox_payload) == OxPayloadKind::Encrypted {
+            // Шифротекст разобран при извлечении тела (`ox_open_incoming`), и
+            // подпись там проверена внутри `decrypt`: верифицировать
+            // шифротекст как detached-подпись нечем.
+            return;
+        }
         if ox_state.is_active() {
             let bare_from = from.to_bare();
             if let Some(armored_key) = ox_state.key_cache.get(&bare_from) {
@@ -8102,6 +8221,155 @@ mod tests {
             "пустая строка «<alice@example.org> » — плохая замена ключу"
         );
         assert!(ox_state.key_cache.is_empty(), "без менеджера ключи в памяти не нужны");
+    }
+
+    // -------------------------------------------------------------------
+    // OX: входящий шифротекст (XEP-0373)
+    // -------------------------------------------------------------------
+
+    /// OX-профиль поверх ключей в tempdir: `OxState` собран вручную, чтобы
+    /// тест не генерировал ключи в `~/.config` живого пользователя.
+    fn ox_profile(who: &str) -> (OxState, TempDir) {
+        let dir = TempDir::with_prefix(format!("xmpp-tui-ox-{who}-")).unwrap();
+        let mut mgr = OxManager::open_at(dir.path()).expect("каталог ключей");
+        mgr.ensure_key().expect("ключ создан");
+        (
+            OxState {
+                enabled: true,
+                manager: Some(mgr),
+                key_cache: OxKeyCache::new(),
+            },
+            dir,
+        )
+    }
+
+    /// Текст, пришедший шифротекстом, обязан отдать текст и **ровно** один
+    /// вердикт подписи. Ложное `OxSignature { valid: false }` рядом с
+    /// расшифрованным телом — это ⚠ на строке, где всё сошлось; ровно из-за
+    /// таких ложных флагов верификации перестают читать.
+    #[test]
+    fn шифротекст_на_наш_ключ_отдаёт_текст_и_честь_подписанта() {
+        let (mut bob, _db) = ox_profile("bob");
+        let (alice, _da) = ox_profile("alice");
+        let alice_armor = alice.manager.as_ref().unwrap().public_key_armored().unwrap();
+        let blob = alice
+            .manager
+            .as_ref()
+            .unwrap()
+            .encrypt(
+                &bob.manager.as_ref().unwrap().public_key_armored().unwrap(),
+                "тайное тело",
+            )
+            .unwrap();
+        bob.key_cache.insert(
+            Jid::from_str("peer@example.org").unwrap().to_bare(),
+            alice_armor,
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let from = Jid::from_str("peer@example.org/телефон").unwrap();
+        let opened = ox_open_incoming(Some(blob), &from, false, &bob, &tx);
+        drop(tx);
+
+        assert_eq!(opened.as_deref(), Some("тайное тело"), "шифротекст не отдал текст");
+        let mut events: Vec<XmppEvent> = Vec::new();
+        while let Some(ev) = rx.blocking_recv() {
+            events.push(ev);
+        }
+        assert_eq!(events.len(), 1, "ленте нужен один вердикт, а не «текст + подозрение»");
+        match &events[0] {
+            XmppEvent::OxSignature { valid, fingerprint, .. } => {
+                assert!(valid, "подпись совпала с ключом собеседника, но помечена ⚠");
+                assert!(fingerprint.is_some(), "подписант назван отпечатком");
+            }
+            other => panic!("ожидался вердикт подписи, пришло {other:?}"),
+        }
+    }
+
+    /// Чужой шифротекст (не на наши ключи) — не «сообщение потерялось» и не
+    /// «подпись не совпала»: показать надо заглушку, а причину сказать один раз.
+    #[test]
+    fn шифротекст_не_на_наш_ключ_объясняется_и_не_врет_о_подписи() {
+        let (bob, _db) = ox_profile("bob-foreign");
+        let (alice, _da) = ox_profile("alice-foreign");
+        let carol_armor = {
+            let (carol, _dc) = ox_profile("carol-foreign");
+            carol.manager.unwrap().public_key_armored().unwrap()
+        };
+        let blob = alice
+            .manager
+            .as_ref()
+            .unwrap()
+            .encrypt(&carol_armor, "не для Боба")
+            .unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let from = Jid::from_str("peer@example.org").unwrap();
+        let opened = ox_open_incoming(Some(blob), &from, false, &bob, &tx);
+        drop(tx);
+
+        assert!(opened.is_none(), "не свой шифротекст не должен притворяться текстом");
+        let mut events: Vec<XmppEvent> = Vec::new();
+        while let Some(ev) = rx.blocking_recv() {
+            events.push(ev);
+        }
+        assert!(
+            matches!(events.first(), Some(XmppEvent::OxUndecryptable { reason, .. }) if !reason.is_empty()),
+            "нечитаемое сообщение обязано быть объяснено: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, XmppEvent::OxSignature { valid: false, .. })),
+            "не расшифрованное сообщение не бывает «подписанным неверно»: {events:?}"
+        );
+    }
+
+    /// Свою же станцию (`<sent/>`, эхо, наша строка архива) мы читаем своим
+    /// ключом — signcrypt шифрует и отправителя. Без этого carbon своей
+    /// зашифрованной реплики выглядел бы нечитаемым.
+    #[test]
+    fn свою_станцию_расшифровываем_собственным_ключом() {
+        let (me, _dm) = ox_profile("self");
+        let blob = me
+            .manager
+            .as_ref()
+            .unwrap()
+            .encrypt(
+                &me.manager.as_ref().unwrap().public_key_armored().unwrap(),
+                "эхо с телефона",
+            )
+            .unwrap();
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let peer = Jid::from_str("peer@example.org").unwrap();
+        let opened = ox_open_incoming(Some(blob), &peer, true, &me, &tx);
+
+        assert_eq!(opened.as_deref(), Some("эхо с телефона"));
+    }
+
+    /// Архивная строка приходит без станса (`<result/><forwarded/>`), поэтому
+    /// контейнер вынимается извлекателем архива: без него расшифровка опоздала
+    /// бы и к показу, и в `history.db`.
+    #[test]
+    fn архивная_строка_несёт_и_свой_openpgp_контейнер() {
+        let xml = r#"<message xmlns='jabber:client' to='me@example.org/laptop'>
+  <result xmlns='urn:xmpp:mam:2' queryid='q1' id='archive-1'>
+    <forwarded xmlns='urn:xmpp:forward:0'>
+      <message xmlns='jabber:client' type='chat' from='peer@example.org/mobile'>
+        <body>This message is OpenPGP-encrypted.</body>
+        <openpgp xmlns='urn:xmpp:openpgp:0'><payload>YWJjZA==</payload></openpgp>
+      </message>
+    </forwarded>
+  </result>
+</message>"#;
+        let msg = message_from_xml(xml);
+        let Archived { body, ox, .. } = extract_mam_forwarded(&msg).expect("архивная строка");
+
+        assert_eq!(body, "This message is OpenPGP-encrypted.");
+        assert_eq!(
+            ox.as_deref(),
+            Some("abcd".as_bytes()),
+            "в архиве base64 контейнера — клиент обязан и оттуда его вынуть"
+        );
     }
 
     // -------------------------------------------------------------------
