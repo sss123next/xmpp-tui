@@ -70,6 +70,19 @@ http_interfaces = {}
 https_interfaces = { "127.0.0.1", "::1" }
 https_ports = { 5280 }
 
+-- П.33: proxy65 (XEP-0065) — порты и интерфейсы ГЛОБАЛЬНО, не внутри его
+-- Component: portmanager читает `<service>_ports`/`_interfaces` из глобальной
+-- области, а в блоке компонента они испаряются молча — лог при старте писал
+-- «Activated service 'proxy65' on no ports», а станza activate отвечала
+-- item-not-found (проверено живьём 2026-12-27; mod_proxy65.lua:99 о том же
+-- предупреждает для легаси proxy65_port). Порт 5100, не канонические 5000:
+-- :5000 на этой машине занят чужим сервисом (владелец не виден ss).
+-- Интерфейсы — ГОЛЫЕ СТРОКИ, как c2s_interfaces: форма { address = "…" },
+-- которую обещают старые мансы, в 13.0.8 падает на старте
+-- («concatenate local 'addr' (a table value)», server_epoll.lua:1053).
+proxy65_ports = { 5100 }
+proxy65_interfaces = { "127.0.0.1" }
+
 -- mod_ibb в поставке нет ни в ядре Prosody, ни в prosody-modules (без
 -- обработчика ns ibb сервер отказывает станции сам, через
 -- handle_unhandled_stanza — Ш28), поэтому он лежит здесь как компонент
@@ -99,6 +112,13 @@ VirtualHost "localhost"
       -- узел OpenPGP из PEP (XEP-0373 §4) оказывался недостижим: П.31 краснел
       -- по вине конфигурации стенда, а не кода клиента.
       "mam"; "bookmarks"; "pep"; "ibb"; "disco";
+      -- S5B-оффер — IQ SET ns bytestreams на bare-JID. В Prosody нет
+      -- обработчика этого ns для юзера (mod_proxy65 — компонент, он слушает
+      -- только proxy.localhost), и голый оффер получал 503 от самого
+      -- stanza_router, не дойдя до пира. mod_s5b_relay.lua — стендовая
+      -- подпорка доставки bare→ресурсы; почему она стендовая, а не
+      -- «правильный XMPP» — в шапке модуля.
+      "s5b_relay";
    }
    Component "muc.localhost" "muc"
       name = "Тестовый MUC"
@@ -121,3 +141,20 @@ VirtualHost "localhost"
       http_file_share_size_limit = 10485760
       http_file_share_expires_after = 60 * 60
       persistence = "internal"
+
+   -- П.33: SOCKS5 bytestreams (XEP-0065). mod_proxy65 — КОМПОНЕНТ, а не
+   -- модуль: в modules_enabled его нет, и disco#items домена покажет
+   -- proxy.localhost только после объявления Component. Порты и интерфейсы —
+   -- в глобальной секции (см. proxy65_ports выше): внутри Component их
+   -- portmanager не видит.
+   Component "proxy.localhost" "proxy65"
+      -- Таймаут неактивной пары: дефолтных 60 с хватает, но сценарий
+      -- держит паузы между шагами — возьмём запас.
+      proxy65_timeout = 120
+      -- Адрес в <streamhost> ответа на IQ-get: по умолчанию — hostname
+      -- вхоста («proxy.localhost»), локально резолвится, но грепам
+      -- сценария приятнее литеральный 127.0.0.1.
+      -- open_access здесь не нужен: activate идёт по XMPP-потоку из c2s
+      -- (так же делает slixmpp), а SOCKS-сокет после CONNECT прокси
+      -- приостанавливает и с него не читает ничего.
+      proxy65_address = "127.0.0.1"

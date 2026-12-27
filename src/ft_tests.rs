@@ -1159,6 +1159,40 @@ fn t_the_peers_answer_to_our_offer_drives_the_socket_task() {
 }
 
 #[test]
+fn t_the_proxies_answer_to_activate_wakes_the_socket_writer() {
+    // activate живёт отдельно от offers: реестр offer к этому моменту уже
+    // пуст (result на offer его снял), а sid зашит в id станций.
+    let mut ft = FtState::new();
+    let step = s5b_route(&result("s5bact-sidC"), &mut ft, "me@example.org", "off", false)
+        .expect("ответ прокси на activate — наша станция");
+    assert_eq!(step.activate, vec![("sidC".to_string(), None)]);
+    assert!(
+        step.wake.is_empty() && step.abort.is_empty() && step.events.is_empty(),
+        "result на activate — тихий сигнал, pane-строку печатает задача"
+    );
+
+    let step = s5b_route(
+        &error("s5bact-sidD", "not-allowed"),
+        &mut ft,
+        "me@example.org",
+        "off",
+        false,
+    )
+    .unwrap();
+    let (sid, err) = step.activate.into_iter().next().expect("ветка activate");
+    assert_eq!(sid, "sidD");
+    assert!(
+        err.as_ref().is_some_and(|e| e.contains("not-allowed")),
+        "условие отказа обязано дойти до pane: {err:?}"
+    );
+
+    assert!(
+        s5b_route(&result("unrelated-id"), &mut ft, "me@example.org", "off", false).is_none(),
+        "чужой id — мимо"
+    );
+}
+
+#[test]
 fn t_the_discovery_chain_arms_probes_and_lands_on_an_address() {
     let mut ft = FtState::new();
     ft.s5b_items_id = Some("s5bdisc-1".into());

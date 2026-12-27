@@ -3562,6 +3562,14 @@ async fn handle_event(
                                     for (sid, reason) in step.abort {
                                         s5b_session_wake(&sid, S5bCtl::Abort(reason));
                                     }
+                                    for (sid, err) in step.activate {
+                                        match err {
+                                            None => s5b_session_wake(&sid, S5bCtl::Activated),
+                                            Some(reason) => {
+                                                s5b_session_wake(&sid, S5bCtl::Abort(reason))
+                                            }
+                                        }
+                                    }
                                     for recv in step.recv {
                                         let inbox = match s5b_inbox_dir() {
                                             Ok(dir) => dir,
@@ -3604,7 +3612,8 @@ async fn handle_event(
                                             std::mem::take(&mut ft_state.s5b_queue);
                                         for (peer, filename, data) in queued {
                                             s5b_start_offer(
-                                                client, ft_state, event_tx, &peer, filename, data,
+                                                client, ft_state, event_tx, &cmd_tx, &peer,
+                                                filename, data,
                                             )
                                             .await;
                                         }
@@ -6002,7 +6011,7 @@ async fn handle_ft_command(
         }
         other => {
             ft_transfer_loaded(
-                other, client, event_tx, ft_state, upload_config, history, local_jid,
+                other, client, event_tx, cmd_tx, ft_state, upload_config, history, local_jid,
             ).await;
         }
     }
@@ -6014,6 +6023,7 @@ async fn ft_transfer_loaded(
     cmd: FtCommand,
     client: &mut Client,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
     ft_state: &mut xep_0363::FtState,
     upload_config: &crate::config::UploadConfig,
     _history: &Arc<Mutex<History>>,
@@ -6259,7 +6269,8 @@ async fn ft_transfer_loaded(
                 }));
                 return;
             }
-            s5b_send_or_queue(client, ft_state, event_tx, local_jid, peer, filename, data).await;
+            s5b_send_or_queue(client, ft_state, event_tx, cmd_tx, local_jid, peer, filename, data)
+                .await;
         }
         // Path-варианты (Ш27) отработал читатель выше: сюда доезжают только
         // байты. Пути отсюда не видно — и видеть не должно.
@@ -6572,10 +6583,13 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
 
 /// Управление задачей-сокетом по sid: `Start` — пир принял offer и УЖЕ сидит
 /// в сокете прокси (`used` — выбранный streamhost; initiator ждал ровно
-/// этого, §6.7.3); `Abort` — offer отвергнут, задачу сворачивать.
+/// этого, §6.7.3); `Activated` — прокси принял наш `<activate/>` и канал
+/// связан, можно лить байты; `Abort` — offer отвергнут или activate
+/// отвергнут прокси, задачу сворачивать.
 #[derive(Debug, Clone)]
 pub(crate) enum S5bCtl {
     Start { used: String },
+    Activated,
     Abort(String),
 }
 
@@ -6659,6 +6673,9 @@ pub(crate) struct S5bStep {
     pub wake: Vec<(String, String)>,
     /// (sid, причина) отвергнутых offer'ов — снять initiator'ы.
     pub abort: Vec<(String, String)>,
+    /// (sid, None|ошибка) ответы прокси на `<activate/>` — те же каналы,
+    /// но шаг другой: здесь уже сидят в сокете с обеих сторон.
+    pub activate: Vec<(String, Option<String>)>,
 }
 
 /// Отказ на offer — тем же StanzaError-путём, что и остальные ответы (строковые
@@ -6812,6 +6829,15 @@ pub(crate) fn s5b_route(
                 step.abort.push((offer.sid, reason));
             }
         }
+        return Some(step);
+    }
+
+    // Ответ прокси на наш `<activate/>` (он ходит по XMPP-потоку, а не по
+    // SOCKS-сокету — см. s5b_run_initiator). Sid зашит в id, реестр offers
+    // не трогаем: это уже не про offer.
+    if let Some(sid) = id.strip_prefix("s5bact-") {
+        let mut step = S5bStep::default();
+        step.activate.push((sid.to_string(), refusal));
         return Some(step);
     }
 
@@ -7024,40 +7050,6 @@ async fn s5b_socks_connect(
     Ok(())
 }
 
-/// Прочитать один IQ из SOCKS-потока (activate-ответ, §6.7.5): XML доезжает
-/// до закрывающего тега, читаем пока не замкнётся — таймер держит прокси.
-async fn s5b_read_iq(stream: &mut tokio::net::TcpStream) -> Result<minidom::Element, String> {
-    use tokio::io::AsyncReadExt;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        let n = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|e| format!("activate reply read: {e}"))?;
-        if n == 0 {
-            return Err("proxy closed the stream before answering activate".to_string());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > 64 * 1024 {
-            return Err("activate reply is implausibly large".to_string());
-        }
-        if buf.windows(5).any(|w| w == b"</iq>") {
-            break;
-        }
-    }
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    let start = text
-        .find("<iq")
-        .ok_or_else(|| "activate reply contains no <iq>".to_string())?;
-    let end = text.rfind("</iq>")
-        .map(|i| i + 5)
-        .ok_or_else(|| "activate reply is not closed".to_string())?;
-    text[start..end].parse::<minidom::Element>().map_err(|e| {
-        format!("cannot parse activate reply: {e}")
-    })
-}
-
 /// Раскрыть `FT_S5B_INBOX` (default `~/Downloads/s5b`) и приготовить каталог.
 /// Граница доверия: клиент пишет входящие файлы только сюда, и только когда
 /// offer прошёл `FT_S5B_ACCEPT`.
@@ -7086,8 +7078,13 @@ fn s5b_unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 }
 
 /// Initiator: мы заявитель. Ждём result'а пира (тот уже в сокете прокси),
-/// затем свой CONNECT с тем же DST.ADDR → `<activate/>` ПО СОКЕТУ → после
-/// result в потоке льём файл и закрываем (§6.7.3-6.7.5).
+/// затем ставим свой CONNECT с тем же DST.ADDR, а `<activate/>` уходит по
+/// XMPP-потоку — НЕ по сокету: прокси-компонент живёт в c2s-потоке сервера,
+/// а SOCKS-сокет после CONNECT он приостанавливает и с него не читает
+/// ничего (Prosody 13; slixmpp делает так же, сокета формулировка XEP
+/// §6.7.5 — dead letter, его не реализует никто). Ответ прокси приходит в
+/// read-loop, тот узнаёт IQ по id `s5bact-<sid>` и будит нас. Только после
+/// result'а льём файл в поток и закрываем (§6.7.3-6.7.5).
 #[allow(clippy::too_many_arguments)]
 async fn s5b_run_initiator(
     mut rx: mpsc::UnboundedReceiver<S5bCtl>,
@@ -7099,11 +7096,17 @@ async fn s5b_run_initiator(
     target_written: String,
     data: Arc<Vec<u8>>,
     event_tx: mpsc::UnboundedSender<XmppEvent>,
+    cmd_tx: mpsc::UnboundedSender<XmppCommand>,
 ) {
     let used = match rx.recv().await {
         Some(S5bCtl::Start { used }) => used,
         Some(S5bCtl::Abort(reason)) => {
             tracing::info!("S5B {sid} aborted before CONNECT: {reason}");
+            return;
+        }
+        Some(S5bCtl::Activated) => {
+            tracing::warn!("S5B {sid}: activate result before offer result — ignoring");
+            s5b_session_drop(&sid);
             return;
         }
         None => return,
@@ -7127,22 +7130,39 @@ async fn s5b_run_initiator(
         .map_err(|e| format!("cannot reach proxy {host}:{port}: {e}"))?;
         let mut stream = connect;
         s5b_socks_connect(&mut stream, &dest).await?;
+        // `<activate/>` — по XMPP-потоку, а не по SOCKS-сокету: прокси живёт
+        // в c2s-потоке сервера и после CONNECT наш сокет больше не читает
+        // (Prosody 13, slixmpp). Ответ придёт в read-loop, он узнает id и
+        // разбудит нас — формулировка XEP про сокет никем не реализована.
         let activate = crate::xep_0065::build_activate_iq(
             &format!("s5bact-{sid}"),
             &used,
             &sid,
             &target_written,
         );
-        use tokio::io::AsyncWriteExt;
-        stream
-            .write_all(activate.as_bytes())
-            .await
-            .map_err(|e| format!("activate write: {e}"))?;
-        let reply = s5b_read_iq(&mut stream).await?;
-        if reply.attr("type") != Some("result") {
-            let reason = extract_iq_error_text_of(&reply);
-            return Err(format!("proxy refused activate: {reason}"));
+        let answer = activate
+            .parse::<minidom::Element>()
+            .map_err(|e| format!("cannot build activate IQ: {e}"))
+            .and_then(|el| {
+                Iq::try_from(el).map_err(|e| format!("cannot build activate IQ: {e}"))
+            });
+        cmd_tx
+            .send(XmppCommand::SendStanza(answer?.into()))
+            .map_err(|_| "xmpp task gone: activate has nowhere to go".to_string())?;
+        // §2.5: на activate — 15 секунд. Start/Abort в этом окне — аномалия
+        // потока, считаем её провалом тоже.
+        match tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
+            Err(_) => return Err("proxy did not answer activate in 15s".to_string()),
+            Ok(Some(S5bCtl::Activated)) => {}
+            Ok(Some(S5bCtl::Abort(reason))) => {
+                return Err(format!("proxy refused activate: {reason}"))
+            }
+            Ok(Some(S5bCtl::Start { .. })) => {
+                return Err("offer result arrived while waiting for activate".to_string())
+            }
+            Ok(None) => return Err("activate channel closed".to_string()),
         }
+        use tokio::io::AsyncWriteExt;
         stream
             .write_all(&data)
             .await
@@ -7168,35 +7188,6 @@ async fn s5b_run_initiator(
                 error,
             }));
         }
-    }
-}
-
-/// Причина отказа из разобранного error-IQ, пришедшего НЕ из typed-потока
-/// (activate-ответ прокси парсится minidom'ом). Прокси пишут по-разному:
-/// Prosody отдаёт error без корневого NS, условие — в `xmpp-stanzas`;
-/// `jabber:client` на корне тоже встречается — смотрим по имени.
-fn extract_iq_error_text_of(el: &minidom::Element) -> String {
-    let Some(err) = el
-        .children()
-        .find(|c| c.name() == "error")
-    else {
-        return "unknown error".to_string();
-    };
-    let cond = err
-        .children()
-        .find(|c| c.name() != "text" && c.name() != "subject")
-        .map(|c| c.name())
-        .unwrap_or_else(|| "failure");
-    let text = err
-        .children()
-        .find(|c| c.name() == "text")
-        .map(|c| c.text())
-        .unwrap_or_default();
-    let etype = err.attr("type").unwrap_or("cancel");
-    if text.is_empty() {
-        format!("{cond} ({etype})")
-    } else {
-        format!("{cond} ({etype}): {text}")
     }
 }
 
@@ -7344,6 +7335,7 @@ async fn s5b_start_offer(
     client: &mut Client,
     ft_state: &mut xep_0363::FtState,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
     peer: &Jid,
     filename: String,
     data: Arc<Vec<u8>>,
@@ -7423,6 +7415,7 @@ async fn s5b_start_offer(
         target_written,
         data,
         event_tx_task,
+        cmd_tx.clone(),
     ));
 }
 
@@ -7433,13 +7426,14 @@ async fn s5b_send_or_queue(
     client: &mut Client,
     ft_state: &mut xep_0363::FtState,
     event_tx: &mpsc::UnboundedSender<XmppEvent>,
+    cmd_tx: &mpsc::UnboundedSender<XmppCommand>,
     local_jid: &str,
     peer: Jid,
     filename: String,
     data: Arc<Vec<u8>>,
 ) {
     if ft_state.s5b_proxy.is_some() && ft_state.s5b_local_full.is_some() {
-        s5b_start_offer(client, ft_state, event_tx, &peer, filename, data).await;
+        s5b_start_offer(client, ft_state, event_tx, cmd_tx, &peer, filename, data).await;
         return;
     }
     ft_state.s5b_queue.push((peer, filename, data));

@@ -54,9 +54,13 @@ pub fn build_offer_result_xml(id: &str, sid: &str, used_jid: &str) -> String {
     )
 }
 
-/// `activate` едет ПО SOCKS-сокету (§6.7.5), т.е. по голому TCP без
-/// stream-контекста — `jabber:client` обязан быть выписан явно. from
-/// допишет сервер на входе компонента — в станзе его нет намеренно.
+/// `activate` уходит по XMPP-потоку на jid прокси, а НЕ по SOCKS-сокету:
+/// формулировка XEP §6.7.5 про сокет никем не реализована (Prosody 13 после
+/// CONNECT приостанавливает сокет и не читает с него ничего; slixmpp шлёт
+/// activate через `iq.send()`). Явный `jabber:client` держим: станца
+/// собирается строкой и разбирается `Iq::try_from`, а тому NS виден.
+/// from допишет сервер на входе c2s — в станзе его нет намеренно, и именно
+/// серверную пометку прокси использует в хеше DST.ADDR (full JID заявителя).
 pub fn build_activate_iq(id: &str, proxy_jid: &str, sid: &str, target_jid: &str) -> String {
     format!(
         "<iq type='set' xmlns='jabber:client' id='{id}' to='{proxy_jid}'><query \
