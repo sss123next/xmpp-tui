@@ -282,7 +282,7 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "search",
-        usage: "/search <query>",
+        usage: "/search <words> [jid] [myself] [from:<jid>] [after:<date>] [before:<date>]",
         about: "search message history",
         requires_args: true,
     },
@@ -757,9 +757,8 @@ pub fn handle_command(input: &str, app: &mut App, cmd_tx: &mpsc::UnboundedSender
                 // Человек хотел синтаксис — ему синтаксис, а не отписка
                 // «попробуй /help»: фильтров тут четыре, и угадать их нельзя.
                 active_chat_log_mut(app).push(
-                    "ℹ Usage: /search <words> [peer@example.org | from:peer@example.org] \
-                     [myself | dir:in | dir:out] [after:YYYY-MM-DD] [before:YYYY-MM-DD] \
-                     — details in /help search-syntax"
+                    "ℹ Usage: /search <words> [jid] [myself] [from:<jid>] \
+                     [after:<date>] [before:<date>] — see /help search"
                         .into(),
                 );
                 return;

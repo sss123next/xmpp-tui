@@ -302,33 +302,35 @@ See also: /clear, archive",
     },
     HelpTopic {
         key: "search",
-        title: "/search — find old messages, in this buffer or everywhere",
-        summary: "search  full-text search over local history, @word, #tag, in: myself",
+        title: "/search — find old messages in the local history",
+        summary: "search  full-text search over local history, peer JID, from:, dates",
         body: "\
-Usage: /search <query>
+Usage: /search <words> [jid] [myself] [from:<jid>] [after:<date>] [before:<date>]
+       plus [dir:in|dir:out]; a bare JID and `from:<jid>` are the same filter —
+       the whole grammar (and why `@nick`/`#tag` are absent) is in search-syntax.
 
 What it does
-   Looks through the local SQLite database (FTS5) — not the server — for
-   messages matching the text and prints the hits with date and author.
-   Without a focused chat it searches every conversation you have; with one
-   focused it searches that conversation only, and its header says which.
+   Looks through the local SQLite database (FTS5) — never the server — and
+   prints the hits grouped by peer (alphabetically), newest first inside a
+   group, each with the three neighbouring lines of the same conversation as
+   context. The search always covers every conversation this machine has: the
+   buffer you happen to be looking at changes nothing. To search inside one
+   contact, name that contact in the query — see search-syntax.
 
 Examples
-   /search invoice                  plain words
-   /search @alice                   only messages from alice@example.org
-   /search #specs                   only messages tagged #specs
-   /search in: myself               only what you yourself wrote
-   /search @alice #plans            modifiers combine
-   /search alice@example.org        a bare JID alone also means that peer
+   /search invoice                       plain words, everywhere
+   /search alice@example.org invoice     invoice, inside that conversation
+   /search alice@example.org             what that conversation holds at all
+   /search myself invoice                only what you yourself wrote
+   /search from:bot@srv after:2026-12-01 the same filter, spelled explicitly
 
 Gotchas
    Search is local, so it can only find what this machine stored: messages from
    before you started using the client, or from another device, are not here
-   until MAM backfills them — run /mam history first, then search again. An
-   empty result prints a line about the server not supporting XEP-0313 even
-   though no request was sent; the wording predates local search and only
-   means `no hits here`. There is no command that searches the server's archive
-   for you: pull it with MAM and search the local copy.
+   until MAM backfills them — run /mam history first, then search again. There
+   is no command that searches the server's archive for you: pull it with MAM
+   and search the local copy. An empty answer speaks about this database, not
+   about the server: it says `ничего не найдено` and means exactly that.
 
 See also: /mam, search-syntax, archive",
         see_also: &["mam", "search-syntax", "archive"],
@@ -1409,32 +1411,46 @@ See also: /upload, /ibb, /ft-status, stanza",
     },
     HelpTopic {
         key: "search-syntax",
-        title: "Search syntax — @who, #tag, in: myself",
-        summary: "search-syntax  @peer, #tag, in: myself, bare JID, combining them",
+        title: "Search syntax — words, peer JID, myself, from:, dates, direction",
+        summary: "search-syntax  words, bare JID, myself, from:, after:, before:, dir:",
         body: "\
-Usage: /search <words> [@peer] [#tag] [in: myself]
+Usage: /search <words> [peer@example.org] [myself] [from:<jid>] [after:<date>]
+       [before:<date>] [dir:in|dir:out]
 
 What it does
    Full-text search over the messages stored on this machine. Plain words are
-   matched by the database's text index; the modifiers narrow the set:
-     @peer         only messages from that contact (bare JID, or roster name)
-     #tag          only messages carrying that tag
-     in: myself    only the messages you sent yourself
-   A bare JID with no `@` in front of it means the same as `@peer`.
+   matched by the database's text index (AND: every word must be present);
+   everything else narrows the set:
+     peer@example.org   only that conversation — a bare JID is a filter, not a
+                        word to look for inside message bodies
+     from:<jid>         the same, spelled explicitly
+     myself             only the messages you sent yourself (same as dir:out)
+     after:<date>       not earlier than YYYY-MM-DD (UTC midnight)
+     before:<date>      not later than YYYY-MM-DD
+     dir:in|dir:out     incoming or outgoing messages
+   A JID with a resource (`alice@host/mobile`) counts as the bare address:
+   the conversation is stored by bare JID. Filters combine with words and
+   with each other, and the order of tokens does not matter.
 
 Examples
    /search roadmap                    every message mentioning roadmap
-   /search @alice roadmap             roadmap, but only from alice
-   /search #specs                     everything tagged #specs
-   /search in: myself @bob            what you told bob
    /search alice@example.org          everything with that peer
+   /search alice@example.org roadmap  roadmap inside that one conversation
+   /search myself                     everything you wrote, newest first
+   /search dir:out after:2026-12-01   what you wrote since December
+
+Not supported, deliberately
+   `@nick` and `#tag` are not filters. The schema keeps no nick as an entity:
+   `sender_nick` is the signature of a room message, where the same `alice` in
+   two rooms is two different things, and there are no message tags at all.
+   The room author's name is printed in the transcript, it is simply not
+   searchable — search the room's JID and the words of the message.
 
 Gotchas
    Text search is word-based: a fragment inside a word is not found the way
-   grep would find it, and punctuation is not part of the term — search
-   `xmpp`, not `xmpp-tui`, if the hyphen was not part of the stored word.
-   The results are the local database only: nothing is asked of the server, so
-   a conversation that was never on this machine has to be pulled with /mam
+   grep would find it, and punctuation is not part of the term. The results
+   are the local database only: nothing is asked of the server, so a
+   conversation that was never on this machine has to be pulled with /mam
    history first. Deleting a thread (/remove) also clears its search index and
    the cached result set, so it stops showing up immediately.
 

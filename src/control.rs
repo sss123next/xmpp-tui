@@ -249,10 +249,14 @@ fn parse_command(line: &str) -> Result<Option<XmppCommand>, String> {
                 room: args.to_string(),
             }))
         }
-        // /search <query>
+        // /search — разбор запроса общий с TUI-командой (parse_search_query),
+        // поэтому и синтаксис тут тот же, что печатает /help search.
         "/search" => {
             if args.is_empty() {
-                return Err("Usage: /search <query>".into());
+                return Err(
+                    "Usage: /search <words> [jid] [myself] [from:<jid>] [after:<date>] [before:<date>]"
+                        .into(),
+                );
             }
             Ok(Some(XmppCommand::Search {
                 query: args.to_string(),
