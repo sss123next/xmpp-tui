@@ -5405,23 +5405,38 @@ pub(crate) struct IbbStep {
     pub events: Vec<FtEvent>,
 }
 
-/// Собрать следующую отправку по `sid`: `<data/>` следующего чанка либо
-/// `<close/>`, если чанки кончились. Счётчик продвигается до отправки (как
-/// прежде): следующий `result` на этот id продвинет его ещё раз.
+/// Сколько `<data/>` висит неподтверждёнными. Один, то есть стоп-энд-вейт. Это
+/// не незнание XEP-0047 §5 («The sender of a data chunk need not wait for these
+/// acknowledgements before sending further stanzas»): окно в восемь станций
+/// было написано, прогнано через machine-тесты и измерено — и оказалось в пять
+/// раз ХУЖЕ, 5.102 с против 0.937 с на тех же 4 MiB при том же процессорном
+/// времени (290 мС против 280 мС).
+///
+/// Вина не протокольная, а петля Нагла. MSS loopback-интерфейса — 64 KiB
+/// (mtu 65536), так что станция блока (5.5 KiB) выглядит для ядра «малым»
+/// сегментом, а такой Нагл выпускает только когда нечего подтверждать.
+/// Стоп-энд-вейт под это правило не попадает: наш блок всегда уходит ответом на
+/// пришедшее подтверждение, и ACK едет с ним же. Окно же рождает пачку малых
+/// сегментов и тишину после неё — и в приходе у пира вставал простой 76-82 мС:
+/// 20 шагов ≥50 мС на 1.58 с из 2.01 с учтённого пиром времени прихода. Между
+/// простоями конвейер, кстати, ехал нормально: 1.17 мС/блок против
+/// 0.80 мС/блок у стоп-энд-вейта.
+///
+/// На реальной сети с MSS 1500 тот же блок уходит четырьмя полными сегментами,
+/// под правило Нагла не попадает, и окно скорее всего окупится: петля там стоит
+/// не 0.6 мС, а десятки. Но на этом стенде окно неизмеримо в принципе, а везти
+/// пятикратную пессимизацию по единственной доступной мере нельзя. Что решило
+/// бы вопрос иначе: нога с честным MSS (veth в netns) либо TCP_MAXSEG на
+/// сокете, которого tokio-xmpp нам всё равно не отдаёт.
 fn ibb_advance(ft: &mut xep_0363::FtState, sid: &str, step: &mut IbbStep) {
-    let plan = ft.outgoing_ibb.get(sid).map(|o| {
-        (
-            o.peer.clone(),
-            o.next_seq,
-            o.total_chunks,
-            o.chunks.get(o.next_seq as usize).cloned(),
-        )
-    });
-    let Some((peer, seq, total, chunk)) = plan else { return };
+    let Some(sess) = ft.outgoing_ibb.get(sid) else { return };
+    let seq = sess.next_seq;
+    let total = sess.total_chunks;
 
     if seq as usize >= total {
         // Все чанки отправлены → Close. Сессию НЕ убираем: её снимет
         // подтверждение на close (и только тогда машина рапортует о готовности).
+        let peer = sess.peer.clone();
         match xep_0363::build_ibb_close_xml(sid).parse() {
             Ok(payload) => step.out.push(IbbOut {
                 sid: sid.to_string(),
@@ -5437,18 +5452,24 @@ fn ibb_advance(ft: &mut xep_0363::FtState, sid: &str, step: &mut IbbStep) {
         return;
     }
 
-    let Some(chunk) = chunk else { return };
-    match xep_0363::build_ibb_data_xml(sid, seq, &chunk).parse() {
+    // `chunk` заимствован, а не клонирован: копия всего блока ради одной
+    // сериализации была единственной лишней копией на пути передачи (Ш29).
+    let Some(chunk) = sess.chunks.get(seq as usize) else { return };
+    let to = sess.peer.clone();
+    match xep_0363::build_ibb_data_xml(sid, seq, chunk).parse() {
         Ok(payload) => step.out.push(IbbOut {
             sid: sid.to_string(),
-            to: peer,
+            to,
             id: format!("ibb-data-{sid}-{seq}"),
             payload,
         }),
-        Err(e) => step.events.push(FtEvent::IbbSessionFailed {
-            sid: sid.to_string(),
-            error: format!("Failed to build IBB Data XML: {e}"),
-        }),
+        Err(e) => {
+            step.events.push(FtEvent::IbbSessionFailed {
+                sid: sid.to_string(),
+                error: format!("Failed to build IBB Data XML: {e}"),
+            });
+            return;
+        }
     }
     if let Some(o) = ft.outgoing_ibb.get_mut(sid) {
         o.next_seq = seq.wrapping_add(1);

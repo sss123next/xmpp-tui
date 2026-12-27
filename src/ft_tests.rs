@@ -4,6 +4,7 @@
 //! размещение внутри цикла приёма делало машину непроверяемой, чем она и
 //! воспользовалась, потеряв ответы об ошибках.
 
+use std::collections::VecDeque;
 use std::str::FromStr;
 
 use xmpp_parsers::{iq::Iq, jid::Jid};
@@ -75,6 +76,29 @@ fn t_open_confirmation_starts_the_stream_at_chunk_zero() {
     assert_eq!(payload.attr("sid"), Some("ibb-3"));
     assert_eq!(ft.outgoing_ibb["ibb-3"].next_seq, 1, "счётчик опережает отправленное");
     assert!(ft.pending_ibb_opens.is_empty(), "pending open израсходован");
+}
+
+#[test]
+fn t_the_machine_stays_stop_and_wait_though_xep_0047_allows_a_window() {
+    // XEP-0047 §5 прямо разрешает не ждать подтверждений, так что соблазн
+    // поставить здесь окно велик. Мера (Ш29, стенд run-p29-win): окно в восемь
+    // станций дало 5.102 с против 0.937 с на тех же 4 MiB — каждые ~20 станций
+    // в приходе у пира вставало по 76-82 мС простоя. Причина — MSS loopback в
+    // 64 KiB, из-за которого блок 5.5 KiB остаётся для петля Нагла «малым»
+    // сегментом; расчёт и следы — на `ibb_advance`. Этот тест и есть страховка
+    // от «улучшения», которое выглядит по учебнику, а мерится только на ноге с
+    // другим MSS.
+    let mut ft = FtState::new();
+    open_pending(&mut ft, "ibb-3", b"0123456789012345678901234567890123456789", 4);
+
+    let step = ibb_route(&result("ibb-open-ibb-3"), &mut ft).unwrap();
+    assert_eq!(step.out.len(), 1, "на подтверждении open — ровно один блок");
+    assert_eq!(step.out[0].id, "ibb-data-ibb-3-0");
+
+    let step = ibb_route(&result("ibb-data-ibb-3-0"), &mut ft).unwrap();
+    assert_eq!(step.out.len(), 1, "одно подтверждение — один блок, не пачка");
+    assert_eq!(step.out[0].id, "ibb-data-ibb-3-1");
+    assert_eq!(ft.outgoing_ibb["ibb-3"].next_seq, 2, "окна нет: в полёте одна станция");
 }
 
 #[test]
@@ -162,7 +186,7 @@ fn t_every_emitted_id_round_trips_back_through_the_router() {
     // sid сам содержит дефис — разбор id не должен на этом спотыкаться.
     let mut ft = FtState::new();
     open_pending(&mut ft, "ibb-10", b"0123456789abcdef", 4);
-    let mut queue: Vec<String> = ibb_route(&result("ibb-open-ibb-10"), &mut ft)
+    let mut queue: VecDeque<String> = ibb_route(&result("ibb-open-ibb-10"), &mut ft)
         .unwrap()
         .out
         .into_iter()
@@ -170,7 +194,10 @@ fn t_every_emitted_id_round_trips_back_through_the_router() {
         .collect();
 
     let mut seen = 0;
-    while let Some(id) = queue.pop() {
+    // Очередь по порядку: поток станций упорядочен, и собеседник подтверждает
+    // `<data/>` в том же порядке, в каком получил. Снимать с конца (LIFO) —
+    // значит проверять машину на проводе, которого не бывает.
+    while let Some(id) = queue.pop_front() {
         seen += 1;
         assert!(seen < 50, "тупик: id плодит сам себя");
         let step = ibb_route(&result(&id), &mut ft);
@@ -262,6 +289,16 @@ fn t_a_rejected_chunk_fails_and_frees_the_session() {
     assert!(
         started_sessions(&ft).is_empty(),
         "сессия обязана быть освобождена, иначе повторная передача не стартует"
+    );
+
+    // Позднее подтверждение (или эхо того, что мы в отказе так и не успели
+    // отправить) не должно ни воскрешать сессию, что-то слать, ни рапортовать
+    // о готовности.
+    let step = ibb_route(&result("ibb-data-ibb-3-1"), &mut ft).expect("id всё ещё IBB");
+    assert!(
+        step.out.is_empty() && step.events.is_empty(),
+        "сессии нет — ack уходит в пустоту: {:?}",
+        step.events
     );
 }
 
