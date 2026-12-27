@@ -360,7 +360,13 @@ def do_send(w):
     items = w.wait_iq("id='d1'", TIMEOUT)
     proxy_jid = next((j for j in re.findall(r"""jid=['"]([^'"]+)['"]""", items or "")
                       if "proxy" in j), None)
-    if items is None or proxy_jid is None:
+    if proxy_jid is None:
+        # ejabberd не обязан перечислять subhost в disco#items домена (у
+        # Prosody прокси там есть). Пробуем каноническое имя — прокси всё
+        # равно отвечает на собственный JID, если модуль загружен.
+        proxy_jid = "proxy." + HOST
+        log("PROXY-FALLBACK", proxy_jid)
+    if items is None and proxy_jid is None:
         log("NO-PROXY-IN-ITEMS", (items or "")[:200])
         sys.exit(1)
     w.send(f"<iq type='get' id='a1' to='{proxy_jid}'><query xmlns='{NS_BS}'/></iq>")
