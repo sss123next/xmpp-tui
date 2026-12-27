@@ -1,0 +1,40 @@
+… │   ≡Hotlist │   ⚙Debug │   #bots@muc.lo.. (2) │ ▸ 🔍Search: str.. │   🔍Search: str.. │   🔍Search: str.. │   🔍Search: nic.. │ …
+┌ Roster ──────────────┐┌ Chat ● ↑48 ──────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ≡ General (1/3)      ││word to look for inside message bodies                                                                            │
+│– peer                ││from:<jid>         the same, spelled explicitly                                                                   │
+│– stranger            ││myself             only the messages you sent yourself (same as dir:out)                                          │
+│● tester              ││after:<date>       not earlier than YYYY-MM-DD (UTC midnight)                                                     │
+│                      ││before:<date>      not later than YYYY-MM-DD                                                                      │
+│                      ││dir:in|dir:out     incoming or outgoing messages                                                                  │
+│                      ││A JID with a resource (alice@host/mobile) counts as the bare address:                                             │
+│                      ││the conversation is stored by bare JID. Filters combine with words and                                            │
+│                      ││with each other, and the order of tokens does not matter.                                                         │
+│                      ││                                                                                                                  │
+│                      ││Examples                                                                                                          │
+│                      ││/search roadmap                    every message mentioning roadmap                                               │
+│                      ││/search alice@example.org          everything with that peer                                                      │
+│                      ││/search alice@example.org roadmap  roadmap inside that one conversation                                           │
+│                      ││/search myself                     everything you wrote, newest first                                             │
+│                      ││/search dir:out after:2026-12-01   what you wrote since December                                                  │
+│                      ││                                                                                                                  │
+│                      ││Not supported, deliberately                                                                                       │
+│                      ││@nick and #tag are not filters. The schema keeps no nick as an entity:                                            │
+│                      ││sender_nick is the signature of a room message, where the same alice in                                           │
+│                      ││two rooms is two different things, and there are no message tags at all.                                          │
+│                      ││The room author's name is printed in the transcript, it is simply not                                             │
+│                      ││searchable — search the room's JID and the words of the message.                                                  │
+│                      ││                                                                                                                  │
+│                      ││Gotchas                                                                                                           │
+│                      ││Text search is word-based: a fragment inside a word is not found the way                                          │
+│                      ││grep would find it, and punctuation is not part of the term. The results                                          │
+│                      ││are the local database only: nothing is asked of the server, so a                                                 │
+│                      ││conversation that was never on this machine has to be pulled with /mam                                            │
+│                      ││history first. Deleting a thread (/remove) also clears its search index and                                       │
+│                      ││the cached result set, so it stops showing up immediately.                                                        │
+│                      ││                                                                                                                  │
+│                      ││See also: /search, archive, /mam                                                                                  │
+└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Input → search:stranger@localhost p30beta ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Type a message... (Shift+Enter for new line)                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ● chat |  tester@localhost  → search:stranger@localhost p30beta  📡 [4 unread]

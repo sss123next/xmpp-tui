@@ -1,0 +1,145 @@
+# Ш30 — полная симуляция `/search`: закрытие вкладки выдачи, поиск внутри
+# контакта, `myself`, голый вызов команды и её справка.
+#
+# Что проверяется и почему именно так:
+#   * `/close` в выдаче. В Search-буфере Enter перехвачен под «прыжок к
+#     совпадению» (src/app/mod.rs, ветка Enter), и пока под серединой панели
+#     стоит строка-совпадения — а в выдаче их десятки — набранная команда не
+#     исполнялась никогда: вкладка оставалась навсегда. Выглядит это ровно как
+#     «окно `/search` невозможно закрыть» (п.1 запроса).
+#   * `/search <jid> <текст>`. Разбор запроса (`parse_search_query`) знал
+#     только from:/after:/before:/dir:, поэтому адрес контакта уходил в `MATCH`
+#     как обычное слово и искался в ТЕЛЕ сообщений: «stranger@localhost
+#     p30beta» не находил ничего, даже когда p30beta лежит в переписке со
+#     stranger — при работающем `from:stranger@localhost p30beta` (п.2).
+#   * Адрес без слов — «покажи, что у контакта есть»: пустой `MATCH` FTS5
+#     запрещён, и общий путь отвечал пустой выдачей о живом разговоре.
+#   * `myself` (только своё) и usage голого `/search` — то, что `/help search`
+#     обещал другими словами (`in: myself`) и чего в коде не было.
+#   * `@ник` и `#tag` не проверяем и не обещаем: ника в схеме нет, есть
+#     `sender_nick` комнатной реплики, а тегов нет вовсе — форма убрана из
+#     справки как невыполнимая.
+#
+# Проверки читают ХВОСТ кадра (`tail -45`): `pane()` снимает с `-S -80`, то
+# есть вместе с историей прокрутки, а строки прежней выдачи остались бы в
+# начале файла и опровергли бы «выдача закрыта».
+#
+# Игла обязана быть ТЕЛОМ сообщения (`p30beta чужой`), а не маркером
+# (`p30beta`). Вкладка выдачи подписана запросом, и в строке вкладок живут
+# `🔍Search: p30alpha` от прежних шагов: на маркер «этого тут быть не должно»
+# отвечал ложным провалом уже первый же прогон (панель 06, 08, 12). Второй
+# капкан — соседняя строка той же беседы приходит в выдачу контекстом, поэтому
+# отрицательные иглы берутся из ЧУЖОГО разговора.
+#
+# Перед прогоном:
+#   S=/home/sss/git/.xmpp-srv
+#   SIM_ROOT=$S bash research/sim/seed-search.sh
+#   SIM_ROOT=$S SIM_CLIENT_ENV="SSL_CERT_FILE=$S/tls/ca.pem RUST_LOG=info" \
+#     SIM_SERVER_LOG=$S/prosody.out SIM_CLIENT_LOG=$S/run-p30-search/client.log \
+#     XMPP_TUI_BIN=/tmp/xmpp-tui-target/release/xmpp-tui \
+#     bash research/sim/drive.sh $S/sim-1.toml $S/run-p30-search \
+#       research/sim/scenarios/p30-search.txt
+# Фикстура (seed-search.sh) обязательна: живая переписка одного прогона не даёт
+# ни второго контакта, ни комнатного ника, ни исходящей реплики.
+wait-socket:30
+pause:4
+cap:01-старт
+
+# --- выдача открывается -------------------------------------------------
+cmd:/search http
+wait-line:Search results for 'http'
+cap:02-выдача-http
+
+# --- баг 1: /close обязан закрыть вкладку выдачи ------------------------
+key:/close
+pause:2
+cap:03-после-close
+check:! tail -45 "$R/pane-03-после-close.txt" | grep -qa "Search results for 'http'"
+check:! tail -45 "$R/pane-03-после-close.txt" | grep -qa 'Input → search:'
+
+# --- навигационный Enter (пустое поле) обязан остаться прыжком ----------
+cmd:/search p30alpha
+wait-line:Search results for 'p30alpha'
+cap:04-выдача-p30alpha
+ctl:Enter
+pause:2
+cap:05-прыжок-по-выдаче
+
+# --- баг 2: поиск внутри контакта ---------------------------------------
+cmd:/search stranger@localhost p30beta
+wait-line:Search results for 'stranger@localhost p30beta'
+pause:1
+cap:06-jid-и-текст
+check:tail -45 "$R/pane-06-jid-и-текст.txt" | grep -qa 'p30beta чужой'
+check:! tail -45 "$R/pane-06-jid-и-текст.txt" | grep -qa 'p30alpha первая'
+
+# тот же адрес без искремого слова — честное «пусто», а не выдача всех подряд
+cmd:/search stranger@localhost p30alpha
+wait-line:ничего не найдено
+cap:07-пусто-в-контакте
+check:! tail -45 "$R/pane-07-пусто-в-контакте.txt" | grep -qa 'p30beta чужой'
+
+# --- адрес без слов: весь контакт (пустой MATCH FTS5 запрещён) -----------
+cmd:/search stranger@localhost
+wait-line:Search results for 'stranger@localhost'
+pause:1
+cap:08-весь-контакт
+check:tail -45 "$R/pane-08-весь-контакт.txt" | grep -qa 'p30beta чужой'
+check:tail -45 "$R/pane-08-весь-контакт.txt" | grep -qa 'p30gamma так я ответил'
+check:! tail -45 "$R/pane-08-весь-контакт.txt" | grep -qa 'p30alpha первая'
+
+# --- комната: адрес комнаты + слова -------------------------------------
+cmd:/search nicktest@muc.localhost p30delta
+wait-line:Search results for 'nicktest@muc.localhost p30delta'
+pause:1
+cap:09-комната-по-адресу
+check:tail -45 "$R/pane-09-комната-по-адресу.txt" | grep -qa 'p30delta из комнаты'
+# ровно одно совпадение в комнате; `p30epsilon` исключать нельзя — соседняя
+# строка той же беседы пришла бы в выдачу контекстом
+check:tail -45 "$R/pane-09-комната-по-адресу.txt" | grep -qa 'nicktest@muc.localhost (1)'
+check:! tail -45 "$R/pane-09-комната-по-адресу.txt" | grep -qa 'p30beta чужой'
+
+# --- myself: только своё -------------------------------------------------
+cmd:/search myself p30mine
+wait-line:Search results for 'myself p30mine'
+pause:1
+cap:10-myself
+check:tail -45 "$R/pane-10-myself.txt" | grep -qa 'p30mine так я ответил'
+check:! tail -45 "$R/pane-10-myself.txt" | grep -qa 'p30beta чужой'
+
+# --- from: работал и раньше — регрессия ----------------------------------
+cmd:/search from:peer@localhost p30alpha
+wait-line:Search results for 'from:peer@localhost p30alpha'
+pause:1
+cap:11-from-префикс
+check:tail -45 "$R/pane-11-from-префикс.txt" | grep -qa 'p30alpha первая'
+check:! tail -45 "$R/pane-11-from-префикс.txt" | grep -qa 'p30beta чужой'
+
+# --- выдача закрывается и во второй раз ---------------------------------
+cmd:/search p30alpha
+wait-line:Search results for 'p30alpha'
+key:/close
+pause:2
+cap:12-закрыл-выдачу
+# Закрытая вкладка перестала быть активной; соседняя (`stranger@localhost
+# p30beta`) осталась и стала видимой — `/close` закрывает текущую вкладку, а
+# не все выдачи разом, и это как задумано.
+check:! tail -45 "$R/pane-12-закрыл-выдачу.txt" | grep -qa 'Input → search:p30alpha'
+check:tail -45 "$R/pane-12-закрыл-выдачу.txt" | grep -qa "Search results for 'stranger@localhost p30beta'"
+
+# --- голый /search обязан учить синтаксису, а не отрицать команду --------
+cmd:/search
+wait-line:see /help search
+cap:13-usage
+
+# --- справка ------------------------------------------------------------
+cmd:/help search
+wait-line:See also
+cap:14-справка-search
+check:tail -45 "$R/pane-14-справка-search.txt" | grep -qa 'alice@example.org'
+cmd:/help search-syntax
+wait-line:Not supported
+cap:15-справка-синтаксис
+check:tail -45 "$R/pane-15-справка-синтаксис.txt" | grep -qa '@nick'
+check:tail -45 "$R/pane-15-справка-синтаксис.txt" | grep -qa 'myself'
+cap:конец

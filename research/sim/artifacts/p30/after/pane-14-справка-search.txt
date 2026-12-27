@@ -1,0 +1,40 @@
+… │   ≡Hotlist │   ⚙Debug │   #bots@muc.lo.. (2) │ ▸ 🔍Search: str.. │   🔍Search: str.. │   🔍Search: str.. │   🔍Search: nic.. │ …
+┌ Roster ──────────────┐┌ Chat ● ↑6 ───────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ≡ General (1/3)      ││→ [2026-12-27T08:58:39Z] p30beta чужой http://link.example/p30stranger                                            │
+│– peer                ││┊ ← [11:58] p30gamma так я ответил stranger                                                                       │
+│– stranger            ││                                                                                                                  │
+│● tester              ││ℹ Usage: /search <words> [jid] [myself] [from:<jid>] [after:<date>] [before:<date>] — see /help search            │
+│                      ││── /search — find old messages in the local history ──                                                            │
+│                      ││Usage: /search <words> [jid] [myself] [from:<jid>] [after:<date>] [before:<date>]                                 │
+│                      ││plus [dir:in|dir:out]; a bare JID and from:<jid> are the same filter —                                            │
+│                      ││the whole grammar (and why @nick/#tag are absent) is in search-syntax.                                            │
+│                      ││                                                                                                                  │
+│                      ││What it does                                                                                                      │
+│                      ││Looks through the local SQLite database (FTS5) — never the server — and                                           │
+│                      ││prints the hits grouped by peer (alphabetically), newest first inside a                                           │
+│                      ││group, each with the three neighbouring lines of the same conversation as                                         │
+│                      ││context. The search always covers every conversation this machine has: the                                        │
+│                      ││buffer you happen to be looking at changes nothing. To search inside one                                          │
+│                      ││contact, name that contact in the query — see search-syntax.                                                      │
+│                      ││                                                                                                                  │
+│                      ││Examples                                                                                                          │
+│                      ││/search invoice                       plain words, everywhere                                                     │
+│                      ││/search alice@example.org invoice     invoice, inside that conversation                                           │
+│                      ││/search alice@example.org             what that conversation holds at all                                         │
+│                      ││/search myself invoice                only what you yourself wrote                                                │
+│                      ││/search from:bot@srv after:2026-12-01 the same filter, spelled explicitly                                         │
+│                      ││                                                                                                                  │
+│                      ││Gotchas                                                                                                           │
+│                      ││Search is local, so it can only find what this machine stored: messages from                                      │
+│                      ││before you started using the client, or from another device, are not here                                         │
+│                      ││until MAM backfills them — run /mam history first, then search again. There                                       │
+│                      ││is no command that searches the server's archive for you: pull it with MAM                                        │
+│                      ││and search the local copy. An empty answer speaks about this database, not                                        │
+│                      ││about the server: it says ничего не найдено and means exactly that.                                               │
+│                      ││                                                                                                                  │
+│                      ││See also: /mam, search-syntax, archive                                                                            │
+└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Input → search:stranger@localhost p30beta ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Type a message... (Shift+Enter for new line)                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ● chat |  tester@localhost  → search:stranger@localhost p30beta  📡 [4 unread]

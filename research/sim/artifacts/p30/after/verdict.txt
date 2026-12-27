@@ -1,0 +1,63 @@
+  проверка #1: код 0 (вывод в check-1.log)
+  проверка #2: код 0 (вывод в check-2.log)
+  проверка #3: код 0 (вывод в check-3.log)
+  проверка #4: код 0 (вывод в check-4.log)
+  проверка #5: код 0 (вывод в check-5.log)
+  проверка #6: код 0 (вывод в check-6.log)
+  проверка #7: код 0 (вывод в check-7.log)
+  проверка #8: код 0 (вывод в check-8.log)
+  проверка #9: код 0 (вывод в check-9.log)
+  проверка #10: код 0 (вывод в check-10.log)
+  проверка #11: код 0 (вывод в check-11.log)
+  проверка #12: код 0 (вывод в check-12.log)
+  проверка #13: код 0 (вывод в check-13.log)
+  проверка #14: код 0 (вывод в check-14.log)
+  проверка #15: код 0 (вывод в check-15.log)
+  проверка #16: код 0 (вывод в check-16.log)
+  проверка #17: код 0 (вывод в check-17.log)
+  проверка #18: код 0 (вывод в check-18.log)
+  проверка #19: код 0 (вывод в check-19.log)
+  проверка #20: код 0 (вывод в check-20.log)
+артефакты в /home/sss/git/.xmpp-srv/run-p30-search:
+  итого 204
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-10.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-11.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-12.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-13.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-14.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-15.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-16.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-17.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-18.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-19.log
+  -rw-r--r-- 1 root root     0 дек 27 12:12 check-1.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-20.log
+  -rw-r--r-- 1 root root     0 дек 27 12:12 check-2.log
+  -rw-r--r-- 1 root root     0 дек 27 12:12 check-3.log
+  -rw-r--r-- 1 root root     0 дек 27 12:12 check-4.log
+  -rw-r--r-- 1 root root     0 дек 27 12:12 check-5.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-6.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-7.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-8.log
+  -rw-r--r-- 1 root root     0 дек 27 12:13 check-9.log
+  -rw------- 1 root root  1768 дек 27 12:13 client.log
+  -rw-r--r-- 1 root root  6847 дек 27 12:12 pane-01-старт.txt
+  -rw-r--r-- 1 root root  7100 дек 27 12:12 pane-02-выдача-http.txt
+  -rw-r--r-- 1 root root  6787 дек 27 12:12 pane-03-после-close.txt
+  -rw-r--r-- 1 root root  7034 дек 27 12:12 pane-04-выдача-p30alpha.txt
+  -rw-r--r-- 1 root root  7034 дек 27 12:12 pane-05-прыжок-по-выдаче.txt
+  -rw-r--r-- 1 root root  6984 дек 27 12:12 pane-06-jid-и-текст.txt
+  -rw-r--r-- 1 root root  6907 дек 27 12:12 pane-07-пусто-в-контакте.txt
+  -rw-r--r-- 1 root root  7121 дек 27 12:12 pane-08-весь-контакт.txt
+  -rw-r--r-- 1 root root  6920 дек 27 12:13 pane-09-комната-по-адресу.txt
+  -rw-r--r-- 1 root root  6957 дек 27 12:13 pane-10-myself.txt
+  -rw-r--r-- 1 root root  7070 дек 27 12:13 pane-11-from-префикс.txt
+  -rw-r--r-- 1 root root  7007 дек 27 12:13 pane-12-закрыл-выдачу.txt
+  -rw-r--r-- 1 root root  7011 дек 27 12:13 pane-13-usage.txt
+  -rw-r--r-- 1 root root  6950 дек 27 12:13 pane-14-справка-search.txt
+  -rw-r--r-- 1 root root  6889 дек 27 12:13 pane-15-справка-синтаксис.txt
+  -rw-r--r-- 1 root root  6889 дек 27 12:13 pane-конец.txt
+  -rw-r--r-- 1 root root   254 дек 27 12:13 pane-последняя-панель.txt
+  -rw-r--r-- 1 root root 69507 дек 27 12:13 server.log
+клиент: клиент завершился, код 0
+ВЕРДИКТ: шагов=73  недождано=0  провалено-проверок=0  внешних-шагов-с-ошибкой=0  OK

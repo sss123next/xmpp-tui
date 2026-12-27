@@ -1,0 +1,40 @@
+… │   🔍Search: http │   stranger@lo.. (1) │   🔍Search: str.. │   🔍Search: str.. │   🔍Search: @al.. │ ▸ 🔍Search: in:..
+┌ Roster ──────────────┐┌ Chat ● ↑23 ──────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ≡ General (1/3)      ││though no request was sent; the wording predates local search and only                                            │
+│– peer                ││means no hits here. There is no command that searches the server's archive                                        │
+│– stranger            ││for you: pull it with MAM and search the local copy.                                                              │
+│● tester              ││                                                                                                                  │
+│                      ││See also: /mam, search-syntax, archive                                                                            │
+│                      ││── Search syntax — @who, #tag, in: myself ──                                                                      │
+│                      ││Usage: /search <words> [@peer] [#tag] [in: myself]                                                                │
+│                      ││                                                                                                                  │
+│                      ││What it does                                                                                                      │
+│                      ││Full-text search over the messages stored on this machine. Plain words are                                        │
+│                      ││matched by the database's text index; the modifiers narrow the set:                                               │
+│                      ││@peer         only messages from that contact (bare JID, or roster name)                                          │
+│                      ││#tag          only messages carrying that tag                                                                     │
+│                      ││in: myself    only the messages you sent yourself                                                                 │
+│                      ││A bare JID with no @ in front of it means the same as @peer.                                                      │
+│                      ││                                                                                                                  │
+│                      ││Examples                                                                                                          │
+│                      ││/search roadmap                    every message mentioning roadmap                                               │
+│                      ││/search @alice roadmap             roadmap, but only from alice                                                   │
+│                      ││/search #specs                     everything tagged #specs                                                       │
+│                      ││/search in: myself @bob            what you told bob                                                              │
+│                      ││/search alice@example.org          everything with that peer                                                      │
+│                      ││                                                                                                                  │
+│                      ││Gotchas                                                                                                           │
+│                      ││Text search is word-based: a fragment inside a word is not found the way                                          │
+│                      ││grep would find it, and punctuation is not part of the term — search                                              │
+│                      ││xmpp, not xmpp-tui, if the hyphen was not part of the stored word.                                                │
+│                      ││The results are the local database only: nothing is asked of the server, so                                       │
+│                      ││a conversation that was never on this machine has to be pulled with /mam                                          │
+│                      ││history first. Deleting a thread (/remove) also clears its search index and                                       │
+│                      ││the cached result set, so it stops showing up immediately.                                                        │
+│                      ││                                                                                                                  │
+│                      ││See also: /search, archive, /mam                                                                                  │
+└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Input → search:in: myself p30mine ───────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Type a message... (Shift+Enter for new line)                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ● chat |  tester@localhost  → search:in: myself p30mine  📡 [4 unread]
