@@ -1,0 +1,945 @@
+Dec 27 07:09:56 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 07:09:56 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:82: Duplicate option 'plugin_paths'
+Dec 27 07:09:56 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 07:09:56 portmanager	info	Activated service 'http' on no ports
+Dec 27 07:09:56 portmanager	info	Activated service 'https' on [127.0.0.1]:5291, [::1]:5291
+Dec 27 07:09:56 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 07:09:56 portmanager	info	Activated service 's2s' on no ports
+Dec 27 07:09:56 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 07:09:56 localhost:ibb	info	MODIBB LOADED on localhost
+Dec 27 07:09:56 localhost:ibb	info	DIAG FN post @/home/sss/git/.xmpp-srv/prosody/modules/mod_ibb.lua:114
+Dec 27 07:09:56 localhost:ibb	info	DIAG FN proc @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua:54
+Dec 27 07:09:56 localhost:ibb	info	DIAG FN route @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua:216
+Dec 27 07:09:56 localhost:ibb	info	DIAG UV proc.hosts=table: 0x6016bb12a170 keys=[muc.localhost,upload.localhost,localhost]
+Dec 27 07:09:56 localhost:ibb	info	DIAG PROXY proc
+Dec 27 07:09:56 localhost:ibb	info	DIAG HUS proc @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua
+Dec 27 07:09:56 localhost:ibb	info	DIAG EVENTS host:muc.localhost=table: 0x6016bb43caf0 iq/bare=1
+Dec 27 07:09:56 localhost:ibb	info	DIAG H host:muc.localhost iq/bare[1] @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/modules/mod_iq.lua:29
+Dec 27 07:09:56 localhost:ibb	info	DIAG EVENTS host:upload.localhost=table: 0x6016bb360090 iq/bare=1
+Dec 27 07:09:56 localhost:ibb	info	DIAG H host:upload.localhost iq/bare[1] @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/modules/mod_iq.lua:29
+Dec 27 07:09:56 localhost:ibb	info	DIAG EVENTS host:localhost=table: 0x6016bb4dc2e0 iq/bare=1
+Dec 27 07:09:56 localhost:ibb	info	DIAG H host:localhost iq/bare[1] @/home/sss/git/.xmpp-srv/prosody/modules/mod_ibb.lua:91
+Dec 27 07:09:56 localhost:ibb	info	DIAG EVENTS global=table: 0x6016bb0b15e0 iq/bare=nil
+Dec 27 07:09:56 localhost:tls	info	Certificates loaded
+Dec 27 07:09:56 portmanager	info	Activated service 'c2s' on [127.0.0.1]:5292, [::1]:5292
+Dec 27 07:09:56 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 07:09:56 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 07:09:57 mod_cron	info	Running periodic tasks
+Dec 27 07:11:14 c2s6016bb4ed850	info	Client connected
+Dec 27 07:11:14 c2s6016bb4ed850	info	Client disconnected: connection closed
+Dec 27 07:11:14 c2s6016bb394f60	info	Client connected
+Dec 27 07:11:14 c2s6016bb394f60	info	Client disconnected: connection closed
+Dec 27 07:12:11 c2s6016bb631b10	info	Client connected
+Dec 27 07:12:11 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:12:11 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:12:11 c2s6016bb631b10	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:12:11 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:12:11 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:13:02 c2s6016bb5c36f0	info	Client connected
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:02 c2s6016bb5c36f0	info	Authenticated as stranger@localhost [prosody:registered]
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:02 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[peer@localhost] -> nil
+Dec 27 07:13:02 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:02 localhost:ibb	info	MODIBB PATTERN open
+Dec 27 07:13:02 localhost:ibb	info	DIAG FIRE host:localhost iq/bare/http://jabber.org/protocol/ibb:open -> true
+Dec 27 07:13:02 localhost:ibb	info	DIAG FIRE host:localhost iq/bare -> true
+Dec 27 07:13:11 c2s6016bb631b10	info	Client disconnected: closed
+Dec 27 07:13:20 c2s6016bb5c36f0	info	Client disconnected: closed
+Dec 27 07:13:38 startup	warn	Received SIGTERM
+Dec 27 07:13:38 startup	info	Shutting down: Received SIGTERM
+Dec 27 07:13:38 portmanager	info	Deactivated service 'c2s'
+Dec 27 07:13:38 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 07:13:38 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 07:13:38 portmanager	info	Deactivated service 's2s'
+Dec 27 07:13:38 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 07:13:38 general	info	Shutting down...
+Dec 27 07:13:38 general	info	Shutdown status: Cleaning up
+Dec 27 07:13:38 general	info	Shutdown complete
+Dec 27 07:13:41 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 07:13:41 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:82: Duplicate option 'plugin_paths'
+Dec 27 07:13:41 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 07:13:41 portmanager	info	Activated service 'http' on no ports
+Dec 27 07:13:41 portmanager	info	Activated service 'https' on [::1]:5291, [127.0.0.1]:5291
+Dec 27 07:13:41 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 07:13:41 portmanager	info	Activated service 's2s' on no ports
+Dec 27 07:13:41 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 07:13:41 portmanager	info	Activated service 'c2s' on [::1]:5292, [127.0.0.1]:5292
+Dec 27 07:13:41 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 07:13:41 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 07:13:41 localhost:tls	info	Certificates loaded
+Dec 27 07:13:41 localhost:ibb	info	MODIBB LOADED on localhost
+Dec 27 07:13:41 localhost:ibb	info	DIAG FN post @/home/sss/git/.xmpp-srv/prosody/modules/mod_ibb.lua:122
+Dec 27 07:13:41 localhost:ibb	info	DIAG FN proc @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua:54
+Dec 27 07:13:41 localhost:ibb	info	DIAG FN route @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua:216
+Dec 27 07:13:41 localhost:ibb	info	DIAG UV proc.hosts=table: 0x56e7449f37e0 keys=[localhost,upload.localhost]
+Dec 27 07:13:41 localhost:ibb	info	DIAG PROXY proc
+Dec 27 07:13:41 localhost:ibb	info	DIAG HUS proc @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua
+Dec 27 07:13:41 localhost:ibb	info	DIAG EVENTS host:localhost=table: 0x56e744c38e50 iq/bare=1
+Dec 27 07:13:41 localhost:ibb	info	DIAG H host:localhost iq/bare[1] @/home/sss/git/.xmpp-srv/prosody/modules/mod_ibb.lua:99
+Dec 27 07:13:41 localhost:ibb	info	DIAG EVENTS host:upload.localhost=table: 0x56e744c08c90 iq/bare=1
+Dec 27 07:13:41 localhost:ibb	info	DIAG H host:upload.localhost iq/bare[1] @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/modules/mod_iq.lua:29
+Dec 27 07:13:41 localhost:ibb	info	DIAG EVENTS global=table: 0x56e74497a5e0 iq/bare=nil
+Dec 27 07:13:42 mod_cron	info	Running periodic tasks
+Dec 27 07:13:51 c2s56e744f25580	info	Client connected
+Dec 27 07:13:51 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:51 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:51 c2s56e744f25580	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:13:51 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:13:51 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:14:38 c2s56e744e759c0	info	Client connected
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:14:38 c2s56e744e759c0	info	Authenticated as stranger@localhost [prosody:registered]
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:14:38 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[peer@localhost] -> nil
+Dec 27 07:14:38 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:14:38 localhost:ibb	info	MODIBB PATTERN open
+Dec 27 07:14:38 localhost:ibb	info	MODIBB DELIVER to=peer@localhost full=nil bare=table: 0x56e744e72c20 top=nil fs=table: 0x56e7449f37a0 bs=table: 0x56e7449f3760
+Dec 27 07:14:38 localhost:ibb	info	DIAG FIRE host:localhost iq/bare/http://jabber.org/protocol/ibb:open -> true
+Dec 27 07:14:38 localhost:ibb	info	DIAG FIRE host:localhost iq/bare -> true
+Dec 27 07:14:51 c2s56e744f25580	info	Client disconnected: closed
+Dec 27 07:14:56 c2s56e744e759c0	info	Client disconnected: closed
+Dec 27 07:15:22 startup	warn	Received SIGTERM
+Dec 27 07:15:22 startup	info	Shutting down: Received SIGTERM
+Dec 27 07:15:22 portmanager	info	Deactivated service 'c2s'
+Dec 27 07:15:22 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 07:15:22 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 07:15:22 portmanager	info	Deactivated service 's2s'
+Dec 27 07:15:22 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 07:15:22 general	info	Shutting down...
+Dec 27 07:15:22 general	info	Shutdown status: Cleaning up
+Dec 27 07:15:22 general	info	Shutdown complete
+Dec 27 07:15:25 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 07:15:25 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:82: Duplicate option 'plugin_paths'
+Dec 27 07:15:25 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 07:15:25 portmanager	info	Activated service 'c2s' on [127.0.0.1]:5292, [::1]:5292
+Dec 27 07:15:25 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 07:15:25 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 07:15:25 portmanager	info	Activated service 's2s' on no ports
+Dec 27 07:15:25 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 07:15:25 localhost:ibb	info	MODIBB LOADED on localhost
+Dec 27 07:15:25 localhost:ibb	info	DIAG FN post @/home/sss/git/.xmpp-srv/prosody/modules/mod_ibb.lua:124
+Dec 27 07:15:25 localhost:ibb	info	DIAG FN proc @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua:54
+Dec 27 07:15:25 localhost:ibb	info	DIAG FN route @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua:216
+Dec 27 07:15:25 localhost:ibb	info	DIAG UV proc.hosts=table: 0x5866f0fc1e20 keys=[localhost]
+Dec 27 07:15:25 localhost:ibb	info	DIAG PROXY proc
+Dec 27 07:15:25 localhost:ibb	info	DIAG HUS proc @/nix/store/fxfjbpqdvkvfixm3nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/core/stanza_router.lua
+Dec 27 07:15:25 localhost:ibb	info	DIAG EVENTS host:localhost=table: 0x5866f11d63c0 iq/bare=1
+Dec 27 07:15:25 localhost:ibb	info	DIAG H host:localhost iq/bare[1] @/home/sss/git/.xmpp-srv/prosody/modules/mod_ibb.lua:101
+Dec 27 07:15:25 localhost:ibb	info	DIAG EVENTS global=table: 0x5866f0f493e0 iq/bare=nil
+Dec 27 07:15:25 localhost:tls	info	Certificates loaded
+Dec 27 07:15:25 portmanager	info	Activated service 'http' on no ports
+Dec 27 07:15:25 portmanager	info	Activated service 'https' on [127.0.0.1]:5291, [::1]:5291
+Dec 27 07:15:25 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 07:15:26 mod_cron	info	Running periodic tasks
+Dec 27 07:15:35 c2s5866f1436c80	info	Client connected
+Dec 27 07:15:35 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:15:35 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:15:35 c2s5866f1436c80	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:15:35 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:15:35 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:16:20 c2s5866f14d8a50	info	Client connected
+Dec 27 07:16:20 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 c2s5866f14d8a50	info	Authenticated as stranger@localhost [prosody:registered]
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[peer@localhost] -> nil
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	MODIBB RAW iq/bare body=open
+Dec 27 07:16:21 localhost:ibb	info	DIAG FIRE host:localhost iq/bare -> true
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[stranger@localhost] -> nil
+Dec 27 07:16:21 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:21 localhost:ibb	info	DIAG FIRE host:localhost iq/full -> true
+Dec 27 07:16:35 c2s5866f1436c80	info	Client disconnected: closed
+Dec 27 07:16:38 c2s5866f14d8a50	info	Client disconnected: closed
+Dec 27 07:16:53 c2s5866f14f6f20	info	Client connected
+Dec 27 07:16:53 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:53 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:53 c2s5866f14f6f20	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:16:53 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:16:53 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:17:37 c2s5866f13d1ae0	info	Client connected
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 c2s5866f13d1ae0	info	Authenticated as stranger@localhost [prosody:registered]
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[peer@localhost] -> nil
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	MODIBB RAW iq/bare body=open
+Dec 27 07:17:37 localhost:ibb	info	DIAG FIRE host:localhost iq/bare -> true
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[stranger@localhost] -> nil
+Dec 27 07:17:37 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:17:37 localhost:ibb	info	DIAG FIRE host:localhost iq/full -> true
+Dec 27 07:17:53 c2s5866f14f6f20	info	Client disconnected: closed
+Dec 27 07:17:55 c2s5866f13d1ae0	info	Client disconnected: closed
+Dec 27 07:18:29 c2s5866f14b6f90	info	Client connected
+Dec 27 07:18:29 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:18:29 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:18:29 c2s5866f14b6f90	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:18:29 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:18:29 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:19:12 c2s5866f14c52a0	info	Client connected
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 c2s5866f14c52a0	info	Authenticated as stranger@localhost [prosody:registered]
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG FIRE host:localhost stanza/iq/urn:ietf:params:xml:ns:xmpp-bind:bind -> true
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[peer@localhost] -> nil
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG FIRE host:localhost iq/full -> true
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[stranger@localhost] -> nil
+Dec 27 07:19:13 localhost:ibb	info	DIAG LOOKUP proc hosts[localhost] -> VirtualHost "localhost"
+Dec 27 07:19:13 localhost:ibb	info	DIAG FIRE host:localhost iq/full -> true
+Dec 27 07:19:29 c2s5866f14b6f90	info	Client disconnected: closed
+Dec 27 07:19:31 c2s5866f14c52a0	info	Client disconnected: closed
+Dec 27 07:20:34 startup	warn	Received SIGTERM
+Dec 27 07:20:34 startup	info	Shutting down: Received SIGTERM
+Dec 27 07:20:34 portmanager	info	Deactivated service 'c2s'
+Dec 27 07:20:34 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 07:20:34 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 07:20:34 portmanager	info	Deactivated service 's2s'
+Dec 27 07:20:34 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 07:20:34 general	info	Shutting down...
+Dec 27 07:20:34 general	info	Shutdown status: Cleaning up
+Dec 27 07:20:34 general	info	Shutdown complete
+Dec 27 07:20:37 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 07:20:37 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:82: Duplicate option 'plugin_paths'
+Dec 27 07:20:37 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 07:20:37 portmanager	info	Activated service 'c2s' on [127.0.0.1]:5292, [::1]:5292
+Dec 27 07:20:37 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 07:20:37 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 07:20:37 portmanager	info	Activated service 's2s' on no ports
+Dec 27 07:20:37 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 07:20:37 localhost:tls	info	Certificates loaded
+Dec 27 07:20:37 portmanager	info	Activated service 'http' on no ports
+Dec 27 07:20:37 portmanager	info	Activated service 'https' on [127.0.0.1]:5291, [::1]:5291
+Dec 27 07:20:37 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 07:20:38 mod_cron	info	Running periodic tasks
+Dec 27 07:20:57 c2s588ff108b860	info	Client connected
+Dec 27 07:20:57 c2s588ff108b860	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:21:41 c2s588ff116d740	info	Client connected
+Dec 27 07:21:41 c2s588ff116d740	info	Authenticated as stranger@localhost [prosody:registered]
+Dec 27 07:22:41 c2s588ff116d740	info	Client disconnected: closed
+Dec 27 07:22:49 c2s588ff1086d70	info	Client connected
+Dec 27 07:22:49 c2s588ff1086d70	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:22:49 s2sout588ff10a6430	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:22:49 s2sout588ff10a6430	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:22:49 s2sout588ff10a6430	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:22:54 c2s588ff11f43b0	info	Client connected
+Dec 27 07:22:54 c2s588ff11f43b0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:22:57 c2s588ff108b860	info	Client disconnected: closed
+Dec 27 07:23:28 upload.localhost:http_file_share	info	Issuing upload slot to tester@localhost for 9 MiB
+Dec 27 07:24:37 c2s588ff1086d70	info	Client disconnected: closed
+Dec 27 07:24:54 c2s588ff11f43b0	info	Client disconnected: connection closed
+Dec 27 07:29:10 c2s588ff11e2320	info	Client connected
+Dec 27 07:29:11 c2s588ff11e2320	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:29:11 s2sout588ff1556e40	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:29:11 s2sout588ff1556e40	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:29:11 s2sout588ff1556e40	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:29:16 c2s588ff155e1d0	info	Client connected
+Dec 27 07:29:16 c2s588ff155e1d0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:29:49 upload.localhost:http_file_share	info	Issuing upload slot to tester@localhost for 9 MiB
+Dec 27 07:30:56 c2s588ff11e2320	info	Client disconnected: closed
+Dec 27 07:31:16 c2s588ff155e1d0	info	Client disconnected: connection closed
+Dec 27 07:31:40 c2s588ff1190bf0	info	Client connected
+Dec 27 07:31:40 c2s588ff1190bf0	info	Stream encrypted (TLSv1.3 with TLS_AES_256_GCM_SHA384)
+Dec 27 07:31:40 c2s588ff1190bf0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:31:40 s2sout588ff11c37d0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:31:40 s2sout588ff11c37d0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:31:40 s2sout588ff11c37d0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:31:45 c2s588ff114c390	info	Client connected
+Dec 27 07:31:45 c2s588ff114c390	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:32:19 upload.localhost:http_file_share	info	Issuing upload slot to tester@localhost for 9 MiB
+Dec 27 07:33:25 c2s588ff1190bf0	info	Client disconnected: closed
+Dec 27 07:33:45 c2s588ff114c390	info	Client disconnected: connection closed
+Dec 27 07:33:52 c2s588ff110c3d0	info	Client connected
+Dec 27 07:33:52 c2s588ff110c3d0	info	Stream encrypted (TLSv1.3 with TLS_AES_256_GCM_SHA384)
+Dec 27 07:33:52 c2s588ff110c3d0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:33:52 s2sout588ff110b000	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:33:52 s2sout588ff110b000	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:33:52 s2sout588ff110b000	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:33:56 c2s588ff153d380	info	Client connected
+Dec 27 07:33:56 c2s588ff153d380	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:35:24 c2s588ff110c3d0	info	Client disconnected: closed
+Dec 27 07:35:56 c2s588ff153d380	info	Client disconnected: connection closed
+Dec 27 07:39:41 c2s588ff11ee3f0	info	Client connected
+Dec 27 07:39:41 c2s588ff11ee3f0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:39:41 s2sout588ff1487680	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:39:41 s2sout588ff1487680	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:39:41 s2sout588ff1487680	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:39:47 c2s588ff145fdf0	info	Client connected
+Dec 27 07:39:47 c2s588ff145fdf0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:40:31 c2s588ff11ee3f0	info	Client disconnected: closed
+Dec 27 07:41:47 c2s588ff145fdf0	info	Client disconnected: connection closed
+Dec 27 07:44:40 c2s588ff106c580	info	Client connected
+Dec 27 07:44:41 c2s588ff106c580	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:44:41 s2sout588ff111bf80	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:44:41 s2sout588ff111bf80	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:44:41 s2sout588ff111bf80	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:46:28 c2s588ff106c580	info	Client disconnected: closed
+Dec 27 07:46:38 c2s588ff1564490	info	Client connected
+Dec 27 07:46:38 c2s588ff1564490	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:46:38 s2sout588ff1526b40	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:46:38 s2sout588ff1526b40	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 07:46:38 s2sout588ff1526b40	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 07:46:43 c2s588ff14851c0	info	Client connected
+Dec 27 07:46:44 c2s588ff14851c0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:48:25 c2s588ff1564490	info	Client disconnected: closed
+Dec 27 07:49:49 c2s588ff10ce090	info	Client connected
+Dec 27 07:49:49 c2s588ff10ce090	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:51:49 c2s588ff10ce090	info	Client disconnected: closed
+Dec 27 07:53:44 c2s588ff1080a60	info	Client connected
+Dec 27 07:53:44 c2s588ff1080a60	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 07:53:44 c2s588ff14851c0	info	Client disconnected: connection closed
+Dec 27 07:54:14 c2s588ff10c1330	info	Client connected
+Dec 27 07:54:14 c2s588ff10c1330	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 07:56:14 c2s588ff10c1330	info	Client disconnected: closed
+Dec 27 08:00:32 c2s588ff122a180	info	Client connected
+Dec 27 08:00:32 c2s588ff122a180	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:00:38 c2s588ff122a180	info	Client disconnected: closed
+Dec 27 08:01:07 c2s588ff1080a60	info	Client disconnected: closed
+Dec 27 08:01:12 c2s588ff11d7a70	info	Client connected
+Dec 27 08:01:12 c2s588ff11d7a70	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:02:00 c2s588ff1548090	info	Client connected
+Dec 27 08:02:00 c2s588ff1548090	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:04:00 c2s588ff1548090	info	Client disconnected: connection closed
+Dec 27 08:04:12 c2s588ff1277300	info	Client connected
+Dec 27 08:04:12 c2s588ff1277300	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:05:10 c2s588ff1277300	info	Client disconnected: closed
+Dec 27 08:05:16 c2s588ff14655b0	info	Client connected
+Dec 27 08:05:16 c2s588ff14655b0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:06:44 c2s588ff14655b0	info	Client disconnected: closed
+Dec 27 08:07:51 c2s588ff0fcb380	info	Client connected
+Dec 27 08:07:51 c2s588ff0fcb380	info	Client disconnected: closed
+Dec 27 08:09:03 c2s588ff149af20	info	Client connected
+Dec 27 08:09:03 c2s588ff149af20	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:09:48 c2s588ff149d200	info	Client connected
+Dec 27 08:09:48 c2s588ff149d200	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:11:48 c2s588ff149d200	info	Client disconnected: connection closed
+Dec 27 08:12:04 c2s588ff149af20	info	Client disconnected: closed
+Dec 27 08:12:05 c2s588ff11cfff0	info	Client connected
+Dec 27 08:12:05 c2s588ff11cfff0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:12:29 c2s588ff11cfff0	info	Client disconnected: closed
+Dec 27 08:12:32 c2s588ff10cdaa0	info	Client connected
+Dec 27 08:12:32 c2s588ff10cdaa0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:13:46 c2s588ff10cdaa0	info	Client disconnected: closed
+Dec 27 08:13:58 c2s588ff154d8b0	info	Client connected
+Dec 27 08:13:58 c2s588ff154d8b0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:14:18 c2s588ff154d8b0	info	Client disconnected: closed
+Dec 27 08:14:24 c2s588ff11f0080	info	Client connected
+Dec 27 08:14:24 c2s588ff11f0080	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:14:44 c2s588ff11f0080	info	Client disconnected: closed
+Dec 27 08:15:15 c2s588ff1131f70	info	Client connected
+Dec 27 08:15:15 c2s588ff1131f70	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:15:30 c2s588ff1131f70	info	Client disconnected: closed
+Dec 27 08:15:34 c2s588ff10d1a20	info	Client connected
+Dec 27 08:15:34 c2s588ff10d1a20	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:15:40 c2s588ff1164440	info	Client connected
+Dec 27 08:15:41 c2s588ff1164440	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:17:41 c2s588ff1164440	info	Client disconnected: connection closed
+Dec 27 08:17:54 c2s588ff12586e0	info	Client connected
+Dec 27 08:17:54 c2s588ff12586e0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:17:55 c2s588ff12586e0	info	Client disconnected: connection closed
+Dec 27 08:18:21 c2s588ff10d1a20	info	Client disconnected: closed
+Dec 27 08:18:22 c2s588ff10c6200	info	Client connected
+Dec 27 08:18:22 c2s588ff10c6200	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:18:22 s2sout588ff1549520	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:18:22 s2sout588ff1549520	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:18:22 s2sout588ff1549520	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:18:25 c2s588ff11159f0	info	Client connected
+Dec 27 08:18:25 c2s588ff11159f0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:19:47 c2s588ff10c6200	info	Client disconnected: closed
+Dec 27 08:20:08 c2s588ff11d7a70	info	Client disconnected: closed
+Dec 27 08:20:08 c2s588ff11159f0	info	Client disconnected: closed
+Dec 27 08:20:08 c2s588ff101ee40	info	Client connected
+Dec 27 08:20:09 c2s588ff101ee40	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:20:09 s2sout588ff1496130	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:20:09 s2sout588ff1496130	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:20:09 s2sout588ff1496130	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:20:11 c2s588ff1185650	info	Client connected
+Dec 27 08:20:11 c2s588ff1185650	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:20:36 c2s588ff101ee40	info	Client disconnected: closed
+Dec 27 08:20:38 mod_cron	info	Running periodic tasks
+Dec 27 08:21:38 c2s588ff1131fc0	info	Client connected
+Dec 27 08:21:38 c2s588ff1131fc0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:21:38 s2sout588ff1200fd0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:21:38 s2sout588ff1200fd0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:21:38 s2sout588ff1200fd0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:21:41 c2s588ff115ee60	info	Client connected
+Dec 27 08:21:41 c2s588ff115ee60	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:21:41 c2s588ff1185650	info	Client disconnected: connection closed
+Dec 27 08:22:41 c2s588ff1131fc0	info	Client disconnected: connection closed
+Dec 27 08:23:19 c2s588ff129cf20	info	Client connected
+Dec 27 08:23:19 c2s588ff129cf20	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:23:19 c2s588ff129cf20	info	Client disconnected: connection closed
+Dec 27 08:23:21 c2s588ff11332a0	info	Client connected
+Dec 27 08:23:21 c2s588ff11332a0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:23:22 c2s588ff11332a0	info	Client disconnected: connection closed
+Dec 27 08:25:24 c2s588ff1133e60	info	Client connected
+Dec 27 08:25:24 c2s588ff1133e60	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:25:24 s2sout588ff103d150	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:25:24 s2sout588ff103d150	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:25:24 s2sout588ff103d150	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:25:29 c2s588ff1164920	info	Client connected
+Dec 27 08:25:29 c2s588ff1164920	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:27:11 c2s588ff1133e60	info	Client disconnected: closed
+Dec 27 08:27:29 c2s588ff1164920	info	Client disconnected: connection closed
+Dec 27 08:29:58 c2s588ff115ee60	info	Client disconnected: closed
+Dec 27 08:29:59 c2s588ff1283f00	info	Client connected
+Dec 27 08:29:59 c2s588ff1283f00	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:30:07 c2s588ff1283f00	info	Client disconnected: closed
+Dec 27 08:30:08 c2s588ff1465270	info	Client connected
+Dec 27 08:30:08 c2s588ff1465270	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:31:12 c2s588ff11fba40	info	Client connected
+Dec 27 08:31:12 c2s588ff11fba40	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:31:15 c2s588ff1534eb0	info	Client connected
+Dec 27 08:31:15 c2s588ff1534eb0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:31:15 c2s588ff1465270	info	Client disconnected: connection closed
+Dec 27 08:32:37 c2s588ff11fba40	info	Client disconnected: closed
+Dec 27 08:35:17 c2s588ff1534eb0	info	Client disconnected: closed
+Dec 27 08:35:45 c2s588ff1258f50	info	Client connected
+Dec 27 08:35:45 c2s588ff1258f50	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:35:45 s2sout588ff119a8d0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:35:45 s2sout588ff119a8d0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:35:45 s2sout588ff119a8d0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:35:48 c2s588ff11e79d0	info	Client connected
+Dec 27 08:35:48 c2s588ff11e79d0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:36:10 c2s588ff1258f50	info	Client disconnected: closed
+Dec 27 08:36:38 c2s588ff11e79d0	info	Client disconnected: closed
+Dec 27 08:36:44 c2s588ff11da500	info	Client connected
+Dec 27 08:36:44 c2s588ff11da500	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:36:45 s2sout588ff112d810	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:36:45 s2sout588ff112d810	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:36:45 s2sout588ff112d810	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:36:47 c2s588ff11a89f0	info	Client connected
+Dec 27 08:36:47 c2s588ff11a89f0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:37:09 c2s588ff11da500	info	Client disconnected: closed
+Dec 27 08:38:30 c2s588ff11a89f0	info	Client disconnected: closed
+Dec 27 08:38:37 c2s588ff1069cc0	info	Client connected
+Dec 27 08:38:37 c2s588ff1069cc0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:38:37 s2sout588ff11de340	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:38:37 s2sout588ff11de340	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:38:37 s2sout588ff11de340	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:38:40 c2s588ff11325f0	info	Client connected
+Dec 27 08:38:40 c2s588ff11325f0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:39:05 c2s588ff1069cc0	info	Client disconnected: closed
+Dec 27 08:45:25 c2s588ff122a1c0	info	Client connected
+Dec 27 08:45:25 c2s588ff122a1c0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:45:25 s2sout588ff121e640	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:45:25 s2sout588ff121e640	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:45:25 s2sout588ff121e640	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:45:28 c2s588ff1006b60	info	Client connected
+Dec 27 08:45:28 c2s588ff1006b60	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:45:28 c2s588ff11325f0	info	Client disconnected: connection closed
+Dec 27 08:45:53 c2s588ff122a1c0	info	Client disconnected: closed
+Dec 27 08:48:04 c2s588ff1006b60	info	Client disconnected: closed
+Dec 27 08:48:09 c2s588ff1008f60	info	Client connected
+Dec 27 08:48:09 c2s588ff1008f60	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:48:09 s2sout588ff15598b0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:48:09 s2sout588ff15598b0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 08:48:09 s2sout588ff15598b0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 08:48:13 c2s588ff14717b0	info	Client connected
+Dec 27 08:48:13 c2s588ff14717b0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:49:00 c2s588ff1008f60	info	Client disconnected: closed
+Dec 27 08:50:00 c2s588ff10f7a20	info	Client connected
+Dec 27 08:50:00 c2s588ff10f7a20	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:50:00 c2s588ff14717b0	info	Client disconnected: connection closed
+Dec 27 08:50:33 c2s588ff0f3eed0	info	Client connected
+Dec 27 08:50:33 c2s588ff0f3eed0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:52:29 c2s588ff0f3eed0	info	Client disconnected: closed
+Dec 27 08:52:38 c2s588ff1160830	info	Client connected
+Dec 27 08:52:38 c2s588ff1160830	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:54:35 c2s588ff1160830	info	Client disconnected: closed
+Dec 27 08:54:59 c2s588ff10001d0	info	Client connected
+Dec 27 08:55:00 c2s588ff10001d0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 08:55:42 c2s588ff1264040	info	Client connected
+Dec 27 08:55:42 c2s588ff1264040	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:57:17 c2s588ff1264040	info	Client disconnected: closed
+Dec 27 08:57:20 c2s588ff15784e0	info	Client connected
+Dec 27 08:57:20 c2s588ff15784e0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 08:58:57 c2s588ff15784e0	info	Client disconnected: closed
+Dec 27 08:58:57 c2s588ff15784e0	info	Client disconnected: connection closed
+Dec 27 08:59:40 c2s588ff10001d0	info	Client disconnected: connection closed
+Dec 27 09:01:09 c2s588ff1077e50	info	Client connected
+Dec 27 09:01:09 c2s588ff1077e50	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:01:09 c2s588ff10f7a20	info	Client disconnected: connection closed
+Dec 27 09:02:47 c2s588ff0f1ac50	info	Client connected
+Dec 27 09:02:47 c2s588ff0f1ac50	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:02:47 c2s588ff1077e50	info	Client disconnected: connection closed
+Dec 27 09:03:21 startup	warn	Received SIGTERM
+Dec 27 09:03:21 startup	info	Shutting down: Received SIGTERM
+Dec 27 09:03:21 portmanager	info	Deactivated service 'c2s'
+Dec 27 09:03:21 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 09:03:21 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 09:03:21 mod_c2s	info	Waiting for sessions to close
+Dec 27 09:03:21 c2s588ff0f1ac50	info	Client disconnected: connection closed
+Dec 27 09:03:21 portmanager	info	Deactivated service 's2s'
+Dec 27 09:03:21 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 09:03:21 general	info	Shutting down...
+Dec 27 09:03:21 general	info	Shutdown status: Cleaning up
+Dec 27 09:03:21 general	info	Shutdown complete
+Dec 27 09:03:36 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 09:03:36 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:82: Duplicate option 'plugin_paths'
+Dec 27 09:03:36 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 09:03:36 portmanager	info	Activated service 'http' on no ports
+Dec 27 09:03:36 portmanager	info	Activated service 'https' on [::1]:5291, [127.0.0.1]:5291
+Dec 27 09:03:36 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 09:03:36 portmanager	info	Activated service 's2s' on no ports
+Dec 27 09:03:36 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 09:03:36 portmanager	info	Activated service 'c2s' on [::1]:5292, [127.0.0.1]:5292
+Dec 27 09:03:36 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 09:03:36 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 09:03:36 localhost:tls	info	Certificates loaded
+Dec 27 09:03:37 mod_cron	info	Running periodic tasks
+Dec 27 09:03:54 c2s5a7338d499e0	info	Client connected
+Dec 27 09:03:54 c2s5a7338d499e0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:06:42 c2s5a7338d499e0	info	Client disconnected: closed
+Dec 27 09:06:58 c2s5a73391aef20	info	Client connected
+Dec 27 09:06:58 c2s5a73391aef20	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:08:10 c2s5a73391aef20	info	Client disconnected: closed
+Dec 27 09:08:13 c2s5a73391c9cd0	info	Client connected
+Dec 27 09:08:13 c2s5a73391c9cd0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:08:13 s2sout5a7338f1a740	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:08:13 s2sout5a7338f1a740	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:08:13 s2sout5a7338f1a740	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:08:16 c2s5a7338f200a0	info	Client connected
+Dec 27 09:08:16 c2s5a7338f200a0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:09:03 c2s5a73391c9cd0	info	Client disconnected: closed
+Dec 27 09:10:02 c2s5a73394adca0	info	Client connected
+Dec 27 09:10:50 c2s5a73394adca0	info	Client disconnected: closed
+Dec 27 09:10:50 c2s5a7338f200a0	info	Client disconnected: closed
+Dec 27 09:11:38 c2s5a73390bdf70	info	Client connected
+Dec 27 09:11:38 c2s5a73390bdf70	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:11:38 s2sout5a73394d48c0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:11:38 s2sout5a73394d48c0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:11:38 s2sout5a73394d48c0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:11:42 c2s5a7339006450	info	Client connected
+Dec 27 09:11:42 c2s5a7339006450	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:12:28 c2s5a73390bdf70	info	Client disconnected: closed
+Dec 27 09:13:32 c2s5a73391d3ec0	info	Client connected
+Dec 27 09:13:32 c2s5a73391d3ec0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:13:32 s2sout5a73391ec9c0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:13:32 s2sout5a73391ec9c0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:13:32 s2sout5a73391ec9c0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:13:36 c2s5a73391a8220	info	Client connected
+Dec 27 09:13:36 c2s5a73391a8220	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:13:36 c2s5a7339006450	info	Client disconnected: connection closed
+Dec 27 09:14:22 c2s5a73391d3ec0	info	Client disconnected: closed
+Dec 27 09:16:04 c2s5a7339208920	info	Client connected
+Dec 27 09:16:04 c2s5a7339208920	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:16:04 c2s5a73391a8220	info	Client disconnected: connection closed
+Dec 27 09:19:45 c2s5a7339470580	info	Client connected
+Dec 27 09:19:45 c2s5a7339470580	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:19:45 c2s5a7339208920	info	Client disconnected: connection closed
+Dec 27 09:20:48 startup	warn	Received SIGTERM
+Dec 27 09:20:48 startup	info	Shutting down: Received SIGTERM
+Dec 27 09:20:48 portmanager	info	Deactivated service 'c2s'
+Dec 27 09:20:48 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 09:20:48 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 09:20:48 mod_c2s	info	Waiting for sessions to close
+Dec 27 09:20:48 c2s5a7339470580	info	Client disconnected: connection closed
+Dec 27 09:20:48 portmanager	info	Deactivated service 's2s'
+Dec 27 09:20:48 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 09:20:48 general	info	Shutting down...
+Dec 27 09:20:48 general	info	Shutdown status: Cleaning up
+Dec 27 09:20:48 general	info	Shutdown complete
+Dec 27 09:20:54 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 09:20:54 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:93: Duplicate option 'plugin_paths'
+Dec 27 09:20:54 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 09:20:54 portmanager	info	Activated service 'c2s' on [::1]:5292, [127.0.0.1]:5292
+Dec 27 09:20:54 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 09:20:54 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 09:20:54 portmanager	info	Activated service 's2s' on no ports
+Dec 27 09:20:54 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 09:20:54 localhost:tls	info	Certificates loaded
+Dec 27 09:20:54 modulemanager	error	Error initializing module 'c2s_nodelay' on 'localhost': /home/sss/git/.xmpp-srv/prosody/modules/mod_c2s_nodelay.lua:22: attempt to call method 'add_event_handler' (a nil value)
+	stack traceback:
+	/home/sss/git/.xmpp-srv/prosody/modules/mod_c2s_nodelay.lua:22: in main chunk
+	[C]: in function 'xpcall'
+	...4z8zs7-prosody-13.0.8/lib/prosody/core/modulemanager.lua:302: in function 'do_load_module'
+	...4z8zs7-prosody-13.0.8/lib/prosody/core/modulemanager.lua:389: in function 'load'
+	...4z8zs7-prosody-13.0.8/lib/prosody/core/modulemanager.lua:163: in function '?'
+	...4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/events.lua:81: in function <...4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/events.lua:77>
+	(...tail calls...)
+	...y54z8zs7-prosody-13.0.8/lib/prosody/core/hostmanager.lua:108: in function 'activate'
+	...y54z8zs7-prosody-13.0.8/lib/prosody/core/hostmanager.lua:58: in function '?'
+	...4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/events.lua:81: in function <...4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/events.lua:77>
+	(...tail calls...)
+	...gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/startup.lua:488: in function '?'
+	...4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/events.lua:81: in function <...4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/events.lua:77>
+	(...tail calls...)
+	...nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/fsm.lua:25: in function 'notify_transitioned'
+	...nfj4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/fsm.lua:58: in function 'begin_startup'
+	...gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/startup.lua:514: in function 'prepare_to_start'
+	...gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/startup.lua:982: in function 'f'
+	...j4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/async.lua:161: in function 'func'
+	...j4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/async.lua:149: in function <...j4gm0jy54z8zs7-prosody-13.0.8/lib/prosody/util/async.lua:147>
+Dec 27 09:20:54 portmanager	info	Activated service 'http' on no ports
+Dec 27 09:20:54 portmanager	info	Activated service 'https' on [::1]:5291, [127.0.0.1]:5291
+Dec 27 09:20:54 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 09:20:55 mod_cron	info	Running periodic tasks
+Dec 27 09:21:24 c2s5878b8ad1450	info	Client connected
+Dec 27 09:21:24 c2s5878b8ad1450	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:22:35 startup	warn	Received SIGTERM
+Dec 27 09:22:35 startup	info	Shutting down: Received SIGTERM
+Dec 27 09:22:35 portmanager	info	Deactivated service 'c2s'
+Dec 27 09:22:35 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 09:22:35 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 09:22:35 mod_c2s	info	Waiting for sessions to close
+Dec 27 09:22:35 c2s5878b8ad1450	info	Client disconnected: connection closed
+Dec 27 09:22:35 portmanager	info	Deactivated service 's2s'
+Dec 27 09:22:35 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 09:22:35 general	info	Shutting down...
+Dec 27 09:22:35 general	info	Shutdown status: Cleaning up
+Dec 27 09:22:35 general	info	Shutdown complete
+Dec 27 09:22:41 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 09:22:41 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:93: Duplicate option 'plugin_paths'
+Dec 27 09:22:41 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 09:22:41 portmanager	info	Activated service 's2s' on no ports
+Dec 27 09:22:41 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 09:22:41 portmanager	info	Activated service 'http' on no ports
+Dec 27 09:22:41 portmanager	info	Activated service 'https' on [127.0.0.1]:5291, [::1]:5291
+Dec 27 09:22:41 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 09:22:41 portmanager	info	Activated service 'c2s' on [127.0.0.1]:5292, [::1]:5292
+Dec 27 09:22:41 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 09:22:41 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 09:22:41 localhost:tls	info	Certificates loaded
+Dec 27 09:22:42 mod_cron	info	Running periodic tasks
+Dec 27 09:23:07 c2s56690f059cc0	info	Client connected
+Dec 27 09:23:07 c2s56690f059cc0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:24:27 c2s56690f059cc0	info	Client disconnected: closed
+Dec 27 09:24:35 c2s56690ef0ea70	info	Client connected
+Dec 27 09:24:35 c2s56690ef0ea70	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:24:35 s2sout56690ee557e0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:24:35 s2sout56690ee557e0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:24:35 s2sout56690ee557e0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:24:38 c2s56690f28c450	info	Client connected
+Dec 27 09:24:38 c2s56690f28c450	info	Client disconnected: closed
+Dec 27 09:26:23 c2s56690ef0ea70	info	Client disconnected: closed
+Dec 27 09:26:50 c2s56690f2b0870	info	Client connected
+Dec 27 09:26:50 c2s56690f2b0870	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:26:50 s2sout56690eed8ad0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:26:50 s2sout56690eed8ad0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:26:50 s2sout56690eed8ad0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:26:53 c2s56690ee66070	info	Client connected
+Dec 27 09:26:53 c2s56690ee66070	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:27:38 c2s56690f2b0870	info	Client disconnected: closed
+Dec 27 09:28:09 c2s56690f281560	info	Client connected
+Dec 27 09:28:10 c2s56690f281560	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:28:13 c2s56690f2b0a30	info	Client connected
+Dec 27 09:28:13 c2s56690f2b0a30	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:28:13 c2s56690ee66070	info	Client disconnected: connection closed
+Dec 27 09:29:40 c2s56690f281560	info	Client disconnected: connection closed
+Dec 27 09:29:40 c2s56690ef01660	info	Client connected
+Dec 27 09:29:41 c2s56690ef01660	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:29:58 c2s56690ef01660	info	Client disconnected: closed
+Dec 27 09:30:54 c2s56690f2b0a30	info	Client disconnected: closed
+Dec 27 09:30:56 c2s56690ef75fd0	info	Client connected
+Dec 27 09:30:56 c2s56690ef75fd0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:30:56 s2sout56690ef8cf10	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:30:56 s2sout56690ef8cf10	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:30:56 s2sout56690ef8cf10	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:31:00 c2s56690f396fb0	info	Client connected
+Dec 27 09:31:00 c2s56690f396fb0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:31:45 c2s56690ef75fd0	info	Client disconnected: closed
+Dec 27 09:36:58 c2s56690f03e440	info	Client connected
+Dec 27 09:36:58 c2s56690f03e440	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 09:36:58 s2sout56690eee5450	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:36:58 s2sout56690eee5450	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 09:36:58 s2sout56690eee5450	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 09:37:02 c2s56690ef8b730	info	Client connected
+Dec 27 09:37:02 c2s56690ef8b730	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 09:37:02 c2s56690f396fb0	info	Client disconnected: connection closed
+Dec 27 09:37:46 c2s56690f03e440	info	Client disconnected: closed
+Dec 27 09:38:51 c2s56690ef8b730	info	Client disconnected: closed
+Dec 27 10:17:08 c2s56690ee03c20	info	Client connected
+Dec 27 10:17:09 c2s56690ee03c20	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:17:09 s2sout56690f2b6c50	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:17:09 s2sout56690f2b6c50	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:17:09 s2sout56690f2b6c50	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:17:13 c2s56690ee035a0	info	Client connected
+Dec 27 10:17:13 c2s56690ee035a0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:18:09 c2s56690ee03c20	info	Client disconnected: closed
+Dec 27 10:21:28 c2s56690ee035a0	info	Client disconnected: closed
+Dec 27 10:21:28 c2s56690eff60e0	info	Client connected
+Dec 27 10:21:28 c2s56690eff60e0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:21:28 s2sout56690f392e90	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:21:28 s2sout56690f392e90	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:21:28 s2sout56690f392e90	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:21:32 c2s56690ef82ae0	info	Client connected
+Dec 27 10:21:32 c2s56690ef82ae0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:22:20 c2s56690eff60e0	info	Client disconnected: closed
+Dec 27 10:22:42 mod_cron	info	Running periodic tasks
+Dec 27 10:23:18 c2s56690ef82ae0	info	Client disconnected: closed
+Dec 27 10:23:18 c2s56690f012dd0	info	Client connected
+Dec 27 10:23:18 c2s56690f012dd0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:23:18 s2sout56690efc1800	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:23:18 s2sout56690efc1800	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:23:18 s2sout56690efc1800	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:23:22 c2s56690eff1360	info	Client connected
+Dec 27 10:23:22 c2s56690eff1360	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:24:11 c2s56690f012dd0	info	Client disconnected: closed
+Dec 27 10:24:41 c2s56690eff1360	info	Client disconnected: closed
+Dec 27 10:24:42 c2s56690edb83a0	info	Client connected
+Dec 27 10:24:42 c2s56690edb83a0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:24:42 s2sout56690f05fd70	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:24:42 s2sout56690f05fd70	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:24:42 s2sout56690f05fd70	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:24:45 c2s56690f2dad30	info	Client connected
+Dec 27 10:24:45 c2s56690f2dad30	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:25:34 c2s56690edb83a0	info	Client disconnected: closed
+Dec 27 10:25:35 c2s56690f2dad30	info	Client disconnected: closed
+Dec 27 10:25:35 c2s56690efda620	info	Client connected
+Dec 27 10:25:36 c2s56690efda620	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:25:36 s2sout56690ef4b0c0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:25:36 s2sout56690ef4b0c0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:25:36 s2sout56690ef4b0c0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:25:50 upload.localhost:http_file_share	info	Issuing upload slot to tester@localhost for 9 MiB
+Dec 27 10:26:03 c2s56690efda620	info	Client disconnected: closed
+Dec 27 10:26:04 c2s56690eea0a20	info	Client connected
+Dec 27 10:26:04 c2s56690eea0a20	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:26:04 s2sout56690ec5cfc0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:26:04 s2sout56690ec5cfc0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:26:04 s2sout56690ec5cfc0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:26:08 c2s56690ef498b0	info	Client connected
+Dec 27 10:26:08 c2s56690ef498b0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:26:57 c2s56690eea0a20	info	Client disconnected: closed
+Dec 27 10:26:58 c2s56690ef498b0	info	Client disconnected: closed
+Dec 27 10:26:58 c2s56690f3854f0	info	Client connected
+Dec 27 10:26:58 c2s56690f3854f0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:26:58 s2sout56690f0003f0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:26:58 s2sout56690f0003f0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:26:58 s2sout56690f0003f0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:27:12 upload.localhost:http_file_share	info	Issuing upload slot to tester@localhost for 9 MiB
+Dec 27 10:27:26 c2s56690f3854f0	info	Client disconnected: closed
+Dec 27 10:38:59 c2s56690eeceac0	info	Client connected
+Dec 27 10:38:59 c2s56690eeceac0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:38:59 s2sout56690ef8eb90	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:38:59 s2sout56690ef8eb90	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:38:59 s2sout56690ef8eb90	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:39:03 c2s56690f023900	info	Client connected
+Dec 27 10:39:03 c2s56690f023900	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:39:51 c2s56690eeceac0	info	Client disconnected: closed
+Dec 27 10:42:03 c2s56690f023900	info	Client disconnected: closed
+Dec 27 10:42:04 c2s56690ec607c0	info	Client connected
+Dec 27 10:42:04 c2s56690ec607c0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:42:04 s2sout56690f274320	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:42:04 s2sout56690f274320	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:42:04 s2sout56690f274320	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:42:08 c2s56690f329370	info	Client connected
+Dec 27 10:42:08 c2s56690f329370	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:44:40 c2s56690ec607c0	info	Client disconnected: closed
+Dec 27 10:45:44 c2s56690f329370	info	Client disconnected: closed
+Dec 27 10:45:44 c2s56690f3618a0	info	Client connected
+Dec 27 10:45:44 c2s56690f3618a0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:45:44 s2sout56690efe5de0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:45:44 s2sout56690efe5de0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:45:44 s2sout56690efe5de0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:45:48 c2s56690eabe780	info	Client connected
+Dec 27 10:45:48 c2s56690eabe780	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:47:02 c2s56690f3618a0	info	Client disconnected: closed
+Dec 27 10:49:31 c2s56690eabe780	info	Client disconnected: closed
+Dec 27 10:49:31 c2s56690ef14690	info	Client connected
+Dec 27 10:49:31 c2s56690ef14690	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 10:49:31 s2sout56690ed83600	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:49:31 s2sout56690ed83600	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 10:49:31 s2sout56690ed83600	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 10:49:35 c2s56690ef77f60	info	Client connected
+Dec 27 10:49:35 c2s56690ef77f60	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 10:50:23 c2s56690ef14690	info	Client disconnected: closed
+Dec 27 11:03:37 c2s56690ef77f60	info	Client disconnected: closed
+Dec 27 11:07:03 c2s56690ef1dfa0	info	Client connected
+Dec 27 11:07:03 c2s56690ef1dfa0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 11:07:03 s2sout56690ef31380	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 11:07:03 s2sout56690ef31380	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 11:07:03 s2sout56690ef31380	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 11:07:09 c2s56690f284b40	info	Client connected
+Dec 27 11:07:09 c2s56690f284b40	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 11:08:02 c2s56690ef1dfa0	info	Client disconnected: closed
+Dec 27 11:22:42 mod_cron	info	Running periodic tasks
+Dec 27 11:32:52 c2s56690efdd790	info	Client connected
+Dec 27 11:32:52 c2s56690efdd790	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 11:32:52 s2sout56690ef05ba0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 11:32:52 s2sout56690ef05ba0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 11:32:52 s2sout56690ef05ba0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 11:38:10 c2s56690efdd790	info	Client disconnected: closed
+Dec 27 12:08:49 c2s56690efcdc00	info	Client connected
+Dec 27 12:08:49 c2s56690efcdc00	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 12:08:49 s2sout56690f04a470	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 12:08:49 s2sout56690f04a470	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 12:08:49 s2sout56690f04a470	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 12:10:20 c2s56690efcdc00	info	Client disconnected: closed
+Dec 27 12:12:16 c2s56690f2af270	info	Client connected
+Dec 27 12:12:16 c2s56690f2af270	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 12:12:16 s2sout56690f039ef0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 12:12:16 s2sout56690f039ef0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 12:12:16 s2sout56690f039ef0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 12:13:50 c2s56690f2af270	info	Client disconnected: closed
+Dec 27 12:22:43 mod_cron	info	Running periodic tasks
+Dec 27 13:22:43 mod_cron	info	Running periodic tasks
+Dec 27 14:22:43 mod_cron	info	Running periodic tasks
+Dec 27 15:05:00 c2s56690f370f80	info	Client connected
+Dec 27 15:05:00 c2s56690f370f80	info	Client disconnected: closed
+Dec 27 15:05:04 c2s56690f310230	info	Client connected
+Dec 27 15:05:06 c2s56690f310230	info	Client disconnected: closed
+Dec 27 15:11:05 c2s56690efeaab0	info	Client connected
+Dec 27 15:11:05 c2s56690efeaab0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 15:11:05 s2sout56690f2db120	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 15:11:05 s2sout56690f2db120	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 15:11:05 s2sout56690f2db120	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 15:11:46 c2s56690f2eeb60	info	Client connected
+Dec 27 15:11:46 c2s56690f2eeb60	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 15:16:09 c2s56690efeaab0	info	Client disconnected: closed
+Dec 27 15:16:46 c2s56690f2eeb60	info	Client disconnected: connection closed
+Dec 27 15:18:05 c2s56690f046350	info	Client connected
+Dec 27 15:18:05 c2s56690f046350	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 15:18:05 s2sout56690ee53e40	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 15:18:05 s2sout56690ee53e40	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 15:18:05 s2sout56690ee53e40	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 15:18:47 c2s56690ee5a6a0	info	Client connected
+Dec 27 15:18:47 c2s56690ee5a6a0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 15:18:57 s2sout56690f3760a0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 15:22:22 c2s56690f046350	info	Client disconnected: closed
+Dec 27 15:22:43 mod_cron	info	Running periodic tasks
+Dec 27 15:23:47 c2s56690ee5a6a0	info	Client disconnected: connection closed
+Dec 27 15:37:09 c2s56690ee98050	info	Client connected
+Dec 27 15:37:09 c2s56690ee98050	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 15:37:39 c2s56690ee98050	info	Client disconnected: connection closed
+Dec 27 15:39:16 c2s56690f0297e0	info	Client connected
+Dec 27 15:39:16 c2s56690f0297e0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 15:39:24 c2s56690f0297e0	info	Client disconnected: connection closed
+Dec 27 15:40:31 c2s56690eefb630	info	Client connected
+Dec 27 15:40:31 c2s56690eefb630	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 15:40:31 c2s56690eefb630	info	Client disconnected: connection closed
+Dec 27 15:43:20 startup	warn	Received SIGTERM
+Dec 27 15:43:20 startup	info	Shutting down: Received SIGTERM
+Dec 27 15:43:20 portmanager	info	Deactivated service 'c2s'
+Dec 27 15:43:20 portmanager	info	Deactivated service 'c2s_direct_tls'
+Dec 27 15:43:20 portmanager	info	Deactivated service 'legacy_ssl'
+Dec 27 15:43:20 mod_c2s	info	Waiting for sessions to close
+Dec 27 15:43:20 c2s56690f284b40	info	Client disconnected: connection closed
+Dec 27 15:43:20 portmanager	info	Deactivated service 's2s'
+Dec 27 15:43:20 portmanager	info	Deactivated service 's2s_direct_tls'
+Dec 27 15:43:20 general	info	Shutting down...
+Dec 27 15:43:20 general	info	Shutdown status: Cleaning up
+Dec 27 15:43:20 general	info	Shutdown complete
+Dec 27 15:43:22 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 15:43:22 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:93: Duplicate option 'plugin_paths'
+Dec 27 15:43:22 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 15:43:22 portmanager	info	Activated service 's2s' on no ports
+Dec 27 15:43:22 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 15:43:22 portmanager	info	Activated service 'c2s' on [127.0.0.1]:5292, [::1]:5292
+Dec 27 15:43:22 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 15:43:22 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 15:43:22 localhost:tls	info	Certificates loaded
+Dec 27 15:43:23 portmanager	info	Activated service 'http' on no ports
+Dec 27 15:43:23 portmanager	info	Activated service 'https' on [127.0.0.1]:5291, [::1]:5291
+Dec 27 15:43:23 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 15:43:23 mod_cron	info	Running periodic tasks
+Dec 27 15:44:59 c2s5d12d5d23a30	info	Client connected
+Dec 27 15:45:00 c2s5d12d5d23a30	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 15:45:00 s2sout5d12d5d400d0	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 15:45:00 s2sout5d12d5d400d0	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 15:45:00 s2sout5d12d5d400d0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 15:45:40 c2s5d12d5f9e7a0	info	Client connected
+Dec 27 15:45:40 c2s5d12d5f9e7a0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 15:45:40 s2sout5d12d5a63ba0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 15:49:03 c2s5d12d5d23a30	info	Client disconnected: closed
+Dec 27 15:50:40 c2s5d12d5f9e7a0	info	Client disconnected: connection closed
+Dec 27 16:00:44 c2s5d12d5bd2700	info	Client connected
+Dec 27 16:00:44 c2s5d12d5bd2700	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 16:00:44 s2sout5d12d5fba390	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 16:00:44 s2sout5d12d5fba390	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 16:00:44 s2sout5d12d5fba390	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 16:01:21 c2s5d12d5bd2700	info	Client disconnected: closed
+Dec 27 16:01:21 c2s5d12d5bd2700	info	Client disconnected: connection closed
+Dec 27 16:02:26 c2s5d12d5bd3f90	info	Client connected
+Dec 27 16:02:26 c2s5d12d5bd3f90	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 16:07:26 c2s5d12d5bd3f90	info	Client disconnected: connection closed
+Dec 27 16:09:22 c2s5d12d5b47160	info	Client connected
+Dec 27 16:09:22 c2s5d12d5b47160	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 16:09:22 s2sout5d12d5d2f560	info	Session closed by remote with error: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 16:09:22 s2sout5d12d5d2f560	info	Outgoing s2s stream localhost->file.upload.localhost closed: host-unknown (This host does not serve file.upload.localhost)
+Dec 27 16:09:22 s2sout5d12d5d2f560	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 16:10:03 c2s5d12d5f42ac0	info	Client connected
+Dec 27 16:10:03 c2s5d12d5f42ac0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 16:10:03 s2sout5d12d6002fd0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 16:13:26 c2s5d12d5b47160	info	Client disconnected: closed
+Dec 27 16:15:03 c2s5d12d5f42ac0	info	Client disconnected: connection closed
+Dec 27 16:32:48 c2s5d12d5b406a0	info	Client connected
+Dec 27 16:32:48 c2s5d12d5b406a0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 16:32:48 s2sout5d12d5d3bda0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 16:33:31 c2s5d12d5bc7ae0	info	Client connected
+Dec 27 16:33:31 c2s5d12d5bc7ae0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 16:33:31 s2sout5d12d5f57510	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 16:35:29 c2s5d12d5bc7ae0	info	Client disconnected: connection closed
+Dec 27 16:36:54 c2s5d12d5b406a0	info	Client disconnected: closed
+Dec 27 16:43:24 mod_cron	info	Running periodic tasks
+Dec 27 16:55:29 c2s5d12d5b4bec0	info	Client connected
+Dec 27 16:55:29 c2s5d12d5b4bec0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 16:57:00 c2s5d12d60166d0	info	Client connected
+Dec 27 16:57:00 c2s5d12d60166d0	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 16:57:00 c2s5d12d5b4bec0	info	Client disconnected: closed
+Dec 27 16:57:00 s2sout5d12d60553f0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 16:57:13 c2s5d12d5cf1a20	info	Client connected
+Dec 27 16:57:13 c2s5d12d5cf1a20	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 16:57:13 s2sout5d12d6014d40	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 16:58:11 c2s5d12d5cf1a20	info	Client disconnected: connection closed
+Dec 27 16:59:35 c2s5d12d60166d0	info	Client disconnected: closed
+Dec 27 17:43:24 mod_cron	info	Running periodic tasks
+Dec 27 19:04:17 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 19:04:17 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:93: Duplicate option 'plugin_paths'
+Dec 27 19:04:17 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 19:04:17 portmanager	info	Activated service 's2s' on no ports
+Dec 27 19:04:17 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 19:04:17 portmanager	info	Activated service 'c2s' on [127.0.0.1]:5292, [::1]:5292
+Dec 27 19:04:17 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 19:04:17 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 19:04:17 localhost:tls	info	Certificates loaded
+Dec 27 19:04:17 portmanager	info	Activated service 'http' on no ports
+Dec 27 19:04:17 portmanager	info	Activated service 'https' on [127.0.0.1]:5291, [::1]:5291
+Dec 27 19:04:17 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 19:04:18 mod_cron	info	Running periodic tasks
+Dec 27 19:09:22 startup	info	Hello and welcome to Prosody version 13.0.8
+Dec 27 19:09:22 startup	warn	Configuration warning: /home/sss/git/.xmpp-srv/prosody/prosody.cfg.lua:93: Duplicate option 'plugin_paths'
+Dec 27 19:09:22 startup	info	Prosody is using the epoll backend for connection handling
+Dec 27 19:09:22 portmanager	info	Activated service 'http' on no ports
+Dec 27 19:09:22 portmanager	info	Activated service 'https' on [::1]:5291, [127.0.0.1]:5291
+Dec 27 19:09:22 upload.localhost:http	info	Serving 'file_share' at https://upload.localhost:5291/file_share
+Dec 27 19:09:22 portmanager	info	Activated service 's2s' on no ports
+Dec 27 19:09:22 portmanager	info	Activated service 's2s_direct_tls' on no ports
+Dec 27 19:09:22 localhost:tls	info	Certificates loaded
+Dec 27 19:09:22 portmanager	info	Activated service 'c2s' on [::1]:5292, [127.0.0.1]:5292
+Dec 27 19:09:22 portmanager	info	Activated service 'c2s_direct_tls' on no ports
+Dec 27 19:09:22 portmanager	info	Activated service 'legacy_ssl' on no ports
+Dec 27 19:09:23 mod_cron	info	Running periodic tasks
+Dec 27 19:09:36 c2s5e311ca83b50	info	Client connected
+Dec 27 19:09:36 c2s5e311ca83b50	info	Authenticated as tester@localhost [prosody:registered]
+Dec 27 19:09:36 s2sout5e311cac7060	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to file.upload.localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	info	Client connected
+Dec 27 19:10:20 c2s5e311ca43bb0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 19:10:20 s2sout5e311c7559d0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 19:11:17 c2s5e311ca43bb0	info	Client disconnected: connection closed
+Dec 27 19:11:40 c2s5e311ca83b50	info	Client disconnected: closed

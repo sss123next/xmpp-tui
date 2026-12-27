@@ -1,0 +1,1668 @@
+[2m2026-12-27T16:09:36.199881Z[0m [32m INFO[0m === xmpp-tui 0.1.0 pid 4901 ===
+[2m2026-12-27T16:09:36.200984Z[0m [32m INFO[0m Loaded 1 account(s)
+[2m2026-12-27T16:09:36.203407Z[0m [32m INFO[0m History store opened
+[2m2026-12-27T16:09:36.203708Z[0m [33m WARN[0m D-Bus unavailable, fallback to builtin: failed to connect to `unix:path=/run/user/0/bus`: No such file or directory (os error 2)
+[2m2026-12-27T16:09:36.203795Z[0m [32m INFO[0m builtin store not initialized: no secrets.enc and no [secrets].builtin_master_command — nothing to encrypt with, skipping builtin
+[2m2026-12-27T16:09:36.203814Z[0m [33m WARN[0m No secret store available — passwords from password_command only
+[2m2026-12-27T16:09:36.203830Z[0m [32m INFO[0m Secret store opened (available=false)
+[2m2026-12-27T16:09:36.205884Z[0m [32m INFO[0m Control socket enabled at /home/sss/git/.xmpp-srv/home/data/xmpp-tui/tester@localhost/socket
+[2m2026-12-27T16:09:36.205959Z[0m [32m INFO[0m [ui] language = 'auto' -> активен 'ru'
+[2m2026-12-27T16:09:36.206054Z[0m [32m INFO[0m Control socket listening at /home/sss/git/.xmpp-srv/home/data/xmpp-tui/tester@localhost/socket
+[2m2026-12-27T16:09:36.206098Z[0m [33m WARN[0m TLS disabled by config — credentials and traffic are NOT encrypted
+[2m2026-12-27T16:09:36.206568Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SecretKey }, length: Fixed(88) }
+[2m2026-12-27T16:09:36.206618Z[0m [34mDEBUG[0m fixed packet 88
+[2m2026-12-27T16:09:36.206665Z[0m [34mDEBUG[0m KeyVersion: V4, alg: EdDSALegacy, len None
+[2m2026-12-27T16:09:36.206781Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SecretKey }, length: Fixed(88) }
+[2m2026-12-27T16:09:36.206821Z[0m [34mDEBUG[0m rest: 0000ff54bd6c2628091b9c36016ebd08fe3de214820e11de2da1bb038e13b0ce8826220d1f
+[2m2026-12-27T16:09:36.207121Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:09:36.207143Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:09:36.207160Z[0m [34mDEBUG[0m fixed packet 27
+[2m2026-12-27T16:09:36.207178Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:09:36.207201Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:09:36.207213Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:09:36.207229Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:09:36.207242Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:09:36.207256Z[0m [34mDEBUG[0m fixed packet 136
+[2m2026-12-27T16:09:36.207286Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:09:36.207300Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:09:36.207319Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:09:36.207344Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:09:36.207358Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:09:36.207375Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:09:36.207397Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:09:36.207410Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:09:36.207431Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:09:36.207467Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:09:36.207487Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:09:36.207504Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:09:36.207527Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:09:36.207541Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:09:36.207556Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES128]), len: One(2) }
+[2m2026-12-27T16:09:36.207575Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:09:36.207603Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:09:36.207620Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha256]), len: One(2) }
+[2m2026-12-27T16:09:36.207640Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 0
+[2m2026-12-27T16:09:36.207653Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:09:36.207666Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:09:36.207683Z[0m [34mDEBUG[0m reading subpacket PreferredAead: critical? false, len: 0
+[2m2026-12-27T16:09:36.207695Z[0m [34mDEBUG[0m parsing subpacket: PreferredAead
+[2m2026-12-27T16:09:36.207707Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredAeadAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:09:36.207723Z[0m [34mDEBUG[0m reading subpacket PrimaryUserId: critical? false, len: 1
+[2m2026-12-27T16:09:36.207736Z[0m [34mDEBUG[0m parsing subpacket: PrimaryUserId
+[2m2026-12-27T16:09:36.207748Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IsPrimary(true), len: One(2) }
+[2m2026-12-27T16:09:36.207764Z[0m [34mDEBUG[0m found 9 hashed subpackets in 48 bytes
+[2m2026-12-27T16:09:36.207778Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:09:36.207789Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:09:36.207801Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:09:36.207824Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:09:36.207842Z[0m [34mDEBUG[0m signature data Mpis([Mpi(b4d16d7d53542d354fcd5eff0c873c38821a6321db2ca03b1a14fdecd4e65f14), Mpi(2a5249c0d2b4d02bd79b4e461067a63f14c2a917d292eeffaf1959830083e000)])
+[2m2026-12-27T16:09:36.207869Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:09:36.207892Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SecretSubkey }, length: Fixed(93) }
+[2m2026-12-27T16:09:36.207908Z[0m [34mDEBUG[0m fixed packet 93
+[2m2026-12-27T16:09:36.207929Z[0m [34mDEBUG[0m KeyVersion: V4, alg: ECDH, len None
+[2m2026-12-27T16:09:36.207968Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SecretSubkey }, length: Fixed(93) }
+[2m2026-12-27T16:09:36.207993Z[0m [34mDEBUG[0m rest: 0000ff7e5f212f4ac0d7724f76e7f6fcacd2af7e4b800fd7c26b7ffd12f6c5b95271d81343
+[2m2026-12-27T16:09:36.208049Z[0m [34mDEBUG[0m peek SecretSubkey
+[2m2026-12-27T16:09:36.208065Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:09:36.208077Z[0m [34mDEBUG[0m   peek SecretSubkey
+[2m2026-12-27T16:09:36.208091Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:09:36.208112Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:09:36.208177Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:09:36.208214Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:09:36.208232Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:09:36.208256Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:09:36.208269Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:09:36.208323Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:09:36.208375Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:09:36.208391Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:09:36.208409Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:09:36.208431Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:09:36.208447Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:09:36.208458Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:09:36.208471Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:09:36.208490Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:09:36.208507Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05f3bf63c488ff59756d46c5320aacd24e992b3d1c7e92ae431ccac81e84d014), Mpi(bda8396213b97e3b3c7c78fb895ae36516ab20a5c9a1fb44a8ab6c7f0e5f9f01)])
+[2m2026-12-27T16:09:36.208533Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:09:36.208747Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:09:36.208775Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:09:36.208802Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:09:36.208874Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:09:36.208901Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:09:36.208914Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:09:36.208929Z[0m [34mDEBUG[0m fixed packet 27
+[2m2026-12-27T16:09:36.208946Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:09:36.208967Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:09:36.208978Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:09:36.208989Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:09:36.209001Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:09:36.209015Z[0m [34mDEBUG[0m fixed packet 136
+[2m2026-12-27T16:09:36.209035Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:09:36.209048Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:09:36.209062Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:09:36.209089Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:09:36.209107Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:09:36.209124Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:09:36.209146Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:09:36.209158Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:09:36.209176Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:09:36.209203Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:09:36.209215Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:09:36.209230Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:09:36.209251Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:09:36.209265Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:09:36.209278Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES128]), len: One(2) }
+[2m2026-12-27T16:09:36.209297Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:09:36.209309Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:09:36.209322Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha256]), len: One(2) }
+[2m2026-12-27T16:09:36.209340Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 0
+[2m2026-12-27T16:09:36.209352Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:09:36.209365Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:09:36.209382Z[0m [34mDEBUG[0m reading subpacket PreferredAead: critical? false, len: 0
+[2m2026-12-27T16:09:36.209394Z[0m [34mDEBUG[0m parsing subpacket: PreferredAead
+[2m2026-12-27T16:09:36.209406Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredAeadAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:09:36.209422Z[0m [34mDEBUG[0m reading subpacket PrimaryUserId: critical? false, len: 1
+[2m2026-12-27T16:09:36.209435Z[0m [34mDEBUG[0m parsing subpacket: PrimaryUserId
+[2m2026-12-27T16:09:36.209446Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IsPrimary(true), len: One(2) }
+[2m2026-12-27T16:09:36.209461Z[0m [34mDEBUG[0m found 9 hashed subpackets in 48 bytes
+[2m2026-12-27T16:09:36.209475Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:09:36.209487Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:09:36.209499Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:09:36.209516Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:09:36.209534Z[0m [34mDEBUG[0m signature data Mpis([Mpi(b4d16d7d53542d354fcd5eff0c873c38821a6321db2ca03b1a14fdecd4e65f14), Mpi(2a5249c0d2b4d02bd79b4e461067a63f14c2a917d292eeffaf1959830083e000)])
+[2m2026-12-27T16:09:36.209559Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:09:36.209601Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:09:36.209621Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:09:36.209638Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:09:36.209674Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:09:36.209700Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:09:36.209712Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:09:36.209723Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:09:36.209737Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:09:36.209752Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:09:36.209774Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:09:36.209788Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:09:36.209802Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:09:36.209822Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:09:36.209834Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:09:36.209852Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:09:36.209879Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:09:36.209891Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:09:36.209905Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:09:36.209925Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:09:36.209939Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:09:36.209951Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:09:36.209963Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:09:36.209981Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:09:36.209998Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05f3bf63c488ff59756d46c5320aacd24e992b3d1c7e92ae431ccac81e84d014), Mpi(bda8396213b97e3b3c7c78fb895ae36516ab20a5c9a1fb44a8ab6c7f0e5f9f01)])
+[2m2026-12-27T16:09:36.210021Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:09:36.210288Z[0m [32m INFO[0m Connecting as tester@localhost
+[2m2026-12-27T16:09:36.210329Z[0m [34mDEBUG[0m Starting new connection as tester@localhost
+[2m2026-12-27T16:09:36.286665Z[0m [34mDEBUG[0m Connection as tester@localhost established
+[2m2026-12-27T16:09:36.289279Z[0m [32m INFO[0m Online as tester@localhost/zUmDjf88xt1W (fresh session)
+[2m2026-12-27T16:09:36.291655Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 0, inbound_ctr: 3, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(1)
+[2m2026-12-27T16:09:36.291706Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.293909Z[0m [32m INFO[0m Carbons enable sent
+[2m2026-12-27T16:09:36.295130Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 1, inbound_ctr: 4, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 5 }::remote_acked(2)
+[2m2026-12-27T16:09:36.295182Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.295312Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "carbons-0": no active tracker for this tuple
+[2m2026-12-27T16:09:36.295669Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 2, inbound_ctr: 5, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 5 }::remote_acked(3)
+[2m2026-12-27T16:09:36.295712Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.295761Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "roster-1": no active tracker for this tuple
+[2m2026-12-27T16:09:36.297021Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 3, inbound_ctr: 6, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 4 }::remote_acked(4)
+[2m2026-12-27T16:09:36.297067Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.297295Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 4, inbound_ctr: 7, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 3 }::remote_acked(5)
+[2m2026-12-27T16:09:36.297336Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.297660Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 5, inbound_ctr: 8, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 2 }::remote_acked(6)
+[2m2026-12-27T16:09:36.297702Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.297972Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 6, inbound_ctr: 9, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(7)
+[2m2026-12-27T16:09:36.298013Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.298168Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "bookmarks-get-0": no active tracker for this tuple
+[2m2026-12-27T16:09:36.298231Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "mam-prefs-2": no active tracker for this tuple
+[2m2026-12-27T16:09:36.298279Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("localhost")) with id "disco-items-3": no active tracker for this tuple
+[2m2026-12-27T16:09:36.298689Z[0m [32m INFO[0m Auto-joined bookmark room bots@muc.localhost as bob
+[2m2026-12-27T16:09:36.304524Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 7, inbound_ctr: 11, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 4 }::remote_acked(8)
+[2m2026-12-27T16:09:36.304633Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.305238Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 8, inbound_ctr: 12, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 3 }::remote_acked(9)
+[2m2026-12-27T16:09:36.305287Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.305370Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 9, inbound_ctr: 12, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 2 }::remote_acked(10)
+[2m2026-12-27T16:09:36.305408Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.306073Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 10, inbound_ctr: 13, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(11)
+[2m2026-12-27T16:09:36.306118Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:09:36.306194Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("upload.localhost")) with id "disco-upload-0": no active tracker for this tuple
+[2m2026-12-27T16:09:36.306221Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("muc.localhost")) with id "disco-upload-2": no active tracker for this tuple
+[2m2026-12-27T16:09:36.306339Z[0m [32m INFO[0m MUC presence accepted: bots@muc.localhost as bob
+[2m2026-12-27T16:09:36.306955Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("file.upload.localhost")) with id "disco-upload-1": no active tracker for this tuple
+[2m2026-12-27T16:09:36.418947Z[0m [34mDEBUG[0m SM status: active=true, resumed=false
+[2m2026-12-27T16:09:36.418995Z[0m [34mDEBUG[0m OX status: active=true, fingerprint=Some("719d9a537b50d98857d2fff369465d5281c35c15")
+[2m2026-12-27T16:09:36.419049Z[0m [34mDEBUG[0m presence: bare=tester@localhost, resource=zUmDjf88xt1W, type=None, show=Some(Chat), offline=false, aggregated=Online, roster_len=0
+[2m2026-12-27T16:09:36.419072Z[0m [34mDEBUG[0m presence: bare='tester@localhost' nbare='tester@localhost' existing=false roster_keys=[]
+[2m2026-12-27T16:09:36.419089Z[0m [34mDEBUG[0m presence NOT FOUND nbare='tester@localhost' — вставляем новую запись
+[2m2026-12-27T16:09:36.419207Z[0m [34mDEBUG[0m presence: bare=stranger@localhost, resource=, type=Unavailable, show=None, offline=true, aggregated=Offline, roster_len=1
+[2m2026-12-27T16:09:36.419234Z[0m [34mDEBUG[0m presence: bare='stranger@localhost' nbare='stranger@localhost' existing=false roster_keys=["tester@localhost"]
+[2m2026-12-27T16:09:36.419250Z[0m [34mDEBUG[0m presence NOT FOUND nbare='stranger@localhost' — вставляем новую запись
+[2m2026-12-27T16:09:36.419283Z[0m [34mDEBUG[0m presence: bare=peer@localhost, resource=, type=Unavailable, show=None, offline=true, aggregated=Offline, roster_len=2
+[2m2026-12-27T16:09:36.419302Z[0m [34mDEBUG[0m presence: bare='peer@localhost' nbare='peer@localhost' existing=false roster_keys=["tester@localhost", "stranger@localhost"]
+[2m2026-12-27T16:09:36.419318Z[0m [34mDEBUG[0m presence NOT FOUND nbare='peer@localhost' — вставляем новую запись
+[2m2026-12-27T16:09:36.419347Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:09:36.419364Z[0m [34mDEBUG[0m roster IQ: key='stranger@localhost' ri.jid='stranger@localhost' name=None groups=[]
+[2m2026-12-27T16:09:36.419380Z[0m [34mDEBUG[0m roster IQ FOUND key='stranger@localhost': old groups=[] roster_name=None presence=Offline display='– stranger'
+[2m2026-12-27T16:09:36.419397Z[0m [34mDEBUG[0m roster IQ AFTER update: groups=[] roster_name=None presence=Offline display='– stranger'
+[2m2026-12-27T16:09:36.419409Z[0m [34mDEBUG[0m roster IQ: key='peer@localhost' ri.jid='peer@localhost' name=None groups=[]
+[2m2026-12-27T16:09:36.419420Z[0m [34mDEBUG[0m roster IQ FOUND key='peer@localhost': old groups=[] roster_name=None presence=Offline display='– peer'
+[2m2026-12-27T16:09:36.419433Z[0m [34mDEBUG[0m roster IQ AFTER update: groups=[] roster_name=None presence=Offline display='– peer'
+[2m2026-12-27T16:09:36.419450Z[0m [34mDEBUG[0m Bookmarks updated: 1 items
+[2m2026-12-27T16:09:36.419463Z[0m [34mDEBUG[0m MAM prefs: default=Always, always=0, never=0
+[2m2026-12-27T16:09:36.419482Z[0m [34mDEBUG[0m presence: bare=tester@localhost, resource=zUmDjf88xt1W, type=None, show=Some(Chat), offline=false, aggregated=Online, roster_len=3
+[2m2026-12-27T16:09:36.419498Z[0m [34mDEBUG[0m presence: bare='tester@localhost' nbare='tester@localhost' existing=true roster_keys=["tester@localhost", "stranger@localhost", "peer@localhost"]
+[2m2026-12-27T16:09:36.419516Z[0m [34mDEBUG[0m presence FOUND nbare='tester@localhost': old presence=Online display='● tester'
+[2m2026-12-27T16:09:36.419528Z[0m [34mDEBUG[0m presence UPDATE nbare='tester@localhost': new presence=Online display='● tester'
+[2m2026-12-27T16:09:36.419863Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:09:36.419906Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:09:36.419932Z[0m [34mDEBUG[0m OX: снимок хранилища — 1 контактов
+[2m2026-12-27T16:10:02.117071Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:02.117201Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:02.117254Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:02.117284Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:02.117310Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:02.117339Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:02.117366Z[0m [34mDEBUG[0m writing subpacket: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] })
+[2m2026-12-27T16:10:02.117390Z[0m [34mDEBUG[0m writing subpacket: PreferredSymmetricAlgorithms([AES128])
+[2m2026-12-27T16:10:02.117416Z[0m [34mDEBUG[0m writing subpacket: PreferredHashAlgorithms([Sha256])
+[2m2026-12-27T16:10:02.117439Z[0m [34mDEBUG[0m writing subpacket: PreferredCompressionAlgorithms([])
+[2m2026-12-27T16:10:02.117460Z[0m [34mDEBUG[0m writing subpacket: PreferredAeadAlgorithms([])
+[2m2026-12-27T16:10:02.117479Z[0m [34mDEBUG[0m writing subpacket: IsPrimary(true)
+[2m2026-12-27T16:10:02.117496Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:02.117519Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:02.117557Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:02.117620Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:02.117647Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:02.117666Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:02.117689Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:02.117710Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:02.117726Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:02.118250Z[0m [34mDEBUG[0m OX: запрос публикации ключа 719d9a537b50d98857d2fff369465d5281c35c15 в PEP отправлен, ждём result
+[2m2026-12-27T16:10:02.121944Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 11, inbound_ctr: 15, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(12)
+[2m2026-12-27T16:10:02.122015Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:02.122238Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "ox-pub-719d9a537b50d98857d2fff369465d5281c35c15": no active tracker for this tuple
+[2m2026-12-27T16:10:06.216170Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 12, inbound_ctr: 16, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(13)
+[2m2026-12-27T16:10:06.216270Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:06.216556Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "ping-4": no active tracker for this tuple
+[2m2026-12-27T16:10:06.358657Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:10:14.235750Z[0m [32m INFO[0m REQUEST_MAM: to=peer@localhost max=50 start=None end=None end_rfc3339= groupchat=false rsm_after=None
+[2m2026-12-27T16:10:14.236090Z[0m [34mDEBUG[0m MAM query XML: <query xmlns='urn:xmpp:mam:2' queryid='mam-5'>
+  <x xmlns='jabber:x:data' type='submit'>
+    <field var='FORM_TYPE' type='hidden'><value>urn:xmpp:mam:2</value></field>
+    <field var='with'><value>peer@localhost</value></field>
+  </x>
+  <set xmlns='http://jabber.org/protocol/rsm'>
+    <max>50</max>
+    <before/>
+  </set>
+</query>
+[2m2026-12-27T16:10:14.236470Z[0m [32m INFO[0m MAM query sent for peer@localhost (groupchat=false, start=None, end=None)
+[2m2026-12-27T16:10:14.254747Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.256306Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.256350Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.256445Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.256857Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.256896Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.256987Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.257321Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.257351Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.257445Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.257868Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.257898Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.257974Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.258395Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.258431Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.258518Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.258951Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.258982Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.259052Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/bPo7Ib6GtKro type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.259495Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.259526Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.259622Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.259900Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.259929Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.260006Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.260285Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.260321Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.260400Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.260713Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.260747Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.260829Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.261114Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.261151Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.261226Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.261611Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.261642Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.261715Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.262179Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.262221Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.262339Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.262820Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.262859Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.262959Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.263531Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.263570Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.263690Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.264123Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.264162Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.264269Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/WaADzwOrOjKB type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.264831Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.264871Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.264969Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/Ltl7f0v_IhB7 type=Chat body_len=29 ids=2
+[2m2026-12-27T16:10:14.265393Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.265433Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.265541Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/CIAVIn2EZICs type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.265702Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.266143Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.266192Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.266306Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.266750Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.266790Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.266888Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.267314Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.267354Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.267453Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.267899Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.267939Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.268042Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.268471Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.268510Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.268673Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.269148Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.269188Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.269433Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.269860Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.269901Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.270002Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.270624Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.270666Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.270768Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.273771Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.273805Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.273888Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/JrTrGkKzJF7e type=Chat body_len=20 ids=2
+[2m2026-12-27T16:10:14.274401Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.274444Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.274556Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/Pv1NefMQkEID type=Chat body_len=28 ids=2
+[2m2026-12-27T16:10:14.275074Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.275114Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.275228Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/a8-AH4cSP7BE type=Chat body_len=29 ids=2
+[2m2026-12-27T16:10:14.275272Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 13, inbound_ctr: 67, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 2 }::remote_acked(14)
+[2m2026-12-27T16:10:14.275362Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:14.275715Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.275737Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 14, inbound_ctr: 67, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(15)
+[2m2026-12-27T16:10:14.275754Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.275789Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:14.275854Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/Pv1NefMQkEID type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.276001Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/5ZqEytvUpHQF type=Chat body_len=28 ids=2
+[2m2026-12-27T16:10:14.276308Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.276339Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.276417Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/JMvHtKM2tdx5 type=Chat body_len=29 ids=2
+[2m2026-12-27T16:10:14.276747Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.276782Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.276872Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/5ZqEytvUpHQF type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.276982Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/IImIfiGjacu6 type=Chat body_len=26 ids=2
+[2m2026-12-27T16:10:14.277377Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.277417Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.277515Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/1IZiiEv1N8aa type=Chat body_len=26 ids=2
+[2m2026-12-27T16:10:14.277896Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.277931Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.278018Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/ZoXrDfyxlRuO type=Chat body_len=34 ids=2
+[2m2026-12-27T16:10:14.278142Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.278227Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.278272Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.278307Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.278335Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.278375Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.278415Z[0m [34mDEBUG[0m writing subpacket: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] })
+[2m2026-12-27T16:10:14.278455Z[0m [34mDEBUG[0m writing subpacket: PreferredSymmetricAlgorithms([AES128])
+[2m2026-12-27T16:10:14.278486Z[0m [34mDEBUG[0m writing subpacket: PreferredHashAlgorithms([Sha256])
+[2m2026-12-27T16:10:14.278518Z[0m [34mDEBUG[0m writing subpacket: PreferredCompressionAlgorithms([])
+[2m2026-12-27T16:10:14.278546Z[0m [34mDEBUG[0m writing subpacket: PreferredAeadAlgorithms([])
+[2m2026-12-27T16:10:14.278571Z[0m [34mDEBUG[0m writing subpacket: IsPrimary(true)
+[2m2026-12-27T16:10:14.278611Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.278640Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.278693Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.278748Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.278785Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.278813Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.278848Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.278877Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.278901Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.278970Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.279001Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.279078Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.279110Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.279137Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.279155Z[0m [34mDEBUG[0m fixed packet 220
+[2m2026-12-27T16:10:14.279227Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(4fe30fd53c3aa950))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.279347Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.279459Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.279532Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(08f39c23c2a9d1eb))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.279611Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.279699Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.279790Z[0m [34mDEBUG[0m found matching key 321a4a9dbca47eb70b16ed4a08f39c23c2a9d1eb, trying to decrypt
+[2m2026-12-27T16:10:14.279819Z[0m [34mDEBUG[0m key is already unlocked
+[2m2026-12-27T16:10:14.279873Z[0m [34mDEBUG[0m ECDH decrypt
+[2m2026-12-27T16:10:14.280801Z[0m [34mDEBUG[0m sym_alg: AES128
+[2m2026-12-27T16:10:14.280842Z[0m [34mDEBUG[0m decrypted session key
+[2m2026-12-27T16:10:14.280876Z[0m [34mDEBUG[0m decrypt_permissive DecryptionOptions { legacy: false, gnupg_aead: false, seipdv1_read_mode: CheckFirst { max_message_size: 1073741824 } }: protected = true
+[2m2026-12-27T16:10:14.280942Z[0m [34mDEBUG[0m protected decrypt stream
+[2m2026-12-27T16:10:14.281028Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.281121Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: OnePassSignature }, length: Fixed(13) }
+[2m2026-12-27T16:10:14.281147Z[0m [34mDEBUG[0m fixed packet 13
+[2m2026-12-27T16:10:14.281175Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.281191Z[0m [34mDEBUG[0m fixed packet 43
+[2m2026-12-27T16:10:14.281249Z[0m [34mDEBUG[0m SignatureOnePassManyReader init
+[2m2026-12-27T16:10:14.281272Z[0m [34mDEBUG[0m literal packet: filling buffer
+[2m2026-12-27T16:10:14.281292Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.281326Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.281348Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.281363Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.281417Z[0m [34mDEBUG[0m SignatureOnePassManyReader finish
+[2m2026-12-27T16:10:14.281470Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.281497Z[0m [34mDEBUG[0m fixed packet 117
+[2m2026-12-27T16:10:14.281532Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.281546Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.281567Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.281609Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.281624Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.281639Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798375650, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.281658Z[0m [34mDEBUG[0m found 2 hashed subpackets in 29 bytes
+[2m2026-12-27T16:10:14.281673Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.281685Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.281698Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.281716Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.281735Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05063bb974a8f6d3af3a0ca5bc5d303de1352ccf350b629cceb0e0bd7b955650), Mpi(cf5718f9af01e6acf47b66f9b9c2d423fc79b82b75a959ed4003e07bb1f8cd02)])
+[2m2026-12-27T16:10:14.281762Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.281786Z[0m [34mDEBUG[0m calculating final hash
+[2m2026-12-27T16:10:14.281799Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        719d9a537b50d98857d2fff369465d5281c35c15,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:10:14.281827Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.281844Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798375650, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:10:14.281868Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798375650, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.281915Z[0m [34mDEBUG[0m checking trailing data
+[2m2026-12-27T16:10:14.282096Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.282127Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:14.282148Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.282221Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.282249Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:14.282262Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.282276Z[0m [34mDEBUG[0m fixed packet 27
+[2m2026-12-27T16:10:14.282294Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.282315Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:14.282326Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:14.282337Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:14.282349Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.282363Z[0m [34mDEBUG[0m fixed packet 136
+[2m2026-12-27T16:10:14.282384Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.282397Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.282386Z[0m [34mDEBUG[0m Сообщение от peer@localhost/CIAVIn2EZICs с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.282413Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.282434Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.282447Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.282456Z[0m [34mDEBUG[0m Сообщение от peer@localhost/Pv1NefMQkEID с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.282463Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.282479Z[0m [34mDEBUG[0m Сообщение от peer@localhost/5ZqEytvUpHQF с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.282484Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.282496Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.282516Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.282542Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:14.282555Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:14.282569Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:14.282611Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.282625Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:14.282642Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES128]), len: One(2) }
+[2m2026-12-27T16:10:14.282673Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.282699Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:14.282725Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha256]), len: One(2) }
+[2m2026-12-27T16:10:14.282752Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 0
+[2m2026-12-27T16:10:14.282771Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:14.282790Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.282818Z[0m [34mDEBUG[0m reading subpacket PreferredAead: critical? false, len: 0
+[2m2026-12-27T16:10:14.282836Z[0m [34mDEBUG[0m parsing subpacket: PreferredAead
+[2m2026-12-27T16:10:14.282850Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredAeadAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.282869Z[0m [34mDEBUG[0m reading subpacket PrimaryUserId: critical? false, len: 1
+[2m2026-12-27T16:10:14.282890Z[0m [34mDEBUG[0m parsing subpacket: PrimaryUserId
+[2m2026-12-27T16:10:14.282909Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IsPrimary(true), len: One(2) }
+[2m2026-12-27T16:10:14.282933Z[0m [34mDEBUG[0m found 9 hashed subpackets in 48 bytes
+[2m2026-12-27T16:10:14.282955Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.282971Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.282983Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.283008Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.283034Z[0m [34mDEBUG[0m signature data Mpis([Mpi(b4d16d7d53542d354fcd5eff0c873c38821a6321db2ca03b1a14fdecd4e65f14), Mpi(2a5249c0d2b4d02bd79b4e461067a63f14c2a917d292eeffaf1959830083e000)])
+[2m2026-12-27T16:10:14.283070Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.283104Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.283128Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:14.283150Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.283201Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.283241Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:14.283262Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:14.283278Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:14.283295Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.283320Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:14.283348Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.283367Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.283389Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.283433Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.283451Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.283479Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.283530Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.283554Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.283578Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.283623Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:14.283640Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.283661Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.283684Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.283711Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.283736Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05f3bf63c488ff59756d46c5320aacd24e992b3d1c7e92ae431ccac81e84d014), Mpi(bda8396213b97e3b3c7c78fb895ae36516ab20a5c9a1fb44a8ab6c7f0e5f9f01)])
+[2m2026-12-27T16:10:14.283775Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.322603Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.322670Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.322832Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/1IZiiEv1N8aa type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.322953Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/GGoFXONwgwcN type=Chat body_len=26 ids=2
+[2m2026-12-27T16:10:14.323269Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.323300Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.323381Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/6nugWANzZODp type=Chat body_len=26 ids=2
+[2m2026-12-27T16:10:14.323842Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.323875Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.324004Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "mam-5": no active tracker for this tuple
+[2m2026-12-27T16:10:14.324091Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/UKBueGwOmx6A type=Chat body_len=34 ids=2
+[2m2026-12-27T16:10:14.324213Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.324282Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.324313Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.324339Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.324361Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.324386Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.324410Z[0m [34mDEBUG[0m writing subpacket: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] })
+[2m2026-12-27T16:10:14.324442Z[0m [34mDEBUG[0m writing subpacket: PreferredSymmetricAlgorithms([AES128])
+[2m2026-12-27T16:10:14.324473Z[0m [34mDEBUG[0m writing subpacket: PreferredHashAlgorithms([Sha256])
+[2m2026-12-27T16:10:14.324493Z[0m [34mDEBUG[0m writing subpacket: PreferredCompressionAlgorithms([])
+[2m2026-12-27T16:10:14.324513Z[0m [34mDEBUG[0m writing subpacket: PreferredAeadAlgorithms([])
+[2m2026-12-27T16:10:14.324531Z[0m [34mDEBUG[0m writing subpacket: IsPrimary(true)
+[2m2026-12-27T16:10:14.324549Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.324582Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.324651Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.324700Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.324726Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.324745Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.324768Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.324788Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.324804Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.324847Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.324865Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.324902Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.324919Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.324937Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.324953Z[0m [34mDEBUG[0m fixed packet 220
+[2m2026-12-27T16:10:14.324994Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(4fe30fd53c3aa950))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.325067Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.325129Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.325197Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(08f39c23c2a9d1eb))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.325261Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.325347Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.325444Z[0m [34mDEBUG[0m found matching key 321a4a9dbca47eb70b16ed4a08f39c23c2a9d1eb, trying to decrypt
+[2m2026-12-27T16:10:14.325475Z[0m [34mDEBUG[0m key is already unlocked
+[2m2026-12-27T16:10:14.325538Z[0m [34mDEBUG[0m ECDH decrypt
+[2m2026-12-27T16:10:14.326291Z[0m [34mDEBUG[0m sym_alg: AES128
+[2m2026-12-27T16:10:14.326325Z[0m [34mDEBUG[0m decrypted session key
+[2m2026-12-27T16:10:14.326362Z[0m [34mDEBUG[0m decrypt_permissive DecryptionOptions { legacy: false, gnupg_aead: false, seipdv1_read_mode: CheckFirst { max_message_size: 1073741824 } }: protected = true
+[2m2026-12-27T16:10:14.326395Z[0m [34mDEBUG[0m protected decrypt stream
+[2m2026-12-27T16:10:14.326469Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.326554Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: OnePassSignature }, length: Fixed(13) }
+[2m2026-12-27T16:10:14.326606Z[0m [34mDEBUG[0m fixed packet 13
+[2m2026-12-27T16:10:14.326632Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.326650Z[0m [34mDEBUG[0m fixed packet 43
+[2m2026-12-27T16:10:14.326700Z[0m [34mDEBUG[0m SignatureOnePassManyReader init
+[2m2026-12-27T16:10:14.326717Z[0m [34mDEBUG[0m literal packet: filling buffer
+[2m2026-12-27T16:10:14.326730Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.326766Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.326785Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.326802Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.326822Z[0m [34mDEBUG[0m SignatureOnePassManyReader finish
+[2m2026-12-27T16:10:14.326853Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.326877Z[0m [34mDEBUG[0m fixed packet 117
+[2m2026-12-27T16:10:14.326906Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.326920Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.326940Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.326965Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.326977Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.326991Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798377112, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.327011Z[0m [34mDEBUG[0m found 2 hashed subpackets in 29 bytes
+[2m2026-12-27T16:10:14.327025Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.327037Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.327049Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.327067Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.327085Z[0m [34mDEBUG[0m signature data Mpis([Mpi(0aee3c6387d419ae2e5deac35bb8aa628e0367f51ab5d127c73af483e8b874b2), Mpi(1f9363cd7b27a1ad49bfa92994cf1770342c8584a004ef891bd92e293b64a80f)])
+[2m2026-12-27T16:10:14.327111Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.327134Z[0m [34mDEBUG[0m calculating final hash
+[2m2026-12-27T16:10:14.327147Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        719d9a537b50d98857d2fff369465d5281c35c15,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:10:14.327174Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.327191Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798377112, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:10:14.327215Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798377112, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.327261Z[0m [34mDEBUG[0m checking trailing data
+[2m2026-12-27T16:10:14.327438Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.327468Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:14.327493Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.327566Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.327609Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:14.327632Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.327655Z[0m [34mDEBUG[0m fixed packet 27
+[2m2026-12-27T16:10:14.327682Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.327713Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:14.327729Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:14.327744Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:14.327757Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.327778Z[0m [34mDEBUG[0m fixed packet 136
+[2m2026-12-27T16:10:14.327807Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.327823Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.327839Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.327860Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.327873Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.327889Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.327910Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.327923Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.327942Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.327968Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:14.327980Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:14.328006Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:14.328038Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.328059Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:14.328076Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES128]), len: One(2) }
+[2m2026-12-27T16:10:14.328102Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.328120Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:14.328138Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha256]), len: One(2) }
+[2m2026-12-27T16:10:14.328167Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 0
+[2m2026-12-27T16:10:14.328185Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:14.328205Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.328237Z[0m [34mDEBUG[0m reading subpacket PreferredAead: critical? false, len: 0
+[2m2026-12-27T16:10:14.328262Z[0m [34mDEBUG[0m parsing subpacket: PreferredAead
+[2m2026-12-27T16:10:14.328281Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredAeadAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.328301Z[0m [34mDEBUG[0m reading subpacket PrimaryUserId: critical? false, len: 1
+[2m2026-12-27T16:10:14.328313Z[0m [34mDEBUG[0m parsing subpacket: PrimaryUserId
+[2m2026-12-27T16:10:14.328325Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IsPrimary(true), len: One(2) }
+[2m2026-12-27T16:10:14.328340Z[0m [34mDEBUG[0m found 9 hashed subpackets in 48 bytes
+[2m2026-12-27T16:10:14.328356Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.328368Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.328380Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.328399Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.328416Z[0m [34mDEBUG[0m signature data Mpis([Mpi(b4d16d7d53542d354fcd5eff0c873c38821a6321db2ca03b1a14fdecd4e65f14), Mpi(2a5249c0d2b4d02bd79b4e461067a63f14c2a917d292eeffaf1959830083e000)])
+[2m2026-12-27T16:10:14.328440Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.328463Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.328478Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:14.328492Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.328529Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.328570Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:14.328597Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:14.328613Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:14.328633Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.328655Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:14.328683Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.328704Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.328724Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.328752Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.328770Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.328795Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.328834Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.328853Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.328875Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.328903Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:14.328926Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.328953Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.328974Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.329002Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.329027Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05f3bf63c488ff59756d46c5320aacd24e992b3d1c7e92ae431ccac81e84d014), Mpi(bda8396213b97e3b3c7c78fb895ae36516ab20a5c9a1fb44a8ab6c7f0e5f9f01)])
+[2m2026-12-27T16:10:14.329062Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.344181Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.344227Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.344344Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/6nugWANzZODp type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.344488Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/kczQoTNovnme type=Chat body_len=26 ids=2
+[2m2026-12-27T16:10:14.344917Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.344956Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.345064Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/KthfGnUNAYMB type=Chat body_len=34 ids=2
+[2m2026-12-27T16:10:14.345204Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.345296Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.345346Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.345385Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.345424Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.345460Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.345496Z[0m [34mDEBUG[0m writing subpacket: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] })
+[2m2026-12-27T16:10:14.345526Z[0m [34mDEBUG[0m writing subpacket: PreferredSymmetricAlgorithms([AES128])
+[2m2026-12-27T16:10:14.345555Z[0m [34mDEBUG[0m writing subpacket: PreferredHashAlgorithms([Sha256])
+[2m2026-12-27T16:10:14.345583Z[0m [34mDEBUG[0m writing subpacket: PreferredCompressionAlgorithms([])
+[2m2026-12-27T16:10:14.345629Z[0m [34mDEBUG[0m writing subpacket: PreferredAeadAlgorithms([])
+[2m2026-12-27T16:10:14.345655Z[0m [34mDEBUG[0m writing subpacket: IsPrimary(true)
+[2m2026-12-27T16:10:14.345682Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.345710Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.345761Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.345824Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.345865Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.345905Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.345958Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.345994Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.346018Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.346069Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.346100Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.346139Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.346167Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.346192Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.346209Z[0m [34mDEBUG[0m fixed packet 220
+[2m2026-12-27T16:10:14.346244Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(4fe30fd53c3aa950))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.346329Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.346419Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.346475Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(08f39c23c2a9d1eb))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.346543Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.346642Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.346730Z[0m [34mDEBUG[0m found matching key 321a4a9dbca47eb70b16ed4a08f39c23c2a9d1eb, trying to decrypt
+[2m2026-12-27T16:10:14.346757Z[0m [34mDEBUG[0m key is already unlocked
+[2m2026-12-27T16:10:14.346812Z[0m [34mDEBUG[0m ECDH decrypt
+[2m2026-12-27T16:10:14.347557Z[0m [34mDEBUG[0m sym_alg: AES128
+[2m2026-12-27T16:10:14.347597Z[0m [34mDEBUG[0m decrypted session key
+[2m2026-12-27T16:10:14.347625Z[0m [34mDEBUG[0m decrypt_permissive DecryptionOptions { legacy: false, gnupg_aead: false, seipdv1_read_mode: CheckFirst { max_message_size: 1073741824 } }: protected = true
+[2m2026-12-27T16:10:14.347655Z[0m [34mDEBUG[0m protected decrypt stream
+[2m2026-12-27T16:10:14.347717Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.347793Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: OnePassSignature }, length: Fixed(13) }
+[2m2026-12-27T16:10:14.347818Z[0m [34mDEBUG[0m fixed packet 13
+[2m2026-12-27T16:10:14.347847Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.347869Z[0m [34mDEBUG[0m fixed packet 43
+[2m2026-12-27T16:10:14.347926Z[0m [34mDEBUG[0m SignatureOnePassManyReader init
+[2m2026-12-27T16:10:14.347947Z[0m [34mDEBUG[0m literal packet: filling buffer
+[2m2026-12-27T16:10:14.347966Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.347998Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.348020Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.348038Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.348056Z[0m [34mDEBUG[0m SignatureOnePassManyReader finish
+[2m2026-12-27T16:10:14.348092Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.348120Z[0m [34mDEBUG[0m fixed packet 117
+[2m2026-12-27T16:10:14.348153Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.348174Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.348200Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.348232Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.348251Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.348271Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798378519, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.348299Z[0m [34mDEBUG[0m found 2 hashed subpackets in 29 bytes
+[2m2026-12-27T16:10:14.348319Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.348331Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.348344Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.348363Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.348380Z[0m [34mDEBUG[0m signature data Mpis([Mpi(8522db3d1b2712e33b4ee8f2360894fe9806d1ac6c4c162b89be033d60baaaae), Mpi(1a941999d01cac61d075bad786c09cee93ee8f07b6cbce2ec445f6bcad59500f)])
+[2m2026-12-27T16:10:14.348405Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.348428Z[0m [34mDEBUG[0m calculating final hash
+[2m2026-12-27T16:10:14.348440Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        719d9a537b50d98857d2fff369465d5281c35c15,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:10:14.348467Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.348483Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798378519, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:10:14.348507Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798378519, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.348550Z[0m [34mDEBUG[0m checking trailing data
+[2m2026-12-27T16:10:14.348732Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.348757Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:14.348776Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.348844Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.348872Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:14.348885Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.348898Z[0m [34mDEBUG[0m fixed packet 27
+[2m2026-12-27T16:10:14.348915Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.348936Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:14.348947Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:14.348957Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:14.348970Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.348989Z[0m [34mDEBUG[0m fixed packet 136
+[2m2026-12-27T16:10:14.349015Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.349028Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.349043Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.349064Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.349077Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.349091Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.349113Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.349124Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.349144Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.349170Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:14.349182Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:14.349196Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:14.349220Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.349232Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:14.349246Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES128]), len: One(2) }
+[2m2026-12-27T16:10:14.349264Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.349276Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:14.349290Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha256]), len: One(2) }
+[2m2026-12-27T16:10:14.349308Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 0
+[2m2026-12-27T16:10:14.349328Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:14.349348Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.349375Z[0m [34mDEBUG[0m reading subpacket PreferredAead: critical? false, len: 0
+[2m2026-12-27T16:10:14.349396Z[0m [34mDEBUG[0m parsing subpacket: PreferredAead
+[2m2026-12-27T16:10:14.349409Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredAeadAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.349427Z[0m [34mDEBUG[0m reading subpacket PrimaryUserId: critical? false, len: 1
+[2m2026-12-27T16:10:14.349439Z[0m [34mDEBUG[0m parsing subpacket: PrimaryUserId
+[2m2026-12-27T16:10:14.349451Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IsPrimary(true), len: One(2) }
+[2m2026-12-27T16:10:14.349465Z[0m [34mDEBUG[0m found 9 hashed subpackets in 48 bytes
+[2m2026-12-27T16:10:14.349479Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.349490Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.349502Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.349525Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.349546Z[0m [34mDEBUG[0m signature data Mpis([Mpi(b4d16d7d53542d354fcd5eff0c873c38821a6321db2ca03b1a14fdecd4e65f14), Mpi(2a5249c0d2b4d02bd79b4e461067a63f14c2a917d292eeffaf1959830083e000)])
+[2m2026-12-27T16:10:14.349570Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.349606Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.349622Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:14.349637Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.349672Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.349698Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:14.349709Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:14.349720Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:14.349732Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.349746Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:14.349763Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.349776Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.349790Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.349810Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.349821Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.349840Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.349866Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.349878Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.349897Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.349928Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:14.349947Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.349966Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.349987Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.350016Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.350042Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05f3bf63c488ff59756d46c5320aacd24e992b3d1c7e92ae431ccac81e84d014), Mpi(bda8396213b97e3b3c7c78fb895ae36516ab20a5c9a1fb44a8ab6c7f0e5f9f01)])
+[2m2026-12-27T16:10:14.350079Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.365068Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.365125Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.365272Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/kczQoTNovnme type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.365406Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/0ca3k6HQvxQO type=Chat body_len=26 ids=2
+[2m2026-12-27T16:10:14.372913Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.372950Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.373041Z[0m [34mDEBUG[0m MAM extracted: from=tester@localhost/dw9Kwjn5LSgp type=Chat body_len=34 ids=2
+[2m2026-12-27T16:10:14.373162Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.373228Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.373259Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.373284Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.373305Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.373328Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.373353Z[0m [34mDEBUG[0m writing subpacket: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] })
+[2m2026-12-27T16:10:14.373374Z[0m [34mDEBUG[0m writing subpacket: PreferredSymmetricAlgorithms([AES128])
+[2m2026-12-27T16:10:14.373395Z[0m [34mDEBUG[0m writing subpacket: PreferredHashAlgorithms([Sha256])
+[2m2026-12-27T16:10:14.373414Z[0m [34mDEBUG[0m writing subpacket: PreferredCompressionAlgorithms([])
+[2m2026-12-27T16:10:14.373433Z[0m [34mDEBUG[0m writing subpacket: PreferredAeadAlgorithms([])
+[2m2026-12-27T16:10:14.373451Z[0m [34mDEBUG[0m writing subpacket: IsPrimary(true)
+[2m2026-12-27T16:10:14.373466Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.373484Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.373518Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.373559Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.373612Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.373644Z[0m [34mDEBUG[0m writing subpacket: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 })
+[2m2026-12-27T16:10:14.373677Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.373703Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:10:14.373722Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:10:14.373765Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.373784Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.373819Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.373836Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.373854Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.373876Z[0m [34mDEBUG[0m fixed packet 220
+[2m2026-12-27T16:10:14.373919Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(4fe30fd53c3aa950))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.373997Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.374059Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.374103Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(08f39c23c2a9d1eb))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.374178Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.374256Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.374317Z[0m [34mDEBUG[0m found matching key 321a4a9dbca47eb70b16ed4a08f39c23c2a9d1eb, trying to decrypt
+[2m2026-12-27T16:10:14.374336Z[0m [34mDEBUG[0m key is already unlocked
+[2m2026-12-27T16:10:14.374375Z[0m [34mDEBUG[0m ECDH decrypt
+[2m2026-12-27T16:10:14.374914Z[0m [34mDEBUG[0m sym_alg: AES128
+[2m2026-12-27T16:10:14.374944Z[0m [34mDEBUG[0m decrypted session key
+[2m2026-12-27T16:10:14.374974Z[0m [34mDEBUG[0m decrypt_permissive DecryptionOptions { legacy: false, gnupg_aead: false, seipdv1_read_mode: CheckFirst { max_message_size: 1073741824 } }: protected = true
+[2m2026-12-27T16:10:14.375008Z[0m [34mDEBUG[0m protected decrypt stream
+[2m2026-12-27T16:10:14.375074Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:10:14.375140Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: OnePassSignature }, length: Fixed(13) }
+[2m2026-12-27T16:10:14.375159Z[0m [34mDEBUG[0m fixed packet 13
+[2m2026-12-27T16:10:14.375181Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.375196Z[0m [34mDEBUG[0m fixed packet 43
+[2m2026-12-27T16:10:14.375243Z[0m [34mDEBUG[0m SignatureOnePassManyReader init
+[2m2026-12-27T16:10:14.375259Z[0m [34mDEBUG[0m literal packet: filling buffer
+[2m2026-12-27T16:10:14.375272Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:10:14.375297Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.375322Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.375343Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.375362Z[0m [34mDEBUG[0m SignatureOnePassManyReader finish
+[2m2026-12-27T16:10:14.375392Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.375414Z[0m [34mDEBUG[0m fixed packet 117
+[2m2026-12-27T16:10:14.375449Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.375469Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.375494Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.375527Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.375546Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.375568Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798379881, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.375612Z[0m [34mDEBUG[0m found 2 hashed subpackets in 29 bytes
+[2m2026-12-27T16:10:14.375634Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.375658Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.375676Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.375707Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.375732Z[0m [34mDEBUG[0m signature data Mpis([Mpi(47ed7295fc7dde57d3bca18e62ab02a247828f9ade477a7df1aee2d23a9b55d4), Mpi(1f7635fe3c59f6b8c7361f36c9dcd155a25d101ae68b9536cd9748aa11374f0a)])
+[2m2026-12-27T16:10:14.375768Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.375795Z[0m [34mDEBUG[0m calculating final hash
+[2m2026-12-27T16:10:14.375813Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        719d9a537b50d98857d2fff369465d5281c35c15,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:10:14.375852Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:10:14.375877Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798379881, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:10:14.375913Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798379881, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.375972Z[0m [34mDEBUG[0m checking trailing data
+[2m2026-12-27T16:10:14.376181Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.376214Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:14.376237Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.376329Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKey }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.376370Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:14.376390Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.376410Z[0m [34mDEBUG[0m fixed packet 27
+[2m2026-12-27T16:10:14.376434Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: UserId }, length: Fixed(27) }
+[2m2026-12-27T16:10:14.376465Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:14.376481Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:14.376495Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:14.376509Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.376533Z[0m [34mDEBUG[0m fixed packet 136
+[2m2026-12-27T16:10:14.376561Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.376579Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.376617Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.376652Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.376671Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.376692Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.376727Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.376747Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.376778Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.376828Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:14.376852Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:14.376871Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:14.376908Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.376928Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:14.376950Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES128]), len: One(2) }
+[2m2026-12-27T16:10:14.376977Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 1
+[2m2026-12-27T16:10:14.376996Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:14.377018Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha256]), len: One(2) }
+[2m2026-12-27T16:10:14.377050Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 0
+[2m2026-12-27T16:10:14.377069Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:14.377088Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.377113Z[0m [34mDEBUG[0m reading subpacket PreferredAead: critical? false, len: 0
+[2m2026-12-27T16:10:14.377129Z[0m [34mDEBUG[0m parsing subpacket: PreferredAead
+[2m2026-12-27T16:10:14.377148Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredAeadAlgorithms([]), len: One(1) }
+[2m2026-12-27T16:10:14.377172Z[0m [34mDEBUG[0m reading subpacket PrimaryUserId: critical? false, len: 1
+[2m2026-12-27T16:10:14.377190Z[0m [34mDEBUG[0m parsing subpacket: PrimaryUserId
+[2m2026-12-27T16:10:14.377208Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IsPrimary(true), len: One(2) }
+[2m2026-12-27T16:10:14.377231Z[0m [34mDEBUG[0m found 9 hashed subpackets in 48 bytes
+[2m2026-12-27T16:10:14.377251Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.377270Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.377289Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.377316Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.377341Z[0m [34mDEBUG[0m signature data Mpis([Mpi(b4d16d7d53542d354fcd5eff0c873c38821a6321db2ca03b1a14fdecd4e65f14), Mpi(2a5249c0d2b4d02bd79b4e461067a63f14c2a917d292eeffaf1959830083e000)])
+[2m2026-12-27T16:10:14.377374Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(136) }
+[2m2026-12-27T16:10:14.377406Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.377429Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:14.377450Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.377496Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicSubkey }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.377531Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:14.377549Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:14.377565Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:14.377599Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.377633Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:14.377667Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.377686Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.377749Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373465, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.377793Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.377815Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.377843Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.377885Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.377903Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.377926Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15), len: One(22) }
+[2m2026-12-27T16:10:14.377955Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:14.377976Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.377988Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.378002Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(69465d5281c35c15)), len: One(9) }
+[2m2026-12-27T16:10:14.378019Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.378036Z[0m [34mDEBUG[0m signature data Mpis([Mpi(05f3bf63c488ff59756d46c5320aacd24e992b3d1c7e92ae431ccac81e84d014), Mpi(bda8396213b97e3b3c7c78fb895ae36516ab20a5c9a1fb44a8ab6c7f0e5f9f01)])
+[2m2026-12-27T16:10:14.378061Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.393788Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.393842Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.394013Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/0ca3k6HQvxQO type=Chat body_len=34 ids=1
+[2m2026-12-27T16:10:14.394761Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKeyEncryptedSessionKey, length_type: 0 }, length: Fixed(78) }
+[2m2026-12-27T16:10:14.394799Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:10:14.394857Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(210) }
+[2m2026-12-27T16:10:14.394890Z[0m [34mDEBUG[0m fixed packet 210
+[2m2026-12-27T16:10:14.394947Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(08f39c23c2a9d1eb))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:10:14.395071Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:10:14.395180Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:10:14.395340Z[0m [34mDEBUG[0m found matching key 321a4a9dbca47eb70b16ed4a08f39c23c2a9d1eb, trying to decrypt
+[2m2026-12-27T16:10:14.395383Z[0m [34mDEBUG[0m key is already unlocked
+[2m2026-12-27T16:10:14.395446Z[0m [34mDEBUG[0m ECDH decrypt
+[2m2026-12-27T16:10:14.396152Z[0m [34mDEBUG[0m sym_alg: AES128
+[2m2026-12-27T16:10:14.396228Z[0m [34mDEBUG[0m decrypted session key
+[2m2026-12-27T16:10:14.396267Z[0m [34mDEBUG[0m decrypt_permissive DecryptionOptions { legacy: false, gnupg_aead: false, seipdv1_read_mode: CheckFirst { max_message_size: 1073741824 } }: protected = true
+[2m2026-12-27T16:10:14.396316Z[0m [34mDEBUG[0m protected decrypt stream
+[2m2026-12-27T16:10:14.396383Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(210) }
+[2m2026-12-27T16:10:14.396450Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: CompressedData, length_type: 3 }, length: Indeterminate }
+[2m2026-12-27T16:10:14.396470Z[0m [34mDEBUG[0m indeterminate packet
+[2m2026-12-27T16:10:14.396504Z[0m [34mDEBUG[0m reading decompressor
+[2m2026-12-27T16:10:14.396540Z[0m [34mDEBUG[0m creating decompressor for ZIP
+[2m2026-12-27T16:10:14.396653Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: CompressedData, length_type: 3 }, length: Indeterminate }
+[2m2026-12-27T16:10:14.396706Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: OnePassSignature, length_type: 0 }, length: Fixed(13) }
+[2m2026-12-27T16:10:14.396739Z[0m [34mDEBUG[0m fixed packet 13
+[2m2026-12-27T16:10:14.396777Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(36) }
+[2m2026-12-27T16:10:14.396808Z[0m [34mDEBUG[0m fixed packet 36
+[2m2026-12-27T16:10:14.396852Z[0m [34mDEBUG[0m SignatureOnePassManyReader init
+[2m2026-12-27T16:10:14.396883Z[0m [34mDEBUG[0m literal packet: filling buffer
+[2m2026-12-27T16:10:14.396904Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(36) }
+[2m2026-12-27T16:10:14.396939Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.396971Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:10:14.396990Z[0m [34mDEBUG[0m SignatureOnePassManyReader finish
+[2m2026-12-27T16:10:14.397017Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.397043Z[0m [34mDEBUG[0m fixed packet 117
+[2m2026-12-27T16:10:14.397069Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.397089Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.397110Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:14.397143Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.397163Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.397182Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798379881, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.397208Z[0m [34mDEBUG[0m found 2 hashed subpackets in 29 bytes
+[2m2026-12-27T16:10:14.397227Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.397239Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.397259Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:14.397285Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.397354Z[0m [34mDEBUG[0m signature data Mpis([Mpi(24c9b9cf7138176ef53adfbfe246da2aae9bd44119e6ae12232378e3ced16997), Mpi(ceb594044d7204ab4ba2080dc01707eddbfc1b70e4b635b33f269c3aab154b02)])
+[2m2026-12-27T16:10:14.397408Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(117) }
+[2m2026-12-27T16:10:14.397480Z[0m [34mDEBUG[0m calculating final hash
+[2m2026-12-27T16:10:14.397513Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        99dc866a5697042b595502c7bc18f28b02d3a056,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:10:14.397556Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056)
+[2m2026-12-27T16:10:14.397581Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798379881, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:10:14.397626Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798379881, tv_nsec: 0 }))
+[2m2026-12-27T16:10:14.397679Z[0m [34mDEBUG[0m checking trailing data
+[2m2026-12-27T16:10:14.397864Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.397899Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:14.397935Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.398029Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:10:14.398068Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:14.398088Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:10:14.398110Z[0m [34mDEBUG[0m fixed packet 25
+[2m2026-12-27T16:10:14.398133Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:10:14.398163Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:14.398183Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:14.398199Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:14.398217Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:10:14.398241Z[0m [34mDEBUG[0m fixed packet 144
+[2m2026-12-27T16:10:14.398263Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.398285Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.398308Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:14.398341Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.398358Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.398374Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.398404Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.398422Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.398448Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.398487Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 4
+[2m2026-12-27T16:10:14.398506Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:14.398526Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES256, AES192, AES128, TripleDES]), len: One(5) }
+[2m2026-12-27T16:10:14.398557Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 5
+[2m2026-12-27T16:10:14.398582Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:14.398626Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha512, Sha384, Sha256, Sha224, Sha1]), len: One(6) }
+[2m2026-12-27T16:10:14.398656Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 3
+[2m2026-12-27T16:10:14.398674Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:14.398695Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([ZLIB, BZip2, ZIP]), len: One(4) }
+[2m2026-12-27T16:10:14.398722Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:14.398739Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:14.398762Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:14.398796Z[0m [34mDEBUG[0m reading subpacket KeyServerPreferences: critical? false, len: 1
+[2m2026-12-27T16:10:14.398814Z[0m [34mDEBUG[0m parsing subpacket: KeyServerPreferences
+[2m2026-12-27T16:10:14.398838Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyServerPreferences(80), len: One(2) }
+[2m2026-12-27T16:10:14.398864Z[0m [34mDEBUG[0m found 8 hashed subpackets in 56 bytes
+[2m2026-12-27T16:10:14.398882Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.398902Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.398921Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:14.398948Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.398972Z[0m [34mDEBUG[0m signature data Mpis([Mpi(0b6da7443ab96e25103d144f180b56e98f640bcdf98742b8ab7ce673bb421a35), Mpi(b54deeb53f7e9647041f5722f02baac32efdd70cc294175dfe48fd731d435b09)])
+[2m2026-12-27T16:10:14.399008Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:10:14.399042Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.399062Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:14.399084Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:14.399131Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:10:14.399169Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:14.399186Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:14.399202Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:14.399221Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.399244Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:14.399270Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:14.399284Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:14.399299Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:14.399322Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:14.399335Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:14.399347Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:14.399372Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:14.399387Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:14.399407Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:14.399441Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:14.399464Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:14.399481Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:14.399499Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:14.399526Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:14.399549Z[0m [34mDEBUG[0m signature data Mpis([Mpi(4daaddcf7de531384aa744ec56177a9f6043610ec58e6ed0c3068d4c66f699f2), Mpi(d5bab18e9b73320e5e3b224c4264a50fda99041f08b821a3d6bbd9108bfb210c)])
+[2m2026-12-27T16:10:14.399582Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:10:14.419766Z[0m [34mDEBUG[0m history: дубликат станзы пропущен (peer@localhost)
+[2m2026-12-27T16:10:14.419802Z[0m [34mDEBUG[0m MAM: такая станза уже в истории, показ пропускаем
+[2m2026-12-27T16:10:14.419920Z[0m [34mDEBUG[0m MAM extracted: from=peer@localhost/0ca3k6HQvxQO type=Normal body_len=0 ids=2
+[2m2026-12-27T16:10:14.420027Z[0m [34mDEBUG[0m MAM archive replay finished (mam-5): MAM: archive replay incomplete (page limit) rsm_after=None rsm_first=Some("01a2aea4-7132-7122-88f3-97a898418088")
+[2m2026-12-27T16:10:14.523430Z[0m [34mDEBUG[0m Сообщение от peer@localhost/1IZiiEv1N8aa с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.523504Z[0m [34mDEBUG[0m Сообщение от peer@localhost/6nugWANzZODp с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.523531Z[0m [34mDEBUG[0m Сообщение от peer@localhost/kczQoTNovnme с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.523662Z[0m [34mDEBUG[0m Сообщение от peer@localhost/0ca3k6HQvxQO с пустым телом — показываем нечего
+[2m2026-12-27T16:10:14.523740Z[0m [32m INFO[0m MAM: peer@localhost — ✓ Архив загружен.
+[2m2026-12-27T16:10:14.523761Z[0m [34mDEBUG[0m MAM session done: peer@localhost
+[2m2026-12-27T16:10:14.523793Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:10:20.438875Z[0m [32m INFO[0m presence subscribe sent to peer@localhost
+[2m2026-12-27T16:10:20.440747Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 15, inbound_ctr: 71, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(16)
+[2m2026-12-27T16:10:20.440829Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:20.443843Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 16, inbound_ctr: 71, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(17)
+[2m2026-12-27T16:10:20.443903Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:20.616733Z[0m [34mDEBUG[0m presence: bare=peer@localhost, resource=kEqeA-osheut, type=None, show=None, offline=false, aggregated=Online, roster_len=3
+[2m2026-12-27T16:10:20.616810Z[0m [34mDEBUG[0m presence: bare='peer@localhost' nbare='peer@localhost' existing=true roster_keys=["tester@localhost", "stranger@localhost", "peer@localhost"]
+[2m2026-12-27T16:10:20.616855Z[0m [34mDEBUG[0m presence FOUND nbare='peer@localhost': old presence=Offline display='– peer'
+[2m2026-12-27T16:10:20.616883Z[0m [34mDEBUG[0m presence UPDATE nbare='peer@localhost': new presence=Online display='● peer'
+[2m2026-12-27T16:10:20.617141Z[0m [34mDEBUG[0m roster IQ: key='peer@localhost' ri.jid='peer@localhost' name=None groups=[]
+[2m2026-12-27T16:10:20.617177Z[0m [34mDEBUG[0m roster IQ FOUND key='peer@localhost': old groups=[] roster_name=None presence=Online display='● peer'
+[2m2026-12-27T16:10:20.617201Z[0m [34mDEBUG[0m roster IQ AFTER update: groups=[] roster_name=None presence=Online display='● peer'
+[2m2026-12-27T16:10:20.617237Z[0m [34mDEBUG[0m presence: bare=peer@localhost, resource=kEqeA-osheut, type=None, show=None, offline=false, aggregated=Online, roster_len=3
+[2m2026-12-27T16:10:20.617262Z[0m [34mDEBUG[0m presence: bare='peer@localhost' nbare='peer@localhost' existing=true roster_keys=["tester@localhost", "stranger@localhost", "peer@localhost"]
+[2m2026-12-27T16:10:20.617290Z[0m [34mDEBUG[0m presence FOUND nbare='peer@localhost': old presence=Online display='● peer'
+[2m2026-12-27T16:10:20.617307Z[0m [34mDEBUG[0m presence UPDATE nbare='peer@localhost': new presence=Online display='● peer'
+[2m2026-12-27T16:10:25.285866Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 17, inbound_ctr: 71, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(18)
+[2m2026-12-27T16:10:25.285958Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:27.806315Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 18, inbound_ctr: 71, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(19)
+[2m2026-12-27T16:10:27.806402Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:28.304337Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 19, inbound_ctr: 72, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 2 }::remote_acked(20)
+[2m2026-12-27T16:10:28.304406Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:28.304632Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 20, inbound_ctr: 72, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(21)
+[2m2026-12-27T16:10:28.304686Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:28.304742Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("peer@localhost")) with id "ox-disco-1": no active tracker for this tuple
+[2m2026-12-27T16:10:28.306519Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 21, inbound_ctr: 73, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(22)
+[2m2026-12-27T16:10:28.306615Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:28.306828Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("peer@localhost")) with id "ox-items-2": no active tracker for this tuple
+[2m2026-12-27T16:10:28.307160Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:10:28.307194Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:28.307221Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:28.307320Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:10:28.307354Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:28.307367Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:10:28.307383Z[0m [34mDEBUG[0m fixed packet 25
+[2m2026-12-27T16:10:28.307400Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:10:28.307430Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:28.307451Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:28.307462Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:28.307474Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:10:28.307489Z[0m [34mDEBUG[0m fixed packet 144
+[2m2026-12-27T16:10:28.307514Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:28.307528Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:28.307548Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:28.307575Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:28.307606Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:28.307634Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:28.307659Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:28.307671Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:28.307692Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:28.307720Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 4
+[2m2026-12-27T16:10:28.307732Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:28.307749Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES256, AES192, AES128, TripleDES]), len: One(5) }
+[2m2026-12-27T16:10:28.307770Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 5
+[2m2026-12-27T16:10:28.307782Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:28.307799Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha512, Sha384, Sha256, Sha224, Sha1]), len: One(6) }
+[2m2026-12-27T16:10:28.307819Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 3
+[2m2026-12-27T16:10:28.307832Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:28.307848Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([ZLIB, BZip2, ZIP]), len: One(4) }
+[2m2026-12-27T16:10:28.307867Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:28.307879Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:28.307895Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:28.307918Z[0m [34mDEBUG[0m reading subpacket KeyServerPreferences: critical? false, len: 1
+[2m2026-12-27T16:10:28.307929Z[0m [34mDEBUG[0m parsing subpacket: KeyServerPreferences
+[2m2026-12-27T16:10:28.307946Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyServerPreferences(80), len: One(2) }
+[2m2026-12-27T16:10:28.307964Z[0m [34mDEBUG[0m found 8 hashed subpackets in 56 bytes
+[2m2026-12-27T16:10:28.307979Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:28.307995Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:28.308015Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:28.308033Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:28.308051Z[0m [34mDEBUG[0m signature data Mpis([Mpi(0b6da7443ab96e25103d144f180b56e98f640bcdf98742b8ab7ce673bb421a35), Mpi(b54deeb53f7e9647041f5722f02baac32efdd70cc294175dfe48fd731d435b09)])
+[2m2026-12-27T16:10:28.308076Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:10:28.308102Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:10:28.308117Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:28.308132Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:28.308172Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:10:28.308201Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:28.308213Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:28.308224Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:28.308237Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:10:28.308252Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:28.308271Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:28.308284Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:28.308299Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:28.308320Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:28.308332Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:28.308345Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:28.308368Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:28.308388Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:28.308417Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:28.308445Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:28.308462Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:28.308484Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:28.308499Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:28.308517Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:28.308534Z[0m [34mDEBUG[0m signature data Mpis([Mpi(4daaddcf7de531384aa744ec56177a9f6043610ec58e6ed0c3068d4c66f699f2), Mpi(d5bab18e9b73320e5e3b224c4264a50fda99041f08b821a3d6bbd9108bfb210c)])
+[2m2026-12-27T16:10:28.308561Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:10:28.308918Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:10:28.308956Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:10:28.308980Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:28.309054Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:10:28.309081Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:10:28.309093Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:10:28.309108Z[0m [34mDEBUG[0m fixed packet 25
+[2m2026-12-27T16:10:28.309124Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:10:28.309144Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:10:28.309155Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:10:28.309165Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:10:28.309177Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:10:28.309191Z[0m [34mDEBUG[0m fixed packet 144
+[2m2026-12-27T16:10:28.309210Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:28.309223Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:28.309243Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:28.309266Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:28.309278Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:28.309291Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:28.309309Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:28.309321Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:28.309338Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:28.309365Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 4
+[2m2026-12-27T16:10:28.309378Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:10:28.309394Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES256, AES192, AES128, TripleDES]), len: One(5) }
+[2m2026-12-27T16:10:28.309413Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 5
+[2m2026-12-27T16:10:28.309425Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:10:28.309441Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha512, Sha384, Sha256, Sha224, Sha1]), len: One(6) }
+[2m2026-12-27T16:10:28.309459Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 3
+[2m2026-12-27T16:10:28.309472Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:10:28.309486Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([ZLIB, BZip2, ZIP]), len: One(4) }
+[2m2026-12-27T16:10:28.309505Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:10:28.309517Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:10:28.309533Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:10:28.309564Z[0m [34mDEBUG[0m reading subpacket KeyServerPreferences: critical? false, len: 1
+[2m2026-12-27T16:10:28.309581Z[0m [34mDEBUG[0m parsing subpacket: KeyServerPreferences
+[2m2026-12-27T16:10:28.309622Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyServerPreferences(80), len: One(2) }
+[2m2026-12-27T16:10:28.309657Z[0m [34mDEBUG[0m found 8 hashed subpackets in 56 bytes
+[2m2026-12-27T16:10:28.309681Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:28.309700Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:28.309719Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:28.309745Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:28.309770Z[0m [34mDEBUG[0m signature data Mpis([Mpi(0b6da7443ab96e25103d144f180b56e98f640bcdf98742b8ab7ce673bb421a35), Mpi(b54deeb53f7e9647041f5722f02baac32efdd70cc294175dfe48fd731d435b09)])
+[2m2026-12-27T16:10:28.309811Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:10:28.309851Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:10:28.309878Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:10:28.309899Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:10:28.309947Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:10:28.309990Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:10:28.310011Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:10:28.310027Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:10:28.310047Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:10:28.310071Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:10:28.310101Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:10:28.310123Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:10:28.310151Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:10:28.310177Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:10:28.310189Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:10:28.310202Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:10:28.310221Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:10:28.310233Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:10:28.310251Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:10:28.310277Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:10:28.310292Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:10:28.310303Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:10:28.310315Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:10:28.310338Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:10:28.310359Z[0m [34mDEBUG[0m signature data Mpis([Mpi(4daaddcf7de531384aa744ec56177a9f6043610ec58e6ed0c3068d4c66f699f2), Mpi(d5bab18e9b73320e5e3b224c4264a50fda99041f08b821a3d6bbd9108bfb210c)])
+[2m2026-12-27T16:10:28.310383Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:10:28.310853Z[0m [34mDEBUG[0m OX: ключ 99dc866a5697042b595502c7bc18f28b02d3a056 контакта peer@localhost — уже известен
+[2m2026-12-27T16:10:28.310883Z[0m [34mDEBUG[0m OX: fetch peer@localhost завершён, ключей — 1
+[2m2026-12-27T16:10:31.320956Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 22, inbound_ctr: 73, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(23)
+[2m2026-12-27T16:10:31.321030Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:34.355830Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 23, inbound_ctr: 73, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(24)
+[2m2026-12-27T16:10:34.355921Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:36.212114Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 24, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(25)
+[2m2026-12-27T16:10:36.212186Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:36.212378Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "ping-6": no active tracker for this tuple
+[2m2026-12-27T16:10:36.336303Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:10:36.558271Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 25, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(26)
+[2m2026-12-27T16:10:36.558349Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:37.373022Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 26, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(27)
+[2m2026-12-27T16:10:37.373111Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:37.373230Z[0m [34mDEBUG[0m OX: снимок хранилища — 1 контактов
+[2m2026-12-27T16:10:40.388066Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 27, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(28)
+[2m2026-12-27T16:10:40.388139Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:44.416580Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 28, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(29)
+[2m2026-12-27T16:10:44.416734Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:46.868998Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 29, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(30)
+[2m2026-12-27T16:10:46.869075Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:47.430557Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 30, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(31)
+[2m2026-12-27T16:10:47.430666Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:50.442979Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 31, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(32)
+[2m2026-12-27T16:10:50.443073Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:54.463644Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 32, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(33)
+[2m2026-12-27T16:10:54.463720Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:56.749943Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 33, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(34)
+[2m2026-12-27T16:10:56.750017Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:10:57.477294Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 34, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(35)
+[2m2026-12-27T16:10:57.477369Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:00.491231Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 35, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(36)
+[2m2026-12-27T16:11:00.491328Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:04.510761Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 36, inbound_ctr: 74, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(37)
+[2m2026-12-27T16:11:04.510852Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:06.212792Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 37, inbound_ctr: 75, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(38)
+[2m2026-12-27T16:11:06.212861Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:06.213030Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "ping-7": no active tracker for this tuple
+[2m2026-12-27T16:11:06.235777Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:11:06.860856Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 38, inbound_ctr: 75, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(39)
+[2m2026-12-27T16:11:06.860928Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:07.522907Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:11:07.522967Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:11:07.522997Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:11:07.523096Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:11:07.523131Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:11:07.523145Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:11:07.523160Z[0m [34mDEBUG[0m fixed packet 25
+[2m2026-12-27T16:11:07.523182Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:11:07.523204Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:11:07.523216Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:11:07.523227Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:11:07.523239Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:11:07.523254Z[0m [34mDEBUG[0m fixed packet 144
+[2m2026-12-27T16:11:07.523277Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:11:07.523300Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:11:07.523331Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:11:07.523361Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:11:07.523374Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:11:07.523388Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:11:07.523409Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:11:07.523421Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:11:07.523442Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:11:07.523470Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 4
+[2m2026-12-27T16:11:07.523482Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:11:07.523500Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES256, AES192, AES128, TripleDES]), len: One(5) }
+[2m2026-12-27T16:11:07.523520Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 5
+[2m2026-12-27T16:11:07.523533Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:11:07.523550Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha512, Sha384, Sha256, Sha224, Sha1]), len: One(6) }
+[2m2026-12-27T16:11:07.523569Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 3
+[2m2026-12-27T16:11:07.523582Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:11:07.523615Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([ZLIB, BZip2, ZIP]), len: One(4) }
+[2m2026-12-27T16:11:07.523637Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:11:07.523649Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:11:07.523666Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:11:07.523689Z[0m [34mDEBUG[0m reading subpacket KeyServerPreferences: critical? false, len: 1
+[2m2026-12-27T16:11:07.523711Z[0m [34mDEBUG[0m parsing subpacket: KeyServerPreferences
+[2m2026-12-27T16:11:07.523741Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyServerPreferences(80), len: One(2) }
+[2m2026-12-27T16:11:07.523774Z[0m [34mDEBUG[0m found 8 hashed subpackets in 56 bytes
+[2m2026-12-27T16:11:07.523799Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:11:07.523812Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:11:07.523826Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:11:07.523845Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:11:07.523864Z[0m [34mDEBUG[0m signature data Mpis([Mpi(0b6da7443ab96e25103d144f180b56e98f640bcdf98742b8ab7ce673bb421a35), Mpi(b54deeb53f7e9647041f5722f02baac32efdd70cc294175dfe48fd731d435b09)])
+[2m2026-12-27T16:11:07.523891Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:11:07.523922Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:11:07.523945Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:11:07.523962Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:11:07.524002Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:11:07.524032Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:11:07.524046Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:11:07.524056Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:11:07.524069Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:11:07.524085Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:11:07.524105Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:11:07.524118Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:11:07.524134Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:11:07.524156Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:11:07.524168Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:11:07.524181Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:11:07.524200Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:11:07.524212Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:11:07.524231Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:11:07.524257Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:11:07.524271Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:11:07.524283Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:11:07.524295Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:11:07.524313Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:11:07.524328Z[0m [34mDEBUG[0m signature data Mpis([Mpi(4daaddcf7de531384aa744ec56177a9f6043610ec58e6ed0c3068d4c66f699f2), Mpi(d5bab18e9b73320e5e3b224c4264a50fda99041f08b821a3d6bbd9108bfb210c)])
+[2m2026-12-27T16:11:07.524353Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:11:07.524494Z[0m [34mDEBUG[0m ECDH encrypt
+[2m2026-12-27T16:11:07.525229Z[0m [34mDEBUG[0m ECDH encrypt
+[2m2026-12-27T16:11:07.525901Z[0m [34mDEBUG[0m sourcing bytes b"": 37 bytes
+[2m2026-12-27T16:11:07.526008Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(43) }
+[2m2026-12-27T16:11:07.526048Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:11:07.526073Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: PublicKeyEncryptedSessionKey }, length: Fixed(78) }
+[2m2026-12-27T16:11:07.526103Z[0m [34mDEBUG[0m protected encrypt stream
+[2m2026-12-27T16:11:07.526153Z[0m [34mDEBUG[0m encrypt SymEncryptedProtectedData: at 524288 chunks, total len: None
+[2m2026-12-27T16:11:07.526213Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: OnePassSignature }, length: Fixed(13) }
+[2m2026-12-27T16:11:07.526254Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        719d9a537b50d98857d2fff369465d5281c35c15,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:11:07.526284Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:11:07.526301Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798387867, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:11:07.526325Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798387867, tv_nsec: 0 }))
+[2m2026-12-27T16:11:07.526360Z[0m [34mDEBUG[0m unlocked key
+[2m2026-12-27T16:11:07.526664Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: Signature }, length: Fixed(117) }
+[2m2026-12-27T16:11:07.526695Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(719d9a537b50d98857d2fff369465d5281c35c15)
+[2m2026-12-27T16:11:07.526714Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798387867, tv_nsec: 0 }))
+[2m2026-12-27T16:11:07.526731Z[0m [34mDEBUG[0m writing subpacket: IssuerKeyId(KeyId(69465d5281c35c15))
+[2m2026-12-27T16:11:07.526747Z[0m [34mDEBUG[0m writing 2 signature MPIs
+[2m2026-12-27T16:11:07.526811Z[0m [34mDEBUG[0m single chunk of size 220
+[2m2026-12-27T16:11:07.526826Z[0m [34mDEBUG[0m first packet New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:11:07.526842Z[0m [34mDEBUG[0m writing packet header New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(220) }
+[2m2026-12-27T16:11:07.530740Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 39, inbound_ctr: 75, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 2 }::remote_acked(40)
+[2m2026-12-27T16:11:07.530798Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:07.530891Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 40, inbound_ctr: 75, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(41)
+[2m2026-12-27T16:11:07.530929Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:07.580386Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKeyEncryptedSessionKey, length_type: 0 }, length: Fixed(78) }
+[2m2026-12-27T16:11:07.580446Z[0m [34mDEBUG[0m fixed packet 78
+[2m2026-12-27T16:11:07.580556Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(208) }
+[2m2026-12-27T16:11:07.580609Z[0m [34mDEBUG[0m fixed packet 208
+[2m2026-12-27T16:11:07.580673Z[0m [34mDEBUG[0m checking esk: Ok(KeyId(08f39c23c2a9d1eb))/Err(Message { message: "Fingerprint is only available for V6 PKESK", backtrace: None })
+[2m2026-12-27T16:11:07.580770Z[0m [34mDEBUG[0m checking primary key: KeyId(69465d5281c35c15)
+[2m2026-12-27T16:11:07.580834Z[0m [34mDEBUG[0m checking subkey: KeyId(08f39c23c2a9d1eb)
+[2m2026-12-27T16:11:07.580895Z[0m [34mDEBUG[0m found matching key 321a4a9dbca47eb70b16ed4a08f39c23c2a9d1eb, trying to decrypt
+[2m2026-12-27T16:11:07.580914Z[0m [34mDEBUG[0m key is already unlocked
+[2m2026-12-27T16:11:07.580953Z[0m [34mDEBUG[0m ECDH decrypt
+[2m2026-12-27T16:11:07.581472Z[0m [34mDEBUG[0m sym_alg: AES128
+[2m2026-12-27T16:11:07.581498Z[0m [34mDEBUG[0m decrypted session key
+[2m2026-12-27T16:11:07.581518Z[0m [34mDEBUG[0m decrypt_permissive DecryptionOptions { legacy: false, gnupg_aead: false, seipdv1_read_mode: CheckFirst { max_message_size: 1073741824 } }: protected = true
+[2m2026-12-27T16:11:07.581570Z[0m [34mDEBUG[0m protected decrypt stream
+[2m2026-12-27T16:11:07.581673Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: SymEncryptedProtectedData }, length: Fixed(208) }
+[2m2026-12-27T16:11:07.581764Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: CompressedData, length_type: 3 }, length: Indeterminate }
+[2m2026-12-27T16:11:07.581801Z[0m [34mDEBUG[0m indeterminate packet
+[2m2026-12-27T16:11:07.581840Z[0m [34mDEBUG[0m reading decompressor
+[2m2026-12-27T16:11:07.581870Z[0m [34mDEBUG[0m creating decompressor for ZIP
+[2m2026-12-27T16:11:07.581947Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: CompressedData, length_type: 3 }, length: Indeterminate }
+[2m2026-12-27T16:11:07.581978Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: OnePassSignature, length_type: 0 }, length: Fixed(13) }
+[2m2026-12-27T16:11:07.581995Z[0m [34mDEBUG[0m fixed packet 13
+[2m2026-12-27T16:11:07.582018Z[0m [34mDEBUG[0m found header: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(36) }
+[2m2026-12-27T16:11:07.582033Z[0m [34mDEBUG[0m fixed packet 36
+[2m2026-12-27T16:11:07.582069Z[0m [34mDEBUG[0m SignatureOnePassManyReader init
+[2m2026-12-27T16:11:07.582084Z[0m [34mDEBUG[0m literal packet: filling buffer
+[2m2026-12-27T16:11:07.582097Z[0m [34mDEBUG[0m body source done: New { header: NewPacketHeader { padding: 1, version: 1, tag: LiteralData }, length: Fixed(36) }
+[2m2026-12-27T16:11:07.582119Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:11:07.582135Z[0m [34mDEBUG[0m SignatureOnePassManyReader body
+[2m2026-12-27T16:11:07.582149Z[0m [34mDEBUG[0m SignatureOnePassManyReader finish
+[2m2026-12-27T16:11:07.582171Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(117) }
+[2m2026-12-27T16:11:07.582188Z[0m [34mDEBUG[0m fixed packet 117
+[2m2026-12-27T16:11:07.582215Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:11:07.582230Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:11:07.582250Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:11:07.582274Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:11:07.582287Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:11:07.582301Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798387867, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:11:07.582320Z[0m [34mDEBUG[0m found 2 hashed subpackets in 29 bytes
+[2m2026-12-27T16:11:07.582334Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:11:07.582346Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:11:07.582358Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:11:07.582376Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:11:07.582394Z[0m [34mDEBUG[0m signature data Mpis([Mpi(c7c988040161b0e1b9f9e7a54659b3fd71d20e99f883327d39815a494a3938ed), Mpi(12773296175c4251591c56102622b64a2df98b820bd866448c3460af8fd53d09)])
+[2m2026-12-27T16:11:07.582421Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(117) }
+[2m2026-12-27T16:11:07.582445Z[0m [34mDEBUG[0m calculating final hash
+[2m2026-12-27T16:11:07.582464Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: IssuerFingerprint(
+        99dc866a5697042b595502c7bc18f28b02d3a056,
+    ),
+    len: One(
+        22,
+    ),
+}
+[2m2026-12-27T16:11:07.582499Z[0m [34mDEBUG[0m writing subpacket: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056)
+[2m2026-12-27T16:11:07.582516Z[0m [34mDEBUG[0m hashing Subpacket {
+    is_critical: false,
+    data: SignatureCreationTime(
+        Timestamp(SystemTime { tv_sec: 1798387867, tv_nsec: 0 }),
+    ),
+    len: One(
+        5,
+    ),
+}
+[2m2026-12-27T16:11:07.582540Z[0m [34mDEBUG[0m writing subpacket: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798387867, tv_nsec: 0 }))
+[2m2026-12-27T16:11:07.582585Z[0m [34mDEBUG[0m checking trailing data
+[2m2026-12-27T16:11:07.582771Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:11:07.582796Z[0m [34mDEBUG[0m fixed packet 51
+[2m2026-12-27T16:11:07.582816Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:11:07.582889Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicKey, length_type: 0 }, length: Fixed(51) }
+[2m2026-12-27T16:11:07.582917Z[0m [34mDEBUG[0m   signatures
+[2m2026-12-27T16:11:07.582931Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:11:07.582946Z[0m [34mDEBUG[0m fixed packet 25
+[2m2026-12-27T16:11:07.582963Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: UserId, length_type: 0 }, length: Fixed(25) }
+[2m2026-12-27T16:11:07.582985Z[0m [34mDEBUG[0m   user
+[2m2026-12-27T16:11:07.582997Z[0m [34mDEBUG[0m peek UserId
+[2m2026-12-27T16:11:07.583007Z[0m [34mDEBUG[0m   user data: UserId
+[2m2026-12-27T16:11:07.583019Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:11:07.583034Z[0m [34mDEBUG[0m fixed packet 144
+[2m2026-12-27T16:11:07.583055Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:11:07.583068Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:11:07.583086Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:11:07.583110Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:11:07.583122Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:11:07.583135Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:11:07.583155Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:11:07.583167Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:11:07.583187Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 0, encrypt_comms: 0, sign: 1, certify: 1 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:11:07.583213Z[0m [34mDEBUG[0m reading subpacket PreferredSymmetricAlgorithms: critical? false, len: 4
+[2m2026-12-27T16:11:07.583225Z[0m [34mDEBUG[0m parsing subpacket: PreferredSymmetricAlgorithms
+[2m2026-12-27T16:11:07.583243Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredSymmetricAlgorithms([AES256, AES192, AES128, TripleDES]), len: One(5) }
+[2m2026-12-27T16:11:07.583263Z[0m [34mDEBUG[0m reading subpacket PreferredHashAlgorithms: critical? false, len: 5
+[2m2026-12-27T16:11:07.583281Z[0m [34mDEBUG[0m parsing subpacket: PreferredHashAlgorithms
+[2m2026-12-27T16:11:07.583304Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredHashAlgorithms([Sha512, Sha384, Sha256, Sha224, Sha1]), len: One(6) }
+[2m2026-12-27T16:11:07.583325Z[0m [34mDEBUG[0m reading subpacket PreferredCompressionAlgorithms: critical? false, len: 3
+[2m2026-12-27T16:11:07.583338Z[0m [34mDEBUG[0m parsing subpacket: PreferredCompressionAlgorithms
+[2m2026-12-27T16:11:07.583354Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: PreferredCompressionAlgorithms([ZLIB, BZip2, ZIP]), len: One(4) }
+[2m2026-12-27T16:11:07.583373Z[0m [34mDEBUG[0m reading subpacket Features: critical? false, len: 1
+[2m2026-12-27T16:11:07.583385Z[0m [34mDEBUG[0m parsing subpacket: Features
+[2m2026-12-27T16:11:07.583402Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: Features(Features { first: Some(KnownFeatures { _padding: 0, seipd_v2: 0, _libre_v5_keys: 0, _libre_ocb: 0, seipd_v1: 1 }), rest: [] }), len: One(2) }
+[2m2026-12-27T16:11:07.583425Z[0m [34mDEBUG[0m reading subpacket KeyServerPreferences: critical? false, len: 1
+[2m2026-12-27T16:11:07.583437Z[0m [34mDEBUG[0m parsing subpacket: KeyServerPreferences
+[2m2026-12-27T16:11:07.583454Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyServerPreferences(80), len: One(2) }
+[2m2026-12-27T16:11:07.583472Z[0m [34mDEBUG[0m found 8 hashed subpackets in 56 bytes
+[2m2026-12-27T16:11:07.583486Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:11:07.583497Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:11:07.583510Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:11:07.583527Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:11:07.583544Z[0m [34mDEBUG[0m signature data Mpis([Mpi(0b6da7443ab96e25103d144f180b56e98f640bcdf98742b8ab7ce673bb421a35), Mpi(b54deeb53f7e9647041f5722f02baac32efdd70cc294175dfe48fd731d435b09)])
+[2m2026-12-27T16:11:07.583569Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(144) }
+[2m2026-12-27T16:11:07.583606Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:11:07.583624Z[0m [34mDEBUG[0m fixed packet 56
+[2m2026-12-27T16:11:07.583640Z[0m [34mDEBUG[0m public params for key version V4
+[2m2026-12-27T16:11:07.583677Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: PublicSubkey, length_type: 0 }, length: Fixed(56) }
+[2m2026-12-27T16:11:07.583705Z[0m [34mDEBUG[0m peek PublicSubkey
+[2m2026-12-27T16:11:07.583718Z[0m [34mDEBUG[0m   subkeys
+[2m2026-12-27T16:11:07.583728Z[0m [34mDEBUG[0m   peek PublicSubkey
+[2m2026-12-27T16:11:07.583741Z[0m [34mDEBUG[0m found header: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:11:07.583757Z[0m [34mDEBUG[0m fixed packet 120
+[2m2026-12-27T16:11:07.583775Z[0m [34mDEBUG[0m reading subpacket IssuerFingerprint: critical? false, len: 21
+[2m2026-12-27T16:11:07.583788Z[0m [34mDEBUG[0m parsing subpacket: IssuerFingerprint
+[2m2026-12-27T16:11:07.583804Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerFingerprint(99dc866a5697042b595502c7bc18f28b02d3a056), len: One(22) }
+[2m2026-12-27T16:11:07.583826Z[0m [34mDEBUG[0m reading subpacket SignatureCreationTime: critical? false, len: 4
+[2m2026-12-27T16:11:07.583839Z[0m [34mDEBUG[0m parsing subpacket: SignatureCreationTime
+[2m2026-12-27T16:11:07.583852Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: SignatureCreationTime(Timestamp(SystemTime { tv_sec: 1798373927, tv_nsec: 0 })), len: One(5) }
+[2m2026-12-27T16:11:07.583876Z[0m [34mDEBUG[0m reading subpacket KeyFlags: critical? false, len: 1
+[2m2026-12-27T16:11:07.583893Z[0m [34mDEBUG[0m parsing subpacket: KeyFlags
+[2m2026-12-27T16:11:07.583913Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: KeyFlags(KeyFlags { known: KnownKeyFlags { _padding2: 0, timestamping: 0, adsk: 0, _padding1: 0, group: 0, draft_decrypt_forwarded: 0, authentication: 0, shared: 0, encrypt_storage: 1, encrypt_comms: 1, sign: 0, certify: 0 }, rest: None, original_len: 1 }), len: One(2) }
+[2m2026-12-27T16:11:07.583939Z[0m [34mDEBUG[0m found 3 hashed subpackets in 32 bytes
+[2m2026-12-27T16:11:07.583954Z[0m [34mDEBUG[0m reading subpacket IssuerKeyId: critical? false, len: 8
+[2m2026-12-27T16:11:07.583965Z[0m [34mDEBUG[0m parsing subpacket: IssuerKeyId
+[2m2026-12-27T16:11:07.583978Z[0m [34mDEBUG[0m found subpacket Subpacket { is_critical: false, data: IssuerKeyId(KeyId(bc18f28b02d3a056)), len: One(9) }
+[2m2026-12-27T16:11:07.583996Z[0m [34mDEBUG[0m found 1 unhashed subpackets in 10 bytes
+[2m2026-12-27T16:11:07.584012Z[0m [34mDEBUG[0m signature data Mpis([Mpi(4daaddcf7de531384aa744ec56177a9f6043610ec58e6ed0c3068d4c66f699f2), Mpi(d5bab18e9b73320e5e3b224c4264a50fda99041f08b821a3d6bbd9108bfb210c)])
+[2m2026-12-27T16:11:07.584036Z[0m [34mDEBUG[0m body source done: Old { header: OldPacketHeader { padding: 1, version: 0, tag: Signature, length_type: 0 }, length: Fixed(120) }
+[2m2026-12-27T16:11:15.551965Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 41, inbound_ctr: 77, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(42)
+[2m2026-12-27T16:11:15.552062Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:17.722596Z[0m [34mDEBUG[0m presence: bare=peer@localhost, resource=kEqeA-osheut, type=Unavailable, show=None, offline=true, aggregated=Offline, roster_len=3
+[2m2026-12-27T16:11:17.722670Z[0m [34mDEBUG[0m presence: bare='peer@localhost' nbare='peer@localhost' existing=true roster_keys=["tester@localhost", "stranger@localhost", "peer@localhost"]
+[2m2026-12-27T16:11:17.722697Z[0m [34mDEBUG[0m presence FOUND nbare='peer@localhost': old presence=Online display='● peer'
+[2m2026-12-27T16:11:17.722709Z[0m [34mDEBUG[0m presence UPDATE nbare='peer@localhost': new presence=Offline display='– peer'
+[2m2026-12-27T16:11:17.724325Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 42, inbound_ctr: 78, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(43)
+[2m2026-12-27T16:11:17.724382Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:18.565024Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 43, inbound_ctr: 78, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(44)
+[2m2026-12-27T16:11:18.565099Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:21.577757Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 44, inbound_ctr: 78, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(45)
+[2m2026-12-27T16:11:21.577831Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:36.212383Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 45, inbound_ctr: 79, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(46)
+[2m2026-12-27T16:11:36.212455Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:36.212648Z[0m [34mDEBUG[0m not handling IQ response from Some(Jid("tester@localhost")) with id "ping-9": no active tracker for this tuple
+[2m2026-12-27T16:11:36.367679Z[0m [34mDEBUG[0m IQ event received (handled by xmpp core)
+[2m2026-12-27T16:11:40.744656Z[0m [34mDEBUG[0m remote_acked: SmState { outbound_base: 46, inbound_ctr: 79, resumption: Resumable { id: "9xz8q6ZcSNdX", location: None }, len(unacked_stanzas): 1 }::remote_acked(47)
+[2m2026-12-27T16:11:40.744743Z[0m [34mDEBUG[0m remote_acked: remote acked 1 stanzas
+[2m2026-12-27T16:11:40.815943Z[0m [34mDEBUG[0m Ignoring read error during local shutdown: invalid eof in text node
+[2m2026-12-27T16:11:40.816053Z[0m [34mDEBUG[0m Stream closed successfully

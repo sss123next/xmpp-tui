@@ -1,0 +1,585 @@
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Handled 12 incoming stanzas
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Received[c2s]: <iq id='ox-pub-719d9a537b50d98857d2fff369465d5281c35c15' type='set' xml:lang='en'>
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='ox-pub-719d9a537b50d98857d2fff369465d5281c35c15' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Received ack request, acking for 12
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='12'>
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=1
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:02 connhpPDWpEX3J3r	debug	Sent 380 out of 380 buffered bytes
+Dec 27 19:10:02 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='15' xml:lang='en'>
+Dec 27 19:10:02 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Handled 13 incoming stanzas
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Received[c2s]: <iq id='ping-4' type='get' xml:lang='en'>
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='ping-4' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Received ack request, acking for 13
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='13'>
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=1
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:06 connhpPDWpEX3J3r	debug	Sent 125 out of 125 buffered bytes
+Dec 27 19:10:06 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='16' xml:lang='en'>
+Dec 27 19:10:06 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Handled 14 incoming stanzas
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received[c2s]: <iq id='mam-5' type='set' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:14 localhost:mam	debug	Archive query by tester id=mam-5 with=peer@localhost when=... rsm={max=50;before=true}
+Dec 27 19:10:14 datamanager	debug	Falling back from lazy loading to loading full list for archive storage for user: tester@localhost
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost/zUmDjf88xt1W'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='mam-5' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:10:14 localhost:mam	debug	Archive query id=mam-5 completed, 50 items returned
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received ack request, acking for 14
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='14'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=51
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Handled 15 incoming stanzas
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received[c2s]: <message id='7643430063095612040' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='7643430063095612040' type='chat'> (default)
+Dec 27 19:10:14 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='7643430063095612040' type='chat'> (default)
+Dec 27 19:10:14 localhost:carbons	debug	Skip carbons for offline user
+Dec 27 19:10:14 localhost:storage_internal	debug	peer has 5 items out of 10000 limit in store offline
+Dec 27 19:10:14 localhost:offline	debug	Saved to offline storage: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='7643430063095612040' type='chat'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received ack request, acking for 15
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='15'>
+Dec 27 19:10:14 connhpPDWpEX3J3r	debug	Sent 26714 out of 26714 buffered bytes
+Dec 27 19:10:14 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='67' xml:lang='en'>
+Dec 27 19:10:14 c2s5e311ca83b50	debug	#queue = 0 (acked: 51)
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	New connection FD 25 (127.0.0.1, 17780, 127.0.0.1, 5292) on server FD 16 (127.0.0.1, 5292)
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Connected (FD 25 (127.0.0.1, 17780, 127.0.0.1, 5292))
+Dec 27 19:10:20 c2s5e311ca43bb0	info	Client connected
+Dec 27 19:10:20 runnerhnNwe3GRid1B	debug	creating new coroutine
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Client sent opening <stream:stream> to localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s_unauthed]: <?xml version='1.0'?>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sent reply <stream:stream> to client
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	SASL mechanisms supported by handler: {OAUTHBEARER, PLAIN, SCRAM-SHA-1}
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Offering usable mechanisms: {OAUTHBEARER, SCRAM-SHA-1, PLAIN}
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s_unauthed]: <stream:features>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 551 out of 551 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s_unauthed]: <auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='SCRAM-SHA-1' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s_unauthed]: <challenge xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 216 out of 216 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s_unauthed]: <response xmlns='urn:ietf:params:xml:ns:xmpp-sasl' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	info	Authenticated as peer@localhost [prosody:registered]
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s_unbound]: <success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 100 out of 100 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Client sent opening <stream:stream> to localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s_unbound]: <?xml version='1.0'?>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sent reply <stream:stream> to client
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s_unbound]: <stream:features>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 787 out of 787 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s_unbound]: <iq id='e210482a13214e6180705fa3d1fc03dd' type='set' xml:lang='en'>
+Dec 27 19:10:20 rostermanager	debug	load_roster: asked for: peer@localhost
+Dec 27 19:10:20 rostermanager	debug	load_roster: loading for new user: peer@localhost
+Dec 27 19:10:20 rostermanager	debug	load_roster: cache miss, loading from storage
+Dec 27 19:10:20 localhost:pep	debug	Creating pubsub service for user "peer"
+Dec 27 19:10:20 localhost:pep	debug	Creating new persistent item store for user peer, node "urn:xmpp:openpgp:0:public-keys:99DC866A5697042B595502C7BC18F28B02D3A056"
+Dec 27 19:10:20 localhost:pep	debug	Creation of archive itemstore for node urn:xmpp:openpgp:0:public-keys:99DC866A5697042B595502C7BC18F28B02D3A056 with limit 1
+Dec 27 19:10:20 localhost:bookmarks	debug	No existing legacy bookmarks for peer@localhost, migration already done: (nil)
+Dec 27 19:10:20 localhost:bookmarks	debug	Additionally, no bookmarks 2 were existing for peer@localhost, assuming empty.
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	No legacy vCard to migrate or already migrated
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='e210482a13214e6180705fa3d1fc03dd' type='result'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Resource bound: peer@localhost/kEqeA-osheut
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 153 out of 153 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <presence id='26ec5e6d50174062abd27df845149e47' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='disco' from='peer@localhost' to='peer@localhost/kEqeA-osheut' type='get'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <presence id='26ec5e6d50174062abd27df845149e47' from='peer@localhost/kEqeA-osheut' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='disco' from='tester@localhost' to='peer@localhost/kEqeA-osheut' type='get'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <presence id='26ec5e6d50174062abd27df845149e47' from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:20 localhost:presence	debug	outbound presence probe from peer@localhost for tester@localhost
+Dec 27 19:10:20 localhost:presence	debug	inbound presence probe from peer@localhost for tester@localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <presence id='10884721843216602677' from='tester@localhost/zUmDjf88xt1W' to='peer@localhost/kEqeA-osheut' xml:lang='en'>
+Dec 27 19:10:20 localhost:presence	debug	broadcasted presence of 1 resources from tester@localhost to peer@localhost/kEqeA-osheut
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Broadcasting offline messages
+Dec 27 19:10:20 datamanager	debug	Falling back from lazy loading to loading full list for offline storage for user: peer@localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/dw9Kwjn5LSgp' to='peer@localhost' xml:lang='en' id='6397338091659069700' type='chat'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/dw9Kwjn5LSgp' to='peer@localhost' xml:lang='en' id='5442215768570992593' type='chat'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/dw9Kwjn5LSgp' to='peer@localhost' xml:lang='en' id='16056093922194252923' type='chat'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/dw9Kwjn5LSgp' to='peer@localhost' xml:lang='en' id='3413649257700223504' type='chat'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/dw9Kwjn5LSgp' to='peer@localhost' xml:lang='en' id='1822660458873874213' type='chat'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='7643430063095612040' type='chat'>
+Dec 27 19:10:20 datamanager	debug	Removing empty offline datastore for user peer@localhost
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending <r> from c2s-pre-ondrain - #queue=1
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:20 connhpPDWpEX3J3r	debug	Sent 328 out of 328 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='025dcd099f28439e84ec531540ecaf02' type='get' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='025dcd099f28439e84ec531540ecaf02' to='peer@localhost/kEqeA-osheut' type='result'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='ox-pub-1' type='set' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='ox-pub-1' to='peer@localhost/kEqeA-osheut' type='result'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='8b3f36ebb9044f9fbdefe0843aafd6b1' to='localhost' type='get' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='8b3f36ebb9044f9fbdefe0843aafd6b1' from='localhost' to='peer@localhost/kEqeA-osheut' type='result'>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 3849 out of 3849 buffered bytes
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='68' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='disco' to='peer@localhost' type='result' xml:lang='en'>
+Dec 27 19:10:20 stanzarouter	debug	Discarding iq from c2s of type: result
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='disco' to='tester@localhost' type='result' xml:lang='en'>
+Dec 27 19:10:20 stanzarouter	debug	Discarding iq from c2s of type: result
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <message id='9c2968b030424e06a97c70b256f8ba81' type='chat' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:20 localhost:mam	debug	peer's rule for tester@localhost is (nil)
+Dec 27 19:10:20 localhost:mam	debug	peer's default rule is true
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Archiving stanza: <message from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en' id='9c2968b030424e06a97c70b256f8ba81' type='chat'> (body)
+Dec 27 19:10:20 localhost:storage_internal	debug	peer has 70 items out of 10000 limit in store archive
+Dec 27 19:10:20 localhost:mam	debug	tester's rule for peer@localhost is (nil)
+Dec 27 19:10:20 localhost:mam	debug	tester's default rule is true
+Dec 27 19:10:20 localhost:mam	debug	Archiving stanza: <message from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en' id='9c2968b030424e06a97c70b256f8ba81' type='chat'> (body)
+Dec 27 19:10:20 localhost:storage_internal	debug	tester has 64 items out of 10000 limit in store archive
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <message from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en' id='9c2968b030424e06a97c70b256f8ba81' type='chat'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <presence id='f1bd8fc8ca6448668d41a837d16a48ec' type='subscribe' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:20 localhost:presence	debug	outbound presence subscribe from peer@localhost for tester@localhost
+Dec 27 19:10:20 rostermanager	debug	load_roster: asked for: peer@localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq type='set' id='xywl6KUjAPCD'>
+Dec 27 19:10:20 localhost:presence	debug	inbound presence subscribe from peer@localhost for tester@localhost
+Dec 27 19:10:20 localhost:presence	debug	inbound presence subscribed from tester@localhost for peer@localhost
+Dec 27 19:10:20 rostermanager	debug	load_roster: asked for: peer@localhost
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <presence id='10884721843216602677' from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en'>
+Dec 27 19:10:20 localhost:presence	debug	broadcasted presence of 1 resources from tester@localhost to peer@localhost
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending <r> from c2s-pre-ondrain - #queue=1
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:20 connhpPDWpEX3J3r	debug	Sent 304 out of 304 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='ox-disco-1' type='get' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='ox-disco-1' from='tester@localhost' to='peer@localhost/kEqeA-osheut' type='result'>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 793 out of 793 buffered bytes
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='69' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Handled 16 incoming stanzas
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <presence id='11708194369615116633' to='peer@localhost' type='subscribe' xml:lang='en'>
+Dec 27 19:10:20 localhost:presence	debug	outbound presence subscribe from tester@localhost for peer@localhost
+Dec 27 19:10:20 rostermanager	debug	load_roster: asked for: tester@localhost
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <iq type='set' id='iBv9qTQZ7r60'>
+Dec 27 19:10:20 localhost:presence	debug	inbound presence subscribe from tester@localhost for peer@localhost
+Dec 27 19:10:20 localhost:presence	debug	inbound presence subscribed from peer@localhost for tester@localhost
+Dec 27 19:10:20 rostermanager	debug	load_roster: asked for: tester@localhost
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <presence id='26ec5e6d50174062abd27df845149e47' from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:20 localhost:presence	debug	broadcasted presence of 1 resources from peer@localhost to tester@localhost
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received ack request, acking for 16
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='16'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=2
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:20 connhpPDWpEX3J3r	debug	Sent 573 out of 573 buffered bytes
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='xywl6KUjAPCD' type='result' xml:lang='en'>
+Dec 27 19:10:20 stanzarouter	debug	Discarding iq from c2s of type: result
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Received[c2s]: <iq id='ox-items-1' type='get' to='tester@localhost' xml:lang='en'>
+Dec 27 19:10:20 datamanager	debug	Falling back from lazy loading to loading full list for pep_urn:xmpp:openpgp:0:public-keys:719d9a537b50d98857d2fff369465d5281c35c15 storage for user: tester@localhost
+Dec 27 19:10:20 localhost:pep	debug	Listed items function @mod_storage_internal.lua:270()
+Dec 27 19:10:20 c2s5e311ca43bb0	debug	Sending[c2s]: <iq id='ox-items-1' from='tester@localhost' to='peer@localhost/kEqeA-osheut' type='result'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='71' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	#queue = 0 (acked: 2)
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Handled 17 incoming stanzas
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <iq id='iBv9qTQZ7r60' type='result' to='unknown@invalid' xml:lang='en'>
+Dec 27 19:10:20 mod_s2s	debug	opening a new outgoing connection for this stanza
+Dec 27 19:10:20 mod_s2s	debug	stanza [iq] queued until connection complete
+Dec 27 19:10:20 net.connect	debug	[pending connection dDlBMjs5sbmW] Starting connection process
+Dec 27 19:10:20 net.connect	debug	[pending connection dDlBMjs5sbmW] Checking for targets...
+Dec 27 19:10:20 unbound.queryCg4s2zmMm6fW	debug	Resolve _xmpps-server._tcp.invalid IN SRV
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Received ack request, acking for 17
+Dec 27 19:10:20 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='17'>
+Dec 27 19:10:20 connPuGGpqTyaAuB	debug	Sent 1239 out of 1239 buffered bytes
+Dec 27 19:10:20 unbound	debug	Processing queries for ub_ctx: 0x5e311c8ab728
+Dec 27 19:10:20 unbound.queryCg4s2zmMm6fW	debug	Results for _xmpps-server._tcp.invalid IN SRV: NXDomain (Insecure)
+Dec 27 19:10:20 unbound.queryTaiiP-ude7Hv	debug	Resolve _xmpp-server._tcp.invalid IN SRV
+Dec 27 19:10:20 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:20 unbound	debug	Processing queries for ub_ctx: 0x5e311c8ab728
+Dec 27 19:10:20 unbound.queryTaiiP-ude7Hv	debug	Results for _xmpp-server._tcp.invalid IN SRV: NXDomain (Insecure)
+Dec 27 19:10:20 unbound.query8BqizKukao_E	debug	Resolve invalid IN A
+Dec 27 19:10:20 unbound.queryRd82GmestCtN	debug	Resolve invalid IN AAAA
+Dec 27 19:10:20 unbound	debug	Processing queries for ub_ctx: 0x5e311c8ab728
+Dec 27 19:10:20 unbound.query8BqizKukao_E	debug	Results for invalid IN A: 0 items (Insecure)
+Dec 27 19:10:20 unbound.queryRd82GmestCtN	debug	Results for invalid IN AAAA: 0 items (Insecure)
+Dec 27 19:10:20 net.connect	debug	[pending connection dDlBMjs5sbmW] No more connection targets to try [(nil)]
+Dec 27 19:10:20 net.connect	debug	[pending connection dDlBMjs5sbmW] No more targets, no pending connections. Connection failed.
+Dec 27 19:10:20 s2sout5e311c7559d0	debug	s2s connection attempt failed: unable to resolve service
+Dec 27 19:10:20 s2sout5e311c7559d0	debug	s2s disconnected: localhost->invalid (unable to resolve service)
+Dec 27 19:10:20 s2sout5e311c7559d0	debug	Destroying outgoing session localhost->invalid: unable to resolve service
+Dec 27 19:10:20 s2sout5e311c7559d0	info	Sending error replies for 1 queued stanzas because of failed outgoing connection to invalid
+Dec 27 19:10:20 s2sout5e311c7559d0	debug	Not eligible for bouncing, discarding <iq from='tester@localhost/zUmDjf88xt1W' to='unknown@invalid' xml:lang='en' id='iBv9qTQZ7r60' type='result'>
+Dec 27 19:10:25 c2s5e311ca83b50	debug	Handled 18 incoming stanzas
+Dec 27 19:10:25 c2s5e311ca83b50	debug	Received[c2s]: <message id='16710744962092688443' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:25 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16710744962092688443' type='chat'> (default)
+Dec 27 19:10:25 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16710744962092688443' type='chat'> (default)
+Dec 27 19:10:25 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16710744962092688443' type='chat'>
+Dec 27 19:10:25 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:25 c2s5e311ca83b50	debug	Received ack request, acking for 18
+Dec 27 19:10:25 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='18'>
+Dec 27 19:10:25 connPuGGpqTyaAuB	debug	Sent 186 out of 186 buffered bytes
+Dec 27 19:10:25 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:27 c2s5e311ca83b50	debug	Handled 19 incoming stanzas
+Dec 27 19:10:27 c2s5e311ca83b50	debug	Received[c2s]: <message id='18226089815405577837' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:27 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='18226089815405577837' type='chat'> (default)
+Dec 27 19:10:27 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='18226089815405577837' type='chat'> (default)
+Dec 27 19:10:27 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='18226089815405577837' type='chat'>
+Dec 27 19:10:27 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:27 c2s5e311ca83b50	debug	Received ack request, acking for 19
+Dec 27 19:10:27 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='19'>
+Dec 27 19:10:27 connPuGGpqTyaAuB	debug	Sent 183 out of 183 buffered bytes
+Dec 27 19:10:27 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Handled 20 incoming stanzas
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <iq id='ox-disco-1' type='get' to='peer@localhost' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='ox-disco-1' from='peer@localhost' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received ack request, acking for 20
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='20'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=1
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Handled 21 incoming stanzas
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <message id='5881753515124098751' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5881753515124098751' type='chat'> (default)
+Dec 27 19:10:28 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5881753515124098751' type='chat'> (default)
+Dec 27 19:10:28 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5881753515124098751' type='chat'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received ack request, acking for 21
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='21'>
+Dec 27 19:10:28 connhpPDWpEX3J3r	debug	Sent 410 out of 410 buffered bytes
+Dec 27 19:10:28 connPuGGpqTyaAuB	debug	Sent 182 out of 182 buffered bytes
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='72' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Handled 22 incoming stanzas
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <iq id='ox-items-2' type='get' to='peer@localhost' xml:lang='en'>
+Dec 27 19:10:28 datamanager	debug	Falling back from lazy loading to loading full list for pep_urn:xmpp:openpgp:0:public-keys:99DC866A5697042B595502C7BC18F28B02D3A056 storage for user: peer@localhost
+Dec 27 19:10:28 localhost:pep	debug	Listed items function @mod_storage_internal.lua:270()
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='ox-items-2' from='peer@localhost' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received ack request, acking for 22
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='22'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=1
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:28 connhpPDWpEX3J3r	debug	Sent 1112 out of 1112 buffered bytes
+Dec 27 19:10:28 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='73' xml:lang='en'>
+Dec 27 19:10:28 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:31 c2s5e311ca83b50	debug	Handled 23 incoming stanzas
+Dec 27 19:10:31 c2s5e311ca83b50	debug	Received[c2s]: <message id='575655433945840235' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:31 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='575655433945840235' type='chat'> (default)
+Dec 27 19:10:31 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='575655433945840235' type='chat'> (default)
+Dec 27 19:10:31 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='575655433945840235' type='chat'>
+Dec 27 19:10:31 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:31 c2s5e311ca83b50	debug	Received ack request, acking for 23
+Dec 27 19:10:31 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='23'>
+Dec 27 19:10:31 connPuGGpqTyaAuB	debug	Sent 181 out of 181 buffered bytes
+Dec 27 19:10:31 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:34 c2s5e311ca83b50	debug	Handled 24 incoming stanzas
+Dec 27 19:10:34 c2s5e311ca83b50	debug	Received[c2s]: <message id='14503109486949489854' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:34 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='14503109486949489854' type='chat'> (default)
+Dec 27 19:10:34 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='14503109486949489854' type='chat'> (default)
+Dec 27 19:10:34 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='14503109486949489854' type='chat'>
+Dec 27 19:10:34 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:34 c2s5e311ca83b50	debug	Received ack request, acking for 24
+Dec 27 19:10:34 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='24'>
+Dec 27 19:10:34 connPuGGpqTyaAuB	debug	Sent 186 out of 186 buffered bytes
+Dec 27 19:10:34 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Handled 25 incoming stanzas
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received[c2s]: <iq id='ping-6' type='get' xml:lang='en'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='ping-6' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received ack request, acking for 25
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='25'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=1
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:10:36 connhpPDWpEX3J3r	debug	Sent 125 out of 125 buffered bytes
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='74' xml:lang='en'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Handled 26 incoming stanzas
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received[c2s]: <message id='1455981472175189668' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='1455981472175189668' type='chat'> (default)
+Dec 27 19:10:36 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='1455981472175189668' type='chat'> (default)
+Dec 27 19:10:36 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='1455981472175189668' type='chat'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Received ack request, acking for 26
+Dec 27 19:10:36 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='26'>
+Dec 27 19:10:36 connPuGGpqTyaAuB	debug	Sent 182 out of 182 buffered bytes
+Dec 27 19:10:36 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:37 c2s5e311ca83b50	debug	Handled 27 incoming stanzas
+Dec 27 19:10:37 c2s5e311ca83b50	debug	Received[c2s]: <message id='17800666845582592762' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:37 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17800666845582592762' type='chat'> (default)
+Dec 27 19:10:37 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17800666845582592762' type='chat'> (default)
+Dec 27 19:10:37 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17800666845582592762' type='chat'>
+Dec 27 19:10:37 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:37 c2s5e311ca83b50	debug	Received ack request, acking for 27
+Dec 27 19:10:37 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='27'>
+Dec 27 19:10:37 connPuGGpqTyaAuB	debug	Sent 183 out of 183 buffered bytes
+Dec 27 19:10:37 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:40 c2s5e311ca83b50	debug	Handled 28 incoming stanzas
+Dec 27 19:10:40 c2s5e311ca83b50	debug	Received[c2s]: <message id='2369026265703372644' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:40 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='2369026265703372644' type='chat'> (default)
+Dec 27 19:10:40 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='2369026265703372644' type='chat'> (default)
+Dec 27 19:10:40 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='2369026265703372644' type='chat'>
+Dec 27 19:10:40 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:40 c2s5e311ca83b50	debug	Received ack request, acking for 28
+Dec 27 19:10:40 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='28'>
+Dec 27 19:10:40 connPuGGpqTyaAuB	debug	Sent 182 out of 182 buffered bytes
+Dec 27 19:10:40 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:44 c2s5e311ca83b50	debug	Handled 29 incoming stanzas
+Dec 27 19:10:44 c2s5e311ca83b50	debug	Received[c2s]: <message id='2860475925697688857' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:44 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='2860475925697688857' type='chat'> (default)
+Dec 27 19:10:44 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='2860475925697688857' type='chat'> (default)
+Dec 27 19:10:44 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='2860475925697688857' type='chat'>
+Dec 27 19:10:44 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:44 c2s5e311ca83b50	debug	Received ack request, acking for 29
+Dec 27 19:10:44 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='29'>
+Dec 27 19:10:44 connPuGGpqTyaAuB	debug	Sent 185 out of 185 buffered bytes
+Dec 27 19:10:44 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:46 c2s5e311ca83b50	debug	Handled 30 incoming stanzas
+Dec 27 19:10:46 c2s5e311ca83b50	debug	Received[c2s]: <message id='13373627038555561718' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:46 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='13373627038555561718' type='chat'> (default)
+Dec 27 19:10:46 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='13373627038555561718' type='chat'> (default)
+Dec 27 19:10:46 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='13373627038555561718' type='chat'>
+Dec 27 19:10:46 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:46 c2s5e311ca83b50	debug	Received ack request, acking for 30
+Dec 27 19:10:46 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='30'>
+Dec 27 19:10:46 connPuGGpqTyaAuB	debug	Sent 183 out of 183 buffered bytes
+Dec 27 19:10:46 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:47 c2s5e311ca83b50	debug	Handled 31 incoming stanzas
+Dec 27 19:10:47 c2s5e311ca83b50	debug	Received[c2s]: <message id='16691082372449754265' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:47 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16691082372449754265' type='chat'> (default)
+Dec 27 19:10:47 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16691082372449754265' type='chat'> (default)
+Dec 27 19:10:47 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16691082372449754265' type='chat'>
+Dec 27 19:10:47 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:47 c2s5e311ca83b50	debug	Received ack request, acking for 31
+Dec 27 19:10:47 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='31'>
+Dec 27 19:10:47 connPuGGpqTyaAuB	debug	Sent 183 out of 183 buffered bytes
+Dec 27 19:10:47 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:50 c2s5e311ca83b50	debug	Handled 32 incoming stanzas
+Dec 27 19:10:50 c2s5e311ca83b50	debug	Received[c2s]: <message id='16620150762979985678' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:50 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16620150762979985678' type='chat'> (default)
+Dec 27 19:10:50 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16620150762979985678' type='chat'> (default)
+Dec 27 19:10:50 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='16620150762979985678' type='chat'>
+Dec 27 19:10:50 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:50 c2s5e311ca83b50	debug	Received ack request, acking for 32
+Dec 27 19:10:50 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='32'>
+Dec 27 19:10:50 connPuGGpqTyaAuB	debug	Sent 183 out of 183 buffered bytes
+Dec 27 19:10:50 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:54 c2s5e311ca83b50	debug	Handled 33 incoming stanzas
+Dec 27 19:10:54 c2s5e311ca83b50	debug	Received[c2s]: <message id='1139672867112132389' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:54 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='1139672867112132389' type='chat'> (default)
+Dec 27 19:10:54 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='1139672867112132389' type='chat'> (default)
+Dec 27 19:10:54 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='1139672867112132389' type='chat'>
+Dec 27 19:10:54 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:54 c2s5e311ca83b50	debug	Received ack request, acking for 33
+Dec 27 19:10:54 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='33'>
+Dec 27 19:10:54 connPuGGpqTyaAuB	debug	Sent 185 out of 185 buffered bytes
+Dec 27 19:10:54 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:56 c2s5e311ca83b50	debug	Handled 34 incoming stanzas
+Dec 27 19:10:56 c2s5e311ca83b50	debug	Received[c2s]: <message id='3411197732143484492' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:56 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='3411197732143484492' type='chat'> (default)
+Dec 27 19:10:56 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='3411197732143484492' type='chat'> (default)
+Dec 27 19:10:56 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='3411197732143484492' type='chat'>
+Dec 27 19:10:56 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:56 c2s5e311ca83b50	debug	Received ack request, acking for 34
+Dec 27 19:10:56 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='34'>
+Dec 27 19:10:56 connPuGGpqTyaAuB	debug	Sent 182 out of 182 buffered bytes
+Dec 27 19:10:56 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:10:57 c2s5e311ca83b50	debug	Handled 35 incoming stanzas
+Dec 27 19:10:57 c2s5e311ca83b50	debug	Received[c2s]: <message id='17141361205692073066' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:10:57 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17141361205692073066' type='chat'> (default)
+Dec 27 19:10:57 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17141361205692073066' type='chat'> (default)
+Dec 27 19:10:57 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17141361205692073066' type='chat'>
+Dec 27 19:10:57 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:10:57 c2s5e311ca83b50	debug	Received ack request, acking for 35
+Dec 27 19:10:57 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='35'>
+Dec 27 19:10:57 connPuGGpqTyaAuB	debug	Sent 183 out of 183 buffered bytes
+Dec 27 19:10:57 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:00 c2s5e311ca83b50	debug	Handled 36 incoming stanzas
+Dec 27 19:11:00 c2s5e311ca83b50	debug	Received[c2s]: <message id='5188858344704017607' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:00 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5188858344704017607' type='chat'> (default)
+Dec 27 19:11:00 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5188858344704017607' type='chat'> (default)
+Dec 27 19:11:00 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5188858344704017607' type='chat'>
+Dec 27 19:11:00 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:00 c2s5e311ca83b50	debug	Received ack request, acking for 36
+Dec 27 19:11:00 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='36'>
+Dec 27 19:11:00 connPuGGpqTyaAuB	debug	Sent 182 out of 182 buffered bytes
+Dec 27 19:11:00 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:04 c2s5e311ca83b50	debug	Handled 37 incoming stanzas
+Dec 27 19:11:04 c2s5e311ca83b50	debug	Received[c2s]: <message id='17058217312614007836' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:04 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17058217312614007836' type='chat'> (default)
+Dec 27 19:11:04 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17058217312614007836' type='chat'> (default)
+Dec 27 19:11:04 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='17058217312614007836' type='chat'>
+Dec 27 19:11:04 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:04 c2s5e311ca83b50	debug	Received ack request, acking for 37
+Dec 27 19:11:04 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='37'>
+Dec 27 19:11:04 connPuGGpqTyaAuB	debug	Sent 186 out of 186 buffered bytes
+Dec 27 19:11:04 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Handled 38 incoming stanzas
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received[c2s]: <iq id='ping-7' type='get' xml:lang='en'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Sending[c2s]: <iq id='ping-7' to='tester@localhost/zUmDjf88xt1W' type='result'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received ack request, acking for 38
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='38'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Sending <r> from piggybacked by handle_r - #queue=1
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:11:06 connhpPDWpEX3J3r	debug	Sent 125 out of 125 buffered bytes
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='75' xml:lang='en'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Handled 39 incoming stanzas
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received[c2s]: <message id='944098453778687034' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='944098453778687034' type='chat'> (default)
+Dec 27 19:11:06 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='944098453778687034' type='chat'> (default)
+Dec 27 19:11:06 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='944098453778687034' type='chat'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Received ack request, acking for 39
+Dec 27 19:11:06 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='39'>
+Dec 27 19:11:06 connPuGGpqTyaAuB	debug	Sent 181 out of 181 buffered bytes
+Dec 27 19:11:06 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Handled 40 incoming stanzas
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received[c2s]: <message id='xtui-4901-8' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:07 localhost:mam	debug	tester's rule for peer@localhost is (nil)
+Dec 27 19:11:07 localhost:mam	debug	tester's default rule is true
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='xtui-4901-8' type='chat'> (body)
+Dec 27 19:11:07 localhost:storage_internal	debug	tester has 65 items out of 10000 limit in store archive
+Dec 27 19:11:07 localhost:mam	debug	peer's rule for tester@localhost is (nil)
+Dec 27 19:11:07 localhost:mam	debug	peer's default rule is true
+Dec 27 19:11:07 localhost:mam	debug	Archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='xtui-4901-8' type='chat'> (body)
+Dec 27 19:11:07 localhost:storage_internal	debug	peer has 71 items out of 10000 limit in store archive
+Dec 27 19:11:07 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='xtui-4901-8' type='chat'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received ack request, acking for 40
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='40'>
+Dec 27 19:11:07 connPuGGpqTyaAuB	debug	Sent 876 out of 876 buffered bytes
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Handled 41 incoming stanzas
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received[c2s]: <message id='9344253112061376243' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='9344253112061376243' type='chat'> (default)
+Dec 27 19:11:07 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='9344253112061376243' type='chat'> (default)
+Dec 27 19:11:07 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='9344253112061376243' type='chat'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received ack request, acking for 41
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='41'>
+Dec 27 19:11:07 connhpPDWpEX3J3r	debug	Sent 66 out of 66 buffered bytes
+Dec 27 19:11:07 connPuGGpqTyaAuB	debug	Sent 182 out of 182 buffered bytes
+Dec 27 19:11:07 c2s5e311ca43bb0	debug	Received[c2s]: <message to='tester@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:07 localhost:mam	debug	peer's rule for tester@localhost is (nil)
+Dec 27 19:11:07 localhost:mam	debug	peer's default rule is true
+Dec 27 19:11:07 c2s5e311ca43bb0	debug	Archiving stanza: <message type='chat' from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en'> (body)
+Dec 27 19:11:07 localhost:storage_internal	debug	peer has 72 items out of 10000 limit in store archive
+Dec 27 19:11:07 localhost:mam	debug	tester's rule for peer@localhost is (nil)
+Dec 27 19:11:07 localhost:mam	debug	tester's default rule is true
+Dec 27 19:11:07 localhost:mam	debug	Archiving stanza: <message type='chat' from='peer@localhost/kEqeA-osheut' to='tester@localhost' xml:lang='en'> (body)
+Dec 27 19:11:07 localhost:storage_internal	debug	tester has 66 items out of 10000 limit in store archive
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending[c2s]: <message to='tester@localhost' from='peer@localhost/kEqeA-osheut' type='chat' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending <r> from c2s-pre-ondrain - #queue=1
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:11:07 connhpPDWpEX3J3r	debug	Sent 727 out of 727 buffered bytes
+Dec 27 19:11:07 c2s5e311ca43bb0	debug	Received[c2s]: <message id='c3f100553f1c43629ccf3912e49eb54c' to='tester@localhost/zUmDjf88xt1W' xml:lang='en'>
+Dec 27 19:11:07 localhost:mam	debug	peer's rule for tester@localhost is (nil)
+Dec 27 19:11:07 localhost:mam	debug	peer's default rule is true
+Dec 27 19:11:07 c2s5e311ca43bb0	debug	Archiving stanza: <message id='c3f100553f1c43629ccf3912e49eb54c' from='peer@localhost/kEqeA-osheut' to='tester@localhost/zUmDjf88xt1W' xml:lang='en'> (receipt)
+Dec 27 19:11:07 localhost:storage_internal	debug	peer has 73 items out of 10000 limit in store archive
+Dec 27 19:11:07 localhost:mam	debug	tester's rule for peer@localhost is (nil)
+Dec 27 19:11:07 localhost:mam	debug	tester's default rule is true
+Dec 27 19:11:07 localhost:mam	debug	Archiving stanza: <message id='c3f100553f1c43629ccf3912e49eb54c' from='peer@localhost/kEqeA-osheut' to='tester@localhost/zUmDjf88xt1W' xml:lang='en'> (receipt)
+Dec 27 19:11:07 localhost:storage_internal	debug	tester has 67 items out of 10000 limit in store archive
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending[c2s]: <message id='c3f100553f1c43629ccf3912e49eb54c' from='peer@localhost/kEqeA-osheut' to='tester@localhost/zUmDjf88xt1W' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='76' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	#queue = 1 (acked: 1)
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending <r> from handle_a - #queue=1
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:11:07 connhpPDWpEX3J3r	debug	Sent 320 out of 320 buffered bytes
+Dec 27 19:11:07 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='77' xml:lang='en'>
+Dec 27 19:11:07 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:11:15 c2s5e311ca83b50	debug	Handled 42 incoming stanzas
+Dec 27 19:11:15 c2s5e311ca83b50	debug	Received[c2s]: <message id='15269773461306320785' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:15 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='15269773461306320785' type='chat'> (default)
+Dec 27 19:11:15 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='15269773461306320785' type='chat'> (default)
+Dec 27 19:11:15 c2s5e311ca43bb0	debug	Sending[c2s]: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='15269773461306320785' type='chat'>
+Dec 27 19:11:15 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:15 c2s5e311ca83b50	debug	Received ack request, acking for 42
+Dec 27 19:11:15 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='42'>
+Dec 27 19:11:15 connPuGGpqTyaAuB	debug	Sent 186 out of 186 buffered bytes
+Dec 27 19:11:15 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:17 c2s5e311ca43bb0	debug	Received </stream:stream>
+Dec 27 19:11:17 c2s5e311ca43bb0	debug	Sending[c2s]: </stream:stream>
+Dec 27 19:11:17 c2s5e311ca43bb0	debug	c2s stream for peer@localhost/kEqeA-osheut closed: session closed
+Dec 27 19:11:17 c2s5e311ca43bb0	debug	Unbinding resource for peer@localhost/kEqeA-osheut (peer@localhost)
+Dec 27 19:11:17 sessionmanager	debug	All resources of peer are now offline
+Dec 27 19:11:17 c2s5e311ca43bb0	debug	Received[c2s]: <presence type='unavailable'>
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Sending[c2s]: <presence from='peer@localhost/kEqeA-osheut' type='unavailable' to='tester@localhost'>
+Dec 27 19:11:17 connPuGGpqTyaAuB	debug	Close after writing remaining buffered data
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Sending <r> from c2s-pre-ondrain - #queue=1
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Sending[c2s]: <r xmlns='urn:xmpp:sm:3'>
+Dec 27 19:11:17 connhpPDWpEX3J3r	debug	Sent 113 out of 113 buffered bytes
+Dec 27 19:11:17 connPuGGpqTyaAuB	debug	Sent 16 out of 16 buffered bytes
+Dec 27 19:11:17 connPuGGpqTyaAuB	debug	Closing now
+Dec 27 19:11:17 c2s5e311ca43bb0	info	Client disconnected: connection closed
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Received[c2s]: <a xmlns='urn:xmpp:sm:3' h='78' xml:lang='en'>
+Dec 27 19:11:17 c2s5e311ca83b50	debug	#queue = 0 (acked: 1)
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Handled 43 incoming stanzas
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Received[c2s]: <message id='4607542078352793860' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='4607542078352793860' type='chat'> (default)
+Dec 27 19:11:17 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='4607542078352793860' type='chat'> (default)
+Dec 27 19:11:17 localhost:carbons	debug	Skip carbons for offline user
+Dec 27 19:11:17 localhost:storage_internal	debug	peer has 0 items out of 10000 limit in store offline
+Dec 27 19:11:17 localhost:offline	debug	Saved to offline storage: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='4607542078352793860' type='chat'>
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Received ack request, acking for 43
+Dec 27 19:11:17 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='43'>
+Dec 27 19:11:17 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:18 c2s5e311ca83b50	debug	Handled 44 incoming stanzas
+Dec 27 19:11:18 c2s5e311ca83b50	debug	Received[c2s]: <message id='13021734981079951013' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:18 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='13021734981079951013' type='chat'> (default)
+Dec 27 19:11:18 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='13021734981079951013' type='chat'> (default)
+Dec 27 19:11:18 localhost:carbons	debug	Skip carbons for offline user
+Dec 27 19:11:18 localhost:storage_internal	debug	peer has 1 items out of 10000 limit in store offline
+Dec 27 19:11:18 localhost:offline	debug	Saved to offline storage: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='13021734981079951013' type='chat'>
+Dec 27 19:11:18 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:18 c2s5e311ca83b50	debug	Received ack request, acking for 44
+Dec 27 19:11:18 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='44'>
+Dec 27 19:11:18 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes
+Dec 27 19:11:21 c2s5e311ca83b50	debug	Handled 45 incoming stanzas
+Dec 27 19:11:21 c2s5e311ca83b50	debug	Received[c2s]: <message id='5075766836274787792' to='peer@localhost' type='chat' xml:lang='en'>
+Dec 27 19:11:21 c2s5e311ca83b50	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5075766836274787792' type='chat'> (default)
+Dec 27 19:11:21 localhost:mam	debug	Not archiving stanza: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5075766836274787792' type='chat'> (default)
+Dec 27 19:11:21 localhost:carbons	debug	Skip carbons for offline user
+Dec 27 19:11:21 localhost:storage_internal	debug	peer has 2 items out of 10000 limit in store offline
+Dec 27 19:11:21 localhost:offline	debug	Saved to offline storage: <message from='tester@localhost/zUmDjf88xt1W' to='peer@localhost' xml:lang='en' id='5075766836274787792' type='chat'>
+Dec 27 19:11:21 c2s5e311ca83b50	debug	Received[c2s]: <r xmlns='urn:xmpp:sm:3' xml:lang='en'>
+Dec 27 19:11:21 c2s5e311ca83b50	debug	Received ack request, acking for 45
+Dec 27 19:11:21 c2s5e311ca83b50	debug	Sending[c2s]: <a xmlns='urn:xmpp:sm:3' h='45'>
+Dec 27 19:11:21 connhpPDWpEX3J3r	debug	Sent 33 out of 33 buffered bytes

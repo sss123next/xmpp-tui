@@ -1,0 +1,40 @@
+  ℹStatus (5) │   ≡Hotlist │   ⚙Debug │   #bots@muc.localhost [1] (2) │ ▸ peer@localhost
+┌ Roster ──────────────┐┌ Chat ● ↑42  │ ● available────────────────────────────────────────────────────────────────────────────────────────┐
+│ ≡ General (2/3)      ││[2026-12-27T13:02:26Z] <peer@localhost> ПРИВЕТ-ОТ-ПИРА                                                            │
+│● peer                ││[2026-12-27T13:10:03Z] <peer@localhost> ПРИВЕТ-ОТ-ПИРА                                                            │
+│– stranger            ││[2026-12-27T13:11:52Z] <me> П31-МАРКЕР-ОТ-ТЕСТЕРА                                                                 │
+│● tester              ││[2026-12-27T13:33:31Z] <peer@localhost> ПРИВЕТ-ОТ-ПИРА                                                            │
+│                      ││[2026-12-27T13:35:19Z] <me> П31-МАРКЕР-ОТ-ТЕСТЕРА                                                                 │
+│                      ││[2026-12-27T13:57:13Z] <peer@localhost> ПРИВЕТ-ОТ-ПИРА                                                            │
+│                      ││[2026-12-27T13:58:01Z] <me> П31-МАРКЕР-ОТ-ТЕСТЕРА                                                                 │
+│                      ││[2026-12-27T13:58:01Z] <peer@localhost> This message is OpenPGP-encrypted.                                        │
+│                      ││→ Opened chat with peer@localhost                                                                                 │
+│                      ││✓ Архив загружен.                                                                                                 │
+│                      ││[2026-12-27T16:10:20Z] 🔑 <peer@localhost/kEqeA-osheut> ПРИВЕТ-ОТ-ПИРА                                            │
+│                      ││→ запрошил ключи peer@localhost через PEP…                                                                        │
+│                      ││🔑 peer: ключей OpenPGP получено — 1                                                                              │
+│                      ││🔑 ключи контактов (1):                                                                                           │
+│                      ││✔ peer@localhost               …99dc866a5697042b  pep · сегодня                                                   │
+│                      ││✔ peer@localhost               …99dc866a5697042b  pep · сегодня                                                   │
+│                      ││armor: 631 байт (сверить вне полосы):                                                                             │
+│                      ││-----BEGIN PGP PUBLIC KEY BLOCK-----                                                                              │
+│                      ││                                                                                                                  │
+│                      ││mDMEazECJxYJKwYBBAHaRw8BAQdAg8ml8rXbNn2+D76A6zIOeNtDerPTq7G8t1jH                                                  │
+│                      ││/1FO3Ee0GVBlZXIgQm90IDxwZWVyQGxvY2FsaG9zdD6IkAQTFgoAOBYhBJnchmpW                                                  │
+│                      ││lwQrWVUCx7wY8osC06BWBQJrMQInAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheA                                                  │
+│                      ││AAoJELwY8osC06BWpcwA/Attp0Q6uW4lED0UTxgLVumPZAvN+YdCuKt85nO7Qho1                                                  │
+│                      ││AQC1Te61P36WRwQfVyLwK6rDLv3XDMKUF13+SP1zHUNbCbg4BGsxAicSCisGAQQB                                                  │
+│                      ││l1UBBQEBB0Agx1Lg8y8C4TYY3BF2Ep7UqPKD+N7G6aGDkimoCePATwMBCAeIeAQY                                                  │
+│                      ││FgoAIBYhBJnchmpWlwQrWVUCx7wY8osC06BWBQJrMQInAhsMAAoJELwY8osC06BW                                                  │
+│                      ││OwoA/02q3c995TE4SqdE7FYXep9gQ2EOxY5u0MMGjUxm9pnyAQDVurGOm3MyDl47                                                  │
+│                      ││IkxCZKUP2pkEHwi4IaPWu9kQi/shDA==                                                                                  │
+│                      ││=rbdl                                                                                                             │
+│                      ││-----END PGP PUBLIC KEY BLOCK-----                                                                                │
+│                      ││→ режим шифрования аккаунта: always…                                                                              │
+│                      ││✓ [2026-12-27T16:11:07Z] <me> П31-МАРКЕР-ОТ-ТЕСТЕРА                                                               │
+│                      ││[2026-12-27T16:11:07Z] 🔑 <peer@localhost/kEqeA-osheut> ОТ-ПИРА-СКВОЗЬ-GPG                                        │
+└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Input → peer@localhost ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Type a message... (Shift+Enter for new line)                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ● chat |  tester@localhost  → peer@localhost  📡 🔑 [7 unread]

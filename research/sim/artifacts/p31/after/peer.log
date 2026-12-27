@@ -1,0 +1,17 @@
+warning: Nix search path entry '/home/sss/.nix-defexpr/channels' does not exist, ignoring
+КОЛЬЦЕВАЯ: уже есть 99DC866A5697042B595502C7BC18F28B02D3A056 — перегенерации нет
+ОТПЕЧАТОК: 99DC866A5697042B595502C7BC18F28B02D3A056
+КЛЮЧ: armor 632 байт → /home/sss/git/.xmpp-srv/run-p31/peer-ox.asc
+PEP: публикация urn:xmpp:openpgp:0:public-keys:99DC866A5697042B595502C7BC18F28B02D3A056 → result
+ИСХОД: открытое приветствие → tester@localhost: 'ПРИВЕТ-ОТ-ПИРА'
+ИСХОД: subscribe -> tester@localhost
+PEP: узел urn:xmpp:openpgp:0:public-keys:719d9a537b50d98857d2fff369465d5281c35c15
+PEP: ключ клиента импортирован → /home/sss/git/.xmpp-srv/run-p31/client-from-pep.asc (отпечаток 719D9A537B50D98857D2FFF369465D5281C35C15)
+ВХОД: tester@localhost/zUmDjf88xt1W  'This message is OpenPGP-encrypted.'
+OPENPGP: станс от tester@localhost/zUmDjf88xt1W несёт 383 байт OpenPGP, открытое тело: 'This message is OpenPGP-encrypted.'
+РАСШИФРОВАНО: П31-МАРКЕР-ОТ-ТЕСТЕРА
+GPG: [GNUPG:] GOODSIG 69465D5281C35C15 xmpp-tui <root@sss-desktop>
+GPG: [GNUPG:] VALIDSIG 719D9A537B50D98857D2FFF369465D5281C35C15 2026-12-27 1798387867 0 4 0 22 8 00 719D9A537B50D98857D2FFF369465D5281C35C15
+GPG: [GNUPG:] TRUST_UNDEFINED 0 pgp
+ИСХОД: signcrypt → tester@localhost (291 байт OpenPGP, 388 base64), plaintext: 'ОТ-ПИРА-СКВОЗЬ-GPG'
+ГОТОВ: сцена сыграна, пир уходит

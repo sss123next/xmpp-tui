@@ -1,0 +1,1009 @@
+2026-12-25 22:00:39.464084+03:00 [info] <0.120.0>@ejabberd_config:load/1:88 Loading configuration from /home/sss/git/.xmpp-srv/ejabberd/ejabberd.yml
+2026-12-25 22:00:39.952738+03:00 [info] <0.120.0>@ejabberd_config:load/1:95 Configuration loaded successfully
+2026-12-25 22:00:40.073746+03:00 [info] <0.295.0>@ejabberd_systemd:init/1:94 Got no NOTIFY_SOCKET, notifications disabled
+2026-12-25 22:00:40.083718+03:00 [info] <0.298.0>@translate:load/2:127 Building language translation cache
+2026-12-25 22:00:40.222707+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'ejabberd_commands'
+2026-12-25 22:00:40.272952+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'route'
+2026-12-25 22:00:40.281252+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'route_multicast'
+2026-12-25 22:00:40.295087+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'session'
+2026-12-25 22:00:40.306217+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 's2s'
+2026-12-25 22:00:40.313375+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'temporarily_blocked'
+2026-12-25 22:00:40.324057+03:00 [info] <0.294.0>@gen_mod:start_modules/0:155 Loading modules for localhost
+2026-12-25 22:00:40.324180+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'offline_msg'
+2026-12-25 22:00:40.338600+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'mod_register_ip'
+2026-12-25 22:00:40.352896+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'sr_group'
+2026-12-25 22:00:40.359732+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'sr_user'
+2026-12-25 22:00:40.371487+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'vcard'
+2026-12-25 22:00:40.378905+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'vcard_search'
+2026-12-25 22:00:40.395879+03:00 [warning] <0.294.0>@mod_mam:start/2:127 Mnesia backend for mod_mam is not recommended: it's limited to 2GB and often gets corrupted when reaching this limit. SQL backend is recommended. Namely, for small servers SQLite is a preferred choice because it's very easy to configure.
+2026-12-25 22:00:40.396067+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'archive_msg'
+2026-12-25 22:00:40.403611+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'archive_prefs'
+2026-12-25 22:00:40.434065+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'muc_room'
+2026-12-25 22:00:40.442153+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'muc_registered'
+2026-12-25 22:00:40.448853+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'muc_online_room'
+2026-12-25 22:00:40.456315+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'motd'
+2026-12-25 22:00:40.462496+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'motd_users'
+2026-12-25 22:00:40.492489+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'caps_features'
+2026-12-25 22:00:40.499631+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'pubsub_last_item'
+2026-12-25 22:00:40.507922+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'pubsub_index'
+2026-12-25 22:00:40.517006+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'pubsub_node'
+2026-12-25 22:00:40.524735+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'pubsub_state'
+2026-12-25 22:00:40.531206+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'pubsub_item'
+2026-12-25 22:00:40.544883+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'pubsub_orphan'
+2026-12-25 22:00:40.551647+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'private_storage'
+2026-12-25 22:00:40.569876+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'roster'
+2026-12-25 22:00:40.578056+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'roster_version'
+2026-12-25 22:00:40.608466+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'privacy'
+2026-12-25 22:00:40.632891+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'last_activity'
+2026-12-25 22:00:40.654512+03:00 [warning] <0.647.0>@ejabberd_captcha:get_prog_name/0:519 The option captcha_cmd is not configured, but some module wants to use the CAPTCHA feature.
+2026-12-25 22:00:40.662495+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'passwd'
+2026-12-25 22:00:40.668897+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia ram table 'reg_users_counter'
+2026-12-25 22:00:40.688190+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc_only table 'oauth_token'
+2026-12-25 22:00:40.694620+03:00 [info] <0.245.0>@ejabberd_mnesia:create/2:270 Creating Mnesia disc table 'oauth_client'
+2026-12-25 22:00:40.720700+03:00 [info] <0.120.0>@ejabberd_cluster_mnesia:wait_for_sync/1:124 Waiting for Mnesia synchronization to complete
+2026-12-25 22:00:40.747809+03:00 [warning] <0.381.0>@ejabberd_pkix:log_warnings/1:389 Invalid certificate in /home/sss/git/.xmpp-srv/tls/localhost-combined.pem: at line 1: certificate is signed by unknown CA
+2026-12-25 22:00:40.780269+03:00 [warning] <0.381.0>@ejabberd_pkix:check_domain_certfiles/1:308 No certificate found matching pubsub.localhost
+2026-12-25 22:00:40.780494+03:00 [warning] <0.381.0>@ejabberd_pkix:check_domain_certfiles/1:308 No certificate found matching conference.localhost
+2026-12-25 22:00:40.780758+03:00 [info] <0.120.0>@ejabberd_app:start/2:66 ejabberd 26.09 is started in the node ejabberd@localhost in 1.56s
+2026-12-25 22:00:40.780886+03:00 [info] <0.120.0>@ejabberd_app:start/2:70 Erlang/OTP 28 [erts-16.4.0.8] [source] [64-bit] [smp:32:32] [ds:32:32:10] [async-threads:1] [jit:ns]
+
+2026-12-25 22:00:40.781013+03:00 [info] <0.120.0>@ejabberd_app:print_distribution_listening/0:248 Start accepting TCP connections at 0.0.0.0:30463 for erlang distribution
+2026-12-25 22:00:40.781234+03:00 [info] <0.379.0>@ejabberd_listener:init/4:163 Start accepting TCP connections at 127.0.0.1:5323 for ejabberd_c2s
+2026-12-25 22:00:40.781237+03:00 [info] <0.378.0>@ejabberd_listener:init/4:163 Start accepting TCP connections at 127.0.0.1:5322 for ejabberd_c2s
+2026-12-25 22:00:40.781234+03:00 [info] <0.380.0>@ejabberd_listener:init/4:163 Start accepting TLS connections at 127.0.0.1:5380 for ejabberd_http
+2026-12-25 23:27:18.925480+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.810.0>) Accepted connection 127.0.0.1:35016 -> 127.0.0.1:5322
+2026-12-25 23:27:19.013838+03:00 [info] <0.810.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.810.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:27:19.026450+03:00 [info] <0.810.0>@ejabberd_c2s:bind/2:542 (tcp|<0.810.0>) Opened c2s session for tester@localhost/153394502002872540033978
+2026-12-25 23:27:19.101323+03:00 [info] <0.813.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-25 23:27:19.120768+03:00 [warning] <0.813.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 87 seconds
+2026-12-25 23:27:45.815581+03:00 [info] <0.825.0>@mod_muc_room:init/1:318 Created MUC room bots@conference.localhost by tester@localhost/153394502002872540033978
+2026-12-25 23:28:02.875912+03:00 [info] <0.810.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.810.0>) Closing c2s session for tester@localhost/153394502002872540033978: Stream reset by peer
+2026-12-25 23:31:16.326836+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.835.0>) Accepted connection 127.0.0.1:40396 -> 127.0.0.1:5322
+2026-12-25 23:31:16.375949+03:00 [info] <0.835.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.835.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:31:16.377454+03:00 [info] <0.835.0>@ejabberd_c2s:bind/2:542 (tcp|<0.835.0>) Opened c2s session for tester@localhost/137995529006694171274234
+2026-12-25 23:31:16.422991+03:00 [info] <0.836.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-25 23:31:16.426332+03:00 [warning] <0.836.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 75 seconds
+2026-12-25 23:31:28.184780+03:00 [info] <0.837.0>@mod_muc_room:init/1:318 Created MUC room p4dup@conference.localhost by tester@localhost/137995529006694171274234
+2026-12-25 23:32:21.311532+03:00 [info] <0.835.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.835.0>) Closing c2s session for tester@localhost/137995529006694171274234: Stream reset by peer
+2026-12-25 23:32:22.667041+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.838.0>) Accepted connection 127.0.0.1:44278 -> 127.0.0.1:5322
+2026-12-25 23:32:22.716665+03:00 [info] <0.838.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.838.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:32:22.718189+03:00 [info] <0.838.0>@ejabberd_c2s:bind/2:542 (tcp|<0.838.0>) Opened c2s session for tester@localhost/149263411882189646784362
+2026-12-25 23:32:35.528523+03:00 [info] <0.839.0>@mod_muc_room:init/1:318 Created MUC room p4arch@conference.localhost by tester@localhost/149263411882189646784362
+2026-12-25 23:33:32.668992+03:00 [info] <0.838.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.838.0>) Closing c2s session for tester@localhost/149263411882189646784362: Stream reset by peer
+2026-12-25 23:43:39.599810+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.856.0>) Accepted connection 127.0.0.1:41168 -> 127.0.0.1:5322
+2026-12-25 23:43:39.649384+03:00 [info] <0.856.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.856.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:43:39.650882+03:00 [info] <0.856.0>@ejabberd_c2s:bind/2:542 (tcp|<0.856.0>) Opened c2s session for tester@localhost/130125623793501987654618
+2026-12-25 23:43:39.703019+03:00 [info] <0.857.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-25 23:43:39.706553+03:00 [warning] <0.857.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 1 seconds
+2026-12-25 23:44:25.649520+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.858.0>) Accepted connection 127.0.0.1:48836 -> 127.0.0.1:5322
+2026-12-25 23:44:25.651224+03:00 [warning] <0.858.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.858.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:44:25.652218+03:00 [warning] <0.858.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.858.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:44:25.653103+03:00 [warning] <0.858.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.858.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:44:25.657584+03:00 [info] <0.858.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.858.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:44:25.659281+03:00 [info] <0.858.0>@ejabberd_c2s:bind/2:542 (tcp|<0.858.0>) Opened c2s session for peer@localhost/150051943846592119834874
+2026-12-25 23:44:39.661096+03:00 [info] <0.858.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.858.0>) Closing c2s session for peer@localhost/150051943846592119834874: Stream reset by peer
+2026-12-25 23:49:07.574011+03:00 [info] <0.856.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.856.0>) Closing c2s session for tester@localhost/130125623793501987654618: Stream reset by peer
+2026-12-25 23:49:08.860188+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.868.0>) Accepted connection 127.0.0.1:44752 -> 127.0.0.1:5322
+2026-12-25 23:49:08.909675+03:00 [info] <0.868.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.868.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:49:08.911384+03:00 [info] <0.868.0>@ejabberd_c2s:bind/2:542 (tcp|<0.868.0>) Opened c2s session for tester@localhost/85916158474881984395130
+2026-12-25 23:49:08.957971+03:00 [info] <0.869.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-25 23:49:08.961369+03:00 [warning] <0.869.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 33 seconds
+2026-12-25 23:50:19.886074+03:00 [info] <0.868.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.868.0>) Closing c2s session for tester@localhost/85916158474881984395130: Stream reset by peer
+2026-12-25 23:50:21.185427+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.870.0>) Accepted connection 127.0.0.1:20610 -> 127.0.0.1:5322
+2026-12-25 23:50:21.235273+03:00 [info] <0.870.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.870.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:50:21.236707+03:00 [info] <0.870.0>@ejabberd_c2s:bind/2:542 (tcp|<0.870.0>) Opened c2s session for tester@localhost/133129209420472237055386
+2026-12-25 23:50:21.281996+03:00 [info] <0.871.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-25 23:50:21.285775+03:00 [warning] <0.871.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 288 seconds
+2026-12-25 23:50:33.174342+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.872.0>) Accepted connection 127.0.0.1:47498 -> 127.0.0.1:5322
+2026-12-25 23:50:33.176084+03:00 [warning] <0.872.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.872.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:50:33.176948+03:00 [warning] <0.872.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.872.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:50:33.177663+03:00 [warning] <0.872.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.872.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:50:33.178701+03:00 [info] <0.872.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.872.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:50:33.180182+03:00 [info] <0.872.0>@ejabberd_c2s:bind/2:542 (tcp|<0.872.0>) Opened c2s session for stranger@localhost/61288654607320530475770
+2026-12-25 23:50:41.182119+03:00 [info] <0.872.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.872.0>) Closing c2s session for stranger@localhost/61288654607320530475770: Stream reset by peer
+2026-12-25 23:50:54.804309+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.874.0>) Accepted connection 127.0.0.1:19052 -> 127.0.0.1:5322
+2026-12-25 23:50:54.805888+03:00 [warning] <0.874.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.874.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:50:54.806719+03:00 [warning] <0.874.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.874.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:50:54.807430+03:00 [warning] <0.874.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.874.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:50:54.808285+03:00 [info] <0.874.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.874.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:50:54.809760+03:00 [info] <0.874.0>@ejabberd_c2s:bind/2:542 (tcp|<0.874.0>) Opened c2s session for stranger@localhost/176616243886116735241415
+2026-12-25 23:51:02.814672+03:00 [info] <0.874.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.874.0>) Closing c2s session for stranger@localhost/176616243886116735241415: Stream reset by peer
+2026-12-25 23:51:09.268181+03:00 [info] <0.870.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.870.0>) Closing c2s session for tester@localhost/133129209420472237055386: Stream reset by peer
+2026-12-25 23:51:59.942960+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.880.0>) Accepted connection 127.0.0.1:63458 -> 127.0.0.1:5322
+2026-12-25 23:51:59.992860+03:00 [info] <0.880.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.880.0>) Accepted c2s SCRAM-SHA-256 authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:51:59.994268+03:00 [info] <0.880.0>@ejabberd_c2s:bind/2:542 (tcp|<0.880.0>) Opened c2s session for lonely@localhost/116691101559368326396154
+2026-12-25 23:52:11.909909+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.881.0>) Accepted connection 127.0.0.1:61172 -> 127.0.0.1:5322
+2026-12-25 23:52:11.911479+03:00 [warning] <0.881.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.881.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:52:11.912303+03:00 [warning] <0.881.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.881.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:52:11.913015+03:00 [warning] <0.881.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.881.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:52:11.913881+03:00 [info] <0.881.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.881.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:52:11.915406+03:00 [info] <0.881.0>@ejabberd_c2s:bind/2:542 (tcp|<0.881.0>) Opened c2s session for stranger@localhost/176886187545008993636410
+2026-12-25 23:52:19.911222+03:00 [info] <0.881.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.881.0>) Closing c2s session for stranger@localhost/176886187545008993636410: Stream reset by peer
+2026-12-25 23:52:33.417680+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.882.0>) Accepted connection 127.0.0.1:22572 -> 127.0.0.1:5322
+2026-12-25 23:52:33.419248+03:00 [warning] <0.882.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.882.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:52:33.420100+03:00 [warning] <0.882.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.882.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:52:33.420824+03:00 [warning] <0.882.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.882.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-25 23:52:33.421718+03:00 [info] <0.882.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.882.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:52:33.423212+03:00 [info] <0.882.0>@ejabberd_c2s:bind/2:542 (tcp|<0.882.0>) Opened c2s session for stranger@localhost/133894901973774297716666
+2026-12-25 23:52:41.426132+03:00 [info] <0.882.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.882.0>) Closing c2s session for stranger@localhost/133894901973774297716666: Stream reset by peer
+2026-12-25 23:52:47.824691+03:00 [info] <0.880.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.880.0>) Closing c2s session for lonely@localhost/116691101559368326396154: Stream reset by peer
+2026-12-25 23:52:49.183289+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.884.0>) Accepted connection 127.0.0.1:18076 -> 127.0.0.1:5322
+2026-12-25 23:52:49.232879+03:00 [info] <0.884.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.884.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:52:49.234350+03:00 [info] <0.884.0>@ejabberd_c2s:bind/2:542 (tcp|<0.884.0>) Opened c2s session for tester@localhost/128258197527036225656922
+2026-12-25 23:54:29.196704+03:00 [info] <0.884.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.884.0>) Closing c2s session for tester@localhost/128258197527036225656922: Stream reset by peer
+2026-12-25 23:54:30.540664+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.885.0>) Accepted connection 127.0.0.1:63622 -> 127.0.0.1:5322
+2026-12-25 23:54:30.590614+03:00 [info] <0.885.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.885.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:54:30.592132+03:00 [info] <0.885.0>@ejabberd_c2s:bind/2:542 (tcp|<0.885.0>) Opened c2s session for tester@localhost/139439363794673603917178
+2026-12-25 23:55:53.626786+03:00 [info] <0.885.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.885.0>) Closing c2s session for tester@localhost/139439363794673603917178: Stream reset by peer
+2026-12-25 23:58:22.643392+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.898.0>) Accepted connection 127.0.0.1:11362 -> 127.0.0.1:5322
+2026-12-25 23:58:22.692610+03:00 [info] <0.898.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.898.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-25 23:58:22.694129+03:00 [info] <0.898.0>@ejabberd_c2s:bind/2:542 (tcp|<0.898.0>) Opened c2s session for tester@localhost/28457089918849753677434
+2026-12-25 23:58:22.740020+03:00 [info] <0.899.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-25 23:58:22.743316+03:00 [warning] <0.899.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 234 seconds
+2026-12-25 23:59:01.526314+03:00 [info] <0.898.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.898.0>) Closing c2s session for tester@localhost/28457089918849753677434: Stream reset by peer
+2026-12-26 00:01:09.529742+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.907.0>) Accepted connection 127.0.0.1:37612 -> 127.0.0.1:5322
+2026-12-26 00:01:09.579194+03:00 [info] <0.907.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.907.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:01:09.580648+03:00 [info] <0.907.0>@ejabberd_c2s:bind/2:542 (tcp|<0.907.0>) Opened c2s session for tester@localhost/36843037328500124337690
+2026-12-26 00:01:21.392548+03:00 [info] <0.908.0>@mod_muc_room:init/1:318 Created MUC room muc-mam@conference.localhost by tester@localhost/36843037328500124337690
+2026-12-26 00:01:30.415720+03:00 [info] <0.440.0>@mod_http_upload:create_slot/7:891 Got HTTP upload slot for tester@localhost/36843037328500124337690 (file: снимок-трès.png, size: 8192)
+2026-12-26 00:01:30.417676+03:00 [info] <0.380.0>@ejabberd_listener:accept/7:384 (<0.909.0>) Accepted connection 127.0.0.1:51494 -> 127.0.0.1:5380
+2026-12-26 00:01:56.526535+03:00 [info] <0.907.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.907.0>) Closing c2s session for tester@localhost/36843037328500124337690: Stream reset by peer
+2026-12-26 00:03:12.256297+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.911.0>) Accepted connection 127.0.0.1:19914 -> 127.0.0.1:5322
+2026-12-26 00:03:12.305472+03:00 [info] <0.911.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.911.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:03:12.306956+03:00 [info] <0.911.0>@ejabberd_c2s:bind/2:542 (tcp|<0.911.0>) Opened c2s session for tester@localhost/3192345265234764058074
+2026-12-26 00:03:12.352988+03:00 [info] <0.912.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:03:12.356517+03:00 [warning] <0.912.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 116 seconds
+2026-12-26 00:03:24.175876+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.913.0>) Accepted connection 127.0.0.1:38560 -> 127.0.0.1:5322
+2026-12-26 00:03:24.177399+03:00 [warning] <0.913.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.913.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:24.178199+03:00 [warning] <0.913.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.913.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:24.178887+03:00 [warning] <0.913.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.913.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:24.179707+03:00 [info] <0.913.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.913.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:03:24.181160+03:00 [info] <0.913.0>@ejabberd_c2s:bind/2:542 (tcp|<0.913.0>) Opened c2s session for tester@localhost/67449585594108969818458
+2026-12-26 00:03:27.180100+03:00 [info] <0.913.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.913.0>) Closing c2s session for tester@localhost/67449585594108969818458: Stream reset by peer
+2026-12-26 00:03:30.656476+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.914.0>) Accepted connection 127.0.0.1:38570 -> 127.0.0.1:5322
+2026-12-26 00:03:30.658201+03:00 [warning] <0.914.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.914.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:30.659095+03:00 [warning] <0.914.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.914.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:30.659888+03:00 [warning] <0.914.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.914.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:30.660769+03:00 [info] <0.914.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.914.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:03:30.662219+03:00 [info] <0.914.0>@ejabberd_c2s:bind/2:542 (tcp|<0.914.0>) Opened c2s session for peer@localhost/113042331264515550978714
+2026-12-26 00:03:33.659090+03:00 [info] <0.914.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.914.0>) Closing c2s session for peer@localhost/113042331264515550978714: Stream reset by peer
+2026-12-26 00:03:37.085989+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.915.0>) Accepted connection 127.0.0.1:56940 -> 127.0.0.1:5322
+2026-12-26 00:03:37.087766+03:00 [warning] <0.915.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.915.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:37.088713+03:00 [warning] <0.915.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.915.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:37.089545+03:00 [warning] <0.915.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.915.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:03:37.090539+03:00 [info] <0.915.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.915.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:03:37.092308+03:00 [info] <0.915.0>@ejabberd_c2s:bind/2:542 (tcp|<0.915.0>) Opened c2s session for peer@localhost/176593368508247887088970
+2026-12-26 00:04:22.099149+03:00 [info] <0.915.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.915.0>) Closing c2s session for peer@localhost/176593368508247887088970: Stream reset by peer
+2026-12-26 00:04:24.010498+03:00 [info] <0.911.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.911.0>) Closing c2s session for tester@localhost/3192345265234764058074: Stream reset by peer
+2026-12-26 00:04:24.630439+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.923.0>) Accepted connection 127.0.0.1:49166 -> 127.0.0.1:5322
+2026-12-26 00:04:24.678840+03:00 [info] <0.923.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.923.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:04:24.680181+03:00 [info] <0.923.0>@ejabberd_c2s:bind/2:542 (tcp|<0.923.0>) Opened c2s session for tester@localhost/21036483864309665419226
+2026-12-26 00:04:39.593253+03:00 [info] <0.923.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.923.0>) Closing c2s session for tester@localhost/21036483864309665419226: Stream reset by peer
+2026-12-26 00:04:40.944625+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.925.0>) Accepted connection 127.0.0.1:45704 -> 127.0.0.1:5322
+2026-12-26 00:04:40.993511+03:00 [info] <0.925.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.925.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:04:40.994916+03:00 [info] <0.925.0>@ejabberd_c2s:bind/2:542 (tcp|<0.925.0>) Opened c2s session for tester@localhost/175267978000781584759482
+2026-12-26 00:04:57.947863+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.926.0>) Accepted connection 127.0.0.1:62800 -> 127.0.0.1:5322
+2026-12-26 00:04:57.949582+03:00 [warning] <0.926.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.926.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:04:57.950599+03:00 [warning] <0.926.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.926.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:04:57.951328+03:00 [warning] <0.926.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.926.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:04:57.952206+03:00 [info] <0.926.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.926.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:04:57.953722+03:00 [info] <0.926.0>@ejabberd_c2s:bind/2:542 (tcp|<0.926.0>) Opened c2s session for peer@localhost/64268638712126107049738
+2026-12-26 00:05:17.968207+03:00 [info] <0.926.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.926.0>) Closing c2s session for peer@localhost/64268638712126107049738: Stream reset by peer
+2026-12-26 00:05:30.522106+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.927.0>) Accepted connection 127.0.0.1:59064 -> 127.0.0.1:5322
+2026-12-26 00:05:30.523672+03:00 [warning] <0.927.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.927.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:05:30.524678+03:00 [warning] <0.927.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.927.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:05:30.525535+03:00 [warning] <0.927.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.927.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:05:30.526702+03:00 [info] <0.927.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.927.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:05:30.528246+03:00 [info] <0.927.0>@ejabberd_c2s:bind/2:542 (tcp|<0.927.0>) Opened c2s session for peer@localhost/68383005875237467499994
+2026-12-26 00:05:50.542107+03:00 [info] <0.927.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.927.0>) Closing c2s session for peer@localhost/68383005875237467499994: Stream reset by peer
+2026-12-26 00:05:57.033389+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.928.0>) Accepted connection 127.0.0.1:18786 -> 127.0.0.1:5322
+2026-12-26 00:05:57.035122+03:00 [warning] <0.928.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.928.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:05:57.036073+03:00 [warning] <0.928.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.928.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:05:57.036828+03:00 [warning] <0.928.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.928.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:05:57.037726+03:00 [info] <0.928.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.928.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:05:57.039218+03:00 [info] <0.928.0>@ejabberd_c2s:bind/2:542 (tcp|<0.928.0>) Opened c2s session for peer@localhost/432653563649840166710122
+2026-12-26 00:05:57.042691+03:00 [info] <0.928.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.928.0>) Closing c2s session for peer@localhost/432653563649840166710122: Stream closed by local host: not well-formed (invalid token) (not-well-formed)
+2026-12-26 00:06:28.220752+03:00 [info] <0.925.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.925.0>) Closing c2s session for tester@localhost/175267978000781584759482: Stream reset by peer
+2026-12-26 00:06:28.820779+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.929.0>) Accepted connection 127.0.0.1:64874 -> 127.0.0.1:5322
+2026-12-26 00:06:28.870228+03:00 [info] <0.929.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.929.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:06:28.871638+03:00 [info] <0.929.0>@ejabberd_c2s:bind/2:542 (tcp|<0.929.0>) Opened c2s session for tester@localhost/1823109013390499681310250
+2026-12-26 00:06:28.917970+03:00 [info] <0.930.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:06:28.921123+03:00 [warning] <0.930.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 16 seconds
+2026-12-26 00:07:04.815113+03:00 [info] <0.929.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.929.0>) Closing c2s session for tester@localhost/1823109013390499681310250: Stream reset by peer
+2026-12-26 00:08:22.814633+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.937.0>) Accepted connection 127.0.0.1:13066 -> 127.0.0.1:5323
+2026-12-26 00:08:26.671651+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.938.0>) Accepted connection 127.0.0.1:13074 -> 127.0.0.1:5323
+2026-12-26 00:08:26.751324+03:00 [info] <0.938.0>@ejabberd_c2s:process_auth_result/3:304 (tls|<0.938.0>) Accepted c2s SCRAM-SHA-256-PLUS authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:08:26.753108+03:00 [info] <0.938.0>@ejabberd_c2s:bind/2:542 (tls|<0.938.0>) Opened c2s session for tester@localhost/1773415785125424188710634
+2026-12-26 00:08:31.753947+03:00 [info] <0.938.0>@ejabberd_c2s:process_terminated/2:327 (tls|<0.938.0>) Closing c2s session for tester@localhost/1773415785125424188710634: Stream reset by peer
+2026-12-26 00:08:33.108698+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.939.0>) Accepted connection 127.0.0.1:59562 -> 127.0.0.1:5323
+2026-12-26 00:08:33.163079+03:00 [info] <0.939.0>@ejabberd_c2s:process_auth_result/3:304 (tls|<0.939.0>) Accepted c2s SCRAM-SHA-256-PLUS authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:08:33.164938+03:00 [info] <0.939.0>@ejabberd_c2s:bind/2:542 (tls|<0.939.0>) Opened c2s session for tester@localhost/678695169777798220510890
+2026-12-26 00:08:38.002863+03:00 [info] <0.939.0>@ejabberd_c2s:process_terminated/2:327 (tls|<0.939.0>) Closing c2s session for tester@localhost/678695169777798220510890: Stream reset by peer
+2026-12-26 00:08:39.358505+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.941.0>) Accepted connection 127.0.0.1:59574 -> 127.0.0.1:5323
+2026-12-26 00:08:39.413186+03:00 [info] <0.941.0>@ejabberd_c2s:process_auth_result/3:304 (tls|<0.941.0>) Accepted c2s SCRAM-SHA-256-PLUS authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:08:39.415252+03:00 [info] <0.941.0>@ejabberd_c2s:bind/2:542 (tls|<0.941.0>) Opened c2s session for tester@localhost/1032151057328945415111146
+2026-12-26 00:09:47.658502+03:00 [info] <0.941.0>@ejabberd_c2s:process_terminated/2:327 (tls|<0.941.0>) Closing c2s session for tester@localhost/1032151057328945415111146: Stream reset by peer
+2026-12-26 00:09:49.010581+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.947.0>) Accepted connection 127.0.0.1:50320 -> 127.0.0.1:5322
+2026-12-26 00:09:49.059826+03:00 [info] <0.947.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.947.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:09:49.061076+03:00 [info] <0.947.0>@ejabberd_c2s:bind/2:542 (tcp|<0.947.0>) Opened c2s session for tester@localhost/1149504663073873834711274
+2026-12-26 00:09:49.106962+03:00 [info] <0.948.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:09:49.110307+03:00 [warning] <0.948.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 131 seconds
+2026-12-26 00:13:39.333236+03:00 [info] <0.947.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.947.0>) Closing c2s session for tester@localhost/1149504663073873834711274: Stream reset by peer
+2026-12-26 00:13:47.897521+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.956.0>) Accepted connection 127.0.0.1:45204 -> 127.0.0.1:5322
+2026-12-26 00:13:47.946267+03:00 [info] <0.956.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.956.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:13:47.988376+03:00 [info] <0.956.0>@ejabberd_c2s:bind/2:542 (tcp|<0.956.0>) Opened c2s session for tester@localhost/1562442114634005064011530
+2026-12-26 00:13:47.994713+03:00 [info] <0.957.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:13:47.997955+03:00 [warning] <0.957.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 62 seconds
+2026-12-26 00:15:04.876130+03:00 [info] <0.956.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.956.0>) Closing c2s connection for tester@localhost/1562442114634005064011530: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:15:19.883868+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.959.0>) Accepted connection 127.0.0.1:65136 -> 127.0.0.1:5322
+2026-12-26 00:15:19.932747+03:00 [info] <0.959.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.959.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:15:20.974807+03:00 [info] <0.959.0>@mod_stream_mgmt:post_resume_tasks/1:498 (tcp|<0.959.0>) Resumed session for tester@localhost/1562442114634005064011530
+2026-12-26 00:16:28.080139+03:00 [info] <0.959.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.959.0>) Closing c2s connection for tester@localhost/1562442114634005064011530: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:19:03.133038+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.968.0>) Accepted connection 127.0.0.1:49396 -> 127.0.0.1:5322
+2026-12-26 00:19:03.182368+03:00 [info] <0.968.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.968.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:19:03.183902+03:00 [info] <0.968.0>@ejabberd_c2s:bind/2:542 (tcp|<0.968.0>) Opened c2s session for tester@localhost/979756098349476869312042
+2026-12-26 00:19:03.230259+03:00 [info] <0.969.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:19:03.234325+03:00 [warning] <0.969.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 268 seconds
+2026-12-26 00:20:20.256303+03:00 [info] <0.968.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.968.0>) Closing c2s session for tester@localhost/979756098349476869312042: Stream reset by peer
+2026-12-26 00:20:21.586377+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.970.0>) Accepted connection 127.0.0.1:14670 -> 127.0.0.1:5322
+2026-12-26 00:20:21.635280+03:00 [info] <0.970.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.970.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:20:21.636700+03:00 [info] <0.970.0>@ejabberd_c2s:bind/2:542 (tcp|<0.970.0>) Opened c2s session for tester@localhost/859249832635369187712298
+2026-12-26 00:20:32.576143+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.971.0>) Accepted connection 127.0.0.1:13144 -> 127.0.0.1:5322
+2026-12-26 00:20:32.577581+03:00 [warning] <0.971.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.971.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:20:32.578535+03:00 [warning] <0.971.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.971.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:20:32.579314+03:00 [warning] <0.971.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.971.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:20:32.580209+03:00 [info] <0.971.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.971.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:20:32.581882+03:00 [info] <0.971.0>@ejabberd_c2s:bind/2:542 (tcp|<0.971.0>) Opened c2s session for tester@localhost/seed
+2026-12-26 00:20:47.591153+03:00 [info] <0.971.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.971.0>) Closing c2s session for tester@localhost/seed: Stream reset by peer
+2026-12-26 00:21:27.104898+03:00 [info] <0.970.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.970.0>) Closing c2s session for tester@localhost/859249832635369187712298: Stream reset by peer
+2026-12-26 00:21:28.080941+03:00 [info] <0.959.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1562442114634005064011530: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 00:21:28.462015+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.973.0>) Accepted connection 127.0.0.1:55094 -> 127.0.0.1:5322
+2026-12-26 00:21:28.510955+03:00 [info] <0.973.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.973.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:21:28.512262+03:00 [info] <0.973.0>@ejabberd_c2s:bind/2:542 (tcp|<0.973.0>) Opened c2s session for tester@localhost/1151959534476999206612426
+2026-12-26 00:21:54.387678+03:00 [info] <0.973.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.973.0>) Closing c2s session for tester@localhost/1151959534476999206612426: Stream reset by peer
+2026-12-26 00:21:55.736710+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.979.0>) Accepted connection 127.0.0.1:30462 -> 127.0.0.1:5322
+2026-12-26 00:21:55.785691+03:00 [info] <0.979.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.979.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:21:55.786955+03:00 [info] <0.979.0>@ejabberd_c2s:bind/2:542 (tcp|<0.979.0>) Opened c2s session for tester@localhost/938378880285944808712682
+2026-12-26 00:22:06.665412+03:00 [info] <0.979.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.979.0>) Closing c2s session for tester@localhost/938378880285944808712682: Stream reset by peer
+2026-12-26 00:36:34.418833+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.995.0>) Accepted connection 127.0.0.1:33076 -> 127.0.0.1:5322
+2026-12-26 00:36:34.468040+03:00 [info] <0.995.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.995.0>) Accepted c2s SCRAM-SHA-256 authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:36:34.469511+03:00 [info] <0.995.0>@ejabberd_c2s:bind/2:542 (tcp|<0.995.0>) Opened c2s session for lonely@localhost/1285209888537836571712938
+2026-12-26 00:36:34.481970+03:00 [info] <0.996.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:36:34.486139+03:00 [warning] <0.996.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 223 seconds
+2026-12-26 00:36:46.817903+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1003.0>) Accepted connection 127.0.0.1:41514 -> 127.0.0.1:5322
+2026-12-26 00:36:46.819485+03:00 [warning] <0.1003.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1003.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:36:46.820384+03:00 [warning] <0.1003.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1003.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:36:46.821195+03:00 [warning] <0.1003.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1003.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:36:46.822139+03:00 [info] <0.1003.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1003.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:36:46.823764+03:00 [info] <0.1003.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1003.0>) Opened c2s session for stranger@localhost/614943555610360959213322
+2026-12-26 00:36:54.827408+03:00 [info] <0.1003.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1003.0>) Closing c2s session for stranger@localhost/614943555610360959213322: Stream reset by peer
+2026-12-26 00:38:08.740105+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1004.0>) Accepted connection 127.0.0.1:50192 -> 127.0.0.1:5322
+2026-12-26 00:38:08.741728+03:00 [warning] <0.1004.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1004.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:38:08.742547+03:00 [warning] <0.1004.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1004.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:38:08.743279+03:00 [warning] <0.1004.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1004.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:38:08.744141+03:00 [info] <0.1004.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1004.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:38:08.745675+03:00 [info] <0.1004.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1004.0>) Opened c2s session for stranger@localhost/1392946004145590521913578
+2026-12-26 00:38:16.748146+03:00 [info] <0.1004.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1004.0>) Closing c2s session for stranger@localhost/1392946004145590521913578: Stream reset by peer
+2026-12-26 00:38:23.162987+03:00 [info] <0.995.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.995.0>) Closing c2s session for lonely@localhost/1285209888537836571712938: Stream reset by peer
+2026-12-26 00:38:24.448872+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1005.0>) Accepted connection 127.0.0.1:40688 -> 127.0.0.1:5322
+2026-12-26 00:38:24.498526+03:00 [info] <0.1005.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1005.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:38:24.499942+03:00 [info] <0.1005.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1005.0>) Opened c2s session for tester@localhost/189269433799590711413834
+2026-12-26 00:38:39.486738+03:00 [info] <0.1005.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1005.0>) Closing c2s session for tester@localhost/189269433799590711413834: Stream reset by peer
+2026-12-26 00:39:06.421901+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1007.0>) Accepted connection 127.0.0.1:52760 -> 127.0.0.1:5322
+2026-12-26 00:39:06.470761+03:00 [info] <0.1007.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1007.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:39:06.472577+03:00 [info] <0.1007.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1007.0>) Opened c2s session for tester@localhost/1734265086598487496314090
+2026-12-26 00:39:17.526542+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1008.0>) Accepted connection 127.0.0.1:20142 -> 127.0.0.1:5322
+2026-12-26 00:39:17.528223+03:00 [warning] <0.1008.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1008.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:39:17.529071+03:00 [warning] <0.1008.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1008.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:39:17.529823+03:00 [warning] <0.1008.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1008.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:39:17.530677+03:00 [info] <0.1008.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1008.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:39:17.532214+03:00 [info] <0.1008.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1008.0>) Opened c2s session for peer@localhost/738450303450293643514218
+2026-12-26 00:39:48.596650+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1014.0>) Accepted connection 127.0.0.1:65146 -> 127.0.0.1:5322
+2026-12-26 00:39:48.598392+03:00 [warning] <0.1014.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1014.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:39:48.599260+03:00 [warning] <0.1014.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1014.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:39:48.599985+03:00 [warning] <0.1014.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1014.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:39:48.600840+03:00 [info] <0.1014.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1014.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:39:48.602350+03:00 [info] <0.1014.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1014.0>) Opened c2s session for peer@localhost/1490114440563419861414346
+2026-12-26 00:39:56.605605+03:00 [info] <0.1014.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1014.0>) Closing c2s session for peer@localhost/1490114440563419861414346: Stream reset by peer
+2026-12-26 00:40:03.012887+03:00 [info] <0.1008.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1008.0>) Closing c2s session for peer@localhost/738450303450293643514218: Connection failed: connection closed
+2026-12-26 00:40:16.103448+03:00 [info] <0.1007.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1007.0>) Closing c2s connection for tester@localhost/1734265086598487496314090: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:40:23.455452+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1015.0>) Accepted connection 127.0.0.1:19098 -> 127.0.0.1:5322
+2026-12-26 00:40:23.504577+03:00 [info] <0.1015.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1015.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:40:23.546527+03:00 [info] <0.1015.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1015.0>) Opened c2s session for tester@localhost/107932995608984804614474
+2026-12-26 00:40:23.553367+03:00 [info] <0.1016.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:40:23.556901+03:00 [warning] <0.1016.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 86 seconds
+2026-12-26 00:40:28.545192+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1017.0>) Accepted connection 127.0.0.1:19100 -> 127.0.0.1:5322
+2026-12-26 00:40:28.546834+03:00 [warning] <0.1017.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1017.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:40:28.547681+03:00 [warning] <0.1017.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1017.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:40:28.548447+03:00 [warning] <0.1017.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1017.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:40:28.549399+03:00 [info] <0.1017.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1017.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:40:28.550880+03:00 [info] <0.1017.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1017.0>) Opened c2s session for peer@localhost/492693137530976061414602
+2026-12-26 00:40:40.437459+03:00 [info] <0.1015.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1015.0>) Closing c2s connection for tester@localhost/107932995608984804614474: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:40:55.444087+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1019.0>) Accepted connection 127.0.0.1:30144 -> 127.0.0.1:5322
+2026-12-26 00:40:55.493348+03:00 [info] <0.1019.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1019.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:40:56.537923+03:00 [info] <0.1019.0>@mod_stream_mgmt:post_resume_tasks/1:498 (tcp|<0.1019.0>) Resumed session for tester@localhost/107932995608984804614474
+2026-12-26 00:41:03.575175+03:00 [info] <0.1019.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1019.0>) Closing c2s connection for tester@localhost/107932995608984804614474: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:43:23.274093+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1038.0>) Accepted connection 127.0.0.1:11234 -> 127.0.0.1:5322
+2026-12-26 00:43:23.323503+03:00 [info] <0.1038.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1038.0>) Accepted c2s SCRAM-SHA-256 authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:43:23.325058+03:00 [info] <0.1038.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1038.0>) Opened c2s session for lonely@localhost/1515885177414845855514730
+2026-12-26 00:43:23.371171+03:00 [info] <0.1039.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:43:23.374583+03:00 [warning] <0.1039.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 82 seconds
+2026-12-26 00:43:35.294002+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1040.0>) Accepted connection 127.0.0.1:60370 -> 127.0.0.1:5322
+2026-12-26 00:43:35.295703+03:00 [warning] <0.1040.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1040.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:43:35.296531+03:00 [warning] <0.1040.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1040.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:43:35.297280+03:00 [warning] <0.1040.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1040.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:43:35.298149+03:00 [info] <0.1040.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1040.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:43:35.299637+03:00 [info] <0.1040.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1040.0>) Opened c2s session for stranger@localhost/966731737693963886714858
+2026-12-26 00:43:43.302101+03:00 [info] <0.1040.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1040.0>) Closing c2s session for stranger@localhost/966731737693963886714858: Stream reset by peer
+2026-12-26 00:43:56.858653+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1041.0>) Accepted connection 127.0.0.1:37738 -> 127.0.0.1:5322
+2026-12-26 00:43:56.860366+03:00 [warning] <0.1041.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1041.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:43:56.861378+03:00 [warning] <0.1041.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1041.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:43:56.862272+03:00 [warning] <0.1041.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1041.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:43:56.863193+03:00 [info] <0.1041.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1041.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:43:56.864742+03:00 [info] <0.1041.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1041.0>) Opened c2s session for stranger@localhost/714519649878530312114986
+2026-12-26 00:44:04.867550+03:00 [info] <0.1041.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1041.0>) Closing c2s session for stranger@localhost/714519649878530312114986: Stream reset by peer
+2026-12-26 00:44:12.268133+03:00 [info] <0.1038.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1038.0>) Closing c2s session for lonely@localhost/1515885177414845855514730: Stream reset by peer
+2026-12-26 00:44:13.565882+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1042.0>) Accepted connection 127.0.0.1:16192 -> 127.0.0.1:5322
+2026-12-26 00:44:13.615518+03:00 [info] <0.1042.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1042.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:44:13.616872+03:00 [info] <0.1042.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1042.0>) Opened c2s session for tester@localhost/1423642075185296778715114
+2026-12-26 00:44:24.658920+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1043.0>) Accepted connection 127.0.0.1:46308 -> 127.0.0.1:5322
+2026-12-26 00:44:24.660496+03:00 [warning] <0.1043.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1043.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:44:24.661340+03:00 [warning] <0.1043.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1043.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:44:24.662058+03:00 [warning] <0.1043.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1043.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:44:24.663063+03:00 [info] <0.1043.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1043.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:44:24.664650+03:00 [info] <0.1043.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1043.0>) Opened c2s session for peer@localhost/1223488280565514911415242
+2026-12-26 00:44:28.550246+03:00 [info] <0.1017.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1017.0>) Closing c2s session for peer@localhost/492693137530976061414602: Stream reset by peer
+2026-12-26 00:44:55.674285+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1045.0>) Accepted connection 127.0.0.1:36800 -> 127.0.0.1:5322
+2026-12-26 00:44:55.675847+03:00 [warning] <0.1045.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1045.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:44:55.676679+03:00 [warning] <0.1045.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1045.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:44:55.677368+03:00 [warning] <0.1045.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1045.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:44:55.678196+03:00 [info] <0.1045.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1045.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:44:55.679635+03:00 [info] <0.1045.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1045.0>) Opened c2s session for peer@localhost/1253856287879813588815498
+2026-12-26 00:45:03.682761+03:00 [info] <0.1045.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1045.0>) Closing c2s session for peer@localhost/1253856287879813588815498: Stream reset by peer
+2026-12-26 00:45:16.104958+03:00 [info] <0.1007.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1734265086598487496314090: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 00:46:03.575906+03:00 [info] <0.1019.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/107932995608984804614474: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 00:46:10.168332+03:00 [info] <0.1043.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1043.0>) Closing c2s session for peer@localhost/1223488280565514911415242: Connection failed: connection closed
+2026-12-26 00:46:24.271526+03:00 [info] <0.1042.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1042.0>) Closing c2s connection for tester@localhost/1423642075185296778715114: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:47:29.465644+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1058.0>) Accepted connection 127.0.0.1:43534 -> 127.0.0.1:5322
+2026-12-26 00:47:29.525702+03:00 [info] <0.1058.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1058.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:47:29.527183+03:00 [info] <0.1058.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1058.0>) Opened c2s session for tester@localhost/266842408077813254615626
+2026-12-26 00:47:29.573147+03:00 [info] <0.1059.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:47:29.576708+03:00 [warning] <0.1059.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 140 seconds
+2026-12-26 00:47:40.519750+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1060.0>) Accepted connection 127.0.0.1:47002 -> 127.0.0.1:5322
+2026-12-26 00:47:40.521419+03:00 [warning] <0.1060.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1060.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:47:40.522315+03:00 [warning] <0.1060.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1060.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:47:40.523080+03:00 [warning] <0.1060.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1060.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:47:40.523990+03:00 [info] <0.1060.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1060.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:47:40.525820+03:00 [info] <0.1060.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1060.0>) Opened c2s session for peer@localhost/396543981918711456815882
+2026-12-26 00:48:12.651296+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1061.0>) Accepted connection 127.0.0.1:61000 -> 127.0.0.1:5322
+2026-12-26 00:48:12.652937+03:00 [warning] <0.1061.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1061.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:48:12.654043+03:00 [warning] <0.1061.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1061.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:48:12.655087+03:00 [warning] <0.1061.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1061.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:48:12.656234+03:00 [info] <0.1061.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1061.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:48:12.657816+03:00 [info] <0.1061.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1061.0>) Opened c2s session for peer@localhost/1679998364713082003916010
+2026-12-26 00:48:20.659861+03:00 [info] <0.1061.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1061.0>) Closing c2s session for peer@localhost/1679998364713082003916010: Stream reset by peer
+2026-12-26 00:48:27.071297+03:00 [info] <0.1060.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1060.0>) Closing c2s session for peer@localhost/396543981918711456815882: Connection failed: connection closed
+2026-12-26 00:48:41.172697+03:00 [info] <0.1058.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1058.0>) Closing c2s connection for tester@localhost/266842408077813254615626: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:49:48.670244+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1068.0>) Accepted connection 127.0.0.1:41076 -> 127.0.0.1:5322
+2026-12-26 00:49:48.719258+03:00 [info] <0.1068.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1068.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:49:48.720888+03:00 [info] <0.1068.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1068.0>) Opened c2s session for tester@localhost/1601899598241301549716138
+2026-12-26 00:50:19.718474+03:00 [info] <0.1068.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1068.0>) Closing c2s session for tester@localhost/1601899598241301549716138: Stream reset by peer
+2026-12-26 00:51:20.190176+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1070.0>) Accepted connection 127.0.0.1:30324 -> 127.0.0.1:5322
+2026-12-26 00:51:20.239139+03:00 [info] <0.1070.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1070.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:51:20.240625+03:00 [info] <0.1070.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1070.0>) Opened c2s session for tester@localhost/1614084135195065930616266
+2026-12-26 00:51:20.246317+03:00 [info] <0.1071.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:51:20.249427+03:00 [warning] <0.1071.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 110 seconds
+2026-12-26 00:51:24.272850+03:00 [info] <0.1042.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1423642075185296778715114: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 00:51:48.217315+03:00 [info] <0.1070.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1070.0>) Closing c2s session for tester@localhost/1614084135195065930616266: Stream reset by peer
+2026-12-26 00:52:14.743372+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1077.0>) Accepted connection 127.0.0.1:36626 -> 127.0.0.1:5322
+2026-12-26 00:52:14.792426+03:00 [info] <0.1077.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1077.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:52:14.793794+03:00 [info] <0.1077.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1077.0>) Opened c2s session for tester@localhost/637805661868643143316394
+2026-12-26 00:53:41.173831+03:00 [info] <0.1058.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/266842408077813254615626: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 00:53:46.196421+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1079.0>) Accepted connection 127.0.0.1:19734 -> 127.0.0.1:5322
+2026-12-26 00:53:46.197880+03:00 [warning] <0.1079.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1079.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:53:46.198684+03:00 [warning] <0.1079.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1079.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:53:46.199491+03:00 [warning] <0.1079.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1079.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:53:46.200407+03:00 [info] <0.1079.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1079.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:53:46.201905+03:00 [info] <0.1079.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1079.0>) Opened c2s session for peer@localhost/191083272393132879916522
+2026-12-26 00:53:54.205210+03:00 [info] <0.1079.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1079.0>) Closing c2s session for peer@localhost/191083272393132879916522: Stream reset by peer
+2026-12-26 00:54:17.673646+03:00 [info] <0.1077.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1077.0>) Closing c2s connection for tester@localhost/637805661868643143316394: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:54:51.510039+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1086.0>) Accepted connection 127.0.0.1:24792 -> 127.0.0.1:5322
+2026-12-26 00:54:51.559465+03:00 [info] <0.1086.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1086.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:54:51.560806+03:00 [info] <0.1086.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1086.0>) Opened c2s session for tester@localhost/1214336692301943905716650
+2026-12-26 00:54:51.566239+03:00 [info] <0.1087.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 00:54:51.569671+03:00 [warning] <0.1087.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 37 seconds
+2026-12-26 00:55:02.531276+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1088.0>) Accepted connection 127.0.0.1:26272 -> 127.0.0.1:5322
+2026-12-26 00:55:02.532884+03:00 [warning] <0.1088.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1088.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:55:02.533698+03:00 [warning] <0.1088.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1088.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:55:02.534388+03:00 [warning] <0.1088.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1088.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:55:02.535225+03:00 [info] <0.1088.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1088.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:55:02.536709+03:00 [info] <0.1088.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1088.0>) Opened c2s session for peer@localhost/1342251831091271987617034
+2026-12-26 00:55:34.676265+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1089.0>) Accepted connection 127.0.0.1:59620 -> 127.0.0.1:5322
+2026-12-26 00:55:34.677972+03:00 [warning] <0.1089.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1089.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:55:34.678809+03:00 [warning] <0.1089.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1089.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:55:34.679516+03:00 [warning] <0.1089.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1089.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 00:55:34.680376+03:00 [info] <0.1089.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1089.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 00:55:34.681891+03:00 [info] <0.1089.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1089.0>) Opened c2s session for peer@localhost/1579064489812105630317162
+2026-12-26 00:55:42.685061+03:00 [info] <0.1089.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1089.0>) Closing c2s session for peer@localhost/1579064489812105630317162: Stream reset by peer
+2026-12-26 00:55:49.095829+03:00 [info] <0.1088.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1088.0>) Closing c2s session for peer@localhost/1342251831091271987617034: Connection failed: connection closed
+2026-12-26 00:57:21.669310+03:00 [info] <0.1086.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1086.0>) Closing c2s connection for tester@localhost/1214336692301943905716650: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 00:59:17.674868+03:00 [info] <0.1077.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/637805661868643143316394: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 01:00:33.708257+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1097.0>) Accepted connection 127.0.0.1:56462 -> 127.0.0.1:5322
+2026-12-26 01:00:33.760440+03:00 [info] <0.1097.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1097.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:00:33.762036+03:00 [info] <0.1097.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1097.0>) Opened c2s session for tester@localhost/1309596084315964410817290
+2026-12-26 01:00:33.809069+03:00 [info] <0.1098.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:00:33.812757+03:00 [warning] <0.1098.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 205 seconds
+2026-12-26 01:00:43.631236+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1105.0>) Accepted connection 127.0.0.1:40058 -> 127.0.0.1:5322
+2026-12-26 01:00:43.632731+03:00 [warning] <0.1105.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1105.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:00:43.633517+03:00 [warning] <0.1105.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1105.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:00:43.634229+03:00 [warning] <0.1105.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1105.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:00:43.635048+03:00 [info] <0.1105.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1105.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:00:43.636501+03:00 [info] <0.1105.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1105.0>) Opened c2s session for peer@localhost/970023097338471243417546
+2026-12-26 01:01:12.632516+03:00 [info] <0.1105.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1105.0>) Closing c2s session for peer@localhost/970023097338471243417546: Connection failed: connection closed
+2026-12-26 01:02:21.669874+03:00 [info] <0.1086.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1214336692301943905716650: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 01:02:45.220268+03:00 [info] <0.1097.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1097.0>) Closing c2s connection for tester@localhost/1309596084315964410817290: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 01:07:45.220862+03:00 [info] <0.1097.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1309596084315964410817290: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 01:17:03.640978+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1127.0>) Accepted connection 127.0.0.1:40998 -> 127.0.0.1:5322
+2026-12-26 01:17:03.690106+03:00 [info] <0.1127.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1127.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:17:03.691716+03:00 [info] <0.1127.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1127.0>) Opened c2s session for tester@localhost/1744416671956293217517802
+2026-12-26 01:17:03.743144+03:00 [info] <0.1128.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:17:03.746503+03:00 [warning] <0.1128.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 121 seconds
+2026-12-26 01:17:14.653114+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1129.0>) Accepted connection 127.0.0.1:53624 -> 127.0.0.1:5322
+2026-12-26 01:17:14.654845+03:00 [warning] <0.1129.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1129.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:17:14.655821+03:00 [warning] <0.1129.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1129.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:17:14.656617+03:00 [warning] <0.1129.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1129.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:17:14.657536+03:00 [info] <0.1129.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1129.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:17:14.659325+03:00 [info] <0.1129.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1129.0>) Opened c2s session for peer@localhost/55827416124445110618058
+2026-12-26 01:17:46.763487+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1130.0>) Accepted connection 127.0.0.1:15760 -> 127.0.0.1:5322
+2026-12-26 01:17:46.765081+03:00 [warning] <0.1130.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1130.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:17:46.766108+03:00 [warning] <0.1130.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1130.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:17:46.766887+03:00 [warning] <0.1130.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1130.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:17:46.767772+03:00 [info] <0.1130.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1130.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:17:46.769256+03:00 [info] <0.1130.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1130.0>) Opened c2s session for peer@localhost/322807251669301877018186
+2026-12-26 01:17:54.771689+03:00 [info] <0.1130.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1130.0>) Closing c2s session for peer@localhost/322807251669301877018186: Stream reset by peer
+2026-12-26 01:18:01.182435+03:00 [info] <0.1129.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1129.0>) Closing c2s session for peer@localhost/55827416124445110618058: Connection failed: connection closed
+2026-12-26 01:18:03.753993+03:00 [info] <0.1127.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1127.0>) Closing c2s session for tester@localhost/1744416671956293217517802: Stream reset by peer
+2026-12-26 01:22:35.313029+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1139.0>) Accepted connection 127.0.0.1:57692 -> 127.0.0.1:5322
+2026-12-26 01:22:35.412297+03:00 [info] <0.1139.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1139.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:22:35.415546+03:00 [info] <0.1139.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1139.0>) Opened c2s session for tester@localhost/1553799844843661702318442
+2026-12-26 01:22:35.512969+03:00 [info] <0.1140.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:22:35.521259+03:00 [warning] <0.1140.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 30 seconds
+2026-12-26 01:23:21.020034+03:00 [info] <0.1139.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1139.0>) Closing c2s session for tester@localhost/1553799844843661702318442: Stream reset by peer
+2026-12-26 01:26:41.760549+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1149.0>) Accepted connection 127.0.0.1:54430 -> 127.0.0.1:5322
+2026-12-26 01:26:41.810479+03:00 [info] <0.1149.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1149.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:26:41.811965+03:00 [info] <0.1149.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1149.0>) Opened c2s session for tester@localhost/289935276494173134218698
+2026-12-26 01:26:41.865001+03:00 [info] <0.1150.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:26:41.868100+03:00 [warning] <0.1150.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 250 seconds
+2026-12-26 01:27:47.826974+03:00 [info] <0.1149.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1149.0>) Closing c2s session for tester@localhost/289935276494173134218698: Stream reset by peer
+2026-12-26 01:27:49.163035+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1156.0>) Accepted connection 127.0.0.1:62478 -> 127.0.0.1:5322
+2026-12-26 01:27:49.212851+03:00 [info] <0.1156.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1156.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:27:49.214292+03:00 [info] <0.1156.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1156.0>) Opened c2s session for tester@localhost/249970702315161515018954
+2026-12-26 01:27:59.362247+03:00 [info] <0.839.0>@mod_muc_room:handle_event/3:753 Destroyed MUC room p4arch@conference.localhost
+2026-12-26 01:27:59.369094+03:00 [info] <0.839.0>@mod_muc_room:handle_event/3:747 Destroyed MUC room p4arch@conference.localhost with reason: <<>>
+2026-12-26 01:27:59.369255+03:00 [info] <0.839.0>@mod_muc_room:terminate/3:996 Stopping MUC room p4arch@conference.localhost
+2026-12-26 01:29:00.832179+03:00 [info] <0.1156.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1156.0>) Closing c2s session for tester@localhost/249970702315161515018954: Stream reset by peer
+2026-12-26 01:38:05.761513+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1178.0>) Accepted connection 127.0.0.1:28994 -> 127.0.0.1:5322
+2026-12-26 01:38:05.811532+03:00 [info] <0.1178.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1178.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:38:05.813144+03:00 [info] <0.1178.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1178.0>) Opened c2s session for tester@localhost/32383820924795388739346
+2026-12-26 01:38:05.866006+03:00 [info] <0.1179.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:38:05.869358+03:00 [warning] <0.1179.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 163 seconds
+2026-12-26 01:38:52.407412+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1181.0>) Accepted connection 127.0.0.1:24636 -> 127.0.0.1:5322
+2026-12-26 01:38:52.409080+03:00 [warning] <0.1181.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1181.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:38:52.409901+03:00 [warning] <0.1181.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1181.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:38:52.410580+03:00 [warning] <0.1181.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1181.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:38:52.411408+03:00 [info] <0.1181.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1181.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:38:52.412839+03:00 [info] <0.1181.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1181.0>) Opened c2s session for peer@localhost/91696509966989252289730
+2026-12-26 01:39:06.419115+03:00 [info] <0.1181.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1181.0>) Closing c2s session for peer@localhost/91696509966989252289730: Stream reset by peer
+2026-12-26 01:43:35.316469+03:00 [info] <0.1178.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1178.0>) Closing c2s session for tester@localhost/32383820924795388739346: Stream reset by peer
+2026-12-26 01:43:36.596004+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1190.0>) Accepted connection 127.0.0.1:19516 -> 127.0.0.1:5322
+2026-12-26 01:43:36.645555+03:00 [info] <0.1190.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1190.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:43:36.646920+03:00 [info] <0.1190.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1190.0>) Opened c2s session for tester@localhost/47238470738926619799986
+2026-12-26 01:43:36.692989+03:00 [info] <0.1191.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:43:36.696508+03:00 [warning] <0.1191.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 113 seconds
+2026-12-26 01:44:49.137861+03:00 [info] <0.1190.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1190.0>) Closing c2s session for tester@localhost/47238470738926619799986: Stream reset by peer
+2026-12-26 01:44:49.981137+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1193.0>) Accepted connection 127.0.0.1:15120 -> 127.0.0.1:5322
+2026-12-26 01:44:50.030697+03:00 [info] <0.1193.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1193.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:44:50.032117+03:00 [info] <0.1193.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1193.0>) Opened c2s session for tester@localhost/1274805593579080328210242
+2026-12-26 01:45:02.041030+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1194.0>) Accepted connection 127.0.0.1:35210 -> 127.0.0.1:5322
+2026-12-26 01:45:02.042574+03:00 [warning] <0.1194.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1194.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:45:02.043454+03:00 [warning] <0.1194.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1194.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:45:02.044179+03:00 [warning] <0.1194.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1194.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:45:02.045275+03:00 [info] <0.1194.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1194.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:45:02.046838+03:00 [info] <0.1194.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1194.0>) Opened c2s session for stranger@localhost/572074004935784459410498
+2026-12-26 01:45:10.050545+03:00 [info] <0.1194.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1194.0>) Closing c2s session for stranger@localhost/572074004935784459410498: Stream reset by peer
+2026-12-26 01:46:23.917068+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1200.0>) Accepted connection 127.0.0.1:26376 -> 127.0.0.1:5322
+2026-12-26 01:46:23.918633+03:00 [warning] <0.1200.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1200.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:46:23.919513+03:00 [warning] <0.1200.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1200.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:46:23.920258+03:00 [warning] <0.1200.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1200.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:46:23.921133+03:00 [info] <0.1200.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1200.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:46:23.922613+03:00 [info] <0.1200.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1200.0>) Opened c2s session for stranger@localhost/255580591701333949310754
+2026-12-26 01:46:31.926149+03:00 [info] <0.1200.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1200.0>) Closing c2s session for stranger@localhost/255580591701333949310754: Stream reset by peer
+2026-12-26 01:46:39.336617+03:00 [info] <0.1193.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1193.0>) Closing c2s session for tester@localhost/1274805593579080328210242: Stream reset by peer
+2026-12-26 01:48:31.885787+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1202.0>) Accepted connection 127.0.0.1:43978 -> 127.0.0.1:5322
+2026-12-26 01:48:31.935768+03:00 [info] <0.1202.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1202.0>) Accepted c2s SCRAM-SHA-256 authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:48:31.937049+03:00 [info] <0.1202.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1202.0>) Opened c2s session for lonely@localhost/1215639479657476826511010
+2026-12-26 01:48:31.984055+03:00 [info] <0.1203.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:48:31.987884+03:00 [warning] <0.1203.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 93 seconds
+2026-12-26 01:48:43.882676+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1210.0>) Accepted connection 127.0.0.1:51700 -> 127.0.0.1:5322
+2026-12-26 01:48:43.884248+03:00 [warning] <0.1210.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1210.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:48:43.885060+03:00 [warning] <0.1210.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1210.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:48:43.885779+03:00 [warning] <0.1210.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1210.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:48:43.886633+03:00 [info] <0.1210.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1210.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:48:43.888105+03:00 [info] <0.1210.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1210.0>) Opened c2s session for stranger@localhost/1316925591874957479511394
+2026-12-26 01:48:51.891125+03:00 [info] <0.1210.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1210.0>) Closing c2s session for stranger@localhost/1316925591874957479511394: Stream reset by peer
+2026-12-26 01:50:05.796473+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1217.0>) Accepted connection 127.0.0.1:17208 -> 127.0.0.1:5322
+2026-12-26 01:50:05.798166+03:00 [warning] <0.1217.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1217.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:50:05.799005+03:00 [warning] <0.1217.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1217.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:50:05.799742+03:00 [warning] <0.1217.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1217.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:50:05.800743+03:00 [info] <0.1217.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1217.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:50:05.802429+03:00 [info] <0.1217.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1217.0>) Opened c2s session for stranger@localhost/1727193080954241630211906
+2026-12-26 01:50:13.804917+03:00 [info] <0.1217.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1217.0>) Closing c2s session for stranger@localhost/1727193080954241630211906: Stream reset by peer
+2026-12-26 01:50:21.216976+03:00 [info] <0.1202.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1202.0>) Closing c2s session for lonely@localhost/1215639479657476826511010: Stream reset by peer
+2026-12-26 01:50:22.549325+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1221.0>) Accepted connection 127.0.0.1:47648 -> 127.0.0.1:5322
+2026-12-26 01:50:22.598445+03:00 [info] <0.1221.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1221.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:50:22.599763+03:00 [info] <0.1221.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1221.0>) Opened c2s session for tester@localhost/1494728438126310716012290
+2026-12-26 01:50:22.645014+03:00 [info] <0.1222.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:50:22.648372+03:00 [warning] <0.1222.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 28 seconds
+2026-12-26 01:50:34.586430+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1223.0>) Accepted connection 127.0.0.1:62112 -> 127.0.0.1:5322
+2026-12-26 01:50:34.587979+03:00 [warning] <0.1223.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1223.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:50:34.588865+03:00 [warning] <0.1223.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1223.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:50:34.589661+03:00 [warning] <0.1223.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1223.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:50:34.590765+03:00 [info] <0.1223.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1223.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:50:34.592518+03:00 [info] <0.1223.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1223.0>) Opened c2s session for peer@localhost/1048804410633730547712546
+2026-12-26 01:50:34.599511+03:00 [warning] <0.825.0>@ejabberd_captcha:get_prog_name/0:519 The option captcha_cmd is not configured, but some module wants to use the CAPTCHA feature.
+2026-12-26 01:52:01.604885+03:00 [info] <0.1223.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1223.0>) Closing c2s session for peer@localhost/1048804410633730547712546: Connection failed: connection closed
+2026-12-26 01:52:03.663019+03:00 [info] <0.1221.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1221.0>) Closing c2s session for tester@localhost/1494728438126310716012290: Stream reset by peer
+2026-12-26 01:52:04.991798+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1232.0>) Accepted connection 127.0.0.1:32386 -> 127.0.0.1:5322
+2026-12-26 01:52:05.041489+03:00 [info] <0.1232.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1232.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:52:05.042818+03:00 [info] <0.1232.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1232.0>) Opened c2s session for tester@localhost/928218581361794670412802
+2026-12-26 01:52:05.088033+03:00 [info] <0.1233.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:52:05.091389+03:00 [warning] <0.1233.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 65 seconds
+2026-12-26 01:52:17.172727+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1234.0>) Accepted connection 127.0.0.1:16978 -> 127.0.0.1:5322
+2026-12-26 01:52:17.174446+03:00 [warning] <0.1234.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1234.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:52:17.175348+03:00 [warning] <0.1234.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1234.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:52:17.176132+03:00 [warning] <0.1234.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1234.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:52:17.177132+03:00 [info] <0.1234.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1234.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:52:17.178742+03:00 [info] <0.1234.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1234.0>) Opened c2s session for peer@localhost/1282719241415212929813186
+2026-12-26 01:52:17.185956+03:00 [warning] <0.825.0>@ejabberd_captcha:get_prog_name/0:519 The option captcha_cmd is not configured, but some module wants to use the CAPTCHA feature.
+2026-12-26 01:52:27.183103+03:00 [info] <0.1234.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1234.0>) Closing c2s session for peer@localhost/1282719241415212929813186: Stream reset by peer
+2026-12-26 01:53:29.059466+03:00 [info] <0.1232.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1232.0>) Closing c2s session for tester@localhost/928218581361794670412802: Stream reset by peer
+2026-12-26 01:56:00.173210+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1244.0>) Accepted connection 127.0.0.1:64384 -> 127.0.0.1:5322
+2026-12-26 01:56:00.222893+03:00 [info] <0.1244.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1244.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:56:00.224432+03:00 [info] <0.1244.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1244.0>) Opened c2s session for tester@localhost/727313951736856110213314
+2026-12-26 01:56:00.269903+03:00 [info] <0.1245.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:56:00.272988+03:00 [warning] <0.1245.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 143 seconds
+2026-12-26 01:56:25.192976+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1246.0>) Accepted connection 127.0.0.1:34008 -> 127.0.0.1:5322
+2026-12-26 01:56:25.194572+03:00 [warning] <0.1246.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1246.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:56:25.195423+03:00 [warning] <0.1246.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1246.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:56:25.196138+03:00 [warning] <0.1246.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1246.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 01:56:25.196985+03:00 [info] <0.1246.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1246.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:56:25.198471+03:00 [info] <0.1246.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1246.0>) Opened c2s session for peer@localhost/1547485542677265054413570
+2026-12-26 01:56:25.206331+03:00 [warning] <0.825.0>@ejabberd_captcha:get_prog_name/0:519 The option captcha_cmd is not configured, but some module wants to use the CAPTCHA feature.
+2026-12-26 01:56:39.207145+03:00 [info] <0.1246.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1246.0>) Closing c2s session for peer@localhost/1547485542677265054413570: Stream reset by peer
+2026-12-26 01:56:54.629155+03:00 [info] <0.1244.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1244.0>) Closing c2s session for tester@localhost/727313951736856110213314: Stream reset by peer
+2026-12-26 01:59:19.199788+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1256.0>) Accepted connection 127.0.0.1:28896 -> 127.0.0.1:5322
+2026-12-26 01:59:19.248884+03:00 [info] <0.1256.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1256.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 01:59:19.250463+03:00 [info] <0.1256.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1256.0>) Opened c2s session for tester@localhost/1740032716075126428813826
+2026-12-26 01:59:19.295958+03:00 [info] <0.1257.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 01:59:19.299549+03:00 [warning] <0.1257.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 68 seconds
+2026-12-26 01:59:40.152334+03:00 [info] <0.440.0>@mod_http_upload:create_slot/7:891 Got HTTP upload slot for tester@localhost/1740032716075126428813826 (file: снимок-трès.png, size: 8192)
+2026-12-26 01:59:40.155380+03:00 [info] <0.380.0>@ejabberd_listener:accept/7:384 (<0.1258.0>) Accepted connection 127.0.0.1:39788 -> 127.0.0.1:5380
+2026-12-26 02:00:07.271256+03:00 [info] <0.1256.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1256.0>) Closing c2s session for tester@localhost/1740032716075126428813826: Stream reset by peer
+2026-12-26 02:01:24.062518+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1265.0>) Accepted connection 127.0.0.1:21226 -> 127.0.0.1:5322
+2026-12-26 02:01:24.112034+03:00 [info] <0.1265.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1265.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:01:24.113443+03:00 [info] <0.1265.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1265.0>) Opened c2s session for tester@localhost/863321036256261698514210
+2026-12-26 02:01:24.159017+03:00 [info] <0.1266.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:01:24.162898+03:00 [warning] <0.1266.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 140 seconds
+2026-12-26 02:01:36.144512+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1267.0>) Accepted connection 127.0.0.1:16620 -> 127.0.0.1:5322
+2026-12-26 02:01:36.146249+03:00 [warning] <0.1267.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1267.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:36.147232+03:00 [warning] <0.1267.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1267.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:36.148122+03:00 [warning] <0.1267.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1267.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:36.149151+03:00 [info] <0.1267.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1267.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:01:36.150947+03:00 [info] <0.1267.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1267.0>) Opened c2s session for tester@localhost/382352210986162119414594
+2026-12-26 02:01:39.148618+03:00 [info] <0.1267.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1267.0>) Closing c2s session for tester@localhost/382352210986162119414594: Stream reset by peer
+2026-12-26 02:01:42.691538+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1268.0>) Accepted connection 127.0.0.1:18102 -> 127.0.0.1:5322
+2026-12-26 02:01:42.693139+03:00 [warning] <0.1268.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1268.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:42.693940+03:00 [warning] <0.1268.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1268.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:42.694625+03:00 [warning] <0.1268.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1268.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:42.695439+03:00 [info] <0.1268.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1268.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:01:42.696887+03:00 [info] <0.1268.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1268.0>) Opened c2s session for peer@localhost/1499249799838512565214850
+2026-12-26 02:01:45.695625+03:00 [info] <0.1268.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1268.0>) Closing c2s session for peer@localhost/1499249799838512565214850: Stream reset by peer
+2026-12-26 02:01:49.193339+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1269.0>) Accepted connection 127.0.0.1:18112 -> 127.0.0.1:5322
+2026-12-26 02:01:49.194975+03:00 [warning] <0.1269.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1269.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:49.195788+03:00 [warning] <0.1269.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1269.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:49.196481+03:00 [warning] <0.1269.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1269.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:01:49.197328+03:00 [info] <0.1269.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1269.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:01:49.198793+03:00 [info] <0.1269.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1269.0>) Opened c2s session for peer@localhost/1708159943994855962915106
+2026-12-26 02:02:34.207103+03:00 [info] <0.1269.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1269.0>) Closing c2s session for peer@localhost/1708159943994855962915106: Stream reset by peer
+2026-12-26 02:02:36.044387+03:00 [info] <0.1265.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1265.0>) Closing c2s session for tester@localhost/863321036256261698514210: Stream reset by peer
+2026-12-26 02:02:36.870881+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1270.0>) Accepted connection 127.0.0.1:43240 -> 127.0.0.1:5322
+2026-12-26 02:02:36.924152+03:00 [info] <0.1270.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1270.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:02:36.926742+03:00 [info] <0.1270.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1270.0>) Opened c2s session for tester@localhost/1632345045493450226715362
+2026-12-26 02:02:52.940778+03:00 [info] <0.1270.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1270.0>) Closing c2s session for tester@localhost/1632345045493450226715362: Stream reset by peer
+2026-12-26 02:02:54.425520+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1272.0>) Accepted connection 127.0.0.1:45196 -> 127.0.0.1:5322
+2026-12-26 02:02:54.498983+03:00 [info] <0.1272.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1272.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:02:54.501099+03:00 [info] <0.1272.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1272.0>) Opened c2s session for tester@localhost/1669221460512087060115490
+2026-12-26 02:03:12.079929+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1273.0>) Accepted connection 127.0.0.1:42142 -> 127.0.0.1:5322
+2026-12-26 02:03:12.081754+03:00 [warning] <0.1273.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1273.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:03:12.082657+03:00 [warning] <0.1273.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1273.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:03:12.083405+03:00 [warning] <0.1273.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1273.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:03:12.084292+03:00 [info] <0.1273.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1273.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:03:12.085914+03:00 [info] <0.1273.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1273.0>) Opened c2s session for peer@localhost/1032248830407105778515746
+2026-12-26 02:03:32.100416+03:00 [info] <0.1273.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1273.0>) Closing c2s session for peer@localhost/1032248830407105778515746: Stream reset by peer
+2026-12-26 02:04:05.264936+03:00 [info] <0.1272.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1272.0>) Closing c2s connection for tester@localhost/1669221460512087060115490: Timed out waiting for stream acknowledgement; waiting 300 seconds for stream resumption
+2026-12-26 02:04:46.116352+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1280.0>) Accepted connection 127.0.0.1:21240 -> 127.0.0.1:5322
+2026-12-26 02:04:46.118411+03:00 [warning] <0.1280.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1280.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:04:46.119584+03:00 [warning] <0.1280.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1280.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:04:46.120779+03:00 [warning] <0.1280.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1280.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:04:46.121974+03:00 [info] <0.1280.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1280.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:04:46.123946+03:00 [info] <0.1280.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1280.0>) Opened c2s session for peer@localhost/951382592495129279116002
+2026-12-26 02:05:06.137216+03:00 [info] <0.1280.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1280.0>) Closing c2s session for peer@localhost/951382592495129279116002: Stream reset by peer
+2026-12-26 02:06:13.063136+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1281.0>) Accepted connection 127.0.0.1:41606 -> 127.0.0.1:5322
+2026-12-26 02:06:13.064682+03:00 [warning] <0.1281.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1281.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:06:13.065456+03:00 [warning] <0.1281.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1281.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:06:13.066148+03:00 [warning] <0.1281.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1281.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:06:13.066965+03:00 [info] <0.1281.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1281.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:06:13.068381+03:00 [info] <0.1281.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1281.0>) Opened c2s session for peer@localhost/482777691064226698516258
+2026-12-26 02:06:13.071264+03:00 [info] <0.1281.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1281.0>) Closing c2s session for peer@localhost/482777691064226698516258: Stream closed by local host: not well-formed (invalid token) (not-well-formed)
+2026-12-26 02:06:45.842730+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1288.0>) Accepted connection 127.0.0.1:13932 -> 127.0.0.1:5322
+2026-12-26 02:06:45.892031+03:00 [info] <0.1288.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1288.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:06:45.893330+03:00 [info] <0.1288.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1288.0>) Opened c2s session for tester@localhost/1054741712477182820416514
+2026-12-26 02:06:45.939069+03:00 [info] <0.1289.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:06:45.944106+03:00 [warning] <0.1289.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 33 seconds
+2026-12-26 02:07:22.914008+03:00 [info] <0.1288.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1288.0>) Closing c2s session for tester@localhost/1054741712477182820416514: Stream reset by peer
+2026-12-26 02:07:41.605608+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.1290.0>) Accepted connection 127.0.0.1:15846 -> 127.0.0.1:5323
+2026-12-26 02:07:45.514342+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.1291.0>) Accepted connection 127.0.0.1:25704 -> 127.0.0.1:5323
+2026-12-26 02:07:45.591883+03:00 [info] <0.1291.0>@ejabberd_c2s:process_auth_result/3:304 (tls|<0.1291.0>) Accepted c2s SCRAM-SHA-256-PLUS authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:07:45.593850+03:00 [info] <0.1291.0>@ejabberd_c2s:bind/2:542 (tls|<0.1291.0>) Opened c2s session for tester@localhost/183463238971268905043844
+2026-12-26 02:07:51.608699+03:00 [info] <0.1291.0>@ejabberd_c2s:process_terminated/2:327 (tls|<0.1291.0>) Closing c2s session for tester@localhost/183463238971268905043844: Stream reset by peer
+2026-12-26 02:07:52.947719+03:00 [info] <0.379.0>@ejabberd_listener:accept/7:384 (<0.1292.0>) Accepted connection 127.0.0.1:13422 -> 127.0.0.1:5323
+2026-12-26 02:07:53.002124+03:00 [info] <0.1292.0>@ejabberd_c2s:process_auth_result/3:304 (tls|<0.1292.0>) Accepted c2s SCRAM-SHA-256-PLUS authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:07:53.003957+03:00 [info] <0.1292.0>@ejabberd_c2s:bind/2:542 (tls|<0.1292.0>) Opened c2s session for tester@localhost/34859263618765921994100
+2026-12-26 02:07:58.916278+03:00 [info] <0.1292.0>@ejabberd_c2s:process_terminated/2:327 (tls|<0.1292.0>) Closing c2s session for tester@localhost/34859263618765921994100: Stream reset by peer
+2026-12-26 02:08:00.275657+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1293.0>) Accepted connection 127.0.0.1:55956 -> 127.0.0.1:5322
+2026-12-26 02:08:00.331763+03:00 [info] <0.1293.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1293.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:08:00.333143+03:00 [info] <0.1293.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1293.0>) Opened c2s session for tester@localhost/1081186777009146923116898
+2026-12-26 02:08:00.378924+03:00 [info] <0.1294.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:08:00.382575+03:00 [warning] <0.1294.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 29 seconds
+2026-12-26 02:08:11.393465+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1295.0>) Accepted connection 127.0.0.1:64008 -> 127.0.0.1:5322
+2026-12-26 02:08:11.395082+03:00 [warning] <0.1295.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1295.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:08:11.395909+03:00 [warning] <0.1295.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1295.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:08:11.396644+03:00 [warning] <0.1295.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1295.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:08:11.397498+03:00 [info] <0.1295.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1295.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:08:11.398964+03:00 [info] <0.1295.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1295.0>) Opened c2s session for peer@localhost/6690757008060249617282
+2026-12-26 02:08:43.436929+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1297.0>) Accepted connection 127.0.0.1:25524 -> 127.0.0.1:5322
+2026-12-26 02:08:43.438436+03:00 [warning] <0.1297.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1297.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:08:43.439249+03:00 [warning] <0.1297.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1297.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:08:43.439943+03:00 [warning] <0.1297.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1297.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:08:43.440772+03:00 [info] <0.1297.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1297.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:08:43.442216+03:00 [info] <0.1297.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1297.0>) Opened c2s session for peer@localhost/564308251858408441217538
+2026-12-26 02:08:51.445188+03:00 [info] <0.1297.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1297.0>) Closing c2s session for peer@localhost/564308251858408441217538: Stream reset by peer
+2026-12-26 02:08:57.861042+03:00 [info] <0.1295.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1295.0>) Closing c2s session for peer@localhost/6690757008060249617282: Connection failed: connection closed
+2026-12-26 02:09:00.434307+03:00 [info] <0.1293.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1293.0>) Closing c2s session for tester@localhost/1081186777009146923116898: Stream reset by peer
+2026-12-26 02:09:05.266530+03:00 [info] <0.1272.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1272.0>) Closing c2s session for tester@localhost/1669221460512087060115490: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 02:09:08.254995+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1298.0>) Accepted connection 127.0.0.1:49798 -> 127.0.0.1:5322
+2026-12-26 02:09:08.304809+03:00 [info] <0.1298.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1298.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:09:08.346452+03:00 [info] <0.1298.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1298.0>) Opened c2s session for tester@localhost/76052092320138314417794
+2026-12-26 02:09:08.490621+03:00 [info] <0.1299.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:09:08.493985+03:00 [warning] <0.1299.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 11 seconds
+2026-12-26 02:09:13.331085+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1300.0>) Accepted connection 127.0.0.1:15016 -> 127.0.0.1:5322
+2026-12-26 02:09:13.332658+03:00 [warning] <0.1300.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1300.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:09:13.333462+03:00 [warning] <0.1300.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1300.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:09:13.334162+03:00 [warning] <0.1300.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1300.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:09:13.335009+03:00 [info] <0.1300.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1300.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:09:13.336444+03:00 [info] <0.1300.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1300.0>) Opened c2s session for peer@localhost/1344574707159847248418178
+2026-12-26 02:09:25.246365+03:00 [info] <0.1298.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1298.0>) Closing c2s connection for tester@localhost/76052092320138314417794: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 02:09:40.251763+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1306.0>) Accepted connection 127.0.0.1:51554 -> 127.0.0.1:5322
+2026-12-26 02:09:40.301209+03:00 [info] <0.1306.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1306.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:09:41.344888+03:00 [info] <0.1306.0>@mod_stream_mgmt:post_resume_tasks/1:498 (tcp|<0.1306.0>) Resumed session for tester@localhost/76052092320138314417794
+2026-12-26 02:09:48.394028+03:00 [info] <0.1306.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1306.0>) Closing c2s connection for tester@localhost/76052092320138314417794: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 02:09:51.476108+03:00 [info] <0.1300.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1300.0>) Closing c2s session for peer@localhost/1344574707159847248418178: Connection failed: connection closed
+2026-12-26 02:12:25.533495+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1308.0>) Accepted connection 127.0.0.1:47456 -> 127.0.0.1:5322
+2026-12-26 02:12:25.583504+03:00 [info] <0.1308.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1308.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:12:25.584924+03:00 [info] <0.1308.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1308.0>) Opened c2s session for tester@localhost/469895281523286537518562
+2026-12-26 02:12:25.630939+03:00 [info] <0.1309.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:12:25.634157+03:00 [warning] <0.1309.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 211 seconds
+2026-12-26 02:13:43.735525+03:00 [info] <0.1308.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1308.0>) Closing c2s session for tester@localhost/469895281523286537518562: Stream reset by peer
+2026-12-26 02:13:45.059312+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1316.0>) Accepted connection 127.0.0.1:52138 -> 127.0.0.1:5322
+2026-12-26 02:13:45.109112+03:00 [info] <0.1316.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1316.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:13:45.110666+03:00 [info] <0.1316.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1316.0>) Opened c2s session for tester@localhost/319733654499414200118818
+2026-12-26 02:13:56.087848+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1317.0>) Accepted connection 127.0.0.1:24266 -> 127.0.0.1:5322
+2026-12-26 02:13:56.089377+03:00 [warning] <0.1317.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1317.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:13:56.090170+03:00 [warning] <0.1317.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1317.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:13:56.090868+03:00 [warning] <0.1317.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1317.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:13:56.091737+03:00 [info] <0.1317.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1317.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:13:56.093279+03:00 [info] <0.1317.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1317.0>) Opened c2s session for tester@localhost/seed
+2026-12-26 02:14:11.103833+03:00 [info] <0.1317.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1317.0>) Closing c2s session for tester@localhost/seed: Stream reset by peer
+2026-12-26 02:14:48.394957+03:00 [info] <0.1306.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/76052092320138314417794: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 02:14:51.616984+03:00 [info] <0.1316.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1316.0>) Closing c2s session for tester@localhost/319733654499414200118818: Stream reset by peer
+2026-12-26 02:14:52.973157+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1319.0>) Accepted connection 127.0.0.1:16098 -> 127.0.0.1:5322
+2026-12-26 02:14:53.022740+03:00 [info] <0.1319.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1319.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:14:53.024141+03:00 [info] <0.1319.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1319.0>) Opened c2s session for tester@localhost/1738066462019745247719074
+2026-12-26 02:15:19.963099+03:00 [info] <0.1319.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1319.0>) Closing c2s session for tester@localhost/1738066462019745247719074: Stream reset by peer
+2026-12-26 02:15:21.311727+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1320.0>) Accepted connection 127.0.0.1:29750 -> 127.0.0.1:5322
+2026-12-26 02:15:21.361938+03:00 [info] <0.1320.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1320.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:15:21.363471+03:00 [info] <0.1320.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1320.0>) Opened c2s session for tester@localhost/1112187859248488671419330
+2026-12-26 02:15:33.315888+03:00 [info] <0.1320.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1320.0>) Closing c2s session for tester@localhost/1112187859248488671419330: Stream reset by peer
+2026-12-26 02:17:56.879714+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1327.0>) Accepted connection 127.0.0.1:20758 -> 127.0.0.1:5322
+2026-12-26 02:17:56.929156+03:00 [info] <0.1327.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1327.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:17:56.930707+03:00 [info] <0.1327.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1327.0>) Opened c2s session for tester@localhost/234416287203524384719586
+2026-12-26 02:17:56.941021+03:00 [info] <0.1328.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:17:56.944304+03:00 [warning] <0.1328.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 23 seconds
+2026-12-26 02:18:08.951645+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1329.0>) Accepted connection 127.0.0.1:55776 -> 127.0.0.1:5322
+2026-12-26 02:18:08.953414+03:00 [warning] <0.1329.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1329.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:08.954312+03:00 [warning] <0.1329.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1329.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:08.955054+03:00 [warning] <0.1329.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1329.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:08.955922+03:00 [info] <0.1329.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1329.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:18:08.957485+03:00 [info] <0.1329.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1329.0>) Opened c2s session for tester@localhost/seed
+2026-12-26 02:18:23.967819+03:00 [info] <0.1329.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1329.0>) Closing c2s session for tester@localhost/seed: Stream reset by peer
+2026-12-26 02:18:32.441893+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1330.0>) Accepted connection 127.0.0.1:42468 -> 127.0.0.1:5322
+2026-12-26 02:18:32.443463+03:00 [warning] <0.1330.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1330.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:32.444273+03:00 [warning] <0.1330.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1330.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:32.444999+03:00 [warning] <0.1330.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1330.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:32.445931+03:00 [info] <0.1330.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1330.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:18:32.447412+03:00 [info] <0.1330.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1330.0>) Opened c2s session for stranger@localhost/1589565332541736317920098
+2026-12-26 02:18:40.451965+03:00 [info] <0.1330.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1330.0>) Closing c2s session for stranger@localhost/1589565332541736317920098: Stream reset by peer
+2026-12-26 02:18:53.986157+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1337.0>) Accepted connection 127.0.0.1:20236 -> 127.0.0.1:5322
+2026-12-26 02:18:53.987736+03:00 [warning] <0.1337.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1337.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:53.988610+03:00 [warning] <0.1337.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1337.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:53.989327+03:00 [warning] <0.1337.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1337.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:18:53.990187+03:00 [info] <0.1337.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1337.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:18:53.991635+03:00 [info] <0.1337.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1337.0>) Opened c2s session for stranger@localhost/106325887843021527520354
+2026-12-26 02:19:01.994501+03:00 [info] <0.1337.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1337.0>) Closing c2s session for stranger@localhost/106325887843021527520354: Stream reset by peer
+2026-12-26 02:19:09.413961+03:00 [info] <0.1327.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1327.0>) Closing c2s session for tester@localhost/234416287203524384719586: Stream reset by peer
+2026-12-26 02:20:24.591211+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1338.0>) Accepted connection 127.0.0.1:49838 -> 127.0.0.1:5322
+2026-12-26 02:20:24.640672+03:00 [info] <0.1338.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1338.0>) Accepted c2s SCRAM-SHA-256 authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:20:24.642287+03:00 [info] <0.1338.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1338.0>) Opened c2s session for lonely@localhost/1236349959637288932420610
+2026-12-26 02:20:24.689213+03:00 [info] <0.1339.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:20:24.692737+03:00 [warning] <0.1339.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 57 seconds
+2026-12-26 02:20:36.683795+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1340.0>) Accepted connection 127.0.0.1:37416 -> 127.0.0.1:5322
+2026-12-26 02:20:36.685550+03:00 [warning] <0.1340.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1340.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:20:36.686684+03:00 [warning] <0.1340.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1340.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:20:36.687569+03:00 [warning] <0.1340.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1340.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:20:36.688547+03:00 [info] <0.1340.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1340.0>) Accepted c2s PLAIN authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:20:36.690715+03:00 [info] <0.1340.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1340.0>) Opened c2s session for lonely@localhost/seed
+2026-12-26 02:20:51.699120+03:00 [info] <0.1340.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1340.0>) Closing c2s session for lonely@localhost/seed: Stream reset by peer
+2026-12-26 02:21:00.187108+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1342.0>) Accepted connection 127.0.0.1:65072 -> 127.0.0.1:5322
+2026-12-26 02:21:00.188914+03:00 [warning] <0.1342.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1342.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:00.189913+03:00 [warning] <0.1342.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1342.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:00.190812+03:00 [warning] <0.1342.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1342.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:00.191828+03:00 [info] <0.1342.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1342.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:21:00.193624+03:00 [info] <0.1342.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1342.0>) Opened c2s session for stranger@localhost/839432714936415400820866
+2026-12-26 02:21:08.195890+03:00 [info] <0.1342.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1342.0>) Closing c2s session for stranger@localhost/839432714936415400820866: Stream reset by peer
+2026-12-26 02:21:21.714865+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1343.0>) Accepted connection 127.0.0.1:52494 -> 127.0.0.1:5322
+2026-12-26 02:21:21.716356+03:00 [warning] <0.1343.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1343.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:21.717198+03:00 [warning] <0.1343.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1343.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:21.717936+03:00 [warning] <0.1343.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1343.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:21.718862+03:00 [info] <0.1343.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1343.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:21:21.720717+03:00 [info] <0.1343.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1343.0>) Opened c2s session for stranger@localhost/1393275693330043872221122
+2026-12-26 02:21:29.723322+03:00 [info] <0.1343.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1343.0>) Closing c2s session for stranger@localhost/1393275693330043872221122: Stream reset by peer
+2026-12-26 02:21:37.134564+03:00 [info] <0.1338.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1338.0>) Closing c2s session for lonely@localhost/1236349959637288932420610: Stream reset by peer
+2026-12-26 02:21:38.438770+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1344.0>) Accepted connection 127.0.0.1:58800 -> 127.0.0.1:5322
+2026-12-26 02:21:38.489461+03:00 [info] <0.1344.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1344.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:21:38.491153+03:00 [info] <0.1344.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1344.0>) Opened c2s session for tester@localhost/264166594510313206821250
+2026-12-26 02:21:38.501459+03:00 [info] <0.1345.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:21:38.504795+03:00 [warning] <0.1345.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 289 seconds
+2026-12-26 02:21:55.592524+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1351.0>) Accepted connection 127.0.0.1:57044 -> 127.0.0.1:5322
+2026-12-26 02:21:55.594140+03:00 [warning] <0.1351.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1351.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:55.594940+03:00 [warning] <0.1351.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1351.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:55.595683+03:00 [warning] <0.1351.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1351.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:21:55.596713+03:00 [info] <0.1351.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1351.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:21:55.598383+03:00 [info] <0.1351.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1351.0>) Opened c2s session for peer@localhost/1584195352262074206321634
+2026-12-26 02:22:15.613246+03:00 [info] <0.1351.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1351.0>) Closing c2s session for peer@localhost/1584195352262074206321634: Stream reset by peer
+2026-12-26 02:22:28.134928+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1352.0>) Accepted connection 127.0.0.1:59638 -> 127.0.0.1:5322
+2026-12-26 02:22:28.136447+03:00 [warning] <0.1352.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1352.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:22:28.137231+03:00 [warning] <0.1352.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1352.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:22:28.137915+03:00 [warning] <0.1352.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1352.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:22:28.138740+03:00 [info] <0.1352.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1352.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:22:28.140144+03:00 [info] <0.1352.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1352.0>) Opened c2s session for peer@localhost/509346490236085314421890
+2026-12-26 02:22:48.152397+03:00 [info] <0.1352.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1352.0>) Closing c2s session for peer@localhost/509346490236085314421890: Stream reset by peer
+2026-12-26 02:22:54.648793+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1354.0>) Accepted connection 127.0.0.1:34604 -> 127.0.0.1:5322
+2026-12-26 02:22:54.650362+03:00 [warning] <0.1354.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1354.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:22:54.651159+03:00 [warning] <0.1354.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1354.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:22:54.651859+03:00 [warning] <0.1354.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1354.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:22:54.652727+03:00 [info] <0.1354.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1354.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:22:54.654273+03:00 [info] <0.1354.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1354.0>) Opened c2s session for peer@localhost/587379747581339903322146
+2026-12-26 02:22:54.657387+03:00 [info] <0.1354.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1354.0>) Closing c2s session for peer@localhost/587379747581339903322146: Stream closed by local host: not well-formed (invalid token) (not-well-formed)
+2026-12-26 02:23:26.627687+03:00 [info] <0.1344.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1344.0>) Closing c2s session for tester@localhost/264166594510313206821250: Stream reset by peer
+2026-12-26 02:33:25.797189+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1367.0>) Accepted connection 127.0.0.1:36270 -> 127.0.0.1:5322
+2026-12-26 02:33:25.846414+03:00 [info] <0.1367.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1367.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:33:25.847812+03:00 [info] <0.1367.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1367.0>) Opened c2s session for tester@localhost/1550495685781592849322402
+2026-12-26 02:33:25.899386+03:00 [info] <0.1368.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:33:25.902707+03:00 [warning] <0.1368.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 100 seconds
+2026-12-26 02:33:37.901039+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1369.0>) Accepted connection 127.0.0.1:23020 -> 127.0.0.1:5322
+2026-12-26 02:33:37.902623+03:00 [warning] <0.1369.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1369.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:33:37.903424+03:00 [warning] <0.1369.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1369.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:33:37.904122+03:00 [warning] <0.1369.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1369.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:33:37.904961+03:00 [info] <0.1369.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1369.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:33:37.906620+03:00 [info] <0.1369.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1369.0>) Opened c2s session for tester@localhost/seed
+2026-12-26 02:33:52.916183+03:00 [info] <0.1369.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1369.0>) Closing c2s session for tester@localhost/seed: Stream reset by peer
+2026-12-26 02:34:01.868479+03:00 [info] <0.1367.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1367.0>) Closing c2s session for tester@localhost/1550495685781592849322402: Stream reset by peer
+2026-12-26 02:35:01.230292+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1376.0>) Accepted connection 127.0.0.1:51750 -> 127.0.0.1:5322
+2026-12-26 02:35:01.279024+03:00 [info] <0.1376.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1376.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:35:01.280423+03:00 [info] <0.1376.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1376.0>) Opened c2s session for tester@localhost/1403319669311956097622914
+2026-12-26 02:35:13.338836+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1377.0>) Accepted connection 127.0.0.1:42954 -> 127.0.0.1:5322
+2026-12-26 02:35:13.340512+03:00 [warning] <0.1377.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1377.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:13.341393+03:00 [warning] <0.1377.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1377.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:13.342312+03:00 [warning] <0.1377.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1377.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:13.343427+03:00 [info] <0.1377.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1377.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:35:13.345013+03:00 [info] <0.1377.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1377.0>) Opened c2s session for tester@localhost/seed
+2026-12-26 02:35:28.346935+03:00 [info] <0.1377.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1377.0>) Closing c2s session for tester@localhost/seed: Stream reset by peer
+2026-12-26 02:35:36.846085+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1378.0>) Accepted connection 127.0.0.1:45530 -> 127.0.0.1:5322
+2026-12-26 02:35:36.847909+03:00 [warning] <0.1378.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1378.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:36.848880+03:00 [warning] <0.1378.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1378.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:36.849772+03:00 [warning] <0.1378.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1378.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:36.850805+03:00 [info] <0.1378.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1378.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:35:36.852571+03:00 [info] <0.1378.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1378.0>) Opened c2s session for stranger@localhost/1650044123305208008323298
+2026-12-26 02:35:44.855100+03:00 [info] <0.1378.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1378.0>) Closing c2s session for stranger@localhost/1650044123305208008323298: Stream reset by peer
+2026-12-26 02:35:58.395434+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1379.0>) Accepted connection 127.0.0.1:36580 -> 127.0.0.1:5322
+2026-12-26 02:35:58.397209+03:00 [warning] <0.1379.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1379.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:58.398187+03:00 [warning] <0.1379.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1379.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:58.399081+03:00 [warning] <0.1379.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1379.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:35:58.400118+03:00 [info] <0.1379.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1379.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:35:58.401923+03:00 [info] <0.1379.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1379.0>) Opened c2s session for stranger@localhost/310236897591903740523554
+2026-12-26 02:36:06.401160+03:00 [info] <0.1379.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1379.0>) Closing c2s session for stranger@localhost/310236897591903740523554: Stream reset by peer
+2026-12-26 02:36:13.829214+03:00 [info] <0.1376.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1376.0>) Closing c2s session for tester@localhost/1403319669311956097622914: Stream reset by peer
+2026-12-26 02:37:29.023006+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1386.0>) Accepted connection 127.0.0.1:62630 -> 127.0.0.1:5322
+2026-12-26 02:37:29.071945+03:00 [info] <0.1386.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1386.0>) Accepted c2s SCRAM-SHA-256 authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:37:29.073302+03:00 [info] <0.1386.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1386.0>) Opened c2s session for lonely@localhost/1783581150386713915723682
+2026-12-26 02:37:29.119052+03:00 [info] <0.1387.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 02:37:29.122500+03:00 [warning] <0.1387.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 269 seconds
+2026-12-26 02:37:41.047902+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1388.0>) Accepted connection 127.0.0.1:51712 -> 127.0.0.1:5322
+2026-12-26 02:37:41.049474+03:00 [warning] <0.1388.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1388.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:37:41.050453+03:00 [warning] <0.1388.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1388.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:37:41.051322+03:00 [warning] <0.1388.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1388.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:37:41.052343+03:00 [info] <0.1388.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1388.0>) Accepted c2s PLAIN authentication for lonely@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:37:41.054175+03:00 [info] <0.1388.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1388.0>) Opened c2s session for lonely@localhost/seed
+2026-12-26 02:37:56.063541+03:00 [info] <0.1388.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1388.0>) Closing c2s session for lonely@localhost/seed: Stream reset by peer
+2026-12-26 02:38:04.559497+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1389.0>) Accepted connection 127.0.0.1:64674 -> 127.0.0.1:5322
+2026-12-26 02:38:04.560937+03:00 [warning] <0.1389.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1389.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:38:04.561762+03:00 [warning] <0.1389.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1389.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:38:04.562488+03:00 [warning] <0.1389.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1389.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:38:04.563341+03:00 [info] <0.1389.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1389.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:38:04.564918+03:00 [info] <0.1389.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1389.0>) Opened c2s session for stranger@localhost/1819988114196039127424194
+2026-12-26 02:38:12.562496+03:00 [info] <0.1389.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1389.0>) Closing c2s session for stranger@localhost/1819988114196039127424194: Stream reset by peer
+2026-12-26 02:38:26.789966+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1390.0>) Accepted connection 127.0.0.1:19160 -> 127.0.0.1:5322
+2026-12-26 02:38:26.791401+03:00 [warning] <0.1390.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1390.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:38:26.792250+03:00 [warning] <0.1390.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1390.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:38:26.792999+03:00 [warning] <0.1390.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1390.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:38:26.793870+03:00 [info] <0.1390.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1390.0>) Accepted c2s PLAIN authentication for stranger@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:38:26.795387+03:00 [info] <0.1390.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1390.0>) Opened c2s session for stranger@localhost/1542900385416744380224450
+2026-12-26 02:38:34.794444+03:00 [info] <0.1390.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1390.0>) Closing c2s session for stranger@localhost/1542900385416744380224450: Stream reset by peer
+2026-12-26 02:38:42.211652+03:00 [info] <0.1386.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1386.0>) Closing c2s session for lonely@localhost/1783581150386713915723682: Stream reset by peer
+2026-12-26 02:38:43.522369+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1392.0>) Accepted connection 127.0.0.1:64320 -> 127.0.0.1:5322
+2026-12-26 02:38:43.571416+03:00 [info] <0.1392.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1392.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:38:43.573197+03:00 [info] <0.1392.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1392.0>) Opened c2s session for tester@localhost/1327965321765539970524706
+2026-12-26 02:39:01.003517+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1393.0>) Accepted connection 127.0.0.1:57118 -> 127.0.0.1:5322
+2026-12-26 02:39:01.005038+03:00 [warning] <0.1393.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1393.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:39:01.005929+03:00 [warning] <0.1393.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1393.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:39:01.006730+03:00 [warning] <0.1393.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1393.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:39:01.007694+03:00 [info] <0.1393.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1393.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:39:01.009454+03:00 [info] <0.1393.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1393.0>) Opened c2s session for peer@localhost/77484331713295491324962
+2026-12-26 02:39:21.011336+03:00 [info] <0.1393.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1393.0>) Closing c2s session for peer@localhost/77484331713295491324962: Stream reset by peer
+2026-12-26 02:39:33.558404+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1394.0>) Accepted connection 127.0.0.1:27342 -> 127.0.0.1:5322
+2026-12-26 02:39:33.560029+03:00 [warning] <0.1394.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1394.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:39:33.560854+03:00 [warning] <0.1394.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1394.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:39:33.561628+03:00 [warning] <0.1394.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1394.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:39:33.562478+03:00 [info] <0.1394.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1394.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:39:33.563983+03:00 [info] <0.1394.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1394.0>) Opened c2s session for peer@localhost/1545064650416742022425090
+2026-12-26 02:39:53.564404+03:00 [info] <0.1394.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1394.0>) Closing c2s session for peer@localhost/1545064650416742022425090: Stream reset by peer
+2026-12-26 02:40:00.089315+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1400.0>) Accepted connection 127.0.0.1:43070 -> 127.0.0.1:5322
+2026-12-26 02:40:00.091254+03:00 [warning] <0.1400.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1400.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:40:00.092224+03:00 [warning] <0.1400.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1400.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:40:00.093049+03:00 [warning] <0.1400.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1400.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 02:40:00.094015+03:00 [info] <0.1400.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1400.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 02:40:00.096028+03:00 [info] <0.1400.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1400.0>) Opened c2s session for peer@localhost/1795737098431092020925218
+2026-12-26 02:40:00.100117+03:00 [info] <0.1400.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1400.0>) Closing c2s session for peer@localhost/1795737098431092020925218: Stream closed by local host: not well-formed (invalid token) (not-well-formed)
+2026-12-26 02:40:32.137650+03:00 [info] <0.1392.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1392.0>) Closing c2s session for tester@localhost/1327965321765539970524706: Stream reset by peer
+2026-12-26 03:02:22.124929+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1423.0>) Accepted connection 127.0.0.1:45674 -> 127.0.0.1:5322
+2026-12-26 03:02:22.174772+03:00 [info] <0.1423.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1423.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:02:22.176446+03:00 [info] <0.1423.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1423.0>) Opened c2s session for tester@localhost/1753907395834839669625474
+2026-12-26 03:02:22.192959+03:00 [info] <0.1424.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 03:02:22.196188+03:00 [warning] <0.1424.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 277 seconds
+2026-12-26 03:02:34.447581+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1425.0>) Accepted connection 127.0.0.1:13698 -> 127.0.0.1:5322
+2026-12-26 03:02:34.449233+03:00 [warning] <0.1425.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1425.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:34.450199+03:00 [warning] <0.1425.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1425.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:34.451047+03:00 [warning] <0.1425.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1425.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:34.452037+03:00 [info] <0.1425.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1425.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:02:34.453726+03:00 [info] <0.1425.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1425.0>) Opened c2s session for tester@localhost/11735777137913680825730
+2026-12-26 03:02:37.451164+03:00 [info] <0.1425.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1425.0>) Closing c2s session for tester@localhost/11735777137913680825730: Stream reset by peer
+2026-12-26 03:02:40.915408+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1427.0>) Accepted connection 127.0.0.1:13708 -> 127.0.0.1:5322
+2026-12-26 03:02:40.916967+03:00 [warning] <0.1427.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1427.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:40.917826+03:00 [warning] <0.1427.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1427.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:40.918543+03:00 [warning] <0.1427.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1427.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:40.919766+03:00 [info] <0.1427.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1427.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:02:40.921356+03:00 [info] <0.1427.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1427.0>) Opened c2s session for peer@localhost/71745243627163939311027
+2026-12-26 03:02:43.919489+03:00 [info] <0.1427.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1427.0>) Closing c2s session for peer@localhost/71745243627163939311027: Stream reset by peer
+2026-12-26 03:02:47.410184+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1428.0>) Accepted connection 127.0.0.1:43418 -> 127.0.0.1:5322
+2026-12-26 03:02:47.411731+03:00 [warning] <0.1428.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1428.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:47.412534+03:00 [warning] <0.1428.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1428.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:47.413289+03:00 [warning] <0.1428.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1428.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:02:47.414215+03:00 [info] <0.1428.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1428.0>) Accepted c2s PLAIN authentication for peer@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:02:47.415967+03:00 [info] <0.1428.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1428.0>) Opened c2s session for peer@localhost/1334350496455285491726114
+2026-12-26 03:03:32.424333+03:00 [info] <0.1428.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1428.0>) Closing c2s session for peer@localhost/1334350496455285491726114: Stream reset by peer
+2026-12-26 03:03:34.077393+03:00 [info] <0.1423.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1423.0>) Closing c2s session for tester@localhost/1753907395834839669625474: Stream reset by peer
+2026-12-26 03:07:12.657333+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1437.0>) Accepted connection 127.0.0.1:30250 -> 127.0.0.1:5322
+2026-12-26 03:07:12.707142+03:00 [info] <0.1437.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1437.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:07:12.708456+03:00 [info] <0.1437.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1437.0>) Opened c2s session for tester@localhost/414050254488642560226370
+2026-12-26 03:07:12.714531+03:00 [info] <0.1438.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 03:07:12.717811+03:00 [warning] <0.1438.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 56 seconds
+2026-12-26 03:07:23.628764+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1439.0>) Accepted connection 127.0.0.1:62402 -> 127.0.0.1:5322
+2026-12-26 03:07:23.630343+03:00 [warning] <0.1439.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1439.0>) Failed c2s SCRAM-SHA-512 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:07:23.631152+03:00 [warning] <0.1439.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1439.0>) Failed c2s SCRAM-SHA-256 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:07:23.631846+03:00 [warning] <0.1439.0>@ejabberd_c2s:process_auth_result/3:312 (tcp|<0.1439.0>) Failed c2s SCRAM-SHA-1 authentication from 127.0.0.1: Invalid channel binding
+2026-12-26 03:07:23.632683+03:00 [info] <0.1439.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1439.0>) Accepted c2s PLAIN authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:07:23.634169+03:00 [info] <0.1439.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1439.0>) Opened c2s session for tester@localhost/seed
+2026-12-26 03:07:38.640925+03:00 [info] <0.1439.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1439.0>) Closing c2s session for tester@localhost/seed: Stream reset by peer
+2026-12-26 03:08:19.176246+03:00 [info] <0.1437.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1437.0>) Closing c2s session for tester@localhost/414050254488642560226370: Stream reset by peer
+2026-12-26 03:13:22.554382+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1449.0>) Accepted connection 127.0.0.1:22296 -> 127.0.0.1:5322
+2026-12-26 03:13:22.604675+03:00 [info] <0.1449.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1449.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:13:22.606071+03:00 [info] <0.1449.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1449.0>) Opened c2s session for tester@localhost/1386433422795283067826882
+2026-12-26 03:13:22.621913+03:00 [info] <0.1450.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 03:13:22.625354+03:00 [warning] <0.1450.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 114 seconds
+2026-12-26 03:13:49.475210+03:00 [info] <0.1449.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1449.0>) Closing c2s session for tester@localhost/1386433422795283067826882: Stream reset by peer
+2026-12-26 03:13:50.850430+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1451.0>) Accepted connection 127.0.0.1:54926 -> 127.0.0.1:5322
+2026-12-26 03:13:50.900397+03:00 [info] <0.1451.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1451.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:13:50.902067+03:00 [info] <0.1451.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1451.0>) Opened c2s session for tester@localhost/203453652310378073327266
+2026-12-26 03:14:02.759017+03:00 [info] <0.1451.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1451.0>) Closing c2s session for tester@localhost/203453652310378073327266: Stream reset by peer
+2026-12-26 03:14:04.103674+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1452.0>) Accepted connection 127.0.0.1:17272 -> 127.0.0.1:5322
+2026-12-26 03:14:04.152720+03:00 [info] <0.1452.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1452.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:14:04.153964+03:00 [info] <0.1452.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1452.0>) Opened c2s session for tester@localhost/810862820267560558527522
+2026-12-26 03:14:49.097076+03:00 [info] <0.1452.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1452.0>) Closing c2s session for tester@localhost/810862820267560558527522: Stream reset by peer
+2026-12-26 03:15:48.958577+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1459.0>) Accepted connection 127.0.0.1:14676 -> 127.0.0.1:5322
+2026-12-26 03:15:49.008108+03:00 [info] <0.1459.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1459.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:15:49.009563+03:00 [info] <0.1459.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1459.0>) Opened c2s session for tester@localhost/801510718213071844427778
+2026-12-26 03:15:49.055106+03:00 [info] <0.1460.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 03:15:49.058549+03:00 [warning] <0.1460.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 89 seconds
+2026-12-26 03:16:54.955879+03:00 [info] <0.1459.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1459.0>) Closing c2s session for tester@localhost/801510718213071844427778: Stream reset by peer
+2026-12-26 03:16:56.301151+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1462.0>) Accepted connection 127.0.0.1:53642 -> 127.0.0.1:5322
+2026-12-26 03:16:56.354573+03:00 [info] <0.1462.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1462.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:16:56.356145+03:00 [info] <0.1462.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1462.0>) Opened c2s session for tester@localhost/884252950923347217828034
+2026-12-26 03:17:06.457408+03:00 [info] <0.1163.0>@mod_muc_room:handle_event/3:753 Destroyed MUC room p4arch@conference.localhost
+2026-12-26 03:17:06.474388+03:00 [info] <0.1163.0>@mod_muc_room:handle_event/3:747 Destroyed MUC room p4arch@conference.localhost with reason: <<>>
+2026-12-26 03:17:06.474542+03:00 [info] <0.1163.0>@mod_muc_room:terminate/3:996 Stopping MUC room p4arch@conference.localhost
+2026-12-26 03:18:07.929163+03:00 [info] <0.1462.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1462.0>) Closing c2s session for tester@localhost/884252950923347217828034: Stream reset by peer
+2026-12-26 03:20:07.685886+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1478.0>) Accepted connection 127.0.0.1:53856 -> 127.0.0.1:5322
+2026-12-26 03:20:07.736110+03:00 [info] <0.1478.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1478.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:20:07.737573+03:00 [info] <0.1478.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1478.0>) Opened c2s session for tester@localhost/1170975914480287418728290
+2026-12-26 03:20:07.783007+03:00 [info] <0.1479.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 03:20:07.786555+03:00 [warning] <0.1479.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 179 seconds
+2026-12-26 03:21:53.280559+03:00 [info] <0.1478.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1478.0>) Closing c2s session for tester@localhost/1170975914480287418728290: Stream reset by peer
+2026-12-26 03:21:54.144512+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1486.0>) Accepted connection 127.0.0.1:40706 -> 127.0.0.1:5322
+2026-12-26 03:21:54.194047+03:00 [info] <0.1486.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1486.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 03:21:54.195395+03:00 [info] <0.1486.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1486.0>) Opened c2s session for tester@localhost/343487201527579516628674
+2026-12-26 03:23:06.621708+03:00 [info] <0.1486.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1486.0>) Closing c2s session for tester@localhost/343487201527579516628674: Stream reset by peer
+2026-12-26 04:09:27.535965+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1530.0>) Accepted connection 127.0.0.1:50760 -> 127.0.0.1:5322
+2026-12-26 04:09:27.586174+03:00 [info] <0.1530.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1530.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 04:09:27.629802+03:00 [info] <0.1530.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1530.0>) Opened c2s session for tester@localhost/1631280368827518269428930
+2026-12-26 04:09:27.682524+03:00 [info] <0.1531.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 04:09:27.686301+03:00 [warning] <0.1531.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 31 seconds
+2026-12-26 04:10:51.533658+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1538.0>) Accepted connection 127.0.0.1:49314 -> 127.0.0.1:5322
+2026-12-26 04:10:51.583222+03:00 [info] <0.1538.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1538.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 04:10:51.625359+03:00 [info] <0.1538.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1538.0>) Opened c2s session for tester@localhost/1713619358540218273129314
+2026-12-26 04:10:51.671266+03:00 [info] <0.1539.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 04:10:51.674522+03:00 [warning] <0.1539.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 32 seconds
+2026-12-26 04:10:57.641212+03:00 [info] <0.1530.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1530.0>) Closing c2s session for tester@localhost/1631280368827518269428930: Stream reset by peer
+2026-12-26 04:12:21.749059+03:00 [info] <0.1538.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1538.0>) Closing c2s connection for tester@localhost/1713619358540218273129314: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 04:15:08.951459+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1547.0>) Accepted connection 127.0.0.1:23400 -> 127.0.0.1:5322
+2026-12-26 04:15:09.003077+03:00 [info] <0.1547.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1547.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 04:15:09.045842+03:00 [info] <0.1547.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1547.0>) Opened c2s session for tester@localhost/456666422728280410929570
+2026-12-26 04:15:09.051651+03:00 [info] <0.1548.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 04:15:09.055219+03:00 [warning] <0.1548.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 232 seconds
+2026-12-26 04:16:32.949734+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1554.0>) Accepted connection 127.0.0.1:52846 -> 127.0.0.1:5322
+2026-12-26 04:16:32.999367+03:00 [info] <0.1554.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1554.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 04:16:33.041269+03:00 [info] <0.1554.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1554.0>) Opened c2s session for tester@localhost/116695864435926702429954
+2026-12-26 04:16:39.060291+03:00 [info] <0.1547.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1547.0>) Closing c2s session for tester@localhost/456666422728280410929570: Stream reset by peer
+2026-12-26 04:17:21.749861+03:00 [info] <0.1538.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1713619358540218273129314: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 04:18:03.177425+03:00 [info] <0.1554.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1554.0>) Closing c2s connection for tester@localhost/116695864435926702429954: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 04:18:36.678207+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1556.0>) Accepted connection 127.0.0.1:56188 -> 127.0.0.1:5322
+2026-12-26 04:18:36.728037+03:00 [info] <0.1556.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1556.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 04:18:36.812020+03:00 [info] <0.1556.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1556.0>) Opened c2s session for tester@localhost/1107407476003222415630210
+2026-12-26 04:20:00.677127+03:00 [info] <0.378.0>@ejabberd_listener:accept/7:384 (<0.1563.0>) Accepted connection 127.0.0.1:60712 -> 127.0.0.1:5322
+2026-12-26 04:20:00.727798+03:00 [info] <0.1563.0>@ejabberd_c2s:process_auth_result/3:304 (tcp|<0.1563.0>) Accepted c2s SCRAM-SHA-256 authentication for tester@localhost by mnesia backend from 127.0.0.1
+2026-12-26 04:20:00.769413+03:00 [info] <0.1563.0>@ejabberd_c2s:bind/2:542 (tcp|<0.1563.0>) Opened c2s session for tester@localhost/1443358416543913844730338
+2026-12-26 04:20:00.815264+03:00 [info] <0.1564.0>@ejabberd_s2s_out:init/1:292 Outbound s2s connection started: localhost -> file.upload.localhost
+2026-12-26 04:20:00.818450+03:00 [warning] <0.1564.0>@ejabberd_s2s_out:process_closed/2:157 Failed to establish outbound s2s connection localhost -> file.upload.localhost: Stream closed by peer: This host does not serve file.upload.localhost (host-unknown); bouncing for 282 seconds
+2026-12-26 04:20:07.212618+03:00 [info] <0.1556.0>@ejabberd_c2s:process_terminated/2:327 (tcp|<0.1556.0>) Closing c2s session for tester@localhost/1107407476003222415630210: Stream reset by peer
+2026-12-26 04:21:31.404188+03:00 [info] <0.1563.0>@mod_stream_mgmt:transition_to_pending/2:511 (tcp|<0.1563.0>) Closing c2s connection for tester@localhost/1443358416543913844730338: Connection failed: connection closed; waiting 300 seconds for stream resumption
+2026-12-26 04:23:03.178882+03:00 [info] <0.1554.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/116695864435926702429954: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)
+2026-12-26 04:26:31.404848+03:00 [info] <0.1563.0>@ejabberd_c2s:process_terminated/2:327 (unknown) Closing c2s session for tester@localhost/1443358416543913844730338: Stream closed by local host: Timed out waiting for stream resumption (connection-timeout)

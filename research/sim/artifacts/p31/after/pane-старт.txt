@@ -1,0 +1,40 @@
+▸ ℹStatus │   ≡Hotlist │   ⚙Debug │   #bots@muc.localhost [1] (2)
+┌ Roster ──────────────┐┌ Chat ● ──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ≡ General (1/3)      ││xmpp-tui v0.1.0                                                                                                   │
+│– peer                ││jid: tester@localhost                                                                                             │
+│– stranger            ││                                                                                                                  │
+│● tester              ││⚠ TLS disabled by config — credentials and traffic are NOT encrypted                                              │
+│                      ││✓ Connected as tester@localhost/zUmDjf88xt1W                                                                      │
+│                      ││🔐 режим шифрования: off                                                                                          │
+│                      ││[2026-12-27T16:09:36Z] tester@localhost/zUmDjf88xt1W is available                                                 │
+│                      ││[2026-12-27T16:09:36Z] stranger@localhost is unavailable                                                          │
+│                      ││[2026-12-27T16:09:36Z] peer@localhost is unavailable                                                              │
+│                      ││[2026-12-27T16:09:36Z] tester@localhost/zUmDjf88xt1W is available                                                 │
+│                      ││📁 Upload service: upload.localhost, max file size: 10485760 bytes (10 MiB)                                       │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+│                      ││                                                                                                                  │
+└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Input ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Type a message... (Shift+Enter for new line)                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ● chat |  tester@localhost    📡 🔑 [2 unread]
