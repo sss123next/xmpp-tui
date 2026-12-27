@@ -913,7 +913,13 @@ fn build_client(
     match account.network.tls {
         crate::config::TlsPolicy::Required
         | crate::config::TlsPolicy::Opportunistic => Client::new_starttls(jid, password, dns, timeouts),
-        crate::config::TlsPolicy::Disabled => Client::new_plaintext(jid, password, dns, timeouts),
+        // Свой коннектор, а не `Client::new_plaintext`: тот берёт штатный
+        // `TcpServerConnector`, который Nagle не трогает, и plaintext-ветка
+        // отставала бы от TLS-веток по транспортной гигиене (см. `tcp_nodelay`).
+        crate::config::TlsPolicy::Disabled => {
+            let connector = crate::tofu::PlainTcpConnector::new(dns);
+            Client::new_with_connector(jid, password, connector, timeouts)
+        }
     }
 }
 
@@ -5481,6 +5487,16 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
             });
             let chunks = xep_0363::chunk_data(&pending.data, pending.block_size as usize);
             let total_chunks = chunks.len();
+            // Ш28: машина немела в журнале от первой станции до финала —
+            // стендовый замер не мог отделить передачу от очереди событий.
+            // INFO: событие раз на сессию, и INFO-прогон свободен от
+            // per-stanza дампов, которые раздувают измеряемый интервал.
+            tracing::info!(
+                "IBB opened (sid={sid}, peer={}, block={}, chunks={total_chunks}, bytes={})",
+                pending.peer,
+                pending.block_size,
+                pending.data.len(),
+            );
             ft.outgoing_ibb.insert(
                 sid.to_string(),
                 xep_0363::OutgoingIbb {
@@ -5526,6 +5542,12 @@ pub(crate) fn ibb_route(iq: &Iq, ft: &mut xep_0363::FtState) -> Option<IbbStep> 
                 error: format!("close rejected by {peer}: {reason}"),
             });
         } else if let Some(out) = out {
+            let bytes: usize = out.chunks.iter().map(|c| c.len()).sum();
+            tracing::info!(
+                "IBB sent (sid={sid}, peer={}, chunks={}, bytes={bytes})",
+                out.peer,
+                out.total_chunks,
+            );
             step.events.push(FtEvent::IbbSent {
                 sid: sid.to_string(),
                 peer: out.peer,

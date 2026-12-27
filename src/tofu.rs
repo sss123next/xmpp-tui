@@ -502,6 +502,78 @@ pub async fn pinned_starttls<S: TlsAsyncStream>(
 }
 
 // ---------------------------------------------------------------------------
+// TCP-сокет
+// ---------------------------------------------------------------------------
+
+/// Готовит TCP-сокет под XMPP: выключает Nagle и оборачивает в буферы.
+///
+/// XMPP сыплет мелкими станциями, а Nagle держит в ядре каждую запись короче
+/// MSS до подтверждения соседа. На loopback MSS ~65 КБ, то есть под запрет
+/// попадает *любая* станция, а delayed-ACK соседа — 40 мс. Пока сосед сам
+/// подтверждает нам вразнобой (SM-`<a/>` писается сразу), Nagle отпускается
+/// быстро и задержка не видна; стоит соседу не подтверждать (сервер без SM) —
+/// и каждая наша мелкая станция стоит 40 мс. По WAN станция обычно крупнее
+/// MSS, но `iq`/`message`/`proceed` мелкие и там. Поэтому nodelay ставим
+/// всегда и на всех ветках, см. [`PlainTcpConnector`].
+fn tcp_nodelay(stream: TcpStream) -> Result<BufStream<TcpStream>, Error> {
+    stream.set_nodelay(true)?;
+    Ok(BufStream::new(stream))
+}
+
+// ---------------------------------------------------------------------------
+// PlainTcpConnector — plaintext-ветка с тем же nodelay, что и TLS-ветки
+// ---------------------------------------------------------------------------
+
+/// `tokio_xmpp::connect::TcpServerConnector` с единственным отличием —
+/// [`tcp_nodelay`] на сокете.
+///
+/// Ветка `tls = "disabled"` рабочая (стенд, доверенная сеть, локальный прокси),
+/// но коннектор библиотеки Nagle не трогает: без своего коннектора она минует
+/// транспортную гигиену, которую TLS-ветки получают через
+/// [`PinnedStartTlsConnector`]/[`TofuStartTlsConnector`].
+#[derive(Debug, Clone)]
+pub struct PlainTcpConnector {
+    dns: DnsConfig,
+}
+
+impl PlainTcpConnector {
+    pub fn new(dns: DnsConfig) -> Self {
+        Self { dns }
+    }
+}
+
+impl ServerConnector for PlainTcpConnector {
+    type Stream = BufStream<TcpStream>;
+
+    async fn connect(
+        &self,
+        jid: &Jid,
+        ns: &'static str,
+        timeouts: Timeouts,
+    ) -> Result<
+        (
+            tokio_xmpp::xmlstream::PendingFeaturesRecv<Self::Stream>,
+            ChannelBinding,
+        ),
+        Error,
+    > {
+        let tcp_stream = tcp_nodelay(self.dns.resolve().await?)?;
+        let xmpp_stream = initiate_stream(
+            tcp_stream,
+            ns,
+            StreamHeader {
+                to: Some(std::borrow::Cow::Borrowed(jid.domain().as_str())),
+                from: None,
+                id: None,
+            },
+            timeouts,
+        )
+        .await?;
+        Ok((xmpp_stream, ChannelBinding::None))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // PinnedStartTlsServerConnector — реализация ServerConnector с пинингом
 // ---------------------------------------------------------------------------
 
@@ -535,7 +607,7 @@ impl ServerConnector for PinnedStartTlsConnector {
         Error,
     > {
         // 1. TCP + DNS.
-        let tcp_stream = tokio::io::BufStream::new(self.dns.resolve().await?);
+        let tcp_stream = tcp_nodelay(self.dns.resolve().await?)?;
 
         // 2. Первый XML-стрим (plaintext).
         let xmpp_stream = initiate_stream(
@@ -725,7 +797,7 @@ impl ServerConnector for TofuStartTlsConnector {
         Error,
     > {
         // 1. TCP + DNS.
-        let tcp_stream = tokio::io::BufStream::new(self.dns.resolve().await?);
+        let tcp_stream = tcp_nodelay(self.dns.resolve().await?)?;
 
         // 2. Первый XML-стрим (plaintext).
         let xmpp_stream = initiate_stream(
@@ -935,7 +1007,7 @@ pub async fn tofu_probe_fingerprint(
     use xmpp_parsers::starttls::{Nonza, Proceed, Request};
 
     // 1. TCP + DNS.
-    let tcp_stream = tokio::io::BufStream::new(dns.resolve().await?);
+    let tcp_stream = tcp_nodelay(dns.resolve().await?)?;
 
     // 2. Первый XML-стрим (plaintext).
     let xmpp_stream = initiate_stream(
