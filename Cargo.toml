@@ -22,6 +22,10 @@ xmpp-parsers = "0.23"
 # через xmpp-parsers, новой сборки он не добавляет.
 xso = "0.4"
 sasl = "0.5"
+# DST.ADDR в SOCKS5 Bytestreams (XEP-0065 §6.7) — SHA1. Крипт уже в графе
+# через фичу `ring` у tokio-xmpp; напрямую называем ту же версию, чтобы не
+# плодить второй экземпляр.
+ring = "0.17"
 
 # TUI
 # `unstable-rendered-line-info` — ради `Paragraph::line_count`: единственного

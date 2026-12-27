@@ -5258,6 +5258,7 @@ dependencies = [
  "rand 0.8.8",
  "ratatui",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls-native-certs",
  "sasl",
