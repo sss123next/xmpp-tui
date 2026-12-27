@@ -851,8 +851,8 @@ Gotchas
    bound you hit, and raising max_size is pointless when the bound belongs
    to the component.
 
-See also: /ft, ibb, ft-status, file-transfer",
-        see_also: &["ft", "ibb", "ft-status", "file-transfer"],
+See also: /ft, ibb, s5b, ft-status, file-transfer",
+        see_also: &["ft", "ibb", "s5b", "ft-status", "file-transfer"],
     },
     HelpTopic {
         key: "ibb",
@@ -894,27 +894,80 @@ Gotchas
    to 0 for no limit, or use /ft upload. Both sides must stay online for the
    whole transfer.
 
-See also: /ft, upload, ft-status, file-transfer",
-        see_also: &["ft", "upload", "ft-status", "file-transfer"],
+See also: /ft, upload, s5b, ft-status, file-transfer",
+        see_also: &["ft", "upload", "s5b", "ft-status", "file-transfer"],
+    },
+    HelpTopic {
+        key: "s5b",
+        title: "/ft s5b — send a file through a SOCKS5 proxy",
+        summary: "s5b     file over XEP-0065 bytestreams, faster than ibb, no public URL",
+        body: "\
+Usage: /ft s5b <file> [--jid JID]
+
+The recipient defaults to the conversation that is open on screen. Pass --jid
+(or put the address before the file) to send somewhere else. The proxy is
+found on its own; /ft s5b-proxy overrides that choice.
+
+What it does
+   Streams the file through a server-side SOCKS5 proxy (XEP-0065, Prosody's
+   mod_proxy65 or ejabberd's mod_s5b_proxy). Compared to /ft ibb this is a
+   real byte pipe: no base64, no stanza per 4 KiB, the whole file flows after
+   one handshake. Compared to /ft upload the bytes never sit anywhere public:
+   there is no URL to leak, the proxy sees them pass and forgets them.
+
+Where it goes on the wire
+   An IQ-set with `<query xmlns='http://jabber.org/protocol/bytestreams'
+   sid='…'>` and the proxy's streamhosts goes to the peer; the peer answers
+   with streamhost-used; both sides then open a TCP session to the proxy and
+   greet it with SOCKS5, and the initiator activates the pair with an
+   `<activate/>` IQ. The proxy relays raw bytes between the two sockets.
+
+Incoming transfers
+   Off-offers are refused by default. The environment variable FT_S5B_ACCEPT
+   decides who gets through: off (default) declines everything, on accepts
+   everyone, to accepts contacts you messaged first, and a comma-separated
+   list of bare JIDs accepts exactly those. Accepted files are written to
+   FT_S5B_INBOX (default ~/Downloads/s5b) under the name s5b-<sid>.bin — the
+   sender does not get to pick the name.
+
+Examples
+   /ft s5b ~/shots/plot.png
+   /ft s5b ~/shots/plot.png --jid alice@example.org
+   /ft s5b-proxy proxy.example.org   pin a proxy by hand
+   /ft s5b-proxy auto                back to discovering it
+
+Gotchas
+   No end-to-end encryption: unlike /ox for messages, the proxy component
+   relays the bytes and can read them — TLS protects the hop to the server,
+   not the hop through it. The cap is the shared [account.upload].max_size;
+   the switch is [account.upload].s5b_enabled (on by default). A peer that
+   does not speak bytestreams simply refuses, and the transfer fails fast —
+   fall back to /ft ibb. The proxy must be reachable from both sides.
+
+See also: /ft, upload, ibb, ft-status, file-transfer",
+        see_also: &["ft", "upload", "ibb", "ft-status", "file-transfer"],
     },
     HelpTopic {
         key: "ft",
         title: "/ft — file transfer commands under one prefix",
-        summary: "ft      file transfers as a prefix: /ft upload, /ft ibb, /ft status",
+        summary: "ft      file transfers as a prefix: /ft upload, /ft ibb, /ft s5b, /ft status",
         body: "\
-Usage: /ft <upload|ibb|status>
+Usage: /ft <upload|ibb|s5b|s5b-proxy|status>
 
 What it does
    The one address for file transfers. `upload` puts a file on an HTTP upload
    service and sends the link, `ibb` streams the bytes through the server,
+   `s5b` streams them through a SOCKS5 bytestream proxy (XEP-0065 — a byte
+   pipe, no base64, no public URL), `s5b-proxy` pins or unpins that proxy,
    `status` lists what is in flight. The recipient defaults to the
-   conversation on screen for both senders.
+   conversation on screen for all senders.
 
    Which of the routes to pick, and what a server has to offer for each, is
    the subject of /help file-transfer.
 
 Examples
    /ft upload ~/shots/plot.png          HTTP Upload, then the link to the chat
+   /ft s5b ~/shots/plot.png             byte pipe through the proxy
    /ft ibb ~/notes/diff.txt             inline, to whoever is on screen
    /ft status                           what is in flight, and how far
 
@@ -937,9 +990,9 @@ Usage: /ft status
 
 What it does
    Lists the file transfers this session knows about — offered, accepted,
-   in progress, finished, failed — with how far each one has got. Uploads and
-   /ft ibb sends run in the background, so this is how you find out what happened
-   after you continued reading.
+   in progress, finished, failed — with how far each one has got. Uploads,
+   /ft s5b and /ft ibb sends run in the background, so this is how you find
+   out what happened after you continued reading.
 
 Examples
    /ft status
@@ -951,8 +1004,8 @@ Gotchas
    died with the connection may still be shown as in progress. Nothing here
    cancels a transfer — the commands stop at reporting.
 
-See also: upload, ibb, file-transfer",
-        see_also: &["upload", "ibb", "file-transfer"],
+See also: upload, s5b, ibb, file-transfer",
+        see_also: &["upload", "s5b", "ibb", "file-transfer"],
     },
     HelpTopic {
         key: "ox",
@@ -1384,15 +1437,18 @@ See also: /mam, /search, /roster, search-syntax",
     HelpTopic {
         key: "file-transfer",
         title: "File transfer — three routes, and how to choose",
-        summary: "file-transfer  how a file gets there: /ft upload, /ft ibb, offers, /ft status",
+        summary: "file-transfer  how a file gets there: /ft upload, /ft s5b, /ft ibb, /ft status",
         body: "\
-Usage: /ft upload <file> [--jid JID] | /ft ibb <file> [--jid JID]
+Usage: /ft upload <file> [--jid JID] | /ft s5b <file> [--jid JID] | /ft ibb <file> [--jid JID]
 
 What it does
-   Two working routes, chosen by what the server offers. Both take the
+   Three working routes, chosen by what the server offers. All take the
    recipient from the conversation that is open, or from --jid:
      /ft upload  the file goes to an HTTP upload service and comes back as a
                short URL; with --jid the URL is also offered to that contact
+     /ft s5b     the bytes stream through a SOCKS5 proxy component (XEP-0065)
+               — a byte pipe between the two of you and the proxy; no public
+               URL, no base64, but the proxy itself relays the bytes
      /ft ibb     the file is chopped into chunks ([account.upload].ibb_block_size,
                4 KiB by default) and sent through the server as messages —
                slow, but needs nothing from anyone
@@ -1403,24 +1459,30 @@ What it does
 
 Where it goes on the wire
    /ft upload asks for a slot (XEP-0363 §6) and then PUTs the bytes over plain
-   HTTPS to a URL that anyone who knows it can fetch. /ft ibb streams
+   HTTPS to a URL that anyone who knows it can fetch. /ft s5b negotiates a
+   session id and a proxy (XEP-0065), then both sides speak SOCKS5 to it and
+   it pipes raw bytes. /ft ibb streams
    `<data xmlns='http://jabber.org/protocol/ibb'>` stanzas (XEP-0047), each
    acknowledged before the next.
 
 Examples
    /ft upload ~/shots/plot.png --jid alice@example.org
-   /ft ibb ~/notes/diff.txt                -- to whoever is on screen
+   /ft s5b ~/shots/plot.png                  -- byte pipe, if a proxy exists
+   /ft ibb ~/notes/diff.txt                  -- to whoever is on screen
    /ft ibb ~/notes/diff.txt --jid alice@example.org
    /ft status                   what is in flight, and how far
 
 Gotchas
    An upload URL is public in the ordinary sense: it is a link, and a link is
-   a secret only as long as nobody has it. Both routes run in the background —
+   a secret only as long as nobody has it. An s5b stream is not encrypted end
+   to end — the proxy component relays the bytes and could read them; TLS
+   guards the hop to the server, not the hop through it. Incoming s5b offers
+   are refused unless FT_S5B_ACCEPT says otherwise (see /help s5b). All routes run in the background —
    closing the tab does not stop them, /quit does, mid-transfer. There is no
    resume: an interrupted transfer starts again from the beginning.
 
-See also: upload, ibb, ft-status, stanza",
-        see_also: &["upload", "ibb", "ft-status", "stanza"],
+See also: upload, s5b, ibb, ft-status, stanza",
+        see_also: &["upload", "s5b", "ibb", "ft-status", "stanza"],
     },
     HelpTopic {
         key: "search-syntax",

@@ -384,8 +384,8 @@ pub const COMMAND_HELP: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "ft",
-        usage: "/ft <upload|ibb|status>",
-        about: "file transfers: upload (XEP-0363), ibb (XEP-0047), status",
+        usage: "/ft <upload|ibb|s5b|s5b-proxy|status>",
+        about: "file transfers: upload (XEP-0363), s5b (XEP-0065), ibb (XEP-0047), status",
         requires_args: true,
     },
     CommandHelp {

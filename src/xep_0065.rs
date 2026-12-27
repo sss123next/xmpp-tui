@@ -44,12 +44,15 @@ pub fn build_offer_iq(id: &str, to: &str, sid: &str, streamhosts: &[(String, Str
     )
 }
 
-/// Ответ Target'а на offer: тот же sid + streamhost-used (§6.7.3). NS на
-/// корне явный: станца собирается строкой и разбирается `Iq::try_from`,
-/// а тот `jabber:client` требует видимым.
-pub fn build_offer_result_xml(id: &str, sid: &str, used_jid: &str) -> String {
+/// Ответ Target'а на offer: тот же sid + streamhost-used (§6.7.3) и строго
+/// с `to`: клиентский result без адреса Prosody никуда не доставляет — он
+/// ищет под него исходящий запрос, не находит и молча роняет станцию
+/// (П.33: ответ пиру именно так и потерялся). NS на корне явный: станца
+/// собирается строкой и разбирается `Iq::try_from`, а тот `jabber:client`
+/// требует видимым.
+pub fn build_offer_result_xml(id: &str, sid: &str, used_jid: &str, to: &str) -> String {
     format!(
-        "<iq type='result' xmlns='jabber:client' id='{id}'><query xmlns='{NS_BYTESTREAMS}' \
+        "<iq type='result' xmlns='jabber:client' id='{id}' to='{to}'><query xmlns='{NS_BYTESTREAMS}' \
          sid='{sid}'><streamhost-used jid='{used_jid}'/></query></iq>"
     )
 }
@@ -348,9 +351,12 @@ mod tests {
 
     #[test]
     fn offer_result_and_activate_roundtrip() {
-        let result = build_offer_result_xml("s5bof-2", "s5b-2-ff", "proxy.localhost");
+        let result =
+            build_offer_result_xml("s5bof-2", "s5b-2-ff", "proxy.localhost", "peer@x/y");
         let iq = parse(&with_client_ns(&result));
         assert_eq!(iq.attr("type"), Some("result"));
+        // Ответ без адреса сервер не доставит — `to` обязателен в конструкторе.
+        assert_eq!(iq.attr("to"), Some("peer@x/y"));
         assert_eq!(query_sid(&iq).as_deref(), Some("s5b-2-ff"));
         assert_eq!(streamhost_used(&iq).as_deref(), Some("proxy.localhost"));
 

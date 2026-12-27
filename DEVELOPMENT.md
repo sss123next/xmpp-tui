@@ -162,7 +162,7 @@ CARGO_TARGET_DIR=/tmp/xmpp-tui-target nix develop --command cargo clippy --all-t
 | **Runtime** | `tokio` **multi-thread** (`#[tokio::main(flavor = "multi_thread")]`, `src/main.rs`). Прежняя формулировка «никакого multi-thread» отменена практикой: цикл TUI крутит блокирующие `crossterm::event::poll`/`read` прямо внутри async-цикла, и на single-thread это останавливало весь XMPP I/O вместе с таймерами SM/ping. История: `b9ef073` (старт падал на `block_in_place` — «can call blocking only when running on the multi-threaded runtime»), затем `46e22a4` убрал сам мост (`Secrets` стал нативно async, `block_in_place` из кода удалён). Регрессия закрыта `test_dbus_store_works_on_current_thread_runtime`
 > (`src/secret.rs`, `#[tokio::test(flavor = "current_thread")]`). **Мост обратно не строить**: `CURRENT_RUN` — thread-local, вложенный `block_on` собственного рантайма падает так же, а `zbus` 6 не имеет blocking-API |
 | **Каналы** | `mpsc::unbounded_channel()` для XmppCommand/XmppEvent. В тестах с `try_recv()` или `timeout` |
-| **Stanza** | `xmpp_parsers::stanza::Stanza` — не из корня, а из модуля `stanza` с маленькой буквы |
+| **Stanza** | `xmpp_parsers::stanza::Stanza` — не из корня, а из модуля `stanza` с маленькой буквы. **Не `Clone`**: для пересылки той же станции (retry активации S5B) клонируют `minidom::Element` до `Iq::try_from` + `into` |
 | **Jid** | `Jid::from(BareJid)` вместо deprecated `Jid::Bare`. `bound_jid` — поле в `Event::Online` |
 | **Message::bodies** | Ключ — пустая строка `""`, не `Lang::default()` (избегаем E0283) |
 | **Cell** | ratatui 0.30: метод `.symbol()`, не поле `.char` |
