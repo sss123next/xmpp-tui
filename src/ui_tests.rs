@@ -4459,11 +4459,20 @@ fn test_mam_render_live_between_mam() {
     insert_mam_batch(&mut app, &jid, 5, 3, "mam_b");
     let rows = render(&app, 60, 20);
     let all = rows.join("\n");
-    // Все 7 сообщений видны по timestamp (mam_a 0-2, live_mid, mam_b 5-7)
-    assert!(all.contains("[1970-01-01T00:00:00Z]"), "ts 0: {all}");
-    assert!(all.contains("[1970-01-01T00:00:02Z]"), "ts 2: {all}");
-    assert!(all.contains("[1970-01-01T00:00:05Z]"), "ts 5: {all}");
-    assert!(all.contains("[1970-01-01T00:00:07Z]"), "ts 7: {all}");
+    // Все 7 сообщений видны по timestamp (mam_a 0-2, live_mid, mam_b 5-7).
+    // Формат ISO — локальный: `display_offset()` правит часовой пояс.
+    let offset = crate::xmpp::util::display_offset();
+    let fmt_ts = |ts: i64| -> String {
+        use time::OffsetDateTime;
+        let dt = OffsetDateTime::from_unix_timestamp(ts).unwrap();
+        dt.to_offset(offset)
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    };
+    assert!(all.contains(&fmt_ts(0)), "ts 0: {all}");
+    assert!(all.contains(&fmt_ts(2)), "ts 2: {all}");
+    assert!(all.contains(&fmt_ts(5)), "ts 5: {all}");
+    assert!(all.contains(&fmt_ts(7)), "ts 7: {all}");
     // Сообщения в буфере сохранены полностью
     let msgs = app.buffers.buffers[idx].messages.join(" ");
     assert!(msgs.contains("mam_a 0"), "mam_a stored: {msgs}");

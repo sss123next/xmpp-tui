@@ -3597,8 +3597,9 @@ pub fn format_ts_config(ts: i64, show_date: bool, fmt: &str) -> String {
 
     // Базовый «всегда время»
     let time_str = if fmt == "iso" {
-        // ISO 8601 / RFC 3339 — всегда UTC
-        return dt
+        // ISO 8601 / RFC 3339 — с локальным смещением, а не UTC
+        let local = dt.to_offset(crate::xmpp::util::display_offset());
+        return local
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_else(|_| "??:??".into());
     } else {
