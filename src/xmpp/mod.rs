@@ -2500,6 +2500,38 @@ async fn handle_event(
                 }
             }
 
+            // Fresh session: повторно входим во все MUC-комнаты, в которых
+            // состояли до разрыва. Сервер persist (ejabberd с mod_muc_room_db)
+            // мог уже очистить occupant'ов и прислать unavailable — без нового
+            // join-присутствия мы навсегда останемся вне комнаты, хотя
+            // `joined_rooms` считает иначе. При SM-resume сервер восстановил
+            // occupancy сам, повторный вход не нужен.
+            if !resumed {
+                for room in joined_rooms.iter() {
+                    let nick = nick_states
+                        .get(room)
+                        .map(|s| s.base.as_str())
+                        .or_else(|| bookmark_engine.nick_for(room.as_str()))
+                        .or_else(|| account_nick)
+                        .or_else(|| jid_localpart(local_jid))
+                        .unwrap_or(DEFAULT_MUC_NICK);
+                    let full_jid = format!("{room}/{nick}");
+                    match Jid::from_str(&full_jid) {
+                        Ok(to) => {
+                            let pres = muc_join_presence(to);
+                            if let Err(e) = client.send_stanza(pres.into()).await {
+                                tracing::warn!("Re-join MUC {room} failed: {e}");
+                            } else {
+                                tracing::info!("Re-joined MUC {room} as {nick}");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("Re-join MUC rejected '{full_jid}': {e}")
+                        }
+                    }
+                }
+            }
+
             // Carbons (XEP-0280): включить пересылку сообщений с других ресурсов
             if let Err(e) = enable_carbons(client).await {
                 tracing::warn!("Carbons enable failed (server may not support it): {e}");
