@@ -853,6 +853,9 @@ pub struct App {
     pub copy_mode: bool,
     /// Индексы выбранных сообщений в активном буфере (для copy mode).
     pub copy_selection: HashSet<usize>,
+    /// Позиция курсора в буфере для copy mode (индекс сообщения).
+    /// `None` — курсор ещё не установлен (появится при первом j/k).
+    pub copy_cursor: Option<usize>,
     /// Локальный кап `/upload` в байтах (`[account.upload] max_size`; 0 — локальной
     /// границы нет). Верить ему надо по метаданным файла **до** чтения: раньше
     /// размер узнавали уже после `fs::read`, и предупреждение про 50 MiB приходило,
@@ -1018,6 +1021,7 @@ impl App {
             roster_cache: std::cell::RefCell::new(None),
             copy_mode: false,
             copy_selection: HashSet::new(),
+            copy_cursor: None,
             // Пока приложение не спросили, кап берётся из конфига по умолчанию:
             // 50 MiB — ровно тот порог, о котором раньше только предупреждали.
             upload_cap: crate::config::UploadConfig::default().max_size,
@@ -2094,9 +2098,11 @@ impl App {
     // ── Copy mode ─────────────────────────────────────────────────────────
 
     /// Войти в режим копирования: сбросить выделение, установить флаг.
+    /// Курсор устанавливается при первом движении (нужен экран).
     pub fn enter_copy_mode(&mut self) {
         self.copy_mode = true;
         self.copy_selection.clear();
+        self.copy_cursor = None;
         self.focus = FocusTarget::Input; // курсор на чат
     }
 
@@ -2104,6 +2110,52 @@ impl App {
     pub fn exit_copy_mode(&mut self) {
         self.copy_mode = false;
         self.copy_selection.clear();
+        self.copy_cursor = None;
+    }
+
+    /// Переместить курсор copy mode на delta шагов (±1).
+    /// Автоскролл делает вызывающий (ему нужен screen).
+    fn move_copy_cursor(&mut self, delta: isize) {
+        let Some(cur) = self.copy_cursor else { return };
+        let len = self.buffers.active().messages.len();
+        if len == 0 {
+            self.copy_cursor = None;
+            return;
+        }
+        let max = len.saturating_sub(1);
+        self.copy_cursor = Some(if delta > 0 {
+            (cur + delta as usize).min(max)
+        } else {
+            cur.saturating_sub((-delta) as usize)
+        });
+    }
+
+    /// Убедиться, что copy_cursor виден, и если нет — покрутить.
+    /// Если курсор ещё не установлен (None), ставит его на верхнее видимое
+    /// сообщение. Вызывается после move_copy_cursor или при первом j/k.
+    pub fn ensure_copy_cursor_visible(&mut self, screen: &Screen) {
+        let height = screen.chat_inner.height as usize;
+        let buf = self.buffers.active();
+        if buf.messages.is_empty() {
+            self.copy_cursor = None;
+            return;
+        }
+        let (start, _end) = buf.visible_window(height);
+
+        // Если курсор ещё не был установлен — ставим на верхнее видимое
+        let cur = self.copy_cursor.unwrap_or(start);
+        self.copy_cursor = Some(cur);
+
+        let buf = self.buffers.active();
+        let (start, end) = buf.visible_window(height);
+
+        if cur < start {
+            // Курсор выше окна — крутим в историю
+            scroll_chat(self, screen, (start - cur) as isize);
+        } else if cur >= end {
+            // Курсор ниже окна — крутим к новым
+            scroll_chat(self, screen, -((cur - end + 1) as isize));
+        }
     }
 
     /// Переключить выделение текущего сообщения (под курсором-строкой).
@@ -4167,24 +4219,63 @@ async fn run_loop(
                                 KeyCode::Esc | KeyCode::Char('q') => {
                                     app.exit_copy_mode();
                                 }
+                                // k — курсор вверх (к старым сообщениям)
                                 KeyCode::Up | KeyCode::Char('k') => {
+                                    app.move_copy_cursor(-1);
                                     if let Some(screen) = app_screen(terminal, app) {
-                                        scroll_chat(app, &screen, -1);
+                                        app.ensure_copy_cursor_visible(&screen);
                                     }
                                 }
+                                // j — курсор вниз (к новым сообщениям)
                                 KeyCode::Down | KeyCode::Char('j') => {
+                                    app.move_copy_cursor(1);
                                     if let Some(screen) = app_screen(terminal, app) {
-                                        scroll_chat(app, &screen, 1);
+                                        app.ensure_copy_cursor_visible(&screen);
                                     }
                                 }
-                                KeyCode::Char(' ') | KeyCode::Enter => {
+                                // PageUp / PageDown — на страницу
+                                KeyCode::PageUp => {
                                     if let Some(screen) = app_screen(terminal, app) {
+                                        let h = screen.chat_inner.height as isize;
+                                        app.move_copy_cursor(-h);
+                                        app.ensure_copy_cursor_visible(&screen);
+                                    }
+                                }
+                                KeyCode::PageDown => {
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        let h = screen.chat_inner.height as isize;
+                                        app.move_copy_cursor(h);
+                                        app.ensure_copy_cursor_visible(&screen);
+                                    }
+                                }
+                                // Home — в самое начало буфера
+                                KeyCode::Home => {
+                                    app.copy_cursor = Some(0);
+                                    if let Some(screen) = app_screen(terminal, app) {
+                                        scroll_chat_top(app, &screen);
+                                    }
+                                }
+                                // End — в самый конец буфера
+                                KeyCode::End => {
+                                    let last = app.buffers.active().messages.len().saturating_sub(1);
+                                    app.copy_cursor = Some(last);
+                                    app.go_to_the_newest();
+                                }
+                                // Space / Enter — переключить выделение на курсоре
+                                KeyCode::Char(' ') | KeyCode::Enter => {
+                                    if let Some(cursor) = app.copy_cursor {
+                                        app.toggle_copy_selection(cursor);
+                                    } else if let Some(screen) = app_screen(terminal, app) {
+                                        // Курсор ещё не установлен — используем
+                                        // верхнее видимое сообщение.
                                         let buf = app.buffers.active();
                                         let h = screen.chat_inner.height as usize;
                                         let (start, _) = buf.visible_window(h);
+                                        app.copy_cursor = Some(start);
                                         app.toggle_copy_selection(start);
                                     }
                                 }
+                                // a — выделить всё
                                 KeyCode::Char('a') => {
                                     let buf = app.buffers.active();
                                     for i in 0..buf.messages.len() {

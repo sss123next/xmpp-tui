@@ -3731,10 +3731,28 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
                     l.style = hl;
                     l
                 }));
+            } else if app.copy_mode && app.copy_cursor == Some(abs) && app.copy_selection.contains(&abs) {
+                // И курсор, и выделение — reversed + bold, чтобы было видно оба
+                let hl = Style::default()
+                    .fg(app.theme.chat_other)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                chat_lines.extend(lines.into_iter().map(|mut l| {
+                    l.style = hl;
+                    l
+                }));
             } else if app.copy_mode && app.copy_selection.contains(&abs) {
                 let hl = Style::default()
                     .fg(app.theme.chat_other)
                     .add_modifier(Modifier::REVERSED);
+                chat_lines.extend(lines.into_iter().map(|mut l| {
+                    l.style = hl;
+                    l
+                }));
+            } else if app.copy_mode && app.copy_cursor == Some(abs) {
+                // Курсор copy mode — подложка, отличная от выделения
+                let hl = Style::default()
+                    .bg(app.theme.chat_other)
+                    .add_modifier(Modifier::DIM);
                 chat_lines.extend(lines.into_iter().map(|mut l| {
                     l.style = hl;
                     l
@@ -3861,10 +3879,13 @@ pub fn ui(frame: &mut ratatui::Frame, app: &App) {
     let sm_str = if app.sm_active { " 📡" } else { "" };
     let ox_str = if app.ox_active { " 🔑" } else { "" };
     let copy_str = if app.copy_mode {
+        let total = app.buffers.active().messages.len();
+        let cur_str = app.copy_cursor.map_or_else(|| "-".into(), |c| c.to_string());
         format!(
-            " 📋COPY[{}/{}]",
+            " 📋COPY[{}] {}/{}",
+            cur_str,
             app.copy_selection.len(),
-            app.buffers.active().messages.len()
+            total,
         )
     } else {
         String::new()

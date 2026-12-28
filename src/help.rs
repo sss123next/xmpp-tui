@@ -305,15 +305,17 @@ What it does
    screen, mark a range, and put it on the clipboard either as rendered text or
    as the raw line stored in the buffer.
 
-     j / k        scroll one line down / up
-     space        start or extend the selection
+     j / k        move cursor down / up; view scrolls to keep cursor visible
+     PageUp/Down  move cursor one page up / down
+     Home / End   jump to first / last line
+     space        toggle selection at cursor
      a            select every line in the buffer
      c            copy the selection, formatted as displayed
      p            copy the selection, raw
      Esc or q     leave copy mode
 
 Examples
-   /copy  then  k k k  space  j j  c     scroll up three, select two, copy
+   /copy  then  k k k  space  j j  c     move cursor up three, select two, copy
    /copy  then  a  p                     copy the whole buffer raw
 
 Gotchas
@@ -326,8 +328,9 @@ Gotchas
    exits, while `xclip` loses ownership once its caller is gone. OSC 52 is only
    the last resort for a session without any of them, and the terminal (and
    tmux above it) is free to ignore that escape: such an attempt is reported as
-   a warning, never as a check mark. Scrolling keys in copy mode are j/k; the
-   mouse wheel works too.
+   a warning, never as a check mark. The cursor line is highlighted with a
+   dim background; selected lines appear inverted. j/k move the cursor and
+   auto-scroll; the mouse wheel also scrolls.
 
 See also: /clear, archive",
         see_also: &["clear", "archive"],
