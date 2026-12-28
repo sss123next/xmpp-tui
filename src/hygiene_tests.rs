@@ -222,7 +222,7 @@ fn muc_cited_sections(text: &str) -> Vec<(usize, String)> {
 const MUC_SECTION_CLUES: &[(&str, &[&str])] = &[
     ("7.2.1", &["muc", "вход", "join", "presence", "ник", "nick"]),
     ("7.2.2", &["muc#user", "presence", "присутстви"]),
-    ("7.2.8", &["conflict", "конфликт", "ник"]),
+    ("7.2.8", &["conflict", "конфликт", "ник", "nick"]),
     (
         "7.4",
         &[

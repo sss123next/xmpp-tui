@@ -2880,7 +2880,7 @@ pub fn make_search_result_line(
         crate::history::Direction::Incoming => "→",
         crate::history::Direction::Outgoing => "←",
     };
-    let ts = format_ts_unix(item.timestamp);
+    let ts = format_ts_config(item.timestamp, true, "datetime");
     let prefix = format!("  {dir} [{ts}] ");
     let body_style = Style::default().fg(theme.chat_other);
     let hl_style = theme.chat_search_highlight();
