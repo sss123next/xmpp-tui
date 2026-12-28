@@ -1,3 +1,5 @@
+> Язык:**русский** | [简体中文](DEVELOPMENT.zh-CN.md)
+
 # TDD Workflow
 
 Проект ведётся в режиме **Test-Driven Development** (TDD).

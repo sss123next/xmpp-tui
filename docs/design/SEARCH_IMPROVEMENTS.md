@@ -1,6 +1,20 @@
+> Язык:**русский** | [简体中文](SEARCH_IMPROVEMENTS.zh-CN.md)
+
 # Поиск по истории — улучшения
 
-> Дата: 2026-12-14. Статус: **план**, код не написан.
+> Дата: 2026-12-14. Статус: **Фаза 1 реализована** (срез 2026-12-28), фаза 2
+> частично, фаза 3 — roadmap. Реальность по пунктам фазы 1:
+> `highlight()` — `History::search_with_highlight` (`src/history.rs`); контекст —
+> `SearchResultWithContext`; фильтры — `SearchFilter` / `parse_search_query`
+> (`from:`, `after:`, `before:`, `dir:in|out`, голый JID трактуется как
+> `from:`); сверху `/search` скоупится на открытый разговор (П.35, сценарий
+> `p35-search-scope` зелёный); jump — Enter в поисковом буфере открывает
+> разговор через `search_item_at_line`; группировка — заголовки разговоров в
+> буфере выдачи; debounce Ctrl+F — 100 мс тишины (`search_pending`);
+> ASCII fast path — побайтовый `eq_ignore_ascii_case` без аллокаций; кеш —
+> `SEARCH_CACHE`, FIFO на 20 запросов. Из фазы 3 ничего не начиналось: regex
+> ❌ (крейта `regex` в дереве нет). Минусы в «Текущей архитектуре» ниже —
+> состояние на день написания плана.
 > Исследование: два раунда — анализ референсных клиентов (Telegram Desktop,
 > Signal, Element, Fluux Messenger, WeeChat, mcabber, Poezzio), FTS5-документация
 > и бенчмарки, статьи по оптимизации, исходники tdesktop/weechat/poezzio.

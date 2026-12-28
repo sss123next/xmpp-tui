@@ -1,3 +1,5 @@
+> Язык:**русский** | [简体中文](REFACTORING.zh-CN.md)
+
 # Рефакторинг: модульная структура
 
 ## Цель
@@ -59,6 +61,21 @@ src/
 ├── secret.rs               Credential store (GPG/builtin)
 └── tofu.rs                 TLS pinning (было tls_pin.rs)
 ```
+
+> **Фактическое состояние на 2026-12-28** — рефакторинг случился, но не
+> один-в-один с деревом выше. Как сейчас: `app/` = {mod, commands, event,
+> notify, scroll} — события живут в `app/event.rs`, отдельного модуля `event/`
+> нет; `ui/` не разбит — там один `mod.rs` (чат, ростер, таб-бар, ввод,
+> контекстное меню и мышь живут в нём); `src/tui.rs` оставлен реэкспорт-шимом
+> для тестов (`pub use crate::app::*`); `xmpp/` = {mod, util, ox} — MAM
+> остался в `src/xep_0313.rs`, `xmpp/message.rs` нет. Переименование XEP
+> выполнено (0363/0373/0384/0402, `tls_pin.rs` → `tofu.rs`), и с тех пор
+> список вырос ещё четырьмя: `xep_0065`, `xep_0184`, `xep_0334`, `xep_0441`.
+> Добавилось поверх плана: `help.rs`, `i18n.rs`, `filepick.rs`, `strangers.rs`,
+> `scrub.rs`, `fuzzy.rs`, `cmdline.rs`, `corpus.rs`, `wrap.rs`,
+> `screen_check.rs`, `paths.rs`, каталог `bin/` (четыре отладочных утилиты) и
+> вынесенные `*_tests.rs`. Трейты из «Ключевых интерфейсов» ниже — в дереве
+> есть: `HistoryStore` в `history.rs`, `CommandBus` в `xmpp/mod.rs`.
 
 ## Ключевые интерфейсы
 

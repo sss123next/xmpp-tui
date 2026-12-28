@@ -1,6 +1,10 @@
+> Язык:**русский** | [简体中文](S5B_BYTESTREAMS.zh-CN.md)
+
 # SOCKS5 Bytestreams (XEP-0065) в `/ft` — план интеграции
 
-Статус: план принят, реализация идёт. Референсы: `research/xeps/xep-0065.xml`
+Статус: реализовано и проверено живыми прогонами — П.33 на Prosody
+(`p33-s5b-full`) и на ejabberd (`p33-s5b-ejabberd`), оба ВЕРДИКТ OK; итоги
+и уроки — §6–7 ниже. Референсы: `research/xeps/xep-0065.xml`
 (1.8.2, Stable), `research/xeps/xep-0260.xml` (1.0.3, Stable — для сводки
 ниже), slixmpp 1.17 `plugins/xep_0065/proxy.py` (эталон interop, читан исходник).
 

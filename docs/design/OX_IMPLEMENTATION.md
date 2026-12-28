@@ -1,9 +1,23 @@
+> Язык:**русский** | [简体中文](OX_IMPLEMENTATION.zh-CN.md)
+
 # OX (OpenPGP for XMPP, XEP-0373) — план реализации
 
 > Пункты 1-5 отсюда разобраны; имена файлов с тех пор переехали
 > (`src/openpgp.rs` → `src/xep_0373.rs`, `src/tui.rs` → `src/ui/`,
 > `src/xmpp.rs` → `src/xmpp/`). Шифрование тела и хранение чужих ключей
 > расписаны в [`OX_ENCRYPTION_PLAN.md`](OX_ENCRYPTION_PLAN.md).
+>
+> **Статус (2026-12-28): файл — исторический план, `/ox` реализован целиком.**
+> Подкоманды сейчас (`parse_ox_sub`, `src/app/commands.rs`): `status`,
+> `publish`, `fingerprint`, `keys`, `help`, `fetch <jid>`, `key <jid>`,
+> `import <файл> [jid]` и `import --secret [--force] <файл>`,
+> `export [jid] <файл>` и `export --self|--secret <файл>`, `trust <jid>`,
+> `forget <jid>`, `republish <jid>`, `encrypt off|auto|always [jid]` /
+> `encrypt reset <jid>`. Экспорт/импорт ключей в форматах gpg — своих и
+> чужих, секретов не стесняясь, — доехали коммитом `82f05f4`, прикрытие —
+> сценарий `p36-ox-keyring`. Двусторонний signcrypt с TOFU — в
+> `OX_ENCRYPTION_PLAN.md`. Строки «сейчас нет команды /ox» ниже — состояние
+> на день написания плана.
 
 ## Текущее состояние
 

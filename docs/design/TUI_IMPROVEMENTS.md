@@ -1,3 +1,5 @@
+> Язык:**русский** | [简体中文](TUI_IMPROVEMENTS.zh-CN.md)
+
 # TUI Improvements — план реализации
 
 > **Сверка с кодом — 2026-12-09.** Документ — план, написанный до
@@ -123,7 +125,8 @@
 - `test_search_results_populated` — результаты отображаются
 - `test_search_switch_back` — Enter возвращает в исходный буфер
 
-> **Реальность (2026-12-09): маршрутизация и видимость ошибок — сделаны; jump — нет.**
+> **Реальность (2026-12-09): маршрутизация и видимость ошибок — сделаны; jump —
+> нет (не актуально с 2026-12-28, см. пополнение в таблице).**
 >
 > | Пункт плана | Факт |
 > |---|---|
@@ -134,6 +137,7 @@
 > | ⚠ «в буфере только последний ответ» (2026-12-09) | ✅ закрыто: очистка жила в ветке `/search`, а вторую дверь в тот же буфер открыл обработчик `XmppEvent::SearchResult` — запрос, пришедший не из TUI (управляющий сокет), вообще не проходит через `handle_command`. Второй ответ на тот же запрос дописывался под первый, а `scroll`, отмеренный от уже выброшенного конца, рисовал пустой буфер там, где только что появились результаты. Теперь инвариант в одном месте: `App::search_buffer_for` зовёт `Buffer::clear_lines`, и тот уносит `scroll` с `unread` вместе со строками — все три поля вычислены друг по другу. Тесты: `test_second_search_result_replaces_the_previous_one`, `test_new_search_results_reset_the_scroll`. Побочно `/clear` зовёт тот же метод: набор полей, обязанных уходить вместе, перестал быть договорённостью, расписанной по двум веткам |
 > | ⚠ потерянные сообщения | ✅ закрыто: `send_to_target` (`src/tui.rs`) при неразбираемом адресе пишет в лог `⚠ Not sent to '…': not a JID (…)` — Enter в search-буфере (`current_target = "search:…"`) виден пользователю, а не только в `tracing`. `/msg` с битым JID больше не меняет `current_target` (`src/tui.rs`), `/say` теперь буквально тот же `send_chat` (`src/tui.rs`), чтобы ветки не разъезжались в обработке ошибок |
 > | «Enter на результате → jump к оригинальному буферу» | ❌ не реализовано и на текущей модели нереализуемо: `results` — готовые текстовые строки, без id сообщения и без JID, джамить нечем. `jump`/`scroll_to`/`origin` по `src/` — 0 совпадений |
+> | ⚠ пополнение к двум строкам выше (2026-12-28) | закрыто: payload стал структурированным — `XmppEvent::SearchResult { query, items: Vec<SearchResultItem>, lines }` (`src/xmpp/mod.rs`), а jump делает `App::search_item_at_line`: Enter в буфере выдачи раскрывает строку в `(jid, timestamp)` и открывает разговор. Подробности — `SEARCH_IMPROVEMENTS.md` (фаза 1, пункты 1.1–1.8) |
 > | «не сохраняется между сессиями» | ✅ формально так, но тривиально: в БД не сохраняется **ни один** буфер — `History::insert` зовёт только `xmpp.rs`, `Buffer::push_message` (`src/buffer.rs`) пишет в `Vec<String>`. После рестарта теряются все открытые разговоры, не только поиск |
 > | ✅ текст запроса → FTS5 (2026-12-09) | В `messages_fts MATCH` теперь идёт выражение из `fts5_expression` (`src/history.rs`), а не строка из `/search`. До этого FTS5 разбирал пользовательский текст как собственный синтаксис: `/search https://example.org/a?b=1` давало `no such column: https`, а `NOT`, висячее `AND`, `example OR`, `-привет` или одиночная `"` — `fts5: syntax error`; в чате появлялось `⚠ Search error: …` вместо результатов. Теперь каждое слово — фраза в кавычках (кавычка внутри удваивается), слова объединяются И, а запрос без слов возвращает пустой список, а не «всю базу» и не ошибку. Тесты: `test_search_survives_fts5_syntax_characters`, `test_search_empty_query_returns_nothing` |
 > | Тесты | ✅ 10 штук в `tui::tests`: `test_send_chat_to_search_pseudo_jid_reports_failure`, `test_cmd_msg_invalid_jid_keeps_previous_target`, `test_cmd_search_creates_buffer_for_query`, `test_cmd_search_no_args_shows_usage`, `test_search_result_goes_to_matching_query`, `test_search_result_creates_buffer_for_unknown_query`, `test_search_result_without_query_goes_to_status`, `test_cmd_search_reuses_buffer_and_clears_results`, `test_second_search_result_replaces_the_previous_one`, `test_new_search_results_reset_the_scroll`. Плановых имён (`test_search_switch_back`) нет — джампа нет |
@@ -292,6 +296,12 @@
 > потом Ctrl+F. Дешёвые правки этого дня — ветка `Offline`,
 > `.style()` на ростере, ключ ростера по голому JID и `/occupants` по типу
 > буфера — уже сделаны; их здесь больше нет.
+>
+> **Пополнение 2026-12-28:** jump пришёл именно тем путём, который здесь
+> требовался: payload структурирован (`items: Vec<SearchResultItem>` с
+> highlight-маркерами), Enter в буфере выдачи открывает разговор через
+> `App::search_item_at_line`. Поиск снят с очереди; итоговое состояние поиска —
+> в `SEARCH_IMPROVEMENTS.md` (фаза 1 реализована целиком).
 >
 > Опечатка в исходном тексте: «MUX UX» в пункте 5 — имелась в виду MUC.
 >

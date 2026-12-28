@@ -1,13 +1,16 @@
+> Язык:**русский** | [简体中文](THEMES.zh-CN.md)
+
 # Theme System
 
-> **Сверка с кодом — 2026-12-09.** Источник истины — `src/theme.rs` (356
+> **Сверка с кодом — 2026-12-28** (предыдущая — 2026-12-09). Источник истины —
+> `src/theme.rs` (436
 > строк), а не этот файл. Три темы (`edge`, `dark`, `light`) и все значения
 > цветов в таблицах ниже **совпадают с кодом байт в байт** — палитры не
 > разъехались. Разъехались края списка ролей:
 >
 > - **`presence_online` / `presence_away` / `presence_dnd` / `presence_offline`
 >   в `Theme` отсутствуют.** Presence-цветов в клиенте нет как класса: глифы
->   захардкожены в `presence_icon()` (`src/tui.rs`), и тема на них не влияет —
+>   захардкожены в `presence_icon()` (`src/app/mod.rs`), и тема на них не влияет —
 >   строка ростера красится целиком в `roster_item`, а офлайн дополнительно
 >   гасится модификатором `DIM`. Поле `RosterEntry::presence` рендер читает
 >   (офлайн → `DIM`); отдельного цвета на каждый статус нет. Вариант
@@ -21,9 +24,12 @@
 >   темах `UNDERLINED` / `BOLD` / `UNDERLINED` соответственно). Именно
 >   поэтому в графах «(bold)» и «(underlined)» — это не подпись к цвету, а
 >   отдельный конфигурируемый модификатор.
+> - **После той сверки добавилось одно поле:** `roster_group_header` (`Color`,
+>   edge `#737c9f` / dark `DarkGray` / light `Gray`) — цвет заголовка группы в
+>   ростере, красит `ui()` при сборке списка (`roster_header_line`).
 >
-> Итого реальный `Theme`: `name` + 22 `Color` + 3 `Modifier`. До экрана
-> доезжают все три модификатора и все 22 цвета — нечитаемых полей не осталось
+> Итого реальный `Theme`: `name` + 23 `Color` + 3 `Modifier`. До экрана
+> доезжают все три модификатора и все 23 цвета — нечитаемых полей не осталось
 > (см. «Что реально применяется»).
 
 ## Как тема выбирается и меняется
@@ -33,7 +39,7 @@
 | Конфиг | `ui.theme = "edge"` (строка, по умолчанию `edge`) |
 | Регистр | не важен: `ThemeName::from_str` режет `trim().to_lowercase()` — `"EDGE"`, `" Dark "` сработают (`src/theme.rs`) |
 | Неизвестное имя в конфиге | **не** ошибка старта: `tracing::warn!("Unknown theme '{}', falling back to 'edge'")` и работа на `edge` (`src/main.rs`) |
-| Смена на лету | `/theme <имя>`; на неизвестное имя — в лог буфера `Unknown theme '…'. Available: edge, dark, light` (`src/tui.rs`). Там же перекрашивается поле ввода: `input.set_style(input_text)`, иначе текст набранного остаётся старого цвета |
+| Смена на лету | `/theme <имя>`; на неизвестное имя — в лог буфера `Unknown theme '…'. Available: edge, dark, light` (`src/app/commands.rs`). Там же перекрашивается поле ввода: `input.set_style(input_text)`, иначе текст набранного остаётся старого цвета |
 | Список тем | `ThemeName::all()` → `[Edge, Dark, Light]`. Других тем нет |
 | Свои темы | ❌ не поддерживаются: ни `[theme.*]` в конфиге (unknown key уронил бы старт), ни чтения палитр из файлов. Добавить тему = правка `theme.rs` + `ThemeName` + `FromStr` |
 
@@ -59,6 +65,7 @@
 | Подчёркивание орфоошибки в поле ввода | `error_style()` → `error` + `error_modifier` | `App::update_spell_highlights` |
 | Ростер: обычная строка | `roster_item` (+ `DIM`, если контакт офлайн) | `ui()` |
 | Ростер: текущая цель | `roster_highlight` + `BOLD` | `ui()` |
+| Ростер: заголовок группы | `roster_group_header` | `ui()` (`roster_header_line`) |
 | Рамка и заголовок ростера | `roster_border` / `roster_title` | `ui()` |
 | Рамка и заголовок чата | `chat_border` / `chat_title` | `ui()` |
 | Рамка и заголовок ввода | `input_border` / `input_title` | `ui()` |
@@ -69,7 +76,7 @@
 | Контекстное меню | `menu_highlight` (выбранный пункт), `menu_item`, `menu_border` | `render_context_menu` |
 | Лог-строка `/theme` | `name` | `handle_command` |
 
-**Реальность (2026-12-09, `src/tui.rs`): не читается ноль полей.** Раньше
+**Реальность (2026-12-09, `src/ui/mod.rs`): не читается ноль полей.** Раньше
 `make_message_line` красила только URL-подстроки, остальное шло `Span::raw`, и
 три поля палились пустыми: `chat_self`, `chat_other`, `chat_timestamp`. Теперь
 строка собирается из трёх цветов:
@@ -128,6 +135,7 @@ presence, как сказано в шапке, по-прежнему нет.
 | `roster_title` | `#7aa2f7` | Blue |
 | `roster_item` | `#a9b1d6` | Light gray |
 | `roster_highlight` | `#7aa2f7` | Blue |
+| `roster_group_header` | `#737c9f` | Muted blue-gray |
 | **Chat** | | |
 | `chat_border` | `#565f89` | Dark gray-blue |
 | `chat_title` | `#7aa2f7` | Blue |
@@ -170,6 +178,7 @@ Generic dark theme, 16-colour safe.
 | `roster_title` | `Cyan` |
 | `roster_item` | `White` |
 | `roster_highlight` | `Cyan` |
+| `roster_group_header` | `DarkGray` |
 | `chat_border` | `DarkGray` |
 | `chat_title` | `Cyan` |
 | `chat_self` | `White` |
@@ -203,6 +212,7 @@ Light-background theme.
 | `roster_title` | `Blue` |
 | `roster_item` | `Black` |
 | `roster_highlight` | `Blue` |
+| `roster_group_header` | `Gray` |
 | `chat_border` | `Gray` |
 | `chat_title` | `Blue` |
 | `chat_self` | `Black` |
