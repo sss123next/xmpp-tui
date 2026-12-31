@@ -879,10 +879,10 @@ impl App {
                 // Комната, из которой вышли сами и ещё ждёшь эхо, — её вкладку
                 // человек закрыл сознательно.
                 let left_on_purpose = self.self_left_rooms.contains(&room);
-                let ts = self.now_formatted();
-                let status = if available { "joined" } else { "left" };
-                let line = format!("[{ts}] [{room}] {nick} {status}");
                 if own || left_on_purpose {
+                    let ts = self.now_formatted();
+                    let status = if available { "joined" } else { "left" };
+                    let line = format!("[{ts}] [{room}] {nick} {status}");
                     // Ни строки в комнату, ни новой вкладки: эхо нашего же
                     // `unavailable` иначе воскрешало бы закрытую минуту назад
                     // вкладку и тянуло для неё историю из MAM.
@@ -895,6 +895,18 @@ impl App {
                     }
                     return;
                 }
+
+                // Stale unavailable от предыдущей сессии при reconnect:
+                // сервер шлёт unavailable для старого ресурса, но мы
+                // не выходили — это stale, игнорируем целиком.
+                // TODO: учитывать codes 301/307/321/322 (kick/ban/remove)
+                if !available && self.room_nicks.get(&room).map_or(false, |n| n == &nick) {
+                    return;
+                }
+
+                let ts = self.now_formatted();
+                let status = if available { "joined" } else { "left" };
+                let line = format!("[{ts}] [{room}] {nick} {status}");
                 let buf_idx = self.buffers.get_or_create_muc(&room);
                 self.load_history_if_empty(buf_idx);
                 self.buffers.push_message(buf_idx, line);

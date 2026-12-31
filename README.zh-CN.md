@@ -104,6 +104,7 @@ nick             = "sss"
 | 章节 | 内容 |
 |---|---|
 | [docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md) | 用户手册：场景、命令、按键 |
+| [docs/SCREENSHOTS.zh-CN.md](docs/SCREENSHOTS.zh-CN.md) | 界面截图（仿真台录制，图片与俄文版共用） |
 | [xmpp-tui.example.toml](xmpp-tui.example.toml) | 完整带注释配置（俄文原文） |
 | [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md) | 内部构造与里程碑 |
 | [docs/design/CLIENT.zh-CN.md](docs/design/CLIENT.zh-CN.md) | 设计文档：协议内核、存储、密钥 |

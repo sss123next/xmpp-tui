@@ -107,6 +107,7 @@ nick             = "sss"
 | Раздел | О чём |
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Руководство пользователя: сценарии, команды, клавиши |
+| [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) | Скриншоты интерфейса (запись с симуляционного стенда) |
 | [xmpp-tui.example.toml](xmpp-tui.example.toml) | Полный аннотированный конфиг |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Внутреннее устройство, стек, вехи |
 | [docs/design/CLIENT.md](docs/design/CLIENT.md) | Дизайн-документ: протокольное ядро, хранилище, секреты |
