@@ -30,3 +30,11 @@ xmpp-tui.log
 
 # Байткод peer.py после прогонов симуляции.
 __pycache__/
+
+# Cargo target-dir для сборок внутри дерева (noexec /home): 69M артефактов,
+# rlib/rmeta/fingerprint — в VCS не нужны.
+/.shots-build/
+
+# Остатки съёмочной сессии VHS: кассета-черновик и файл пробы вывода.
+mytest.tape
+.probe-outside
